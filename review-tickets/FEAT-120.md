@@ -143,7 +143,7 @@ and the launch loop, the completion loop and the `finally` drain sit inline (L10
            back), then wait for the job's own tasks and threads; a
            cancellation that arrives meanwhile is delivered once they are
            done, never lost."""
-           <the body of today's `finally:` block, L1128-L1149, unchanged>
+           ...  # copy the body of today's `finally:` block (L1128-L1149) here, unchanged
    ```
 
 2. Rewrite `arun` (L1029-L1149) to:

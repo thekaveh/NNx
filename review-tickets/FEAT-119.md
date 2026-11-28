@@ -84,7 +84,7 @@ def _listed(paths: list[str]) -> str:
 
 
    def registrations(root: nn.Module) -> Iterator[tuple[str, nn.Module, str, nn.Module]]:
-       <the body and docstring of peft/_targets.py::_registrations (L49-L70), unchanged>
+       ...  # copy the body and docstring of peft/_targets.py::_registrations (L49-L70) here, unchanged
 
 
    def joined_paths(paths: Sequence[str]) -> str:
