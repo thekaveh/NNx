@@ -24,6 +24,9 @@ while rem:
     if not ready: sys.exit(f"cycle among {sorted(rem)}")
     k=ready[0]; order.append(k); done.add(k); rem.remove(k)
 pos={k:i+1 for i,k in enumerate(order)}
+import json as _json
+_posted=pathlib.Path(__file__).parent/"posted.json"
+NUM=_json.loads(_posted.read_text()) if _posted.exists() else {}
 c=collections.Counter((k.split("-")[0],pri(T[k][0])) for k in T)
 L=["# Review tickets: develop f486c85..9ad461e","",
 f"{len(T)} tickets for the thekaveh/NNx board, in the board's own format (Summary, Context, Acceptance criteria, Evidence, Scope, Dependencies), each detailed enough for a small worker agent to implement without guessing.",
@@ -39,10 +42,11 @@ L+=["","- **READY:** start once the tickets in `Blocked by` have merged.",
 "- **DECISION:** the owner records an option in a comment first; the worker steps for each option are in the ticket.",
 "- **Order:** a work order that respects every dependency, highest priority first.",
 "- **Labels:** every ticket also carries `review: 2026-11-27`.",
-"- **Posting:** `python3 _meta/post_tickets.py` (dry run), then `--yes`. It needs `gh` logged in with write access.","",
-"| Order | ID | Title | Pri | Size | Status | Blocked by | Sources | Board history |","|---:|---|---|---|---|---|---|---|---|"]
+"- **Posted** on 2026-11-28 as issues #861–#1003 (see the Issue column). `_meta/posted.json` maps each ID to its issue number, so `_meta/post_tickets.py` will not post them again.","",
+"| Order | ID | Issue | Title | Pri | Size | Status | Blocked by | Sources | Board history |","|---:|---|---|---|---|---|---|---|---|---|"]
 for k in sorted(T,key=key):
     fm,b=T[k]
-    L.append(f"| {pos[k]} | [{k}]({k}.md) | {fm['title'][len(k)+3:]} | {pri(fm)} | {size(b)} | {fm['status']} | {', '.join(sorted(dep[k],key=key)) or '—'} | {', '.join(fm.get('sources') or []) or '—'} | {', '.join('#'+str(n) for n in (fm.get('related_issues') or [])) or '—'} |")
+    iss=f"[#{NUM[k]}](https://github.com/thekaveh/NNx/issues/{NUM[k]})" if k in NUM else '—'
+    L.append(f"| {pos[k]} | [{k}]({k}.md) | {iss} | {fm['title'][len(k)+3:]} | {pri(fm)} | {size(b)} | {fm['status']} | {', '.join(sorted(dep[k],key=key)) or '—'} | {', '.join(fm.get('sources') or []) or '—'} | {', '.join('#'+str(n) for n in (fm.get('related_issues') or [])) or '—'} |")
 (OUT/"README.md").write_text("\n".join(L)+"\n")
 print("tickets",len(T),"| dependency problems:",bad,"| first 12 in order:",order[:12])
