@@ -391,7 +391,9 @@ def test_a_policy_tuned_on_any_producer_decides_alike_on_every_path(kind, dtype,
         "FixedHeadProvider": (head_rows, {"labels": TWO, "model_id": "m"}),
     }
     selections = {
-        name: select_threshold(source, y_val, kind=kind, risk_ceiling=0.0, split_id="val", **declared)
+        name: select_threshold(
+            source, y_val, kind=kind, risk_ceiling=0.0, split_id="val", test_split_id="test", **declared
+        )
         for name, (source, declared) in tuning.items()
     }
     policy = selections["predict_proba"].require()

@@ -1033,7 +1033,13 @@ def test_selective_coverage_of_saturating_float32_logits_matches_the_policy_on_p
     column = lambda gaps: torch.tensor(gaps, dtype=torch.float32).unsqueeze(1)  # noqa: E731
     x_val = column(np.concatenate([rng.uniform(17, 30, 40), rng.uniform(4, 9, 10)]))  # 40 right, 10 wrong
     selection = select_threshold(
-        model.predict_proba(x_val), [1] * 40 + [0] * 10, kind=kind, risk_ceiling=0.0, split_id="val", model_id="m"
+        model.predict_proba(x_val),
+        [1] * 40 + [0] * 10,
+        kind=kind,
+        risk_ceiling=0.0,
+        split_id="val",
+        model_id="m",
+        test_split_id="test",
     )
     policy = selection.require()
     x_new = column(rng.uniform(17, 30, 20))

@@ -8,6 +8,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 ### Changed
 
+- **`test_split_id` is required** on `select_threshold` and `fit_temperature`. Omitting it, or passing `None`, is an error.
 - **A binary decision keeps the probabilities a provider gave.** `{"true": p, "false": q}` is stored as given, with `p_false = q`, instead of recomputing `p_false` as `1 - p_true`. A pair that does not sum to 1 within the tolerance is still refused.
 - **Hub saves are staged, and loads are verified.** A refused or failed `save_pretrained` leaves the previous artifact intact. Each save writes `nnx_hub_manifest.json` (the SHA-256 and size of each file), which `from_pretrained` verifies before building anything. A directory saved before manifests existed loads with a `UserWarning`.
 - **`from_pretrained` checks declared shapes before it allocates.** A config whose shapes do not match its weights is refused on the meta device, before the network is built.
@@ -15,7 +16,6 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **Ranking refuses gradient accumulation other than 1**, because a query split across microbatches loses its cross-batch pairs.
 - **KD at alpha 1 with no task** returns the loss only; `extra_metrics` no longer run on placeholder labels.
 - **Float16 and bfloat16 probability rows use a tighter row-sum bound**, 2 eps (1 + log2 C), measured on softmax outputs up to 152,064 classes. Float32 and float64 are unchanged.
-- **`test_split_id` is deprecated** on `select_threshold` and `fit_temperature` when omitted; it will be required in the next minor release.
 - **A calibrated prediction records its calibration split**, and `select_threshold` refuses to tune a threshold on it.
 
 ### Fixed
@@ -37,7 +37,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 ### Added
 
-- `dpo_train_step_factory(..., prompt_packing=True)` (opt-in) places each response directly after its valid prompt, so response log-probabilities no longer depend on prompt padding. The default is unchanged.
+- **DPO packs prompts by default.** `dpo_train_step_factory` places each response directly after its valid prompt, so response log-probabilities no longer depend on prompt padding. This changes DPO results for padded prompts. Pass `prompt_packing=False` to keep the previous layout.
 
 ## [0.5.0](https://github.com/thekaveh/NNx/compare/v0.4.4...v0.5.0) (2026-11-26)
 

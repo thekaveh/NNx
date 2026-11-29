@@ -66,7 +66,7 @@ from ._probability import (
     same_ids,
     softmax_,
 )
-from ._validation import checked, require_count, require_finite_real, required_id, warn_omitted_test_split
+from ._validation import checked, require_count, require_finite_real, required_id
 
 __all__ = [
     "DEFAULT_EPSILON",
@@ -910,7 +910,7 @@ def fit_temperature(
     split_id: str,
     labels: Optional[Sequence[str]] = None,
     train_split_id: Optional[str] = None,
-    test_split_id: Optional[str] = None,
+    test_split_id: str,
     min_temperature: float = 1e-3,
     max_temperature: float = 1e3,
     tolerance: float = 1e-10,
@@ -934,12 +934,13 @@ def fit_temperature(
     separable split, logits no better than uniform), the NLL does not depend
     on ``T`` (constant logits), or the search does not converge.
 
-    Omitting ``test_split_id`` (or passing ``None``) is deprecated: it emits
-    a ``DeprecationWarning``, and the argument will be required in the next
-    minor release.
+    ``test_split_id`` is required: the held-out test split, which must differ
+    from ``split_id``. ``None`` is refused.
     """
     if test_split_id is None:
-        warn_omitted_test_split("fit_temperature")
+        raise CalibrationError(
+            "fit_temperature needs test_split_id: the held-out test split, which must differ from split_id"
+        )
     calibration_split = _id(split_id, "split_id")
     train = _optional_id(train_split_id, "train_split_id")
     test = _optional_id(test_split_id, "test_split_id")
