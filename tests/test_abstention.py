@@ -12,7 +12,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
-import warnings
 from types import SimpleNamespace
 
 import numpy as np
@@ -294,7 +293,14 @@ def test_selection_runs_on_a_named_validation_split_and_reports_candidates():
     assert selection.points[-1].status == "accept_none" and selection.points[-1].risk is None
     assert selection.basis == "empirical"
     loose = select_threshold(
-        P, Y, kind="max_probability", risk_ceiling=0.4, split_id="val", labels=LABELS, model_id="m"
+        P,
+        Y,
+        kind="max_probability",
+        risk_ceiling=0.4,
+        split_id="val",
+        labels=LABELS,
+        model_id="m",
+        test_split_id="test",
     )
     assert loose.policy.threshold == 0.4
 
@@ -309,6 +315,7 @@ def test_selection_returns_no_feasible_policy_and_refuses_the_test_split():
         split_id="val",
         labels=("x", "y"),
         model_id="m",
+        test_split_id="test",
     )
     assert selection.status == "no_feasible_policy" and selection.policy is None
     with pytest.raises(AbstentionError, match="no feasible"):
@@ -318,9 +325,13 @@ def test_selection_returns_no_feasible_policy_and_refuses_the_test_split():
             P, Y, kind="margin", risk_ceiling=0.2, split_id="test", test_split_id="test", labels=LABELS, model_id="m"
         )
     with pytest.raises(AbstentionError, match="split_id"):
-        select_threshold(P, Y, kind="margin", risk_ceiling=0.2, split_id="", labels=LABELS, model_id="m")
+        select_threshold(
+            P, Y, kind="margin", risk_ceiling=0.2, split_id="", labels=LABELS, model_id="m", test_split_id="test"
+        )
     with pytest.raises(AbstentionError, match="risk_ceiling"):
-        select_threshold(P, Y, kind="margin", risk_ceiling=1.5, split_id="val", labels=LABELS, model_id="m")
+        select_threshold(
+            P, Y, kind="margin", risk_ceiling=1.5, split_id="val", labels=LABELS, model_id="m", test_split_id="test"
+        )
 
 
 def test_coverage_is_monotone_while_risk_is_measured():
@@ -353,6 +364,7 @@ def test_selection_accepts_explicit_candidates_and_serializes():
         labels=LABELS,
         model_id="m",
         candidates=[0.5, 0.65],
+        test_split_id="test",
     )
     assert [p.threshold for p in selection.points] == [0.5, 0.65, None]
     assert selection.policy.threshold == 0.5  # both are feasible; 0.5 covers more
@@ -360,7 +372,15 @@ def test_selection_accepts_explicit_candidates_and_serializes():
     assert state["status"] == "ok" and state["risk_ceiling"] == 0.1 and state["split_id"] == "val"
     with pytest.raises(AbstentionError, match="candidates"):
         select_threshold(
-            P, Y, kind="max_probability", risk_ceiling=0.1, split_id="v", labels=LABELS, model_id="m", candidates=[2.0]
+            P,
+            Y,
+            kind="max_probability",
+            risk_ceiling=0.1,
+            split_id="v",
+            labels=LABELS,
+            model_id="m",
+            candidates=[2.0],
+            test_split_id="test",
         )
 
 
@@ -446,9 +466,15 @@ def test_selection_on_a_calibrated_prediction_names_its_view():
     calibrator = TemperatureCalibrator(temperature=0.5, labels=LABELS, model_id="m", split_id="calib")
     calibrated = calibrator.transform(np.log(P), labels=LABELS, model_id="m")
     with pytest.raises(AbstentionError, match="input_field"):
-        select_threshold(calibrated, Y, kind="max_probability", risk_ceiling=0.1, split_id="val")
+        select_threshold(calibrated, Y, kind="max_probability", risk_ceiling=0.1, split_id="val", test_split_id="test")
     selection = select_threshold(
-        calibrated, Y, kind="max_probability", risk_ceiling=0.1, split_id="val", input_field="calibrated_probabilities"
+        calibrated,
+        Y,
+        kind="max_probability",
+        risk_ceiling=0.1,
+        split_id="val",
+        input_field="calibrated_probabilities",
+        test_split_id="test",
     )
     policy = selection.require()
     assert policy.input_field == "calibrated_probabilities" and policy.calibrator_id == calibrator.id
@@ -483,19 +509,20 @@ def test_a_threshold_cannot_be_tuned_on_the_calibrators_own_split():
     assert selection.policy is not None and selection.policy.tuning_split_id == "val"
 
 
-def test_selection_without_test_split_id_warns_and_keeps_its_result():
+def test_selection_requires_test_split_id():
+    """test_split_id is required: omitting it is a TypeError, and an explicit None is refused."""
     kwargs = {"kind": "max_probability", "risk_ceiling": 0.1, "split_id": "val", "labels": LABELS, "model_id": "m"}
-    with pytest.warns(DeprecationWarning, match=r"select_threshold\(\) without test_split_id.*next minor release"):
-        omitted = select_threshold(P, Y, **kwargs)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", DeprecationWarning)
-        named = select_threshold(P, Y, test_split_id="test", **kwargs)
-    assert omitted.policy.threshold == named.policy.threshold == 0.6
-    assert omitted.points == named.points
+    with pytest.raises(TypeError, match="test_split_id"):
+        select_threshold(P, Y, **kwargs)
+    with pytest.raises(AbstentionError, match="test_split_id"):
+        select_threshold(P, Y, test_split_id=None, **kwargs)
+    assert select_threshold(P, Y, test_split_id="test", **kwargs).policy.threshold == 0.6
 
 
 def test_selections_reload_and_stay_consistent(tmp_path):
-    selection = select_threshold(P, Y, kind="margin", risk_ceiling=0.2, split_id="val", labels=LABELS, model_id="m")
+    selection = select_threshold(
+        P, Y, kind="margin", risk_ceiling=0.2, split_id="val", labels=LABELS, model_id="m", test_split_id="test"
+    )
     selection.save(tmp_path / "selection.json")
     reloaded = abstention.ThresholdSelection.load(tmp_path / "selection.json")
     assert reloaded == selection and reloaded.policy == selection.policy
@@ -560,7 +587,14 @@ def test_empty_id_lists_duplicates_and_row_identity():
 )
 def test_a_tampered_selection_does_not_load(mutate):
     selection = select_threshold(
-        P, Y, kind="max_probability", risk_ceiling=0.1, split_id="val", labels=LABELS, model_id="m"
+        P,
+        Y,
+        kind="max_probability",
+        risk_ceiling=0.1,
+        split_id="val",
+        labels=LABELS,
+        model_id="m",
+        test_split_id="test",
     )
     state = json.loads(selection.to_json())
     mutate(state)
@@ -592,7 +626,14 @@ def test_a_selection_curve_must_be_well_formed(points):
     import dataclasses
 
     selection = select_threshold(
-        P, Y, kind="max_probability", risk_ceiling=0.5, split_id="val", labels=LABELS, model_id="m"
+        P,
+        Y,
+        kind="max_probability",
+        risk_ceiling=0.5,
+        split_id="val",
+        labels=LABELS,
+        model_id="m",
+        test_split_id="test",
     )
     with pytest.raises(AbstentionError):
         dataclasses.replace(selection, points=points(selection.points))
@@ -660,6 +701,7 @@ def test_round_five_candidates_ids_and_types():
             labels=LABELS,
             model_id="m",
             sample_ids=[1, 2],
+            test_split_id="test",
         )
     with pytest.raises(TypeError):
         decide(SimpleNamespace(kind="choice", distribution=(("a", 1.0),)), _policy(), model_id="m")
@@ -711,14 +753,18 @@ def test_round_six_a_prediction_decoded_class_is_validated(decoded, match):
     with pytest.raises(AbstentionError, match=match):
         _policy().apply(_duck(decoded), model_id="m")
     with pytest.raises(AbstentionError, match=match):
-        select_threshold(_duck(decoded), Y, kind="margin", risk_ceiling=0.5, split_id="val", model_id="m")
+        select_threshold(
+            _duck(decoded), Y, kind="margin", risk_ceiling=0.5, split_id="val", model_id="m", test_split_id="test"
+        )
 
 
 def test_round_six_a_tied_decoded_class_keeps_a_zero_margin():
     result = _policy("margin", 0.0).apply(_duck([0, 1, 2, 0]), model_id="m")  # row 1: the tied second class
     assert result.prediction.tolist() == [0, 1, 2, 0]
     assert result.score[1] == 0.0 and (result.score >= 0).all()
-    selection = select_threshold(_duck([0, 1, 2, 0]), Y, kind="margin", risk_ceiling=0.5, split_id="val", model_id="m")
+    selection = select_threshold(
+        _duck([0, 1, 2, 0]), Y, kind="margin", risk_ceiling=0.5, split_id="val", model_id="m", test_split_id="test"
+    )
     assert selection.points[0].threshold == 0.0 and selection.points[0].incorrect == 1  # row 1 decoded b: correct
 
 
@@ -747,7 +793,9 @@ def test_round_six_the_accumulator_counts_as_the_eager_report():
 def test_round_seven_negative_zero_is_one_threshold():
     assert _policy(threshold=-0.0) == _policy(threshold=0.0)
     assert '"threshold":0.0' in _policy(threshold=-0.0).canonical_bytes().decode()
-    selection = select_threshold(P, Y, kind="margin", risk_ceiling=-0.0, split_id="val", labels=LABELS, model_id="m")
+    selection = select_threshold(
+        P, Y, kind="margin", risk_ceiling=-0.0, split_id="val", labels=LABELS, model_id="m", test_split_id="test"
+    )
     assert math.copysign(1.0, selection.risk_ceiling) == 1.0
 
 
@@ -755,7 +803,14 @@ def test_round_seven_selection_counts_never_rise_with_the_threshold():
     from nnx.abstention import CurvePoint
 
     selection = select_threshold(
-        P, Y, kind="max_probability", risk_ceiling=0.0, split_id="val", labels=LABELS, model_id="m"
+        P,
+        Y,
+        kind="max_probability",
+        risk_ceiling=0.0,
+        split_id="val",
+        labels=LABELS,
+        model_id="m",
+        test_split_id="test",
     )
     rising = (CurvePoint(0.2, 1, 0, 4), CurvePoint(0.5, 3, 0, 4), CurvePoint(None, 0, 0, 4))
     with pytest.raises(AbstentionError, match="never rise"):
@@ -771,7 +826,14 @@ def test_round_seven_decide_needs_a_policy():
 
     choice = ChoiceResult(question_digest="q", distribution=(("a", 0.7), ("b", 0.2), ("c", 0.1)))
     selection = select_threshold(
-        P, Y, kind="max_probability", risk_ceiling=0.0, split_id="val", labels=LABELS, model_id="m"
+        P,
+        Y,
+        kind="max_probability",
+        risk_ceiling=0.0,
+        split_id="val",
+        labels=LABELS,
+        model_id="m",
+        test_split_id="test",
     )
     with pytest.raises(TypeError, match="selection.require"):
         decide(choice, selection, model_id="m")
@@ -816,12 +878,18 @@ def test_round_eight_a_selection_records_the_calibration_override():
     selection = select_threshold(
         overridden, [0, 1, 1, 1], kind="max_probability", risk_ceiling=0.5, split_id="val",
         input_field="calibrated_probabilities",
-    )  # fmt: skip
+     test_split_id="test",)  # fmt: skip
     assert selection.calibration_override["name"] == "audit"
     assert set(selection.calibration_override["mismatches"]) == {"model_id"}
     assert abstention.ThresholdSelection.from_json(selection.to_json()) == selection
     raw = select_threshold(
-        overridden, [0, 1, 1, 1], kind="max_probability", risk_ceiling=0.5, split_id="val", input_field="probabilities"
+        overridden,
+        [0, 1, 1, 1],
+        kind="max_probability",
+        risk_ceiling=0.5,
+        split_id="val",
+        input_field="probabilities",
+        test_split_id="test",
     )
     assert raw.calibration_override is None  # the raw view was not produced under the override
     state = selection.state()
@@ -849,16 +917,23 @@ def test_round_eight_selection_allows_repeated_ids_it_never_uses():
     repeated = select_threshold(
         P, Y, kind="max_probability", risk_ceiling=0.0, split_id="val", labels=LABELS, model_id="m",
         sample_ids=[7, 7, 8, 8],
-    )  # fmt: skip
+     test_split_id="test",)  # fmt: skip
     plain = select_threshold(
-        P, Y, kind="max_probability", risk_ceiling=0.0, split_id="val", labels=LABELS, model_id="m"
+        P,
+        Y,
+        kind="max_probability",
+        risk_ceiling=0.0,
+        split_id="val",
+        labels=LABELS,
+        model_id="m",
+        test_split_id="test",
     )
     assert repeated == plain
     with pytest.raises(AbstentionError, match="sample_ids"):
         select_threshold(
             P, Y, kind="max_probability", risk_ceiling=0.0, split_id="val", labels=LABELS, model_id="m",
             sample_ids=[0.5, 1, 2, 3],
-        )  # fmt: skip
+         test_split_id="test",)  # fmt: skip
 
 
 def test_round_nine_a_decoded_class_clearly_below_the_top_is_refused():
@@ -890,7 +965,7 @@ def test_round_nine_a_selection_records_its_schema():
     failed = select_threshold(
         P, Y, kind="max_probability", risk_ceiling=0.0, split_id="val", labels=LABELS, model_id="m",
         candidates=[0.3],
-    )  # fmt: skip
+     test_split_id="test",)  # fmt: skip
     assert failed.status == "no_feasible_policy"
     assert (failed.labels, failed.model_id, failed.input_field, failed.calibrator_id) == (
         LABELS, "m", "probabilities", None,
@@ -898,9 +973,18 @@ def test_round_nine_a_selection_records_its_schema():
     other = select_threshold(
         P, Y, kind="max_probability", risk_ceiling=0.0, split_id="val", labels=LABELS, model_id="n",
         candidates=[0.3],
-    )  # fmt: skip
+     test_split_id="test",)  # fmt: skip
     assert failed != other and failed.canonical_bytes() != other.canonical_bytes()  # models differ
-    ok = select_threshold(P, Y, kind="max_probability", risk_ceiling=0.0, split_id="val", labels=LABELS, model_id="m")
+    ok = select_threshold(
+        P,
+        Y,
+        kind="max_probability",
+        risk_ceiling=0.0,
+        split_id="val",
+        labels=LABELS,
+        model_id="m",
+        test_split_id="test",
+    )
     with pytest.raises(AbstentionError, match="schema"):
         dataclasses.replace(ok, model_id="n")
     with pytest.raises(AbstentionError, match="calibrated_probabilities"):
@@ -948,7 +1032,14 @@ def test_round_ten_strict_loading_and_keyword_errors():
             abstention.CoverageReport.from_state(dict(state, **{key: value}))
     assert abstention.CoverageReport.from_state(dict(state, coverage=1)).coverage == 1.0  # a writer's 1 for 1.0
     selection = select_threshold(
-        P, Y, kind="max_probability", risk_ceiling=0.5, split_id="val", labels=LABELS, model_id="m"
+        P,
+        Y,
+        kind="max_probability",
+        risk_ceiling=0.5,
+        split_id="val",
+        labels=LABELS,
+        model_id="m",
+        test_split_id="test",
     )
     points = selection.state()
     points["points"][0]["coverage"] = True  # 1.0 stored as a boolean
@@ -959,7 +1050,7 @@ def test_round_ten_strict_loading_and_keyword_errors():
     grid = select_threshold(
         P, Y, kind="max_probability", risk_ceiling=0.5, split_id="val", labels=LABELS, model_id="m",
         candidates=[0.0, 1.0],
-    )  # fmt: skip
+     test_split_id="test",)  # fmt: skip
     integral = grid.state()
     integral["points"][0]["threshold"], integral["points"][1]["threshold"] = 0, 1  # integer thresholds load too
     assert abstention.ThresholdSelection.from_state(integral) == grid
@@ -1010,7 +1101,9 @@ def test_round_twelve_margins_are_float64_differences():
     _, margin = abstention.scores(rows, kind="margin")
     assert margin[0] == 0.7 - 0.2 < 0.5
     assert not _policy("margin", 0.5).apply(rows, labels=LABELS, model_id="m").accepted[0]
-    chosen = select_threshold(rows, [0], kind="margin", risk_ceiling=0.0, split_id="val", labels=LABELS, model_id="m")
+    chosen = select_threshold(
+        rows, [0], kind="margin", risk_ceiling=0.0, split_id="val", labels=LABELS, model_id="m", test_split_id="test"
+    )
     assert chosen.require().apply(rows, labels=LABELS, model_id="m").accepted[0]  # selection uses actual scores
 
 
@@ -1050,7 +1143,7 @@ def test_round_thirteen_selection_declarations_are_schema_errors():
         select_threshold(
             P, Y, kind="margin", risk_ceiling=0.1, split_id="v", labels=LABELS, model_id="m",
             input_field="calibrated_probabilities",
-        )  # fmt: skip
+         test_split_id="test",)  # fmt: skip
     assert "contradicts" in AbstentionSchemaError.__doc__ and "itself" in AbstentionSchemaError.__doc__
 
 
@@ -1062,7 +1155,9 @@ def test_round_fourteen_the_curve_reads_predictions_as_selection_does():
     y = [1, 0]  # the decoded classes are right; the probabilities' first argmax is wrong on row 0
     for field in ("probabilities", "calibrated_probabilities"):
         curve = risk_coverage_curve(tied, y, kind="max_probability", input_field=field)
-        selection = select_threshold(tied, y, kind="max_probability", risk_ceiling=0.0, split_id="v", input_field=field)
+        selection = select_threshold(
+            tied, y, kind="max_probability", risk_ceiling=0.0, split_id="v", input_field=field, test_split_id="test"
+        )
         assert curve == selection.points and curve[0].incorrect == 0
     assert risk_coverage_curve(tied.probabilities, y, kind="max_probability")[0].incorrect == 1  # bare arrays
     with pytest.raises(AbstentionError, match="input_field"):
@@ -1103,7 +1198,9 @@ def test_round_fifteen_the_curve_checks_a_prediction_width():
     )
     for call in (
         lambda: risk_coverage_curve(narrow, [0, 0, 0, 0], kind="margin"),
-        lambda: select_threshold(narrow, [0, 0, 0, 0], kind="margin", risk_ceiling=0.1, split_id="v", model_id="m"),
+        lambda: select_threshold(
+            narrow, [0, 0, 0, 0], kind="margin", risk_ceiling=0.1, split_id="v", model_id="m", test_split_id="test"
+        ),
     ):
         with pytest.raises(AbstentionError, match="one label per class"):
             call()
@@ -1215,7 +1312,14 @@ def test_saturating_logits_decide_alike_through_every_producer(kind, dtype, low,
     tuning = _producers(gaps, dtype)
     selections = {
         name: select_threshold(
-            source, y, kind=kind, risk_ceiling=0.0, split_id="val", input_field="probabilities", **_declare(name)
+            source,
+            y,
+            kind=kind,
+            risk_ceiling=0.0,
+            split_id="val",
+            test_split_id="test",
+            input_field="probabilities",
+            **_declare(name),
         )
         for name, source in tuning.items()
     }
@@ -1363,7 +1467,7 @@ def _overridden_selection() -> abstention.ThresholdSelection:
     return select_threshold(
         overridden, [0, 1, 1, 1], kind="max_probability", risk_ceiling=0.5, split_id="val",
         input_field="calibrated_probabilities",
-    )  # fmt: skip
+     test_split_id="test",)  # fmt: skip
 
 
 @pytest.mark.parametrize("levels", [600, 1500, 9000])
@@ -1406,4 +1510,5 @@ def test_select_threshold_refuses_zero_tuning_rows():
             split_id="val",
             labels=LABELS,
             model_id="m",
+            test_split_id="test",
         )

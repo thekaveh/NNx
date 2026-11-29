@@ -776,10 +776,9 @@ def test_prompt_packing_matches_an_unpadded_prompt(tmp_path, monkeypatch):
     assert rewards(padded, prompt_packing=False) != pytest.approx(reference, abs=1e-3)
 
 
-def test_prompt_packing_default_leaves_results_unchanged(tmp_path, monkeypatch):
-    """The default (keyword omitted, or False) keeps the padded layout: the loss
-    and the implicit rewards equal the legacy _response_logprob values computed by
-    hand, and the keyword changes nothing when it is passed as False."""
+def test_prompt_packing_is_the_default_and_false_keeps_the_legacy_layout(tmp_path, monkeypatch):
+    """The default is the packed layout (keyword omitted == True); False keeps the legacy padded
+    layout, whose loss and implicit rewards equal the _response_logprob values computed by hand."""
     from nnx.paradigms.dpo import _response_logprob
 
     monkeypatch.chdir(tmp_path)
@@ -806,12 +805,11 @@ def test_prompt_packing_default_leaves_results_unchanged(tmp_path, monkeypatch):
 
     batch = (prompt_ids, chosen_ids, rejected_ids)
     omitted = _pair_step(copy.deepcopy(policy), copy.deepcopy(ref_model), batch)
-    explicit = _pair_step(copy.deepcopy(policy), copy.deepcopy(ref_model), batch, prompt_packing=False)
-    assert omitted.loss == pytest.approx(float(expected_loss), abs=1e-6)
-    assert (omitted.loss, omitted.extra) == (explicit.loss, explicit.extra)
-    assert (omitted.extra["reward_chosen"], omitted.extra["reward_rejected"]) == pytest.approx(
-        expected_rewards, abs=1e-6
-    )
+    packed = _pair_step(copy.deepcopy(policy), copy.deepcopy(ref_model), batch, prompt_packing=True)
+    legacy = _pair_step(copy.deepcopy(policy), copy.deepcopy(ref_model), batch, prompt_packing=False)
+    assert (omitted.loss, omitted.extra) == (packed.loss, packed.extra)  # the default is the packed layout
+    assert legacy.loss == pytest.approx(float(expected_loss), abs=1e-6)
+    assert (legacy.extra["reward_chosen"], legacy.extra["reward_rejected"]) == pytest.approx(expected_rewards, abs=1e-6)
 
 
 @pytest.mark.parametrize("flag", [1, 0, "yes", None])
