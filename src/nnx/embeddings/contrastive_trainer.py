@@ -386,22 +386,35 @@ def train_contrastive(
         The (in-place-mutated) ``backbone``.
 
     Raises:
-        ValueError: on a dataset of fewer than 2 pairs, batch_size < 2,
-            non-positive epochs, a ``temperature``, ``lr`` or
-            ``grad_clip_norm`` that is not a finite positive real (a
-            ``bool`` included) — NT-Xent needs at least one
-            negative, so both the dataset and every batch must carry
-            >= 2 pairs.
+        ValueError: on a dataset of fewer than 2 pairs, an ``n_epochs``
+            that is not an integer >= 1 or a ``batch_size`` that is not
+            an integer >= 2 (a ``bool`` or a float included), or a
+            ``temperature``, ``lr`` or ``grad_clip_norm`` that is not a
+            finite positive real (a ``bool`` included) — NT-Xent needs at
+            least one negative, so both the dataset and every batch must
+            carry >= 2 pairs. Every check runs before the backbone is
+            moved or an optimizer is built.
         FloatingPointError: when the contrastive loss goes non-finite
             mid-training (check lr / temperature / input normalization).
     """
-    if n_epochs <= 0:
-        raise ValueError(f"n_epochs must be positive, got {n_epochs}")
-    if batch_size < 2:
-        # NT-Xent needs at least one negative per batch (nt_xent_loss
-        # itself raises on B < 2 as the backstop; rejecting here gives
-        # the error before any training work happens).
-        raise ValueError(f"batch_size must be >= 2 for NT-Xent (got {batch_size}) — each batch needs a negative.")
+    # Integer counts (#231): a bool trained as 1 and a float failed late, in range().
+    n_epochs = require_count(
+        n_epochs,
+        "n_epochs",
+        owner="train_contrastive",
+        minimum=1,
+        domain_message=f"n_epochs must be positive, got {shown(n_epochs)}",
+    )
+    # NT-Xent needs at least one negative per batch (nt_xent_loss itself
+    # raises on B < 2 as the backstop; rejecting here gives the error before
+    # any training work happens).
+    batch_size = require_count(
+        batch_size,
+        "batch_size",
+        owner="train_contrastive",
+        minimum=2,
+        domain_message=f"batch_size must be >= 2 for NT-Xent (got {shown(batch_size)}) — each batch needs a negative.",
+    )
     require_finite_real(temperature, "temperature", owner="train_contrastive", minimum=0, exclusive_min=True)
     try:
         require_finite_real(lr, "lr", owner="train_contrastive", minimum=0, exclusive_min=True)

@@ -42,6 +42,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **The Hub "no manifest" warning names the caller's line.** `from_pretrained` on a directory saved before manifests existed attributed its `UserWarning` to a line inside `huggingface_hub`, so the default once-per-location filter keyed on library code; it now names the line that called `from_pretrained`.
 - **Run bundles refuse an overflowing JSON number.** Bundle files are parsed by the same strict parser as every other NNx JSON artifact, so `1e999` in `bundle.json`, `state.json` or a calibrator record raises `BundleIntegrityError` instead of reading as infinity. Messages for a repeated key, malformed text and over-deep nesting now read like the other artifacts' (`the state.json file repeats the key …`); the 64-level bound is unchanged.
 - **`TopPFilter` and `generate(top_p=...)` refuse a value that is not a real number.** `True` was read as 1 (no filtering) and `"0.9"` raised a bare `TypeError`; both now raise `ValueError` naming `top_p`, as the other logits processors do. NumPy numbers are accepted and an out-of-range value keeps its message.
+- **`train_contrastive` validates `n_epochs` and `batch_size` as integer counts.** `n_epochs=True` ran one epoch, and `n_epochs=2.5` failed in `range()` after the backbone had moved and the optimizer was built. A bool or a float for either now raises `ValueError` before any work; NumPy integers are accepted.
 
 ### Added
 
