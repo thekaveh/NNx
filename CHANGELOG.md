@@ -34,6 +34,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - A policy cannot be evaluated on the split it was tuned on, and `select_threshold` refuses zero tuning rows.
 - **Benchmark comparisons include sample inputs and record revisions, so changed inputs no longer compare as identical.** A sample whose input has no stable digest (a dict holding a NumPy scalar, a list holding NaN, `bytes`, text with a lone surrogate) is still scored: `evaluate` warns (`UserWarning`) and the report records no sample set, so `compare_reports` cannot check that two reports scored the same samples.
 - A Ctrl-C held during a body that raises is raised over that exception.
+- **Atomic exports reach the disk on Windows before they are renamed into place.** `to_onnx`, `export_state_dict`, `write_gguf` and the Hub weights reopened the finished file read-only to flush it; Windows' `fsync` refuses such a handle (`EBADF`), which the flush tolerated, so the file was renamed in unflushed. It is now flushed through a writable handle.
 
 ### Added
 
