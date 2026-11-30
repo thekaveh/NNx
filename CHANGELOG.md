@@ -36,6 +36,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **Benchmark comparisons include sample inputs and record revisions, so changed inputs no longer compare as identical.** A sample whose input has no stable digest (a dict holding a NumPy scalar, a list holding NaN, `bytes`, text with a lone surrogate) is still scored: `evaluate` warns (`UserWarning`) and the report records no sample set, so `compare_reports` cannot check that two reports scored the same samples.
 - A Ctrl-C held during a body that raises is raised over that exception.
 - **Atomic exports reach the disk on Windows before they are renamed into place.** `to_onnx`, `export_state_dict`, `write_gguf` and the Hub weights reopened the finished file read-only to flush it; Windows' `fsync` refuses such a handle (`EBADF`), which the flush tolerated, so the file was renamed in unflushed. It is now flushed through a writable handle.
+- **`export_to_safetensors` always writes a safetensors file.** Without the `safetensors` package it wrote a `torch.save` pickle; it now writes the safetensors format with NNx's own writer, atomically, whether or not the package is installed. A non-tensor state entry or a dtype safetensors cannot hold raises `TypeError` naming the keys instead of being skipped.
 - **Dependabot pull requests no longer run on the self-hosted GPU and MPS runners.** Those jobs skipped fork pull requests only, so a dependency bump ran its new, unreviewed code on the self-hosted machine; it now runs there only after it is merged.
 
 ### Added
