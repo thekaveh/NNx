@@ -290,6 +290,10 @@ def save_lora_weights(module: nn.Module, path: Union[str, Path]) -> str:
     wrapped topology alone — apply the same adapters (or materialize the
     recipe) first.
 
+    A ``DoRALinear`` layer's learned ``magnitude`` is not LoRA state and is
+    not saved; the call warns (``UserWarning``) and names those layers.
+    Persist a DoRA adapter with the full ``state_dict()``.
+
     Args:
         module: any module that has been processed by
             :func:`apply_lora_to`. If no LoRA params exist, an empty
@@ -299,6 +303,17 @@ def save_lora_weights(module: nn.Module, path: Union[str, Path]) -> str:
     Returns:
         The path written (so calls can be chained).
     """
+    from ..nn.callbacks import _warn_at_user_frame  # attributed to the caller, not NNx
+    from .dora import DoRALinear  # dora imports lora at module level: a top-level import would cycle
+
+    dora_paths = [name or "<root>" for name, sub in module.named_modules() if isinstance(sub, DoRALinear)]
+    if dora_paths:
+        _warn_at_user_frame(
+            f"save_lora_weights saves only lora_A / lora_B: the learned magnitude of {len(dora_paths)} "
+            f"DoRALinear layer(s) ({', '.join(dora_paths)}) is not saved. Persist a DoRA adapter with the "
+            "full module state_dict().",
+            UserWarning,
+        )
     sd = _lora_keys_only(module, module.state_dict())
     atomic_torch_save(sd, str(path))
     return str(path)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import pytest
 import torch
 from torch import nn
@@ -218,6 +220,27 @@ def test_save_lora_weights_captures_dora_lora_matrices(tmp_path):
     for n, p in net_b.named_parameters():
         if "lora_A" in n or "lora_B" in n:
             assert torch.all(p == 0.42)
+
+
+def test_save_lora_weights_warns_that_dora_magnitude_is_not_saved(tmp_path):
+    torch.manual_seed(0)
+    net = _TinyNet()
+    apply_dora_to(net, "layers.*", r=2, alpha=4.0)
+    expected = r"magnitude of 3 DoRALinear layer\(s\) \(layers\.0, layers\.1, layers\.2\) is not saved"
+    with pytest.warns(UserWarning, match=expected) as record:
+        save_lora_weights(net, tmp_path / "dora_lora.pt")
+    assert any(w.filename == __file__ for w in record)  # attributed to the caller's line
+    saved = torch.load(tmp_path / "dora_lora.pt", weights_only=True)
+    assert not any(k.endswith("magnitude") for k in saved)  # what is saved is unchanged
+
+
+def test_save_lora_weights_does_not_warn_without_dora(tmp_path):
+    torch.manual_seed(0)
+    net = _TinyNet()
+    apply_lora_to(net, "layers.*", r=2, alpha=4.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        save_lora_weights(net, tmp_path / "lora.pt")
 
 
 # -------------------------------------------------------------------------
