@@ -1033,7 +1033,13 @@ def test_selective_coverage_of_saturating_float32_logits_matches_the_policy_on_p
     column = lambda gaps: torch.tensor(gaps, dtype=torch.float32).unsqueeze(1)  # noqa: E731
     x_val = column(np.concatenate([rng.uniform(17, 30, 40), rng.uniform(4, 9, 10)]))  # 40 right, 10 wrong
     selection = select_threshold(
-        model.predict_proba(x_val), [1] * 40 + [0] * 10, kind=kind, risk_ceiling=0.0, split_id="val", model_id="m"
+        model.predict_proba(x_val),
+        [1] * 40 + [0] * 10,
+        kind=kind,
+        risk_ceiling=0.0,
+        split_id="val",
+        model_id="m",
+        test_split_id="test",
     )
     policy = selection.require()
     x_new = column(rng.uniform(17, 30, 20))
@@ -1347,7 +1353,29 @@ def test_report_state_carries_revisions_only_when_records_record_them():
 
 
 def test_evaluate_names_a_sample_whose_input_has_no_stable_digest():
+    """NNx 0.5.0 scored such samples, and the sample-set digest made evaluate() fail on them. The report now
+    records no sample set, and the warning names the sample and the caller's line."""
     samples, records = fixture()
     opaque = [Sample(samples[0].id, AB, object(), "a")] + samples[1:]
-    with pytest.raises(BenchmarkError, match="'s0' cannot be fingerprinted"):
-        evaluate(opaque, records, split="x")
+    with pytest.warns(UserWarning, match=r"the input of sample 's0' \(1 of 4 samples\) has no stable digest") as caught:
+        report = evaluate(opaque, records, split="x")
+    assert [w.filename for w in caught if "no stable digest" in str(w.message)] == [__file__]
+    assert report.sample_set is None
+    assert metric(report, "accuracy").value == pytest.approx(0.75)
+    assert report.slices["in_family"].coverage.eligible == 4
+
+
+@pytest.mark.parametrize(
+    "value",
+    [{"x": np.float32(1.0)}, [1.0, float("nan")], b"raw bytes", [torch.zeros(2)], "lone \ud83d surrogate"],
+    ids=["numpy-scalar-dict", "nan-list", "bytes", "tensor-list", "lone-surrogate"],
+)
+def test_evaluate_scores_samples_whose_inputs_have_no_stable_digest(value):
+    samples, records = fixture()
+    odd = [Sample(s.id, s.question, value, s.label) for s in samples]
+    with pytest.warns(UserWarning, match="no stable digest"):
+        report = evaluate(odd, records, split="x")
+    assert report.sample_set is None
+    assert metric(report, "accuracy").value == pytest.approx(0.75)
+    deltas = compare_reports(report, report)
+    assert all(delta in (0.0, None) for row in deltas.values() for delta in row.values())

@@ -88,7 +88,7 @@ from ._probability import (
     row_ids,
     same_ids,
 )
-from ._validation import checked, require_count, require_finite_real, required_id, warn_omitted_test_split
+from ._validation import checked, require_count, require_finite_real, required_id
 
 __all__ = [
     "FORMAT",
@@ -1344,7 +1344,7 @@ def select_threshold(
     kind: str,
     risk_ceiling: float,
     split_id: str,
-    test_split_id: Optional[str] = None,
+    test_split_id: str,
     labels: Optional[Sequence[str]] = None,
     model_id: Optional[str] = None,
     input_field: Optional[str] = None,
@@ -1370,12 +1370,13 @@ def select_threshold(
     temperature was fitted. The ceiling is empirical — met on this split, not
     guaranteed.
 
-    Omitting ``test_split_id`` (or passing ``None``) is deprecated: it emits
-    a ``DeprecationWarning``, and the argument will be required in the next
-    minor release.
+    ``test_split_id`` is required: the held-out test split, which must differ
+    from ``split_id``. ``None`` is refused.
     """
     if test_split_id is None:
-        warn_omitted_test_split("select_threshold")
+        raise AbstentionError(
+            "select_threshold needs test_split_id: the held-out test split, which must differ from split_id"
+        )
     tuning = _check_tuning_split(split_id, test_split_id)
     _check_not_calibration_split(source, tuning)
     policy_kind = _kind(kind)

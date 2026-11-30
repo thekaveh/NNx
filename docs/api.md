@@ -4323,6 +4323,14 @@ Replay: join ``records`` to ``samples`` by sample id and question digest and rep
 **Details**
 
 ```text
+The report's ``sample_set`` digests the samples' ids, question digests,
+inputs, labels and slicing. When a sample's input has no stable digest
+(text holding a lone surrogate, or a value JSON cannot hold: a NumPy
+scalar, NaN, ``bytes``, a list of tensors) the samples are still
+scored, the report records no ``sample_set`` and a ``UserWarning``
+names the first such sample; :func:`compare_reports` then cannot check
+that two reports scored the same samples.
+
 Args:
     split: the benchmark split's identity (reports of different splits
         are never compared).
@@ -6236,7 +6244,7 @@ Preprocessing that cannot be fitted, loaded or applied as declared.
 #### `nnx.calibration.fit_temperature`
 
 ```python
-nnx.calibration.fit_temperature(logits: 'Any', targets: 'Any', *, model_id: 'str', split_id: 'str', labels: 'Optional[Sequence[str]]' = None, train_split_id: 'Optional[str]' = None, test_split_id: 'Optional[str]' = None, min_temperature: 'float' = 0.001, max_temperature: 'float' = 1000.0, tolerance: 'float' = 1e-10, max_iterations: 'int' = 200) -> 'CalibrationFit'
+nnx.calibration.fit_temperature(logits: 'Any', targets: 'Any', *, model_id: 'str', split_id: 'str', labels: 'Optional[Sequence[str]]' = None, train_split_id: 'Optional[str]' = None, test_split_id: 'str', min_temperature: 'float' = 0.001, max_temperature: 'float' = 1000.0, tolerance: 'float' = 1e-10, max_iterations: 'int' = 200) -> 'CalibrationFit'
 ```
 
 Fit a scalar temperature on the calibration split ``split_id``.
@@ -6260,9 +6268,8 @@ boundary temperature — when the optimum lies outside the search range (a
 separable split, logits no better than uniform), the NLL does not depend
 on ``T`` (constant logits), or the search does not converge.
 
-Omitting ``test_split_id`` (or passing ``None``) is deprecated: it emits
-a ``DeprecationWarning``, and the argument will be required in the next
-minor release.
+``test_split_id`` is required: the held-out test split, which must differ
+from ``split_id``. ``None`` is refused.
 ```
 
 
@@ -7108,7 +7115,7 @@ The aggregated report over every chunk added so far.
 #### `nnx.abstention.select_threshold`
 
 ```python
-nnx.abstention.select_threshold(source: 'Any', targets: 'Any', *, kind: 'str', risk_ceiling: 'float', split_id: 'str', test_split_id: 'Optional[str]' = None, labels: 'Optional[Sequence[str]]' = None, model_id: 'Optional[str]' = None, input_field: 'Optional[str]' = None, calibrator_id: 'Optional[str]' = None, sample_ids: 'Any' = None, candidates: 'Optional[Iterable[float]]' = None) -> 'ThresholdSelection'
+nnx.abstention.select_threshold(source: 'Any', targets: 'Any', *, kind: 'str', risk_ceiling: 'float', split_id: 'str', test_split_id: 'str', labels: 'Optional[Sequence[str]]' = None, model_id: 'Optional[str]' = None, input_field: 'Optional[str]' = None, calibrator_id: 'Optional[str]' = None, sample_ids: 'Any' = None, candidates: 'Optional[Iterable[float]]' = None) -> 'ThresholdSelection'
 ```
 
 Choose a ``kind`` threshold on the validation split ``split_id``.
@@ -7132,9 +7139,8 @@ leak it; so is a calibrated view's own calibration split, where its
 temperature was fitted. The ceiling is empirical — met on this split, not
 guaranteed.
 
-Omitting ``test_split_id`` (or passing ``None``) is deprecated: it emits
-a ``DeprecationWarning``, and the argument will be required in the next
-minor release.
+``test_split_id`` is required: the held-out test split, which must differ
+from ``split_id``. ``None`` is refused.
 ```
 
 
@@ -16925,7 +16931,7 @@ Walkthrough at [DPO](dpo.md).
 #### `nnx.paradigms.dpo.dpo_train_step_factory`
 
 ```python
-nnx.paradigms.dpo.dpo_train_step_factory(ref_model: 'NNModel', *, beta: 'float' = 0.1, pad_token_id: 'Optional[int]' = None, prompt_packing: 'bool' = False) -> 'TrainStepFn'
+nnx.paradigms.dpo.dpo_train_step_factory(ref_model: 'NNModel', *, beta: 'float' = 0.1, pad_token_id: 'Optional[int]' = None, prompt_packing: 'bool' = True) -> 'TrainStepFn'
 ```
 
 Build a Direct Preference Optimization `TrainStepFn`.
@@ -16962,10 +16968,9 @@ Args:
         and prompt-side padding remains visible to the model (no
         attention mask) — a pre-existing modeling bias this knob
         doesn't address unless ``prompt_packing`` is on.
-    prompt_packing: opt-in fix for the prompt-side padding above. The
-        default ``False`` keeps the prompt's right-padding in front of
-        the response, so the model conditions on pad tokens. ``True``
-        packs each row as its valid prompt tokens, then its valid
+    prompt_packing: the layout that removes the prompt-side padding above.
+        ``False`` keeps the legacy layout, where the prompt's padding sits
+        between prompt and response. The default ``True`` packs each row as its valid prompt tokens, then its valid
         response tokens, then padding at the end only; the response
         log-probs are read at the positions the packed row places it
         (a causal model's logits there never see the trailing padding),
