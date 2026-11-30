@@ -173,7 +173,7 @@ recorded `"transforms"` on the fresh base: LoRA wrappers are rebuilt, and
 low-rank factors are allocated in their recorded shape (no SVD). It then
 loads the safetensors weights into the freshly-built `self.net`.
 
-Before it builds anything, `from_pretrained` verifies `nnx_hub_manifest.json`: every listed file must exist and match its digest, and paths must stay inside the directory. It also checks the declared shapes on the meta device, so a config asking for a huge network is refused before any memory is allocated. A directory saved before manifests existed still loads, with a `UserWarning`.
+Before it builds anything, `from_pretrained` verifies `nnx_hub_manifest.json`: every listed file must exist and match its digest, and paths must stay inside the directory. For a built-in net it also builds the declared network on the meta device and compares it with the tensor shapes in the `model.safetensors` header, so a config whose shapes do not match its weights is refused before any memory is allocated. A config and header that agree are built as declared, however large. A registered model factory (`ModelSpec`) is never run on the meta device: it runs once, and its module is checked against the weights after the build, before any weight loads; so is a built-in net whose constructor or recorded transforms cannot run on the meta device. Inspect an untrusted `config.json` first. A directory saved before manifests existed still loads, with a `UserWarning`.
 
 An unknown
 operation or version is refused before any tensor is loaded. The error names
