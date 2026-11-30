@@ -50,7 +50,7 @@ def dpo_train_step_factory(
     *,
     beta: float = 0.1,
     pad_token_id: Optional[int] = None,
-    prompt_packing: bool = False,
+    prompt_packing: bool = True,
 ) -> TrainStepFn:
     """Build a Direct Preference Optimization :class:`TrainStepFn`.
 
@@ -83,10 +83,9 @@ def dpo_train_step_factory(
             and prompt-side padding remains visible to the model (no
             attention mask) — a pre-existing modeling bias this knob
             doesn't address unless ``prompt_packing`` is on.
-        prompt_packing: opt-in fix for the prompt-side padding above. The
-            default ``False`` keeps the prompt's right-padding in front of
-            the response, so the model conditions on pad tokens. ``True``
-            packs each row as its valid prompt tokens, then its valid
+        prompt_packing: the layout that removes the prompt-side padding above.
+            ``False`` keeps the legacy layout, where the prompt's padding sits
+            between prompt and response. The default ``True`` packs each row as its valid prompt tokens, then its valid
             response tokens, then padding at the end only; the response
             log-probs are read at the positions the packed row places it
             (a causal model's logits there never see the trailing padding),

@@ -551,7 +551,12 @@ print(report.text())
   Finally, they carry the grouping unit (`group`) and the `perturbation`
   that produced them. A
   sample's input is a text, a tensor or array, or a tuple of them (several
-  inputs per sample, batched part by part).
+  inputs per sample, batched part by part). When a sample's input has no
+  stable digest (text holding a lone surrogate, a value JSON cannot hold
+  such as a NumPy `float32` scalar or `bytes`, or a list holding NaN),
+  `evaluate` still scores it but warns (`UserWarning`), and the report
+  records no sample set, so `compare_reports` cannot check that two
+  reports scored the same samples.
 - **Perturbations.** Perturbed samples keep their original's grouping unit.
   These helpers derive them:
     - `permute_options`;

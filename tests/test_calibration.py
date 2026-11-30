@@ -13,7 +13,6 @@ import json
 import math
 import subprocess
 import sys
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -54,7 +53,13 @@ T_STAR = 2.0 / math.log(3.0)
 
 
 def _fit(logits=K_LOGITS, targets=K_TARGETS, **overrides):
-    kwargs = {"labels": BINARY, "model_id": "run-1:BEST", "split_id": "calib", "train_split_id": "train"}
+    kwargs = {
+        "labels": BINARY,
+        "model_id": "run-1:BEST",
+        "split_id": "calib",
+        "train_split_id": "train",
+        "test_split_id": "test",
+    }
     kwargs.update(overrides)
     return fit_temperature(logits, targets, **kwargs)
 
@@ -170,7 +175,9 @@ def test_transform_preserves_argmax_and_the_inputs():
     rng = np.random.default_rng(0)
     logits = rng.normal(scale=3.0, size=(64, 3)).astype(np.float32)
     targets = rng.integers(0, 3, size=64)
-    calibrator = fit_temperature(logits, targets, labels=LABELS, model_id="m", split_id="calib").require()
+    calibrator = fit_temperature(
+        logits, targets, labels=LABELS, model_id="m", split_id="calib", test_split_id="test"
+    ).require()
     held_out = rng.normal(scale=3.0, size=(32, 3)).astype(np.float32)
     before = held_out.copy()
     result = calibrator.transform(held_out, labels=LABELS, model_id="m")
@@ -211,7 +218,9 @@ def test_fitting_leaves_model_parameters_and_predictions_unchanged(tmp_path, mon
     # nor worse than uniform, so the fit has an interior optimum.
     targets = calib.decoded.copy()
     targets[::4] = (targets[::4] + 1) % 3
-    fit = fit_temperature(calib, targets, model_id=fingerprint, split_id="calib", train_split_id="train")
+    fit = fit_temperature(
+        calib, targets, model_id=fingerprint, split_id="calib", train_split_id="train", test_split_id="test"
+    )
     assert fit.ok, fit.reason
     held_out = model.predict_proba(X[32:], spec)
     calibrated = fit.require().transform(held_out, model_id=fingerprint)
@@ -587,7 +596,7 @@ sys.modules["nnx"] = package
 import numpy as np
 from nnx import calibration as module
 fit = module.fit_temperature(np.array([[2.0, 0.0]] * 3 + [[0.0, 2.0]]), np.array([0, 0, 1, 1]),
-                             labels=("n", "p"), model_id="m", split_id="calib")
+                             labels=("n", "p"), model_id="m", split_id="calib", test_split_id="test")
 report = fit.require().report(np.array([[1.0, 0.0]]), np.array([0]), labels=("n", "p"), model_id="m", split_id="t")
 module.TemperatureCalibrator.from_json(fit.require().to_json())
 nnx_modules = sorted(name for name in sys.modules if name.split(".")[0] == "nnx")
@@ -879,7 +888,7 @@ def test_a_tolerance_wider_than_the_search_range_is_rejected():
 def test_masked_logits_fit_and_serve_without_overflow_warnings():
     logits = np.array([[2.0, 0.0, -1e306]] * 3 + [[0.0, 2.0, -1e306]])
     with np.errstate(over="raise", invalid="raise", divide="raise"):  # any unguarded overflow would raise
-        fit = fit_temperature(logits, K_TARGETS, labels=LABELS, model_id="m", split_id="calib")
+        fit = fit_temperature(logits, K_TARGETS, labels=LABELS, model_id="m", split_id="calib", test_split_id="test")
         assert fit.ok and fit.require().temperature == pytest.approx(T_STAR, rel=1e-8)
         sharp = TemperatureCalibrator(temperature=0.01, labels=LABELS, model_id="m", split_id="calib")
         served = sharp.transform(logits, labels=LABELS, model_id="m")
@@ -990,14 +999,14 @@ def test_model_fingerprint_materializes_conjugate_views():
     assert model_fingerprint(module) == model_fingerprint(same)
 
 
-def test_fit_temperature_without_test_split_id_warns_and_fits_as_before():
-    with pytest.warns(DeprecationWarning, match=r"fit_temperature\(\) without test_split_id.*next minor release"):
-        omitted = _fit()
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", DeprecationWarning)
-        named = _fit(test_split_id="test")
-    assert omitted.require().temperature == pytest.approx(T_STAR)
-    assert named.require().temperature == pytest.approx(T_STAR)
+def test_fit_temperature_requires_test_split_id():
+    """test_split_id is required: omitting it is a TypeError, and an explicit None is refused."""
+    kwargs = {"labels": BINARY, "model_id": "run-1:BEST", "split_id": "calib", "train_split_id": "train"}
+    with pytest.raises(TypeError, match="test_split_id"):
+        fit_temperature(K_LOGITS, K_TARGETS, **kwargs)
+    with pytest.raises(CalibrationError, match="test_split_id"):
+        fit_temperature(K_LOGITS, K_TARGETS, test_split_id=None, **kwargs)
+    assert _fit(test_split_id="test").require().temperature == pytest.approx(T_STAR)
 
 
 def test_exact_bernoulli_terms_accept_zero_dimensional_inputs():
@@ -1022,7 +1031,7 @@ def test_a_target_on_a_masked_class_is_named_in_the_failure():
     logits = np.array([[2.0, 0.0, -1e9]] * 30 + [[0.0, 2.0, -1e9]] * 10)
     targets = np.array([0] * 20 + [1] * 10 + [1] * 10)
     targets[0] = 2  # a target on the masked class
-    fit = fit_temperature(logits, targets, labels=LABELS, model_id="m", split_id="calib")
+    fit = fit_temperature(logits, targets, labels=LABELS, model_id="m", split_id="calib", test_split_id="test")
     assert not fit.ok and "masked classes" in fit.reason
 
 

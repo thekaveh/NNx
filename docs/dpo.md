@@ -120,8 +120,8 @@ preferences = NNPreferenceDataset(
 # 5. DPO step — frozen reference + β temperature.
 # pad_token_id matches the dataset's — padded response positions are
 # excluded from the log-prob sums.
-# prompt_packing=True (opt-in; the default keeps results unchanged) also
-# removes the prompt's pads from between the prompt and the response.
+# prompt_packing is on by default; prompt_packing=False restores the legacy padded layout.
+# Packing removes the prompt's pads from between the prompt and the response.
 step_fn = dpo_train_step_factory(ref_model, beta=0.1, pad_token_id=1)
 
 # 6. Train. NNModel.train() machinery is unchanged — callbacks, schedulers,
@@ -139,7 +139,7 @@ policy.train(
 )
 ```
 
-**Prompt padding (`prompt_packing`).** Prompts are right-padded to a fixed length, and the model has no attention mask. With the default (`prompt_packing=False`), each response is therefore scored after prompt pad tokens that generation never produces. `prompt_packing=True` places each response directly after its valid prompt tokens and puts all padding at the end, where causal attention cannot change the response scores. The default is unchanged, so existing results do not move. Use it for new runs. In this mode, a prompt with no valid token is refused.
+**Prompt padding (`prompt_packing`).** Prompts are right-padded to a fixed length, and the model has no attention mask. With `prompt_packing=False`, each response is therefore scored after prompt pad tokens that generation never produces. `prompt_packing=True` places each response directly after its valid prompt tokens and puts all padding at the end, where causal attention cannot change the response scores. The default is unchanged, so existing results do not move. Use it for new runs. In this mode, a prompt with no valid token is refused.
 
 ## 4. The `beta` knob
 

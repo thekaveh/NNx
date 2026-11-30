@@ -1087,7 +1087,7 @@ def test_a_job_decides_saturating_float32_logits_as_the_policy_applied_to_predic
     x_val = column(np.concatenate([rng.uniform(17, 30, 40), rng.uniform(4, 9, 10)]))  # 40 right, 10 wrong
     y_val = np.array([1] * 40 + [0] * 10)
     selection = select_threshold(
-        model.predict_proba(x_val), y_val, kind=kind, risk_ceiling=0.0, split_id="v", model_id="m"
+        model.predict_proba(x_val), y_val, kind=kind, risk_ceiling=0.0, split_id="v", model_id="m", test_split_id="test"
     )
     policy = selection.require()
     x_new = column(rng.uniform(17, 30, 20))
