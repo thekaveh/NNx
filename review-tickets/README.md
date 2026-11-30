@@ -18,6 +18,7 @@
 - **Order:** a work order that respects every dependency, highest priority first.
 - **Labels:** every ticket also carries `review: 2026-11-27`.
 - **Posted** on 2026-11-28 as issues #861–#1003 (see the Issue column). `_meta/posted.json` maps each ID to its issue number, so `_meta/post_tickets.py` will not post them again.
+- **Board:** these are issues in the repository's Issues list. To put every issue on a GitHub Projects board and keep its Status in step, run `python3 _meta/sync_project.py` (dry run), then `--yes`. It needs `gh` with the `project` scope.
 
 | Order | ID | Issue | Title | Pri | Size | Status | Blocked by | Sources | Board history |
 |---:|---|---|---|---|---|---|---|---|---|
