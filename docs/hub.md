@@ -74,6 +74,11 @@ Writes are atomic. The file is staged in a hidden temporary file beside
 `<path>`, flushed to disk and `os.replace`-d into place. This matches the
 same KeyboardInterrupt-safety guarantee that the pickle path provides.
 
+A runtime-only module (`MissingModelFactoryError`), a recorded transform NNx
+cannot replay from data (`ValueError`, as `save_pretrained` refuses it) and a
+record value JSON cannot hold (`TypeError`) are refused before anything is
+written; keep such a checkpoint as `format="pickle"`.
+
 ### 1.3. Reading a checkpoint of either format
 
 `NNCheckpoint.from_file` auto-detects which format the file was written
@@ -103,7 +108,8 @@ model = NNModel.from_checkpoint(ckpt)
 Use `save_pretrained` / `push_to_hub` / `from_pretrained` for
 **distribution**: shipping a trained NNModel so others can
 `from_pretrained("you/your-model")` and run it. The flat on-disk layout
-this writes (`model.safetensors` + `config.json` + `README.md`) is what
+this writes (`model.safetensors` + `config.json` + `nnx_hub_manifest.json` +
+`README.md`, plus `tokenizer.json` for a `GenerativeNNModel`) is what
 the Hub expects, and it's what downstream tools probe for.
 
 Keep using `NNCheckpoint` for **local training state**. The
