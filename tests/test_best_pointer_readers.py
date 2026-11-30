@@ -451,3 +451,39 @@ def test_a_resume_from_a_run_whose_metadata_is_not_utf8_records_no_source_attemp
     resumed = _child(model_id)
     status = NNRun.load(resumed.id).resume_status
     assert status is not None and status.source_run_id == model_id and status.source_attempt_token is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot hold a directory whose name ends in a dot")
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_a_legacy_run_with_a_trailing_dot_lists_loads_and_stays_best(runs, tmp_path, layout):
+    """NNx 0.5.0 saved checkpoints under any run id, so runs/legacy. exists on Linux and macOS. The Windows rule
+    refused it on every read: NNRun.all() failed, a pointer to it could not be read, and the next save moved
+    runs/best away from it for good."""
+    model_id, _, point = runs
+    shutil.copytree(tmp_path / "runs" / model_id, tmp_path / "runs" / "legacy.")
+    assert len(NNRun.all()) == 3  # the model run, the trainer run and legacy.
+    assert NNRun.load("legacy.").state() == NNRun.load(model_id).state()
+    point(layout, "legacy.")
+    assert NNRun.best_id() == "legacy."
+    assert NNRun.load("best").state() == NNRun.load(model_id).state()
+    own = NNCheckpoint.load(run="legacy.", type=Checkpoints.LAST).training_state_id
+    assert NNCheckpoint.load(run="best", type=Checkpoints.LAST).training_state_id == own
+    NNRun.load(model_id).save()  # an equally good run's save keeps the incumbent
+    assert NNRun.best_id() == "legacy."
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot hold a directory whose name holds '*'")
+def test_a_run_directory_whose_name_is_no_valid_run_id_is_not_listed(runs, tmp_path):
+    model_id, trainer_id, _ = runs
+    shutil.copytree(tmp_path / "runs" / model_id, tmp_path / "runs" / "copy*")
+    assert sorted(run.id for run in NNRun.all()) == sorted([model_id, trainer_id])
+
+
+@pytest.mark.parametrize("run_id", ["new.", "new ", "..."])
+def test_a_checkpoint_save_refuses_a_new_run_id_windows_would_normalise(runs, tmp_path, run_id):
+    model_id, _, _ = runs
+    checkpoint = NNCheckpoint.load(run=model_id, type=Checkpoints.LAST)
+    before = sorted(os.listdir(tmp_path / "runs"))
+    with pytest.raises(ValueError, match="must not end in a space or a dot"):
+        checkpoint.save(run=run_id, type=Checkpoints.LAST)
+    assert sorted(os.listdir(tmp_path / "runs")) == before

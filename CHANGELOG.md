@@ -27,7 +27,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - A stale `tokenizer.json` written by an earlier NNx save is removed when a save produces none; a user-written one is left alone.
 - **ONNX export warns about attached tensors the forward pass never reads, and writes atomically.** The check runs one extra eval-mode forward pass on the example input, so a Conv+BatchNorm export, whose BatchNorm the exporter folds into the convolution, no longer warns, the check is the same for both exporters, and no initializer is copied to NumPy. The warning is raised after the file is in place, so a warnings-as-errors filter no longer discards a correct export.
 - `export_state_dict` writes atomically.
-- A run id that Windows would normalise (a trailing dot or space, or `..`) is refused.
+- **A new run id that Windows would normalise is refused; existing runs keep loading.** `NNCheckpoint.save` refuses a run id ending in a dot or a space, or empty or `..` once stripped, on every platform. Readers refuse such an id only on Windows, where it names another directory, so runs NNx 0.5.0 saved under such ids on Linux and macOS still list, load and keep the `runs/best` pointer. `NNRun.all()` skips a directory whose name is no valid run id instead of failing.
 - Discarding an epoch leaves no orphan row or record in the history journal.
 - Teacher and reference networks keep the training modes they had before a distillation or DPO step.
 - Streaming metrics refuse NaN, infinite and out-of-range probability rows.

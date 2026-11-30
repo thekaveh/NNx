@@ -11756,7 +11756,9 @@ consists of, so a resume refuses a torn, mixed or corrupted point
 renamed into place, and a Ctrl-C arriving meanwhile is held until the point is
 complete. ``counters`` (the run's logical position: ``global_step``,
 ``committed_updates``, ``planned_n_epochs``) rides in the training
-state.
+state. A ``run`` that ends in a space or a dot, or is empty or ``..``
+once stripped, is refused with ``ValueError`` before anything is
+written: Windows would read it as another directory's name.
 
 ``components`` is the ``ComponentRegistry.collect()``
 mapping of every registered component's versioned state; it lives
