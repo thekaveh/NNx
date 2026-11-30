@@ -12,6 +12,9 @@ the package is missing.
 from __future__ import annotations
 
 import importlib.util
+import json
+import sys
+import zipfile
 import zlib
 
 import pytest
@@ -23,6 +26,7 @@ from torch import nn
 # macOS-specific libomp double-init bug in faiss-cpu's parallel
 # search kernel.
 from nnx import set_seed
+from nnx.bundles import _load_tensors
 from nnx.embeddings import embed_texts, export_to_faiss, export_to_safetensors
 from nnx.embeddings.faiss_export import _build_index
 
@@ -213,8 +217,7 @@ def test_export_to_faiss_explicit_normalize_override(tmp_path):
 
 
 def test_export_to_safetensors_writes_a_file(tmp_path):
-    """Whether safetensors or torch.save backs the write, the file
-    must exist and be non-empty."""
+    """The file must exist and be non-empty."""
     backbone = _HashEmbedder(vocab_size=128, dim=8)
     out = tmp_path / "weights.bin"
     path = export_to_safetensors(backbone, str(out))
@@ -223,7 +226,6 @@ def test_export_to_safetensors_writes_a_file(tmp_path):
     assert out.stat().st_size > 0
 
 
-@pytest.mark.skipif(not HAS_SAFETENSORS, reason="needs the real safetensors writer")
 def test_export_to_safetensors_handles_tied_weights(tmp_path):
     """Modules with tied (storage-sharing) weights — TransformerNN's
     default tie_embeddings, and most HF LMs — must export. Pre-fix the
@@ -244,50 +246,61 @@ def test_export_to_safetensors_handles_tied_weights(tmp_path):
     assert out.stat().st_size > 0
 
 
-def test_export_to_safetensors_roundtrip_torch_save_fallback(tmp_path):
-    """The torch.save fallback (used when safetensors isn't installed)
-    must round-trip the state_dict. We verify by loading with
-    torch.load(weights_only=True) — the safe loader, since the dict
-    is pure tensors."""
+def test_export_to_safetensors_writes_safetensors_without_the_package(tmp_path, monkeypatch):
+    """Without the safetensors package the file is still safetensors, never a
+    pickle (#237: no pickle fallback): an 8-byte little-endian header length,
+    a JSON header, then the tensors, readable by NNx's own reader."""
+    monkeypatch.setitem(sys.modules, "safetensors", None)
+    monkeypatch.setitem(sys.modules, "safetensors.torch", None)
     backbone = _HashEmbedder(vocab_size=128, dim=8)
-    out = tmp_path / "weights.pt"
+    out = tmp_path / "weights.safetensors"
+    export_to_safetensors(backbone, str(out))
 
-    if HAS_SAFETENSORS:
-        # We can't reach the fallback path without mocking the import;
-        # patch the import to force the fallback for this test.
-        import nnx.embeddings.faiss_export as fe
-
-        original_import = __builtins__["__import__"] if isinstance(__builtins__, dict) else __import__
-
-        def _raise_import(name, *a, **k):
-            if name.startswith("safetensors"):
-                raise ImportError("forced for test")
-            return original_import(name, *a, **k)
-
-        import builtins as _builtins
-
-        _builtins.__import__ = _raise_import
-        try:
-            fe.export_to_safetensors(backbone, str(out))
-        finally:
-            _builtins.__import__ = original_import
-    else:
-        export_to_safetensors(backbone, str(out))
-
-    assert out.exists()
-    loaded = torch.load(str(out), weights_only=True)
-    # Compare against the live state_dict.
+    assert not zipfile.is_zipfile(out)  # torch.save writes a zip archive
+    data = out.read_bytes()
+    length = int.from_bytes(data[:8], "little")
+    header = json.loads(data[8 : 8 + length])
+    assert header["embed.weight"]["dtype"] == "F32" and header["embed.weight"]["shape"] == [128, 8]
+    loaded = _load_tensors(data, "weights")
     expected = backbone.state_dict()
-    assert set(loaded.keys()) == set(expected.keys())
+    assert set(loaded) == set(expected)
     for k in expected:
         assert torch.equal(loaded[k], expected[k])
 
 
+def test_export_to_safetensors_refuses_non_tensor_state(tmp_path):
+    out = tmp_path / "weights.safetensors"
+    with pytest.raises(TypeError, match=r"not tensors: note, step\."):
+        export_to_safetensors({"w": torch.ones(2), "step": 3, "note": "x"}, str(out))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_export_to_safetensors_refuses_a_dtype_safetensors_cannot_hold(tmp_path):
+    out = tmp_path / "weights.safetensors"
+    with pytest.raises(TypeError, match=r"no safetensors dtype for: z \(torch\.complex64\)"):
+        export_to_safetensors({"z": torch.zeros(2, dtype=torch.complex64)}, str(out))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_export_to_safetensors_leaves_an_earlier_file_when_the_write_fails(tmp_path, monkeypatch):
+    import nnx.embeddings.faiss_export as fe
+
+    out = tmp_path / "weights.safetensors"
+    out.write_bytes(b"earlier")
+
+    def boom(partial, path):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(fe, "_commit_partial", boom)
+    with pytest.raises(OSError, match="disk full"):
+        export_to_safetensors(_HashEmbedder(vocab_size=16, dim=4), str(out))
+    assert out.read_bytes() == b"earlier"
+    assert [p.name for p in tmp_path.iterdir()] == ["weights.safetensors"]
+
+
 @pytest.mark.skipif(not HAS_SAFETENSORS, reason="safetensors not installed")
-def test_export_to_safetensors_uses_safetensors_when_available(tmp_path):
-    """When safetensors IS installed, the writer must use it — verify
-    by reading the file back via safetensors.torch.load_file and
-    confirming the tensors match."""
+def test_export_to_safetensors_output_loads_with_the_safetensors_package(tmp_path):
+    """The file NNx's own writer produces loads with the safetensors package's reader."""
     backbone = _HashEmbedder(vocab_size=64, dim=8)
     out = tmp_path / "weights.safetensors"
     export_to_safetensors(backbone, str(out))

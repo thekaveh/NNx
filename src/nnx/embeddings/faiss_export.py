@@ -15,8 +15,8 @@ Public surface:
   - :func:`export_to_faiss` — embed a corpus, build a FAISS index of the
     requested type, save to disk.
   - :func:`export_to_safetensors` — persist the backbone's state_dict
-    for HuggingFace Hub / sentence-transformers reload. Falls back to
-    ``torch.save`` when the ``safetensors`` package isn't installed.
+    for HuggingFace Hub / sentence-transformers reload, as a safetensors
+    file written by NNx itself (no optional package needed).
 """
 
 from __future__ import annotations
@@ -26,7 +26,8 @@ from typing import Any, Optional, Union
 
 import torch
 
-from .._artifacts import atomic_torch_save
+from ..bundles import _CODES, _save_tensors
+from ..nn.params.nn_run import _commit_partial, _discard_partial, _reserve_partial
 from .contrastive_trainer import embed_texts
 
 
@@ -168,52 +169,50 @@ def export_to_faiss(
 
 
 def export_to_safetensors(backbone: Any, out_path: Union[str, Path]) -> str:
-    """Persist ``backbone.state_dict()`` to disk for downstream reload.
+    """Persist ``backbone.state_dict()`` as a safetensors file.
 
-    Prefers the ``safetensors`` format (canonical for HuggingFace Hub
-    artifacts and sentence-transformers ≥3) when the
-    :mod:`safetensors` package is importable. Falls back to plain
-    :func:`torch.save` when it isn't, so the function still works on
-    a vanilla ``pip install thekaveh-nnx`` without the embeddings extra. In
-    the fallback case ``out_path`` is written as a pickle blob; the
-    caller's reloader needs to use :func:`torch.load`.
+    Writes the safetensors format (canonical for HuggingFace Hub
+    artifacts and sentence-transformers ≥3) with NNx's own writer, so no
+    optional package is needed and the file is never a pickle. The write
+    is atomic: the file is written beside ``out_path`` and renamed onto
+    it once complete, so a failed export leaves an earlier file intact.
+    Storage-sharing (tied) tensors are written as separate copies.
 
     Args:
         backbone: anything with a ``state_dict()`` method.
             Sentence-transformers, raw ``nn.Module``, even a plain
             ``OrderedDict`` of tensors.
-        out_path: destination file path. Conventionally suffixed
-            ``.safetensors`` for the primary path; ``.pt`` for the
-            torch.save fallback. We don't enforce the suffix — that's
-            cosmetic.
+        out_path: destination file path, conventionally suffixed
+            ``.safetensors`` (not enforced).
 
     Returns:
         The string path written.
+
+    Raises:
+        TypeError: if a state entry is not a tensor, or a tensor's dtype
+            has no safetensors code (a complex tensor, for example); the
+            message names the keys. Nothing is written.
     """
     out_path = str(out_path)
     sd = backbone.state_dict() if hasattr(backbone, "state_dict") else backbone
-
+    not_tensors = sorted(str(k) for k, v in sd.items() if not isinstance(v, torch.Tensor))
+    if not_tensors:
+        raise TypeError(
+            f"export_to_safetensors writes tensors only; these state entries are not tensors: "
+            f"{', '.join(not_tensors)}. Remove them from the state dict, or save them separately."
+        )
+    unsupported = sorted(f"{k} ({v.dtype})" for k, v in sd.items() if v.dtype not in _CODES)
+    if unsupported:
+        raise TypeError(f"export_to_safetensors has no safetensors dtype for: {', '.join(unsupported)}")
+    data = _save_tensors({str(k): v for k, v in sd.items()}, {})
+    # Written beside out_path and renamed onto it only once complete: a failed
+    # export leaves an earlier file at out_path intact.
+    partial = _reserve_partial(out_path)
     try:
-        from safetensors.torch import save_file  # type: ignore[import-not-found]
-    except ImportError:
-        # No safetensors — plain torch.save fallback. Pickle blob,
-        # so reload with torch.load(weights_only=True) on trusted files.
-        atomic_torch_save(sd, out_path)
-        return out_path
-
-    # safetensors rejects tensors that share storage (e.g. tied
-    # embedding/head weights — TransformerNN's default, and common in
-    # HF models) and requires contiguous memory. `.contiguous()` is a
-    # no-op on an already-contiguous shared tensor, so `.clone()` is
-    # what actually breaks the aliasing; detach + CPU keep the file
-    # device-portable.
-    cleaned: dict[str, torch.Tensor] = {}
-    for k, v in sd.items():
-        if not isinstance(v, torch.Tensor):
-            # Skip non-tensor state (rare — schedulers / metadata).
-            # The user can save those separately if they need them.
-            continue
-        cleaned[k] = v.detach().cpu().contiguous().clone()
-
-    save_file(cleaned, out_path)
+        with open(partial, "wb") as handle:
+            handle.write(data)
+        _commit_partial(partial, out_path)
+    except BaseException:
+        _discard_partial(partial)
+        raise
     return out_path
