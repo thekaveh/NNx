@@ -1434,11 +1434,16 @@ def _verify_hub_manifest(directory: str, model_id: str) -> Optional[dict[str, tu
     with a warning, and ``None`` is returned."""
     manifest_path = os.path.join(directory, _HUB_MANIFEST_FILENAME)
     if not os.path.isfile(manifest_path):
-        warnings.warn(
+        from .callbacks import _warn_at_user_frame
+
+        # The load runs under huggingface_hub's from_pretrained: its frames are passed too, so the warning names the
+        # caller's line (and the default filter shows it once per caller line).
+        _warn_at_user_frame(
             f"{model_id!r} has no {_HUB_MANIFEST_FILENAME}, so its files load without digest verification; "
             "save it again with this NNx to add one",
             UserWarning,
-            stacklevel=3,
+            once_per_location=True,
+            skip=("nnx", "huggingface_hub"),
         )
         return None
     with open(manifest_path, encoding="utf-8") as handle:
