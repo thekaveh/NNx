@@ -66,9 +66,10 @@ def test_the_self_hosted_jobs_exist_and_are_opt_in():
     assert OPT_IN.keys() == SELF_HOSTED.keys()
     for key in SELF_HOSTED:
         assert key in jobs, f"{key} is listed as self-hosted but does not exist"
-        # skipped unless its runner is registered, and never for a fork's pull request
+        # skipped unless its runner is registered, and never for a fork's or Dependabot's pull request
         assert jobs[key]["if"].startswith(f"vars.{OPT_IN[key]} == 'true' && ")
         assert "head.repo.full_name == github.repository" in jobs[key]["if"]
+        assert "github.event.pull_request.user.login != 'dependabot[bot]'" in jobs[key]["if"], key
 
 
 def test_the_mps_job_runs_every_mps_test_and_cannot_pass_by_skipping():
