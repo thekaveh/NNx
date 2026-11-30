@@ -321,8 +321,11 @@ def _reserve_partial(path: str) -> str:
 
 
 def _fsync_file(path: str) -> None:
-    """Flush the file at ``path`` to stable storage (through a read-only descriptor)."""
-    fd = os.open(path, os.O_RDONLY)
+    """Flush the file at ``path`` to stable storage (through a writable
+    descriptor: Windows' fsync needs one, and fails a read-only handle with
+    ``EBADF``, which the flush would tolerate as unsupported). The file is one
+    NNx just wrote; an error opening it propagates."""
+    fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
     try:
         _full_fsync(fd)
     finally:
