@@ -109,7 +109,11 @@ class _LegacyCallback(Callback):
 
 
 def _warn_at_user_frame(
-    message: str, category: type[Warning] = RuntimeWarning, *, once_per_location: bool = False
+    message: str,
+    category: type[Warning] = RuntimeWarning,
+    *,
+    once_per_location: bool = False,
+    skip: tuple[str, ...] = ("nnx",),
 ) -> None:
     """Emit a warning (``RuntimeWarning`` by default) attributed to the first
     caller outside nnx.
@@ -122,10 +126,13 @@ def _warn_at_user_frame(
     bound the volume themselves (``EarlyStopping`` reports once per run).
     ``once_per_location`` uses that caller's registry instead, as
     ``warnings.warn`` does, so the default filter shows a warning once per
-    user call site.
+    user call site. ``skip`` names the top-level packages whose frames are
+    passed over (``nnx`` by default); a warning raised under another
+    library's entry point passes that library too, as ``("nnx",
+    "huggingface_hub")`` for ``from_pretrained``.
     """
     frame = sys._getframe(1)
-    while frame.f_back is not None and str(frame.f_globals.get("__name__", "")).split(".")[0] == "nnx":
+    while frame.f_back is not None and str(frame.f_globals.get("__name__", "")).split(".")[0] in skip:
         frame = frame.f_back
     filename, lineno = frame.f_code.co_filename, frame.f_lineno
     module = frame.f_globals.get("__name__")

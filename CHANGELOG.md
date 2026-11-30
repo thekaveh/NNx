@@ -38,6 +38,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **Atomic exports reach the disk on Windows before they are renamed into place.** `to_onnx`, `export_state_dict`, `write_gguf` and the Hub weights reopened the finished file read-only to flush it; Windows' `fsync` refuses such a handle (`EBADF`), which the flush tolerated, so the file was renamed in unflushed. It is now flushed through a writable handle.
 - **`export_to_safetensors` always writes a safetensors file.** Without the `safetensors` package it wrote a `torch.save` pickle; it now writes the safetensors format with NNx's own writer, atomically, whether or not the package is installed. A non-tensor state entry or a dtype safetensors cannot hold raises `TypeError` naming the keys instead of being skipped.
 - **Dependabot pull requests no longer run on the self-hosted GPU and MPS runners.** Those jobs skipped fork pull requests only, so a dependency bump ran its new, unreviewed code on the self-hosted machine; it now runs there only after it is merged.
+- **The Hub "no manifest" warning names the caller's line.** `from_pretrained` on a directory saved before manifests existed attributed its `UserWarning` to a line inside `huggingface_hub`, so the default once-per-location filter keyed on library code; it now names the line that called `from_pretrained`.
 
 ### Added
 
