@@ -72,3 +72,58 @@ def test_a_normal_save_and_load_round_trip_still_loads(tmp_path):
     restored = NNModel.from_pretrained(str(tmp_path))
     for key, value in model.net.state_dict().items():
         assert torch.equal(restored.net.state_dict()[key], value), key
+
+
+def test_a_registered_factory_runs_once_per_load(tmp_path):
+    """The preflight built a ModelSpec on the meta device and then the load built it again: every load ran the
+    user's factory twice, side effects included."""
+    from nnx import Losses, ModelSpec, NNModelParams, register_model_factory, unregister_model_factory
+    from tests.test_hub_mixin import _HubEncoder
+
+    built_on: list[str] = []
+
+    def factory(config):
+        built_on.append(torch.get_default_device().type)
+        return _HubEncoder(**config)
+
+    register_model_factory("tests.hub_counted", 1, factory)
+    try:
+        model = NNModel(
+            params=NNModelParams(net=ModelSpec("tests.hub_counted", 1, {"width": 6}), loss=Losses.CROSS_ENTROPY)
+        )
+        model.save_pretrained(str(tmp_path))
+        built_on.clear()
+        loaded = NNModel.from_pretrained(str(tmp_path))
+        assert len(built_on) == 1 and built_on[0] != "meta"
+        assert isinstance(loaded.net, _HubEncoder)
+    finally:
+        unregister_model_factory("tests.hub_counted", 1)
+
+
+def test_a_registered_factory_whose_topology_changed_is_refused_before_any_weight_loads(tmp_path, monkeypatch):
+    """#216: a changed topology raises before weights load. Without the meta build, the post-build check refuses it."""
+    from nnx import Losses, ModelSpec, NNModelParams, register_model_factory, unregister_model_factory
+    from tests.test_hub_mixin import _HubEncoder
+
+    register_model_factory("tests.hub_reshaped", 1, lambda config: _HubEncoder(**config))
+    try:
+        model = NNModel(
+            params=NNModelParams(net=ModelSpec("tests.hub_reshaped", 1, {"width": 6}), loss=Losses.CROSS_ENTROPY)
+        )
+        model.save_pretrained(str(tmp_path))
+        register_model_factory("tests.hub_reshaped", 1, lambda config: _HubEncoder(width=12), replace=True)
+        loads: list[str] = []
+        original = torch.nn.Module.load_state_dict
+
+        def recording_load(self, *args, **kwargs):
+            loads.append(type(self).__name__)
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(torch.nn.Module, "load_state_dict", recording_load)
+        with pytest.raises(ValueError, match="topology does not match the saved weights") as caught:
+            NNModel.from_pretrained(str(tmp_path))
+        # the post-build check refuses it, not the preflight
+        assert "refused before the network was built" not in str(caught.value)
+        assert loads == []
+    finally:
+        unregister_model_factory("tests.hub_reshaped", 1)

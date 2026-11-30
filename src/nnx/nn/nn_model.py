@@ -1293,24 +1293,22 @@ def _safetensors_shapes(path: str) -> dict[str, tuple[int, ...]]:
 def _declared_module(
     net_params: Optional[NNParams], params: NNModelParams, transforms: Sequence[Any]
 ) -> Optional[torch.nn.Module]:
-    """The module a config declares, built on the meta device so no tensor is
-    allocated, with the recorded topology transforms replayed on it as a load
-    replays them. ``None`` when the constructor cannot run on meta (a
-    registered factory that touches data, say): the load then builds the
-    network and checks it after, as it always did."""
+    """The module a built-in net's config declares, built on the meta device
+    so no tensor is allocated, with the recorded topology transforms replayed
+    on it as a load replays them. ``None`` for a registered factory
+    (``ModelSpec``), which is never run twice, and when the constructor or a
+    transform cannot run on meta: the load then builds the network once and
+    checks it after the build, before any weight loads."""
     from ..seeding import _global_rng_kept
 
-    if isinstance(params.net, ModelSpec):
-
-        def build() -> torch.nn.Module:
-            return build_module(params.net)  # type: ignore[arg-type]
-
-    elif isinstance(params.net, Nets) and net_params is not None:
+    if isinstance(params.net, Nets) and net_params is not None:
 
         def build() -> torch.nn.Module:
             return params.net(params=net_params)  # type: ignore[union-attr]
 
     else:
+        # A registered factory (ModelSpec) is user code that may download, torch.load or log: it runs once, in the
+        # load's real build, which checks its module against the weights before any weight loads.
         return None
     try:
         with torch.device("meta"), _global_rng_kept():
