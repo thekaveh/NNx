@@ -4846,10 +4846,13 @@ class NNModel(_HubMixinBase):
 
         Dispatched-to by :meth:`PyTorchModelHubMixin.from_pretrained`,
         which handles the remote-download path before calling this. Local
-        paths skip the download. Either way, we read ``config.json`` to
-        reconstruct the net params and ``NNModelParams`` via their public
-        ``from_state`` constructors, then load ``model.safetensors`` into
-        the freshly-built ``self.net``.
+        paths skip the download. Either way, we verify
+        ``nnx_hub_manifest.json`` (a directory without one loads with a
+        ``UserWarning``), rebuild the net params with
+        ``NNParams.resolve_from_state`` and ``NNModelParams`` with
+        ``from_state``, check the declared shapes against the weights'
+        header on the meta device (when the net can be built there), then
+        build ``self.net`` and load ``model.safetensors`` into it.
 
         ``map_location`` (default CPU) is forwarded as the safetensors
         ``device=`` and becomes the model's ``NNModelParams.device``, so a
