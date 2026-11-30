@@ -2650,38 +2650,46 @@ def _tensor_keys(state: Mapping[str, Any]) -> set[str]:
     return {key for key, value in state.items() if isinstance(value, torch.Tensor)}
 
 
-def _unexported_state_keys(net: torch.nn.Module, exported: str) -> list[str]:
-    """The tensors of ``net``'s state that the ONNX graph at ``exported`` does
-    not carry. A state key is carried when an initializer has its name, or holds
-    its value: the exporter renames a transposed MatMul weight and shares equal
-    tensors. A key whose value cannot be shown either way (external data, a
-    dtype numpy lacks) is not reported. ``num_batches_tracked`` is left out: an
-    eval-mode graph never reads it, so its absence is the exporter's correct
-    output."""
-    import onnx
-    from onnx import TensorProto, numpy_helper
+def _unread_state_keys(net: torch.nn.Module, example_input: tuple[torch.Tensor, ...]) -> list[str]:
+    """The keys of ``net``'s state whose tensors one forward pass on
+    ``example_input`` never reads, so an exported graph of that forward does
+    not carry them. Every tensor a torch function or tensor method receives
+    during the pass counts as read (``state_dict(keep_vars=True)`` gives the
+    module's own parameter and buffer objects, matched by identity), so a
+    tensor an exporter folds into new initializers (an eval-mode BatchNorm
+    into its convolution) or renames is never reported, and the check is the
+    same for every exporter. ``num_batches_tracked`` is left out: an
+    eval-mode forward never reads it. The caller puts ``net`` in eval mode;
+    the pass runs without gradients."""
+    from torch.overrides import TorchFunctionMode
 
-    initializers = list(onnx.load(exported, load_external_data=False).graph.initializer)
-    named = {init.name for init in initializers}
-    dropped: list[str] = []
-    for key, tensor in net.state_dict().items():
-        if not torch.is_tensor(tensor) or key in named or key.endswith("num_batches_tracked"):
-            continue
-        shape = tuple(tensor.shape)
-        candidates = [init for init in initializers if tuple(init.dims) in (shape, shape[::-1])]
-        if not candidates:
-            dropped.append(key)
-            continue
-        if any(init.data_location == TensorProto.EXTERNAL for init in candidates):
-            continue  # its data is not in the file, so absence cannot be shown
-        try:
-            value = tensor.detach().cpu().numpy()
-        except TypeError:  # a dtype numpy does not hold (bfloat16): absence cannot be shown
-            continue
-        carried = [numpy_helper.to_array(init) for init in candidates]
-        if not any(np.array_equal(array, value) or np.array_equal(array, value.T) for array in carried):
-            dropped.append(key)
-    return dropped
+    seen: set[int] = set()
+
+    def visit(value: Any) -> None:
+        if isinstance(value, torch.Tensor):
+            seen.add(id(value))
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                visit(item)
+        elif isinstance(value, Mapping):
+            for item in value.values():
+                visit(item)
+
+    class _Reads(TorchFunctionMode):
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            kwargs = kwargs or {}
+            visit(args)
+            visit(kwargs)
+            return func(*args, **kwargs)
+
+    state = net.state_dict(keep_vars=True)
+    with torch.no_grad(), _Reads():
+        net(*example_input)
+    return [
+        key
+        for key, tensor in state.items()
+        if torch.is_tensor(tensor) and id(tensor) not in seen and not key.endswith("num_batches_tracked")
+    ]
 
 
 def _to_device(value: Any, device: torch.device) -> Any:
@@ -4255,6 +4263,12 @@ class NNModel(_HubMixinBase):
         mapping example: the export passes positional inputs only, so a
         keyword-input module (``KeywordInputs``) needs a positional wrapper.
 
+        After the export, one more forward pass on ``example_input`` (eval
+        mode, no gradients) records which state tensors the network reads;
+        a ``UserWarning`` names those it never reads, which the exported
+        graph does not carry. The warning is raised after the file is in
+        place, so a warnings-as-errors filter does not discard the export.
+
         Raises:
             ImportError: ``dynamo=False`` without the ``onnx`` package, or
                 ``dynamo=True`` without ``onnxscript``; the message names
@@ -4344,6 +4358,7 @@ class NNModel(_HubMixinBase):
         partial = _reserve_partial(path)
         training_modes = _capture_training_modes(self.net)
         self.net.eval()
+        unread: list[str] = []
         # torch>=2.9 defaults torch.onnx.export to the dynamo-based exporter,
         # which requires `onnxscript`. We pass `dynamo` through explicitly so
         # the default (False) keeps the legacy tracing path regardless of
@@ -4389,22 +4404,23 @@ class NNModel(_HubMixinBase):
                         dynamic_axes=dynamic_axes,
                         opset_version=opset_version,
                     )
+                # Read while the net is still in eval mode, as the exporter traced it.
+                unread = _unread_state_keys(self.net, example_input)
             finally:
                 _restore_training_modes(training_modes)
-            # The exporter drops an attached tensor the forward pass never reads; say so rather than leave it silent.
-            dropped = _unexported_state_keys(self.net, partial)
-            if dropped:
-                shown = ", ".join(dropped[:5]) + (", ..." if len(dropped) > 5 else "")
-                warnings.warn(
-                    f"to_onnx(): the exported graph holds no initializer for {len(dropped)} tensor(s) of the network's "
-                    f"state ({shown}); the exporter dropped them, so the ONNX model does not carry them",
-                    UserWarning,
-                    stacklevel=2,
-                )
             _commit_partial(partial, path)
         except BaseException:
             _discard_partial(partial)
             raise
+        if unread:
+            # After the commit: a warnings-as-errors filter raises here, but the correct export is already in place.
+            shown = ", ".join(unread[:5]) + (", ..." if len(unread) > 5 else "")
+            warnings.warn(
+                f"to_onnx(): the network's state holds {len(unread)} tensor(s) the forward pass never reads "
+                f"({shown}); the exported graph does not carry them",
+                UserWarning,
+                stacklevel=2,
+            )
         return path
 
     @classmethod
