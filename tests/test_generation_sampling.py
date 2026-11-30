@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 
+import pytest
 import torch
 
 from nnx.generation.sampling import sample_next_token
@@ -129,3 +130,27 @@ def test_top_p_below_one_still_filters_a_peaked_distribution():
 
     logits = torch.tensor([[5.0, 1.0, 0.0, -1.0]])
     assert torch.isinf(TopPFilter(0.95)(logits, [])).any()
+
+
+@pytest.mark.parametrize("bad", [True, "0.9", None])
+def test_top_p_filter_refuses_a_value_that_is_not_a_real_number(bad):
+    from nnx.generation import TopPFilter
+
+    with pytest.raises(ValueError, match=r"^TopPFilter requires top_p to be a finite real number > 0 and <= 1, got "):
+        TopPFilter(bad)
+
+
+@pytest.mark.parametrize("bad", [0, 0.0, -0.1, 1.5])
+def test_top_p_filter_keeps_its_range_message(bad):
+    from nnx.generation import TopPFilter
+
+    with pytest.raises(ValueError, match=r"^top_p must be in \(0, 1\], got "):
+        TopPFilter(bad)
+
+
+def test_top_p_filter_accepts_a_numpy_number():
+    import numpy as np
+
+    from nnx.generation import TopPFilter
+
+    assert TopPFilter(np.float32(0.5)).top_p == 0.5
