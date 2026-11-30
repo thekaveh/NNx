@@ -90,7 +90,10 @@ export a tied net whose head or embedding is parametrized as an untied copy:
 `write_gguf` and `export_ollama_modelfile` refuse such a hook on any module,
 and a tied head that no longer reads the embedding's weight, with a
 `TypeError` that names the affected tensors and the fix.
-They also refuse PEFT adapters and factorized projections. A refused export
+They also refuse PEFT adapters, factorized projections and any `state_dict`
+entry that no GGUF tensor carries (an auxiliary head, a `logit_scale`, a bias);
+the `TypeError` names every such key. Remove the entry from the network before
+exporting. A refused export
 writes no `.gguf`, `model.gguf` or Modelfile.
 
 An untied copy of a tied net holds both of its weights, so its file computes
