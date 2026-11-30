@@ -869,3 +869,20 @@ def test_model_checkpoint_files_are_weights_only_and_refuse_a_stateful_resume(tm
     assert warm.resume_status is not None and warm.resume_status.mode == "weights_only"
     assert warm.resume_status.source_checkpoint == "snap_e0"
     assert warm.idps[0].epoch_idx == 1
+
+
+def test_warn_at_user_frame_passes_the_packages_it_is_told_to_skip():
+    """skip= names the top-level packages whose frames are passed over: by default the warning names this
+    file; with this module's own package skipped too, it names the frame that called the test."""
+    import warnings
+
+    from nnx.nn.callbacks import _warn_at_user_frame
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _warn_at_user_frame("by default", UserWarning)
+    assert [w.filename for w in caught] == [__file__]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _warn_at_user_frame("past this module", UserWarning, skip=("nnx", __name__.split(".")[0]))
+    assert len(caught) == 1 and caught[0].filename != __file__
