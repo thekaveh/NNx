@@ -75,6 +75,7 @@ from .._step_helpers import full_precision
 from .._validation import checked, require_count, shown
 from ..components import ComponentSpec
 from ..objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult
+from ..trainer.params import _FrozenMapping
 from ..utils import _writable
 
 if TYPE_CHECKING:
@@ -147,7 +148,9 @@ def _ids(values: Any, what: str) -> tuple[str, ...]:
 @dataclass(frozen=True)
 class TeacherRecord:
     """One stored teacher distribution over a question's candidates (see
-    the module docstring). Every field but ``label`` is required."""
+    the module docstring). Every field but ``label`` is required.
+    ``provenance`` is stored as a read-only mapping sorted by key:
+    assigning to it raises ``TypeError``; :meth:`state` emits a plain dict."""
 
     sample_id: str
     question_id: str
@@ -214,7 +217,7 @@ class TeacherRecord:
                 f"record {self.sample_id!r}: provenance lacks {missing} — say where the record came from and "
                 "under which declared training rights it may train a student"
             )
-        object.__setattr__(self, "provenance", dict(sorted(provenance.items())))
+        object.__setattr__(self, "provenance", _FrozenMapping(dict(sorted(provenance.items()))))  # read-only (#558)
         if self.label is not None and self.label not in candidates:
             raise TeacherRecordError(
                 f"record {self.sample_id!r}: label {self.label!r} is not one of its candidates {list(candidates)}"
