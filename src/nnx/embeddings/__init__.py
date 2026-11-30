@@ -29,8 +29,8 @@ Public surface — re-exported from the top-level ``nnx`` package as
   - :func:`export_to_faiss` — embed a corpus and write a FAISS index
     file. Reloadable by any FAISS-aware retriever.
   - :func:`export_to_safetensors` — persist the backbone's state for
-    HuggingFace Hub / sentence-transformers interop. Falls back to
-    plain :func:`torch.save` when ``safetensors`` isn't installed.
+    HuggingFace Hub / sentence-transformers interop, as a safetensors
+    file written by NNx itself (no optional package needed).
   - :func:`embed_texts` — encode a list of strings into a normalized
     ``(N, D)`` tensor using the supplied backbone. Shared between the
     trainer's similarity probes and :func:`export_to_faiss`.
