@@ -147,6 +147,38 @@ def test_resaving_without_a_tokenizer_leaves_a_user_written_tokenizer_alone(tmp_
     assert (out / "tokenizer.json").read_text(encoding="utf-8") == '{"user": true}'
 
 
+def test_a_failed_move_keeps_the_previous_tokenizer(tmp_path, monkeypatch):
+    """The stale tokenizer was removed before any staged file moved, so a failed move left an artifact whose
+    manifest lists a tokenizer that is gone: from_pretrained refused it."""
+    from nnx import GenerativeNNModel
+
+    out = tmp_path / "hub"
+    _lm_with_tokenizer(tmp_path).save_pretrained(str(out))
+    real_replace = os.replace
+
+    def busy_move(src, dst, *args, **kwargs):
+        if ".nnx-hub-" in os.fspath(src) and ".nnx-hub-" not in os.fspath(dst):  # a staged file moving in
+            raise OSError("busy")
+        return real_replace(src, dst, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", busy_move)
+        with pytest.raises(OSError, match="busy"):
+            _tiny_model().save_pretrained(str(out))
+    assert (out / "tokenizer.json").exists()
+    assert isinstance(GenerativeNNModel.from_pretrained(str(out)), GenerativeNNModel)
+
+
+def test_a_user_overwritten_tokenizer_is_kept(tmp_path):
+    """The previous manifest lists the tokenizer NNx wrote; a file with another digest is the user's."""
+    out = tmp_path / "hub"
+    _lm_with_tokenizer(tmp_path).save_pretrained(str(out))
+    (out / "tokenizer.json").write_text('{"user": true}', encoding="utf-8")
+    _tiny_model().save_pretrained(str(out))
+    assert (out / "tokenizer.json").read_text(encoding="utf-8") == '{"user": true}'
+    assert set(_listed(out)) == {"model.safetensors", "config.json"}
+
+
 def test_a_directory_without_a_manifest_keeps_its_tokenizer(tmp_path):
     out = tmp_path / "hub"
     _tiny_model().save_pretrained(str(out))
