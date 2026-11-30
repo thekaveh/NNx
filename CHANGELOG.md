@@ -32,7 +32,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **A new run id that Windows would normalise is refused; existing runs keep loading.** `NNCheckpoint.save` refuses a run id ending in a dot or a space, or empty or `..` once stripped, on every platform. Readers refuse such an id only on Windows, where it names another directory, so runs NNx 0.5.0 saved under such ids on Linux and macOS still list, load and keep the `runs/best` pointer. `NNRun.all()` skips a directory whose name is no valid run id instead of failing.
 - Discarding an epoch leaves no orphan row or record in the history journal.
 - Teacher and reference networks keep the training modes they had before a distillation or DPO step.
-- Streaming metrics refuse NaN, infinite and out-of-range probability rows.
+- Streaming metrics refuse NaN, infinite, out-of-range and unnormalized categorical probability rows.
 - A policy cannot be evaluated on the split it was tuned on, and `select_threshold` refuses zero tuning rows.
 - **Benchmark comparisons include sample inputs and record revisions, so changed inputs no longer compare as identical.** A sample whose input has no stable digest (a dict holding a NumPy scalar, a list holding NaN, `bytes`, text with a lone surrogate) is still scored: `evaluate` warns (`UserWarning`) and the report records no sample set, so `compare_reports` cannot check that two reports scored the same samples.
 - A Ctrl-C held during a body that raises is raised over that exception.

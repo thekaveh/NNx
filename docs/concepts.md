@@ -2961,7 +2961,10 @@ NNModel.train(eval_step_fn=streaming_eval_step) ──► the default validation
   declared `MetricSpec`s:
     - `update(target, probabilities=..., labels=..., values=..., valid=...)`
       takes a batch's inputs. `update_logits(target, logits)` derives them
-      from raw outputs as `evaluate()` does.
+      from raw outputs as `evaluate()` does. Categorical probabilities of the
+      scored rows must be finite, in [0, 1] and sum to 1 within the input
+      dtype's rounding bound; any other row raises `ValueError` before
+      anything is accumulated.
     - A bernoulli `nll` term of target 0 reads `1 - p`. Probabilities the
       caller already rounded to float32, such as a float32 model's
       `predict_proba()`, keep float32's limit there: `p` is exactly 1 from a
