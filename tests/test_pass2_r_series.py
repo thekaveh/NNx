@@ -380,11 +380,25 @@ def test_r3_run_id_rejects_glob_metacharacters(run_id):
 
 @pytest.mark.parametrize("run_id", [".. ", "run.", "run ", " ", "..."])
 def test_t7_run_id_refuses_a_name_windows_would_normalise(run_id):
-    """Windows drops a trailing space or dot from a path component, so these ids would name another directory there."""
-    from nnx.nn.params.nn_run import _validate_run_id
+    """Windows drops a trailing space or dot from a path component, so these ids would name another directory there.
+    A new run id is refused on every platform; a read refuses them on Windows only (the test below)."""
+    from nnx.nn.params.nn_run import _validate_new_run_id
 
     with pytest.raises(ValueError, match="must not end in a space or a dot"):
-        _validate_run_id(run_id)
+        _validate_new_run_id(run_id)
+
+
+@pytest.mark.parametrize("run_id", [".. ", "run.", "run ", " ", "..."])
+def test_t7_a_read_refuses_a_name_windows_would_normalise_only_on_windows(run_id, monkeypatch):
+    """A read opens a run that exists: such an id names another directory only on Windows, and runs NNx 0.5.0
+    saved under it on Linux and macOS keep loading."""
+    from nnx.nn.params import nn_run
+
+    monkeypatch.setattr(nn_run, "_ON_WINDOWS", False)
+    assert nn_run._validate_run_id(run_id) == run_id
+    monkeypatch.setattr(nn_run, "_ON_WINDOWS", True)
+    with pytest.raises(ValueError, match="must not end in a space or a dot"):
+        nn_run._validate_run_id(run_id)
 
 
 @pytest.mark.parametrize("run_id", ["run-1", "a.b", "deadbeef" * 4])

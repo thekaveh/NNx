@@ -82,7 +82,7 @@ class NNCheckpointTransform:
         )
 
 
-def _checkpoint_path(run: str, type: Checkpoints, root: Optional[str] = None) -> str:
+def _checkpoint_path(run: str, type: Checkpoints, root: Optional[str] = None, *, new: bool = False) -> str:
     """Resolve the on-disk path for a checkpoint. Defaults to cwd-relative
     so existing notebook code stays untouched.
 
@@ -92,14 +92,18 @@ def _checkpoint_path(run: str, type: Checkpoints, root: Optional[str] = None) ->
     but ``NNCheckpoint.load`` / ``load_optimizer_state`` accept ``run``
     from the public API surface, so we validate here at the single
     path-construction site that every caller funnels through.
+    ``new=True`` (``NNCheckpoint.save``) also refuses, on every platform, a
+    run id Windows would read as another directory's name
+    (:func:`nnx.nn.params.nn_run._validate_new_run_id`).
     """
     # Local import — _validate_run_id lives in the sibling module and
     # this module can't import it at module load time (nn_run imports
     # nn_checkpoint, so the reverse direction is a cycle). The function
     # call is one-shot per checkpoint save / load — overhead is negligible.
-    from .nn_run import _validate_run_id
+    from .nn_run import _validate_new_run_id, _validate_run_id
 
-    _validate_run_id(run)
+    # A save writes the run, so its id must read as itself on every platform; a read opens what exists.
+    (_validate_new_run_id if new else _validate_run_id)(run)
     # ``type`` names the file; like ``run`` it can arrive from the public
     # API, so a string must be a filename-safe tag (no separators).
     if not isinstance(type, Checkpoints) and not (
@@ -723,7 +727,9 @@ class NNCheckpoint:
         renamed into place, and a Ctrl-C arriving meanwhile is held until the point is
         complete. ``counters`` (the run's logical position: ``global_step``,
         ``committed_updates``, ``planned_n_epochs``) rides in the training
-        state.
+        state. A ``run`` that ends in a space or a dot, or is empty or ``..``
+        once stripped, is refused with ``ValueError`` before anything is
+        written: Windows would read it as another directory's name.
 
         ``components`` is the ``ComponentRegistry.collect()``
         mapping of every registered component's versioned state; it lives
@@ -750,7 +756,7 @@ class NNCheckpoint:
         second. The checkpoint names the sidecar it owns, so interruption
         between replacements leaves the previous generation resumable.
         """
-        ckpt_path = _checkpoint_path(run, type, root=root)
+        ckpt_path = _checkpoint_path(run, type, root=root, new=True)
         checkpoints_dir = os.path.dirname(ckpt_path)
         if not os.path.isdir(checkpoints_dir):
             os.makedirs(checkpoints_dir, exist_ok=True)

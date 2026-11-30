@@ -171,6 +171,17 @@ def _print_run_saved(run_id: str) -> None:
     print(f"Run saved to {_run_display_path(run_id)} (relative to the working directory)")
 
 
+# Windows drops a trailing space or dot from a path component, so there "run." and ".. " name "run" and "..".
+_ON_WINDOWS = os.name == "nt"
+
+
+def _refuse_windows_alias(run_id: str) -> None:
+    """Refuse a run id that Windows would read as another directory's name:
+    one that ends in a space or a dot, or is empty or ``..`` once stripped."""
+    if run_id[-1] in " ." or not run_id.strip() or run_id.strip() == "..":
+        raise ValueError(f"run id must not end in a space or a dot, or be empty or `..` once stripped; got {run_id!r}")
+
+
 def _validate_run_id(run_id: str) -> str:
     """Reject `run_id` values that would escape the `runs/` directory.
 
@@ -184,7 +195,9 @@ def _validate_run_id(run_id: str) -> str:
     sits next to `runs/`. Defense-in-depth: validate at the boundary.
 
     Accepts: any non-empty string that is its own basename (no path
-    separators, no `..`, no embedded null).
+    separators, no `..`, no embedded null). On Windows it also refuses an id
+    that ends in a space or a dot, or is empty or `..` once stripped;
+    :func:`_validate_new_run_id` refuses those on every platform.
 
     Raises `ValueError` on any traversal-shaped input.
     """
@@ -196,14 +209,24 @@ def _validate_run_id(run_id: str) -> str:
     # basename happens to leave alone (e.g., `..` itself is its own basename).
     if "/" in run_id or "\\" in run_id or "\x00" in run_id or run_id in (".", ".."):
         raise ValueError(f"run id must not contain path separators or `..`; got {run_id!r}")
-    # Windows drops a trailing space or dot from a path component, so "run." and ".. " name "run" and ".." there:
-    # refuse them here, where the id still says what it names.
-    if run_id[-1] in " ." or not run_id.strip() or run_id.strip() == "..":
-        raise ValueError(f"run id must not end in a space or a dot, or be empty or `..` once stripped; got {run_id!r}")
+    # A read refuses a Windows alias only on Windows, where it names another directory. Linux and macOS hold such
+    # directories (NNx 0.5.0 saved them), which keep loading; a new run id is refused everywhere (_validate_new_run_id).
+    if _ON_WINDOWS:
+        _refuse_windows_alias(run_id)
     if any(character in run_id for character in "*?["):
         raise ValueError(f"run id must not contain glob metacharacters; got {run_id!r}")
     if os.path.basename(run_id) != run_id:
         raise ValueError(f"run id must be a single path component; got {run_id!r}")
+    return run_id
+
+
+def _validate_new_run_id(run_id: str) -> str:
+    """:func:`_validate_run_id` for an id that names a run a save writes: a
+    Windows alias (a trailing space or dot, or empty or ``..`` once stripped)
+    is refused on every platform, so the run reads as itself wherever it is
+    copied."""
+    _validate_run_id(run_id)
+    _refuse_windows_alias(run_id)
     return run_id
 
 
@@ -440,9 +463,15 @@ def _is_run_entry(runs_root: str, entry: str) -> bool:
     filesystem opens as it, :func:`_opens_as`), or a dot-name (``.leases``,
     locks). Shared by ``NNRun.all`` and the ``runs/best`` election, so
     neither sees a run twice through a stale alias (#522). On a
-    case-sensitive filesystem a run named ``BEST`` is a run."""
+    case-sensitive filesystem a run named ``BEST`` is a run. A name no reader
+    accepts as a run id (glob characters; on Windows, a trailing space or dot)
+    is no run either."""
     if entry.startswith(".") or any(_opens_as(runs_root, entry, name) for name in (_BEST_POINTER, _BEST_TEMP)):
         return False
+    try:
+        _validate_run_id(entry)
+    except ValueError:
+        return False  # no reader opens it by this name (glob characters; a Windows alias on Windows)
     run_path = os.path.join(runs_root, entry)
     return os.path.isdir(run_path) and os.path.isfile(os.path.join(run_path, "run.yaml"))
 
