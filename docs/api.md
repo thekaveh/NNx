@@ -18121,6 +18121,9 @@ Nucleus (top-p) sampling: keep the smallest set of tokens whose cumulative proba
 Edge case: if a single token's probability exceeds ``top_p``, only
 that token is retained. ``top_p=1.0`` keeps every token (no
 floating-point cumulative sum can exceed it by rounding).
+
+``top_p`` must be a finite real number in ``(0, 1]``; a bool, a string,
+NaN or ±inf raises ``ValueError``, as an out-of-range value does.
 ```
 
 

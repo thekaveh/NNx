@@ -116,12 +116,23 @@ class TopPFilter:
     Edge case: if a single token's probability exceeds ``top_p``, only
     that token is retained. ``top_p=1.0`` keeps every token (no
     floating-point cumulative sum can exceed it by rounding).
+
+    ``top_p`` must be a finite real number in ``(0, 1]``; a bool, a string,
+    NaN or ±inf raises ``ValueError``, as an out-of-range value does.
     """
 
     def __init__(self, top_p: float):
-        if not (0.0 < top_p <= 1.0):
-            raise ValueError(f"top_p must be in (0, 1], got {top_p}")
-        self.top_p = top_p
+        # A bool, a string, NaN or ±inf is refused by name, as TemperatureScaling
+        # does; generate(top_p=) builds this processor.
+        self.top_p = require_finite_real(
+            top_p,
+            "top_p",
+            owner="TopPFilter",
+            minimum=0,
+            maximum=1,
+            exclusive_min=True,
+            domain_message=f"top_p must be in (0, 1], got {shown(top_p, real=True)}",
+        )
 
     def __call__(self, logits: torch.Tensor, token_history: list[int]) -> torch.Tensor:
         if self.top_p >= 1.0:  # the whole support; a float32 cumsum can round past 1.0
