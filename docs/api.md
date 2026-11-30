@@ -17118,12 +17118,14 @@ Returns:
     The (in-place-mutated) ``backbone``.
 
 Raises:
-    ValueError: on a dataset of fewer than 2 pairs, batch_size < 2,
-        non-positive epochs, a ``temperature``, ``lr`` or
-        ``grad_clip_norm`` that is not a finite positive real (a
-        ``bool`` included) — NT-Xent needs at least one
-        negative, so both the dataset and every batch must carry
-        >= 2 pairs.
+    ValueError: on a dataset of fewer than 2 pairs, an ``n_epochs``
+        that is not an integer >= 1 or a ``batch_size`` that is not
+        an integer >= 2 (a ``bool`` or a float included), or a
+        ``temperature``, ``lr`` or ``grad_clip_norm`` that is not a
+        finite positive real (a ``bool`` included) — NT-Xent needs at
+        least one negative, so both the dataset and every batch must
+        carry >= 2 pairs. Every check runs before the backbone is
+        moved or an optimizer is built.
     FloatingPointError: when the contrastive loss goes non-finite
         mid-training (check lr / temperature / input normalization).
 ```
