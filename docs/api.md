@@ -16019,7 +16019,7 @@ keeps its logit / temperature contract and refuses these records.
 class nnx.paradigms.offline_distillation.TeacherRecord(sample_id: 'str', question_id: 'str', candidates: 'tuple[str, ...]', probabilities: 'tuple[float, ...]', teacher: 'str', revision: 'str', schema_digest: 'str', semantics: 'str', provenance: 'Mapping[str, str]', label: 'Optional[str]' = None) -> 'None'
 ```
 
-One stored teacher distribution over a question's candidates (see the module docstring). Every field but ``label`` is required.
+One stored teacher distribution over a question's candidates (see the module docstring). Every field but ``label`` is required. ``provenance`` is stored as a read-only mapping sorted by key: assigning to it raises ``TypeError``; `state` emits a plain dict.
 
 ##### `nnx.paradigms.offline_distillation.TeacherRecord.distribution`
 

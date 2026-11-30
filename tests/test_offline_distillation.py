@@ -177,6 +177,27 @@ def test_record_schema(tmp_path):
         read_teacher_records(path)
 
 
+def test_record_provenance_is_read_only():
+    record = _record("s0", (0.75, 0.25))
+    with pytest.raises(TypeError):
+        record.provenance["training_rights"] = "x"  # type: ignore[index]
+    with pytest.raises(TypeError):
+        del record.provenance["source"]  # type: ignore[attr-defined]
+    assert record.state()["provenance"] == dict(sorted(PROVENANCE.items()))
+    assert type(record.state()["provenance"]) is dict
+
+
+def test_a_record_pickles_and_deep_copies_with_read_only_provenance():
+    import pickle
+
+    record = _record("s0", (0.75, 0.25), label="cat")
+    for copied in (pickle.loads(pickle.dumps(record)), copy.deepcopy(record)):
+        assert copied == record and hash(copied) == hash(record)
+        assert copied.state() == record.state()
+        with pytest.raises(TypeError):
+            copied.provenance["x"] = "y"  # type: ignore[index]
+
+
 @pytest.mark.parametrize(
     ("probabilities", "message"),
     [
