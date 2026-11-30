@@ -44,6 +44,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **`TopPFilter` and `generate(top_p=...)` refuse a value that is not a real number.** `True` was read as 1 (no filtering) and `"0.9"` raised a bare `TypeError`; both now raise `ValueError` naming `top_p`, as the other logits processors do. NumPy numbers are accepted and an out-of-range value keeps its message.
 - **`train_contrastive` validates `n_epochs` and `batch_size` as integer counts.** `n_epochs=True` ran one epoch, and `n_epochs=2.5` failed in `range()` after the backbone had moved and the optimizer was built. A bool or a float for either now raises `ValueError` before any work; NumPy integers are accepted.
 - **`TeacherRecord.provenance` is read-only.** The frozen record stored a plain dict, so `record.provenance["training_rights"] = "x"` changed its equality and `state()` while its hash stayed the same; assigning to it now raises `TypeError`. Records still pickle and deep-copy, and `state()` is unchanged.
+- **Export-conformance weight digests accept bfloat16 weights.** `_weights_digest` raised NumPy's `TypeError` on a bfloat16 tensor; it now hashes such a tensor's bytes under the dtype name `bfloat16`. Digests of every other dtype are byte-identical, so recorded FP32 evidence still replays.
 
 ### Added
 

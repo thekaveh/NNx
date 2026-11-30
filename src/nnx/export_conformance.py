@@ -436,10 +436,19 @@ def build_model(config: Mapping[str, Any] = MODEL) -> Any:
 
 
 def _weights_digest(module: torch.nn.Module) -> str:
+    """SHA-256 of ``module``'s state: per tensor ``name|dtype|shape|`` then its
+    bytes. The FP32 form is what recorded evidence pins, so it never changes;
+    NumPy has no bfloat16, so a bfloat16 tensor's bytes are read through an
+    int16 view and hashed under the name ``bfloat16``."""
     digest = hashlib.sha256()
     for name, tensor in module.state_dict().items():
-        array = tensor.detach().cpu().contiguous().numpy()
-        digest.update(f"{name}|{array.dtype}|{list(array.shape)}|".encode())
+        flat = tensor.detach().cpu().contiguous()
+        if flat.dtype == torch.bfloat16:
+            array, dtype_name = flat.view(torch.int16).numpy(), "bfloat16"
+        else:
+            array = flat.numpy()
+            dtype_name = str(array.dtype)
+        digest.update(f"{name}|{dtype_name}|{list(array.shape)}|".encode())
         digest.update(array.tobytes())
     return digest.hexdigest()
 
