@@ -302,6 +302,7 @@ def test_jepa_step_runs_and_target_encoder_stays_frozen(tmp_path, monkeypatch):
     # (a) Finite loss throughout.
     losses = [idp.train_edp.loss for idp in run.idps]
     assert len(losses) > 0
+    assert all(idp.train_edp.accuracy is None and idp.train_edp.f1 is None for idp in run.idps)
     assert all(lo is not None and torch.isfinite(torch.tensor(lo)).item() for lo in losses), (
         f"non-finite loss in {losses}"
     )

@@ -174,10 +174,7 @@ def mixup_train_step_factory(*, alpha: float = 0.4) -> TrainStepFn:
         Y_hat = predicted_labels(m.loss_fn, Y_hat_logits)
         acc = _weighted_acc(m.loss_fn, Y_hat, Y_a, Y_b, lam)
         return NNEvaluationDataPoint(
-            f1=0.0,
-            recall=0.0,
             accuracy=acc,
-            precision=0.0,
             loss=loss_val,
             error=float(1.0 - acc),
         )
@@ -266,10 +263,7 @@ def cutmix_train_step_factory(*, alpha: float = 1.0) -> TrainStepFn:
         Y_hat = predicted_labels(m.loss_fn, Y_hat_logits)
         acc = _weighted_acc(m.loss_fn, Y_hat, Y_a, Y_b, lam)
         return NNEvaluationDataPoint(
-            f1=0.0,
-            recall=0.0,
             accuracy=acc,
-            precision=0.0,
             loss=loss_val,
             error=float(1.0 - acc),
         )

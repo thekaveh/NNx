@@ -67,7 +67,7 @@ def diffusion_train_step_factory(schedule: NoiseSchedule) -> TrainStepFn:
     EDP so BEST checkpoint tracking and the ReduceLROnPlateau scheduler
     have a metric to lock onto. The standard supervised classification
     metrics (accuracy/f1/...) are not meaningful for a generative
-    paradigm and stay zero.
+    paradigm and stay ``None`` (unavailable).
 
     Args:
         schedule: a :class:`NoiseSchedule` from :class:`NoiseSchedulers`.
@@ -116,10 +116,6 @@ def diffusion_train_step_factory(schedule: NoiseSchedule) -> TrainStepFn:
         loss_val = finalize_step(loss, ctx, paradigm="diffusion")
 
         return NNEvaluationDataPoint(
-            f1=0.0,
-            recall=0.0,
-            accuracy=0.0,
-            precision=0.0,
             loss=loss_val,
             error=loss_val,
         )

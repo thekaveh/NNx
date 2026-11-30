@@ -291,6 +291,7 @@ def test_factory_step_runs_and_moves_weights():
     edp = step(ctx)
     assert edp.loss is not None and edp.loss > 0
     assert edp.error == edp.loss
+    assert (edp.accuracy, edp.f1, edp.precision, edp.recall) == (None, None, None, None)
     assert not torch.equal(pre, backbone.embed.weight.detach()), (
         "text contrastive step ran but embedding weights did not change"
     )
