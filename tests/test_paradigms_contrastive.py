@@ -203,6 +203,7 @@ def test_simclr_train_loop_runs(tmp_path, monkeypatch):
     )
     losses = [idp.train_edp.loss for idp in run.idps]
     assert len(losses) > 0
+    assert all(idp.train_edp.accuracy is None and idp.train_edp.f1 is None for idp in run.idps)
     assert all(lo is not None and torch.isfinite(torch.tensor(lo)).item() for lo in losses)
     moved = any(not torch.equal(pre[n], p.detach()) for n, p in model.net.named_parameters())
     assert moved, "SimCLR step ran but embedding net weights did not change"

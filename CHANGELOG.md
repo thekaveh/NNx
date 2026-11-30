@@ -17,6 +17,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **KD at alpha 1 with no task** returns the loss only; `extra_metrics` no longer run on placeholder labels.
 - **Float16 and bfloat16 probability rows use a tighter row-sum bound**, 2 eps (1 + log2 C), measured on softmax outputs up to 152,064 classes. Float32 and float64 are unchanged.
 - **A calibrated prediction records its calibration split**, and `select_threshold` refuses to tune a threshold on it.
+- **Paradigm steps leave classification metrics unset.** The DPO, JEPA, SimCLR, text-contrastive and diffusion train steps report `f1`, `recall`, `accuracy` and `precision` as `None` instead of a fabricated `0.0`; Mixup and CutMix keep their weighted `accuracy` and report `None` for the other three. Saved records (`idps.csv`, checkpoint metadata) hold an empty value where they held `0.0`. `loss`, `error`, DPO's reward diagnostics in `extra` and run ids are unchanged.
 
 ### Fixed
 

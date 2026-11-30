@@ -314,10 +314,6 @@ def text_contrastive_train_step_factory(*, temperature: float = 0.5) -> TrainSte
         loss_val = finalize_step(loss, ctx, paradigm="embeddings.contrastive")
 
         return NNEvaluationDataPoint(
-            f1=0.0,
-            recall=0.0,
-            accuracy=0.0,
-            precision=0.0,
             loss=loss_val,
             error=loss_val,
         )

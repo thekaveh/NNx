@@ -15535,7 +15535,7 @@ Loss is reported as both ``.loss`` and ``.error`` on the returned
 EDP so BEST checkpoint tracking and the ReduceLROnPlateau scheduler
 have a metric to lock onto. The standard supervised classification
 metrics (accuracy/f1/...) are not meaningful for a generative
-paradigm and stay zero.
+paradigm and stay ``None`` (unavailable).
 
 Args:
     schedule: a :class:`NoiseSchedule` from :class:`NoiseSchedulers`.
