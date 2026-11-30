@@ -114,9 +114,11 @@ def test_a_manifest_entry_naming_a_path_outside_the_artifact_is_refused(tmp_path
 def test_a_directory_saved_before_manifests_loads_with_a_warning(tmp_path):
     _tiny_model().save_pretrained(str(tmp_path))
     (tmp_path / MANIFEST).unlink()
-    with pytest.warns(UserWarning, match="nnx_hub_manifest.json"):
+    with pytest.warns(UserWarning, match="nnx_hub_manifest.json") as caught:
         restored = NNModel.from_pretrained(str(tmp_path))
     assert isinstance(restored, NNModel)
+    # Attributed to this line, not to huggingface_hub's from_pretrained wrapper.
+    assert [w.filename for w in caught if MANIFEST in str(w.message)] == [__file__]
 
 
 def test_a_config_naming_a_tokenizer_the_manifest_does_not_list_is_refused(tmp_path):
