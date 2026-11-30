@@ -371,6 +371,33 @@ def test_train_contrastive_rejects_batch_size_one():
         train_contrastive(backbone, pairs, n_epochs=1, batch_size=1)
 
 
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"n_epochs": True}, r"train_contrastive requires n_epochs to be an integer >= 1, got True of type bool"),
+        ({"n_epochs": 2.5}, r"train_contrastive requires n_epochs to be an integer >= 1, got 2\.5 of type float"),
+        ({"batch_size": 1.0}, r"train_contrastive requires batch_size to be an integer >= 2, got 1\.0 of type float"),
+        ({"batch_size": True}, r"train_contrastive requires batch_size to be an integer >= 2, got True of type bool"),
+    ],
+)
+def test_train_contrastive_refuses_a_non_integer_count_before_any_change(kwargs, match):
+    backbone = _HashEmbedder(vocab_size=64, dim=8)
+    before = {k: v.detach().clone() for k, v in backbone.state_dict().items()}
+    pairs = [("a b", "a c"), ("d e", "d f"), ("g h", "g i")]
+    with pytest.raises(ValueError, match=match):
+        train_contrastive(backbone, pairs, **{"n_epochs": 1, "batch_size": 2, **kwargs})
+    after = backbone.state_dict()
+    assert all(torch.equal(before[k], after[k]) for k in before)
+
+
+def test_train_contrastive_accepts_numpy_counts():
+    import numpy as np
+
+    backbone = _HashEmbedder(vocab_size=64, dim=8)
+    pairs = [("a b", "a c"), ("d e", "d f"), ("g h", "g i")]
+    assert train_contrastive(backbone, pairs, n_epochs=np.int64(1), batch_size=np.int32(2)) is backbone
+
+
 class _FakeSBERTBackbone(nn.Module):
     """A duck-typed SentenceTransformer: features from ``preprocess`` (or
     the legacy ``tokenize``), a dict output with ``sentence_embedding``."""
