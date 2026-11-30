@@ -17263,30 +17263,32 @@ Raises:
 nnx.embeddings.faiss_export.export_to_safetensors(backbone: 'Any', out_path: 'Union[str, Path]') -> 'str'
 ```
 
-Persist ``backbone.state_dict()`` to disk for downstream reload.
+Persist ``backbone.state_dict()`` as a safetensors file.
 
 **Details**
 
 ```text
-Prefers the ``safetensors`` format (canonical for HuggingFace Hub
-artifacts and sentence-transformers ≥3) when the
-:mod:`safetensors` package is importable. Falls back to plain
-:func:`torch.save` when it isn't, so the function still works on
-a vanilla ``pip install thekaveh-nnx`` without the embeddings extra. In
-the fallback case ``out_path`` is written as a pickle blob; the
-caller's reloader needs to use :func:`torch.load`.
+Writes the safetensors format (canonical for HuggingFace Hub
+artifacts and sentence-transformers ≥3) with NNx's own writer, so no
+optional package is needed and the file is never a pickle. The write
+is atomic: the file is written beside ``out_path`` and renamed onto
+it once complete, so a failed export leaves an earlier file intact.
+Storage-sharing (tied) tensors are written as separate copies.
 
 Args:
     backbone: anything with a ``state_dict()`` method.
         Sentence-transformers, raw ``nn.Module``, even a plain
         ``OrderedDict`` of tensors.
-    out_path: destination file path. Conventionally suffixed
-        ``.safetensors`` for the primary path; ``.pt`` for the
-        torch.save fallback. We don't enforce the suffix — that's
-        cosmetic.
+    out_path: destination file path, conventionally suffixed
+        ``.safetensors`` (not enforced).
 
 Returns:
     The string path written.
+
+Raises:
+    TypeError: if a state entry is not a tensor, or a tensor's dtype
+        has no safetensors code (a complex tensor, for example); the
+        message names the keys. Nothing is written.
 ```
 
 
