@@ -179,7 +179,7 @@ builds a tensor on the MPS device has no CPU pin; an `mps` test covers it.
   takes the shared Mac GPU lock, `~/.cache/mac-gpu.lock`, through
   `scripts/with_mac_gpu_lock.py`, and gives up after 15 minutes. Any other GPU job
   on the same Mac must take that lock with `fcntl.flock`, or the two can overlap
-  and exhaust unified memory. Pull requests from forks never run on it. While the
+  and exhaust unified memory. Pull requests from forks and from Dependabot never run on it. While the
   runner is offline, a run waits in its queue; it is a workflow of its own,
   so the CI run is not held, and a newer commit replaces the waiting run.
   Unset the variable to stop queuing runs. Hosted macOS

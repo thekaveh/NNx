@@ -26,7 +26,7 @@ jobs:
   # which is a visible skip, never a pass: no evidence is produced for that run.
   gpu-check:
     name: GPU lock check (self-hosted Apple silicon)
-    if: vars.NNX_MPS_RUNNER == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: vars.NNX_MPS_RUNNER == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'))
     runs-on: [self-hosted, macos, arm64]
     timeout-minutes: 5
     outputs:
@@ -91,11 +91,11 @@ jobs:
     # "true" (hosted macOS arm64 MPS is unverified: actions/runner-images#9254
     # reports MPS allocation failures); otherwise it is skipped and
     # docs/external-contracts.md §2.1 keeps the MPS row unverified in CI. A
-    # pull request from a fork never runs on the self-hosted machine. It
+    # pull request from a fork or from Dependabot never runs on the self-hosted machine. It
     # cannot pass by skipping: the probe fails without MPS, and the tests
     # run with NNX_REQUIRE_MPS=1, which fails an `mps` test without MPS.
     name: MPS tests (self-hosted Apple silicon)
-    if: vars.NNX_MPS_RUNNER == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.gpu-check.outputs.busy == 'false'
+    if: vars.NNX_MPS_RUNNER == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && needs.gpu-check.outputs.busy == 'false'
     runs-on: [self-hosted, macos, arm64]
     # Each GPU step waits up to 15 minutes for the shared Mac GPU lock (scripts/with_mac_gpu_lock.py).
     timeout-minutes: 60
