@@ -59,9 +59,9 @@ jobs:
     # DDP). Runs only where the repository has registered a self-hosted GPU
     # runner and set the NNX_GPU_RUNNER variable to "true"; otherwise it is
     # skipped and the page shows those rows unverified. A pull request from
-    # a fork never runs on the self-hosted machine.
+    # a fork or from Dependabot never runs on the self-hosted machine.
     name: GPU composition evidence
-    if: vars.NNX_GPU_RUNNER == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: vars.NNX_GPU_RUNNER == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'))
     runs-on: [self-hosted, linux, x64, gpu]
     timeout-minutes: 45
     steps:
