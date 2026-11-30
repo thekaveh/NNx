@@ -145,10 +145,6 @@ def simclr_train_step_factory(*, temperature: float = 0.5) -> TrainStepFn:
         # the loss in both slots so BEST tracking and ReduceLROnPlateau
         # have a single signal to lock onto.
         return NNEvaluationDataPoint(
-            f1=0.0,
-            recall=0.0,
-            accuracy=0.0,
-            precision=0.0,
             loss=loss_val,
             error=loss_val,
         )

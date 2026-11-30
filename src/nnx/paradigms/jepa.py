@@ -486,10 +486,6 @@ def jepa_train_step_factory(
         # the loss in both slots so BEST tracking + ReduceLROnPlateau
         # have a signal.
         return NNEvaluationDataPoint(
-            f1=0.0,
-            recall=0.0,
-            accuracy=0.0,
-            precision=0.0,
             loss=loss_val,
             error=loss_val,
         )

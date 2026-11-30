@@ -210,10 +210,6 @@ def dpo_train_step_factory(
         reward_rejected = beta * (policy_rejected_logp.detach() - ref_rejected_logp)
         reward_accuracy = float((reward_chosen > reward_rejected).float().mean())
         return NNEvaluationDataPoint(
-            f1=0.0,
-            recall=0.0,
-            accuracy=0.0,
-            precision=0.0,
             loss=loss_val,
             error=-gap,
             extra={
