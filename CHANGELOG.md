@@ -25,7 +25,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - A training-state id that is not the writer's 32-character hex form is refused before it becomes a path.
 - Duplicate JSON keys are refused in every JSON artifact load.
 - A stale `tokenizer.json` written by an earlier NNx save is removed when a save produces none; a user-written one is left alone.
-- ONNX export warns about attached tensors the exported graph does not hold, and writes atomically.
+- **ONNX export warns about attached tensors the forward pass never reads, and writes atomically.** The check runs one extra eval-mode forward pass on the example input, so a Conv+BatchNorm export, whose BatchNorm the exporter folds into the convolution, no longer warns, the check is the same for both exporters, and no initializer is copied to NumPy. The warning is raised after the file is in place, so a warnings-as-errors filter no longer discards a correct export.
 - `export_state_dict` writes atomically.
 - A run id that Windows would normalise (a trailing dot or space, or `..`) is refused.
 - Discarding an epoch leaves no orphan row or record in the history journal.
