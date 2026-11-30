@@ -211,6 +211,12 @@ def test_generate_deterministic_greedy_is_reproducible(tmp_path):
     assert len(out_a) >= len("the")
 
 
+def test_generate_refuses_a_bool_top_p(tmp_path):
+    model = _make_model(_make_tokenizer(tmp_path))
+    with pytest.raises(ValueError, match="TopPFilter requires top_p"):
+        model.generate(prompt="the", max_new_tokens=4, top_p=True)
+
+
 def test_generate_sampling_is_reproducible_with_same_seed(tmp_path):
     """Same-seed sampling reproducibility — the other LM-path
     reproducibility requirement. Two calls with the same seed must
