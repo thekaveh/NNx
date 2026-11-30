@@ -71,8 +71,8 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Optional, Union
 import numpy as np
 import torch
 
+from ._artifacts import parse_json
 from ._config import _freeze_config
-from ._json_depth import too_deep
 from .calibration import _FINGERPRINT_SEED, TemperatureCalibrator, _fingerprint_header, _state_fingerprint
 from .components import ComponentRegistry, ComponentRestoreError
 from .models import BatchAdapter, MissingModelFactoryError, ModelFactory, ModelSpec, RuntimeModule
@@ -409,32 +409,15 @@ def _decode(value: Any, tensors: Optional[Mapping[str, torch.Tensor]]) -> Any:
 # --- files -----------------------------------------------------------------------------------
 
 
-def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    seen: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in seen:
-            raise BundleIntegrityError(f"duplicate JSON key {key!r}")
-        seen[key] = value
-    return seen
-
-
 def _parse_json(data: bytes, what: str) -> Any:
-    def constant(name: str) -> Any:
-        raise BundleIntegrityError(f"{what} is strict JSON; {name} is not a JSON number")
-
+    """Strict JSON (:func:`nnx._artifacts.parse_json`): NaN, ``1e999``, a
+    repeated key, malformed text and nesting past ``_MAX_DEPTH`` raise
+    :class:`BundleIntegrityError`, as does data that is not UTF-8."""
     try:
-        value = json.loads(data.decode("utf-8"), object_pairs_hook=_no_duplicates, parse_constant=constant)
-    except BundleIntegrityError as exc:
-        raise BundleIntegrityError(f"{what}: {exc}") from None
-    except RecursionError:
-        raise BundleIntegrityError(f"{what} is nested too deeply") from None
-    except (UnicodeDecodeError, ValueError) as exc:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
         raise BundleIntegrityError(f"{what} is not valid UTF-8 JSON: {exc}") from None
-    # The decoder's own limit varies by Python version and stack size, so the
-    # depth is refused here, the same on every version.
-    if too_deep(value, _MAX_DEPTH):
-        raise BundleIntegrityError(f"{what} is nested too deeply")
-    return value
+    return parse_json(text, what, BundleIntegrityError, max_depth=_MAX_DEPTH)
 
 
 def _dumps(value: Any) -> bytes:
