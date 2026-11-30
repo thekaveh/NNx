@@ -263,6 +263,12 @@ classifier) is refused before anything is written, and so is a
 mapping example: the export passes positional inputs only, so a
 keyword-input module (``KeywordInputs``) needs a positional wrapper.
 
+After the export, one more forward pass on ``example_input`` (eval
+mode, no gradients) records which state tensors the network reads;
+a ``UserWarning`` names those it never reads, which the exported
+graph does not carry. The warning is raised after the file is in
+place, so a warnings-as-errors filter does not discard the export.
+
 Raises:
     ImportError: ``dynamo=False`` without the ``onnx`` package, or
         ``dynamo=True`` without ``onnxscript``; the message names
