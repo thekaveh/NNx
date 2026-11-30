@@ -8107,6 +8107,10 @@ decoded predictions (derived from ``probabilities`` when omitted);
 target, or a categorical target equal to ``ignore_index``, is
 excluded too. Arrays and tensors are accepted.
 
+Categorical probabilities of the scored rows must be finite, in
+[0, 1] and sum to 1 within the input dtype's rounding bound; any
+other row raises ``ValueError`` before anything is accumulated.
+
 A bernoulli ``nll`` term of target 0 reads ``1 - p`` from the
 probabilities given, so probabilities the caller already rounded to
 float32 (a float32 model's ``predict_proba``, say) keep float32's
