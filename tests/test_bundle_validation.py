@@ -302,6 +302,15 @@ def _duplicate_state_key(path):
     _rehash(path, "state.json")
 
 
+def _overflowing_float_state(path):
+    target = os.path.join(_generation_dir(path), "state.json")
+    with open(target, encoding="utf-8") as handle:
+        text = handle.read()
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write(text.replace('"version": 1,', '"version": 1,\n "overflow": 1e999,', 1))
+    _rehash(path, "state.json")
+
+
 def _other_generation_state(path):
     other = _classifier()
     run = _train(other, "other")
@@ -445,21 +454,22 @@ TAMPERING = {
     "out-of-root path": (_out_of_root, "outside the bundle's payload names"),
     "symlink escape": (_symlink_escape, "symlink"),
     "symlinked generation": (_symlinked_generation, "no directory of its own"),
-    "duplicate manifest key": (_duplicate_manifest_key, "duplicate JSON key"),
-    "duplicate state key": (_duplicate_state_key, "duplicate JSON key"),
+    "duplicate manifest key": (_duplicate_manifest_key, "repeats the key 'version'"),
+    "duplicate state key": (_duplicate_state_key, "repeats the key 'version'"),
+    "overflowing float in state": (_overflowing_float_state, "holds 1e999, which overflows a float"),
     "state from another generation": (_other_generation_state, "another bundle generation"),
     "weights from another generation": (_other_generation_weights, "another bundle generation"),
     "unknown version": (_unknown_version, "unsupported run bundle version 2"),
-    "truncated manifest": (_truncated_manifest, "not valid UTF-8 JSON"),
+    "truncated manifest": (_truncated_manifest, r"the bundle\.json file is JSON: "),
     "malformed tag": (_malformed_tag, "tagged value"),
     "oversized payload": (_oversized, "the manifest says"),
     "fifo payload": (_fifo, "not a regular file"),
-    "deeply nested state": (_deep_state, "nested too deeply"),
-    "nested state the decoder parses": (_shallow_deep_state, "nested too deeply"),
+    "deeply nested state": (_deep_state, r"the state\.json file (nests more than 64 levels|is JSON)"),
+    "nested state the decoder parses": (_shallow_deep_state, r"the state\.json file nests more than 64 levels"),
     "components not a mapping": (_components_not_a_mapping, "components must map names"),
     "boolean state version": (_boolean_state_version, "another format or version"),
     "negative epoch": (_negative_epoch, "malformed checkpoint epoch"),
-    "duplicate calibrator key": (_duplicate_calibrator_key, "duplicate JSON key"),
+    "duplicate calibrator key": (_duplicate_calibrator_key, "repeats the key 'labels'"),
     "relabelled calibrator": (_relabelled_calibrator, "fitted for the labels"),
     "huge tensor dimension": (_huge_dimension, "malformed entry for tensor 'empty'"),
     "oversized manifest": (_oversized_manifest, "more than a bundle ever holds"),
@@ -622,7 +632,7 @@ def test_a_staged_generation_readers_would_reject_is_never_published(bundle):
     before = validate_bundle(bundle)
     model = _classifier()
     run = _train(model, "deep", callbacks=[_Deep()])
-    with pytest.raises(BundleIntegrityError, match="nested too deeply"):
+    with pytest.raises(BundleIntegrityError, match=r"the state\.json file nests more than 64 levels"):
         export_bundle(run.id, bundle)
     assert validate_bundle(bundle).generation == before.generation  # the previous bundle is still published
     assert sorted(entry for entry in os.listdir(bundle) if entry.startswith("g-")) == [f"g-{before.generation}"]

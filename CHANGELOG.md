@@ -40,6 +40,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **`export_to_safetensors` always writes a safetensors file.** Without the `safetensors` package it wrote a `torch.save` pickle; it now writes the safetensors format with NNx's own writer, atomically, whether or not the package is installed. A non-tensor state entry or a dtype safetensors cannot hold raises `TypeError` naming the keys instead of being skipped.
 - **Dependabot pull requests no longer run on the self-hosted GPU and MPS runners.** Those jobs skipped fork pull requests only, so a dependency bump ran its new, unreviewed code on the self-hosted machine; it now runs there only after it is merged.
 - **The Hub "no manifest" warning names the caller's line.** `from_pretrained` on a directory saved before manifests existed attributed its `UserWarning` to a line inside `huggingface_hub`, so the default once-per-location filter keyed on library code; it now names the line that called `from_pretrained`.
+- **Run bundles refuse an overflowing JSON number.** Bundle files are parsed by the same strict parser as every other NNx JSON artifact, so `1e999` in `bundle.json`, `state.json` or a calibrator record raises `BundleIntegrityError` instead of reading as infinity. Messages for a repeated key, malformed text and over-deep nesting now read like the other artifacts' (`the state.json file repeats the key …`); the 64-level bound is unchanged.
 
 ### Added
 
