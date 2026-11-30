@@ -76,3 +76,40 @@ def test_an_export_state_dict_round_trips_after_the_atomic_write(tmp_path):
     loaded = torch.load(target, weights_only=True)
     for key, value in model.net.state_dict().items():
         assert torch.equal(loaded[key], value), key
+
+
+def _record_opens(monkeypatch) -> list[tuple[str, int]]:
+    """Every os.open of the test as (path, flags), as nnx.nn.params.nn_run sees it."""
+    import nnx.nn.params.nn_run as nn_run
+
+    opened: list[tuple[str, int]] = []
+    real_open = nn_run.os.open
+
+    def spy(path, flags, *args, **kwargs):
+        opened.append((os.fspath(path), flags))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(nn_run.os, "open", spy)
+    return opened
+
+
+def _flush_opens_of_partials(opened: list[tuple[str, int]]) -> list[int]:
+    """The flags of every reopening of a ``.partial`` file: not its creation (O_CREAT), which mkstemp does
+    read-write anyway, but the open the flush makes."""
+    return [flags for path, flags in opened if path.endswith(".partial") and not flags & os.O_CREAT]
+
+
+def test_a_committed_export_is_flushed_through_a_writable_descriptor(tmp_path, monkeypatch):
+    """Windows' fsync fails a read-only handle with EBADF, which the flush tolerated: the export was renamed
+    into place unflushed."""
+    opened = _record_opens(monkeypatch)
+    _tiny_model().export_state_dict(str(tmp_path / "weights.pt"))
+    flushes = _flush_opens_of_partials(opened)
+    assert flushes and all(flags & os.O_RDWR for flags in flushes)
+
+
+def test_hub_weights_are_flushed_through_a_writable_descriptor(tmp_path, monkeypatch):
+    opened = _record_opens(monkeypatch)
+    _tiny_model().save_pretrained(str(tmp_path / "hub"))
+    flushes = _flush_opens_of_partials(opened)
+    assert flushes and all(flags & os.O_RDWR for flags in flushes)
