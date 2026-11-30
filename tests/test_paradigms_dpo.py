@@ -352,6 +352,12 @@ def test_dpo_step_emits_reward_metrics_in_extra(tmp_path, monkeypatch):
     assert len(run.idps) > 0
     for idp in run.idps:
         extra = idp.train_edp.extra
+        assert (idp.train_edp.accuracy, idp.train_edp.f1, idp.train_edp.precision, idp.train_edp.recall) == (
+            None,
+            None,
+            None,
+            None,
+        )
         assert "reward_chosen" in extra
         assert "reward_rejected" in extra
         assert "reward_accuracy" in extra

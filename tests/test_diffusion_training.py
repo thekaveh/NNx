@@ -302,6 +302,7 @@ def test_diffusion_step_reports_loss_and_error_equal(tmp_path, monkeypatch):
         assert idp.train_edp.loss == idp.train_edp.error, (
             f"diffusion step contract violated: loss={idp.train_edp.loss} != error={idp.train_edp.error}"
         )
+        assert idp.train_edp.accuracy is None and idp.train_edp.f1 is None
 
 
 def test_the_step_factory_refuses_a_schedule_enum_member_before_training():

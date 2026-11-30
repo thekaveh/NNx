@@ -191,7 +191,7 @@ correctly leaves them alone. Mismatches the other direction
 JEPA has no classification metric. The returned
 `NNEvaluationDataPoint` reports the MSE loss in both `.loss` and
 `.error` so `BEST` checkpoint tracking and `ReduceLROnPlateau` have
-a signal to lock onto. The other classification fields stay zero.
+a signal to lock onto. The classification fields (`accuracy`, `f1`, `precision`, `recall`) stay `None`.
 
 ### 4.5. Sharp edges
 

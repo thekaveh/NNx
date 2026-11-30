@@ -135,6 +135,7 @@ def test_mixup_reports_weighted_accuracy(tmp_path, monkeypatch):
     for idp in run.idps:
         edp = idp.train_edp
         assert edp.accuracy is not None
+        assert (edp.f1, edp.precision, edp.recall) == (None, None, None)
         assert edp.error is not None
         assert abs((edp.accuracy + edp.error) - 1.0) < 1e-6
 
@@ -311,6 +312,7 @@ def test_cutmix_train_loop_runs_on_4d_images(tmp_path, monkeypatch):
     losses = [idp.train_edp.loss for idp in run.idps]
     assert len(losses) > 0
     assert all(lo is not None and torch.isfinite(torch.tensor(lo)).item() for lo in losses)
+    assert all(idp.train_edp.accuracy is not None and idp.train_edp.f1 is None for idp in run.idps)
     moved = any(not torch.equal(pre[n], p.detach()) for n, p in model.net.named_parameters())
     assert moved, "CutMix train step ran but model weights did not change"
 
