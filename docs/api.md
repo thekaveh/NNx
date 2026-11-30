@@ -14123,6 +14123,10 @@ transformation recipe (``nnx.transforms``): it cannot rebuild the
 wrapped topology alone — apply the same adapters (or materialize the
 recipe) first.
 
+A ``DoRALinear`` layer's learned ``magnitude`` is not LoRA state and is
+not saved; the call warns (``UserWarning``) and names those layers.
+Persist a DoRA adapter with the full ``state_dict()``.
+
 Args:
     module: any module that has been processed by
         :func:`apply_lora_to`. If no LoRA params exist, an empty
