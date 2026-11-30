@@ -1401,6 +1401,17 @@ def _previous_hub_files(target: Path) -> Optional[dict[str, tuple[str, int]]]:
         return None
 
 
+def _remove_if_unchanged(path: Path, listed: tuple[str, int]) -> None:
+    """Remove the file at ``path`` if it is still the one a previous NNx save
+    wrote: a regular file, not a symlink, with the SHA-256 and size ``listed``
+    (the previous manifest's entry). A file the user wrote or changed after
+    that save stays. Best effort: the new save no longer lists the file, so it
+    is complete without the removal."""
+    with contextlib.suppress(OSError):
+        if path.is_file() and not path.is_symlink() and _file_digest(str(path)) == listed:
+            os.remove(path)
+
+
 def _write_hub_manifest(save_dir: Path) -> None:
     """Write the manifest that lists the files this save produced (the weights,
     the config, and the tokenizer when one was written) with their SHA-256 and
@@ -4635,18 +4646,23 @@ class NNModel(_HubMixinBase):
             result = super().save_pretrained(staging, *args, **kwargs)
             target.mkdir(parents=True, exist_ok=True)
             produced = os.listdir(staging)
-            # A tokenizer.json an earlier NNx save wrote (the manifest there lists it) goes when this save writes none.
-            # One the manifest does not list is the user's, and stays.
+            # A tokenizer.json an earlier NNx save wrote goes when this save writes none, but only once the new manifest
+            # is in place (removed earlier, a failed move would leave the previous artifact without a file its manifest
+            # lists), and only while the file still has the digest that manifest lists: otherwise it is the user's.
             previous = _previous_hub_files(target)
-            if previous is not None and _HUB_TOKENIZER_FILENAME in previous and _HUB_TOKENIZER_FILENAME not in produced:
-                with contextlib.suppress(FileNotFoundError):
-                    os.remove(target / _HUB_TOKENIZER_FILENAME)
+            stale_tokenizer = (
+                previous.get(_HUB_TOKENIZER_FILENAME)
+                if previous is not None and _HUB_TOKENIZER_FILENAME not in produced
+                else None
+            )
             # config.json, then the manifest, move last: an interrupted move leaves the previous manifest beside files
             # it no longer matches, which a load refuses rather than reading a mix of two saves.
             for name in sorted(produced, key=lambda produced_name: _HUB_MOVE_ORDER.get(produced_name, 0)):
                 if name == "README.md" and (target / name).exists():
                     continue  # huggingface_hub does not overwrite an existing model card
                 os.replace(os.path.join(staging, name), target / name)
+            if stale_tokenizer is not None:
+                _remove_if_unchanged(target / _HUB_TOKENIZER_FILENAME, stale_tokenizer)
             return result
         finally:
             shutil.rmtree(staging, ignore_errors=True)
