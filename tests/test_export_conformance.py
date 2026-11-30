@@ -10,6 +10,7 @@ skipping, so that job cannot pass by skipping.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -79,6 +80,28 @@ def test_both_exporters_match_native_logits_in_onnx_runtime(name, tmp_path):
     weights = torch.cat([p.detach().reshape(-1) for p in net.parameters()])
     assert weights.abs().min() > 0 and weights.unique().numel() == weights.numel()
     assert conformance._weights_digest(net) == record["config"]["weights_sha256"]
+
+
+def test_the_weights_digest_of_fp32_weights_keeps_its_format():
+    torch.manual_seed(0)
+    net = torch.nn.Linear(3, 2)
+    expected = hashlib.sha256()
+    for name, tensor in net.state_dict().items():
+        array = tensor.detach().numpy()
+        expected.update(f"{name}|{array.dtype}|{list(array.shape)}|".encode())
+        expected.update(array.tobytes())
+    assert conformance._weights_digest(net) == expected.hexdigest()
+
+
+def test_the_weights_digest_hashes_bfloat16_weights():
+    torch.manual_seed(0)
+    net = torch.nn.Linear(3, 2).to(torch.bfloat16)
+    expected = hashlib.sha256()
+    for name, tensor in net.state_dict().items():
+        expected.update(f"{name}|bfloat16|{list(tensor.shape)}|".encode())
+        expected.update(tensor.detach().contiguous().view(torch.int16).numpy().tobytes())
+    assert conformance._weights_digest(net) == expected.hexdigest()
+    assert conformance._weights_digest(torch.nn.Linear(3, 2).to(torch.bfloat16)) != expected.hexdigest()
 
 
 def test_shape_cases_and_a_wrong_width_is_a_classified_refusal(tmp_path):
