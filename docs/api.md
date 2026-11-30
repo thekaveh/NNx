@@ -4323,6 +4323,14 @@ Replay: join ``records`` to ``samples`` by sample id and question digest and rep
 **Details**
 
 ```text
+The report's ``sample_set`` digests the samples' ids, question digests,
+inputs, labels and slicing. When a sample's input has no stable digest
+(text holding a lone surrogate, or a value JSON cannot hold: a NumPy
+scalar, NaN, ``bytes``, a list of tensors) the samples are still
+scored, the report records no ``sample_set`` and a ``UserWarning``
+names the first such sample; :func:`compare_reports` then cannot check
+that two reports scored the same samples.
+
 Args:
     split: the benchmark split's identity (reports of different splits
         are never compared).

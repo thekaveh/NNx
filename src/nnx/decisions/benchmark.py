@@ -56,6 +56,7 @@ import math
 import numbers
 import os
 import time
+import warnings
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -1238,6 +1239,14 @@ def evaluate(
     """Replay: join ``records`` to ``samples`` by sample id and question
     digest and report every slice. Calls no provider and fits nothing.
 
+    The report's ``sample_set`` digests the samples' ids, question digests,
+    inputs, labels and slicing. When a sample's input has no stable digest
+    (text holding a lone surrogate, or a value JSON cannot hold: a NumPy
+    scalar, NaN, ``bytes``, a list of tensors) the samples are still
+    scored, the report records no ``sample_set`` and a ``UserWarning``
+    names the first such sample; :func:`compare_reports` then cannot check
+    that two reports scored the same samples.
+
     Args:
         split: the benchmark split's identity (reports of different splits
             are never compared).
@@ -1295,13 +1304,14 @@ def evaluate(
     )
 
 
-def _input_digest(sample: Sample) -> str:
-    """The digest of a sample's input, for the sample set: a report that
-    cannot fingerprint its inputs cannot say which samples it scored."""
+def _input_digest(sample: Sample) -> Optional[str]:
+    """The digest of a sample's input, for the sample set, or ``None`` when
+    the input has no stable digest (``_fingerprint`` refuses it): the sample
+    is still scored, and the report then records no sample set."""
     try:
         return _fingerprint(sample.input)
-    except BenchmarkError as error:
-        raise BenchmarkError(f"sample {sample.id!r} cannot be fingerprinted for the report: {error}") from error
+    except BenchmarkError:
+        return None
 
 
 def _recorded_values(records: Sequence[Record], field_name: str) -> tuple[str, ...]:
@@ -1310,16 +1320,29 @@ def _recorded_values(records: Sequence[Record], field_name: str) -> tuple[str, .
     return tuple(sorted({getattr(record, field_name) for record in records} - {None}))
 
 
-def _sample_set(samples: Sequence[Sample]) -> str:
+def _sample_set(samples: Sequence[Sample]) -> Optional[str]:
     """Which samples a report scored — their ids, question digests, inputs,
     labels and slicing (family, held-out, perturbation, grouping unit) —
-    order-free."""
+    order-free; ``None``, with a ``UserWarning`` naming the first such
+    sample, when an input has no stable digest."""
+    digests = [_input_digest(sample) for sample in samples]
+    unstable = [sample.id for sample, digest in zip(samples, digests, strict=True) if digest is None]
+    if unstable:
+        # stacklevel=3: the line that called evaluate(), which calls this function.
+        warnings.warn(
+            f"evaluate(): the input of sample {unstable[0]!r} ({len(unstable)} of {len(samples)} samples) has no "
+            "stable digest, so the report records no sample_set and compare_reports cannot check that two "
+            "reports scored the same samples",
+            UserWarning,
+            stacklevel=3,
+        )
+        return None
     rows = sorted(
         json.dumps(
             [
                 sample.id,
                 sample.digest,
-                _input_digest(sample),
+                digest,
                 sample.true_label,
                 sample.family,
                 sample.heldout,
@@ -1327,7 +1350,7 @@ def _sample_set(samples: Sequence[Sample]) -> str:
                 sample.unit,
             ]
         )
-        for sample in samples
+        for sample, digest in zip(samples, digests, strict=True)
     )
     return "sha256:" + hashlib.sha256("\n".join(rows).encode("utf-8")).hexdigest()
 
@@ -1461,7 +1484,8 @@ class BenchmarkReport:
     slices: Mapping[str, SliceReport]
     resources: Resources = field(default_factory=Resources)
     extra: int = 0  # records for no sample (benchmark-wide)
-    sample_set: Optional[str] = None  # a digest of the samples' ids, questions, inputs, labels and slicing
+    # a digest of the samples' ids, questions, inputs, labels and slicing; None when an input has no stable digest
+    sample_set: Optional[str] = None
     revisions: tuple[str, ...] = ()  # the distinct model revisions of the records scored
     prompt_identities: tuple[str, ...] = ()  # the distinct prompt identities of the records scored
 

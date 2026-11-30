@@ -32,7 +32,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - Teacher and reference networks keep the training modes they had before a distillation or DPO step.
 - Streaming metrics refuse NaN, infinite and out-of-range probability rows.
 - A policy cannot be evaluated on the split it was tuned on, and `select_threshold` refuses zero tuning rows.
-- Benchmark comparisons include sample inputs and record revisions, so changed inputs no longer compare as identical.
+- **Benchmark comparisons include sample inputs and record revisions, so changed inputs no longer compare as identical.** A sample whose input has no stable digest (a dict holding a NumPy scalar, a list holding NaN, `bytes`, text with a lone surrogate) is still scored: `evaluate` warns (`UserWarning`) and the report records no sample set, so `compare_reports` cannot check that two reports scored the same samples.
 - A Ctrl-C held during a body that raises is raised over that exception.
 
 ### Added
