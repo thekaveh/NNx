@@ -86,6 +86,22 @@ def test_without_curated_notes_the_generated_list_stays():
     )
 
 
+def test_finalize_dedupes_a_generated_list_without_curated_notes():
+    text = (
+        "# 22. Changelog\n\n## [0.5.0](https://example/compare) (2026-11-01)\n\n\n### Bug Fixes\n\n"
+        "* **x:** y ([1234567](https://example/c/1234567))\n"
+        "* **x:** y ([#12](https://example/i/12)) ([89abcde](https://example/c/89abcde))\n"
+        "* **x:** z ([fedcba9](https://example/c/fedcba9))\n\n"
+        "## [Unreleased]\n\n## [0.4.0](https://example/compare) (2026-10-06)\n"
+    )
+    assert finalize(text) == (
+        "# 22. Changelog\n\n## [Unreleased]\n\n## [0.5.0](https://example/compare) (2026-11-01)\n\n\n"
+        "### Bug Fixes\n\n* **x:** y ([1234567](https://example/c/1234567))\n"
+        "* **x:** z ([fedcba9](https://example/c/fedcba9))\n\n"
+        "## [0.4.0](https://example/compare) (2026-10-06)\n"
+    )
+
+
 def test_two_unfinalized_releases_are_refused_rather_than_one_dropped():
     text = "# C\n\n## [0.6.0](x) (d)\n\n* new\n\n## [0.5.0](x) (d)\n\n* older\n\n## [Unreleased]\n\n- curated\n"
     with pytest.raises(ValueError, match="more than one release section"):
@@ -235,7 +251,9 @@ def test_an_entry_edited_after_the_release_is_refused_rather_than_misfiled():
 
 def test_no_changelog_section_lists_one_entry_twice():
     """merge=union keeps both sides of an edited line: two entries with one
-    bold title in a section are a union-merge duplicate, not two changes."""
+    bold title in a section are a union-merge duplicate, not two changes. A
+    release-please ``* `` bullet whose subject repeats is one change listed
+    once per develop and main commit (#418)."""
     import collections
 
     text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
@@ -243,6 +261,9 @@ def test_no_changelog_section_lists_one_entry_twice():
         titles = re.findall(r"^- \*\*(.+?)\*\*", section, flags=re.M)
         # A title ending in ":" is a category label ("Critical:"), repeated by design.
         repeated = [t for t, count in collections.Counter(titles).items() if count > 1 and not t.endswith(":")]
+        assert not repeated, (section.splitlines()[0], repeated)
+        subjects = re.findall(r"^\* (.+?) \(\[", section, flags=re.M)
+        repeated = [s for s, count in collections.Counter(subjects).items() if count > 1]
         assert not repeated, (section.splitlines()[0], repeated)
 
 

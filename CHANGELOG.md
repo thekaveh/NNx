@@ -64,20 +64,14 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 ### Bug Fixes
 
 * **checkpoint:** refuse unreplayable transforms in to_file(format="safetensors") ([31a4258](https://github.com/thekaveh/NNx/commit/31a425893ce68ead6dee07aca0d721b3bc23a96e))
-* **checkpoint:** refuse unreplayable transforms in to_file(format="safetensors") ([5c4bc22](https://github.com/thekaveh/NNx/commit/5c4bc2237a74d04800b26c1fa7a78220fc4bbca5))
 * **distributed:** agree update listeners again at each epoch's start ([#768](https://github.com/thekaveh/NNx/issues/768)) ([b774c35](https://github.com/thekaveh/NNx/commit/b774c35e8dbec6a6bb12b6268f24c7101bc7c449))
-* **distributed:** agree update listeners again at each epoch's start ([#768](https://github.com/thekaveh/NNx/issues/768)) ([918cb4a](https://github.com/thekaveh/NNx/commit/918cb4ae5c25bbf3b1b080c3dc6ea0a3357a6d5e))
-* keep import nnx working when torch drops the batched-tensor probes ([3c23214](https://github.com/thekaveh/NNx/commit/3c23214152843fa9c274df52b5c25c628c594a17)), closes [#766](https://github.com/thekaveh/NNx/issues/766)
 * keep import nnx working when torch drops the batched-tensor probes ([#766](https://github.com/thekaveh/NNx/issues/766)) ([0c7e650](https://github.com/thekaveh/NNx/commit/0c7e650bebeb1477804a31e7339b925e686ae044))
 
 ### Documentation
 
 * announce that Python 3.10 support ends in the next minor release ([#759](https://github.com/thekaveh/NNx/issues/759)) ([96ec91c](https://github.com/thekaveh/NNx/commit/96ec91caaacf794ca34e7adfa9247598f5bb1eae))
-* announce that Python 3.10 support ends in the next minor release ([#759](https://github.com/thekaveh/NNx/issues/759)) ([9490244](https://github.com/thekaveh/NNx/commit/94902449ed9f9d7dd7376d3368b95fcc1265a340))
 * **changelog:** name the 0.4.1 files the new JSON depth bounds refuse ([#762](https://github.com/thekaveh/NNx/issues/762)) ([5ad5814](https://github.com/thekaveh/NNx/commit/5ad5814b3b2a56b0bf79bdb418a98326159b84f7))
-* **changelog:** name the 0.4.1 files the new JSON depth bounds refuse ([#762](https://github.com/thekaveh/NNx/issues/762)) ([ade8acc](https://github.com/thekaveh/NNx/commit/ade8acc0bd923f4aa2b7b9668611e125b66346b4))
 * credit [@bfs2021](https://github.com/bfs2021) for the report and fix in PR 581 ([3ba77a5](https://github.com/thekaveh/NNx/commit/3ba77a5b9b2ddc2e0b58f865d0a130525287790f))
-* credit [@bfs2021](https://github.com/bfs2021) for the report and fix in PR 581 ([bdf2489](https://github.com/thekaveh/NNx/commit/bdf2489c09620c7e667513f48878c8c189603f2e))
 * drop issue reference from push_to_hub docstring and regenerate API reference ([fae6439](https://github.com/thekaveh/NNx/commit/fae6439f5145563301bffb4787d41ea02032a1af))
 * drop issue references from distributed update-listener prose ([171fa9d](https://github.com/thekaveh/NNx/commit/171fa9dca82f264503425f6df354c31322603024))
 * split over-length paragraphs and drop issue IDs from reader text (0.4.2 audit DA-05, DA-06) ([79c9054](https://github.com/thekaveh/NNx/commit/79c90547f3de9005ff3e22688062c586d6d70ee6))
@@ -103,7 +97,6 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 * finalize the 0.4.2 CHANGELOG section against the curated notes that shipped ([d92873d](https://github.com/thekaveh/NNx/commit/d92873dfc9312c9a70dcde7566875d9d9b6348a1))
 * fix 0.4.2 audit findings in bundle, run, DDP and GGUF text ([00051b0](https://github.com/thekaveh/NNx/commit/00051b0776647d50dc5977dfcade94aa51fd7516))
-* fix 0.4.2 audit findings in bundle, run, DDP and GGUF text ([1a8dc31](https://github.com/thekaveh/NNx/commit/1a8dc31a8c383e10d895c4192c455340c570e690))
 * publish the curated 0.4.2 notes on main ([a639733](https://github.com/thekaveh/NNx/commit/a639733044c2e16513b6dbc3851759723682bb36))
 
 ## [0.4.2](https://github.com/thekaveh/NNx/compare/v0.4.1...v0.4.2) (2026-11-14)
