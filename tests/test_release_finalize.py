@@ -230,6 +230,18 @@ _SYNCED = """# Changelog
 """
 
 
+def test_the_package_init_has_one_marked_version_line_matching_pyproject():
+    """FEAT-065: release-please bumps one fallback version line in
+    src/nnx/__init__.py, and it equals pyproject.toml's version."""
+    import tomllib
+
+    init = (ROOT / "src" / "nnx" / "__init__.py").read_text(encoding="utf-8")
+    marked = [line for line in init.split("\n") if "x-release-please-version" in line]
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    assert marked == [f'    __version__ = "{version}"  # x-release-please-version']
+    assert "pragma: no cover" not in init
+
+
 def test_the_post_release_sync_files_only_what_the_release_shipped():
     """Entries develop added after the release branched stay in
     [Unreleased]; only the shipped ones move under the version."""
