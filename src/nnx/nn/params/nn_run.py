@@ -703,7 +703,7 @@ def _committed_best_checkpoint(runs_root: str, run_id: str, root: Optional[str])
         if committed_epoch is not None and best.idp.epoch_idx > committed_epoch:
             return None
         return best
-    except Exception:  # noqa: BLE001 — a scan over untrusted directories must skip, not abort
+    except Exception:  # a scan over untrusted directories must skip, not abort
         return None
 
 

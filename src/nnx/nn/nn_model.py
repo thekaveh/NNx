@@ -652,7 +652,7 @@ def _rollback_resume(
                 "the resume failed after its restore and the model could not be rolled back "
                 f"({type(error).__name__}: {error})",
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
     finally:
         _restore_rng_state(rng_state, train_loader)
@@ -1517,7 +1517,7 @@ class _CallbackFinalizer:
                     _warn_at_user_frame(
                         f"on_train_end cleanup failed while handling {type(exc).__name__}: {cleanup_error}",
                     )
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass
             return False
 
@@ -1529,7 +1529,7 @@ class _CallbackFinalizer:
                     _warn_at_user_frame(
                         f"additional on_train_end cleanup failed: {cleanup_error}",
                     )
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass
             if self._keep_error:
                 self.error = cleanup_errors[0]
@@ -2654,7 +2654,7 @@ def _with_attempt(
                 f"run {run.id} trained and saved, but its attempt could not be recorded as completed "
                 f"({record_error}); attempt.json still reads 'running'",
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
     return result.with_provenance(recorder.record)
 
