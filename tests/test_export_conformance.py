@@ -565,6 +565,63 @@ def test_the_validator_refuses_contradictions_without_crashing(tmp_path):
 # --- review round 2 ------------------------------------------------------------------------------------------
 
 
+_EVERY_SECTION_REFUSAL = (
+    "malformed conformance record: unknown keys ['extra']; "
+    "format 'not-a-format' is not 'nnx.export-conformance/1'; "
+    "stage 'dependencies' is passed but names failure 'x'; "
+    "stage 'export' is passed but names failure 'x'; "
+    "stage 'check' is passed but names failure 'x'; "
+    "stage 'load' is passed but names failure 'x'; "
+    "stage 'parity' is passed but names failure 'x'; "
+    "input_cases must be a non-empty list of cases; "
+    "the export passed but the model state was not kept: 'kept'; "
+    "artifact 'a' has a malformed sha256; artifact 'a' has an unknown role 'r'; "
+    "artifact 'a' has a malformed size -1; "
+    "a checked record lists its model file, once, as artifacts.model; "
+    "a checked record carries the model's opset; "
+    "tolerances must be finite and non-negative, got {'rtol': -1.0, 'atol': 0.0}; "
+    "config's weights_sha256 is malformed; "
+    "runtime must hold exactly ['name', 'provider', 'session', 'version'], got []; "
+    "exporter must hold exactly ['name', 'options'], got []; "
+    "opset must hold exactly ['model', 'requested'], got []; "
+    "the record's settings are not a profile: KeyError: 'options'; "
+    "runtime must carry the session options this module runs; "
+    "exporter.name must be the exporter its options name; "
+    "artifacts.model must be 'model.onnx', the file a profile loads"
+)
+
+
+def _every_section_broken() -> dict:
+    record = {key: {} for key in conformance._KEYS}
+    record.update(
+        extra=1,
+        format="not-a-format",
+        profile="no-such-profile",
+        status="passed",
+        failure=None,
+        level="executed",
+        stages={name: {"status": "passed", "failure": "x", "detail": None} for name in conformance.STAGES},
+        input_cases=[],
+        model_state="kept",
+        artifacts={
+            "directory": "d",
+            "model": "m.onnx",
+            "files": [{"path": "a", "role": "r", "bytes": -1, "sha256": "XYZ"}],
+        },
+        tolerances={"rtol": -1.0, "atol": 0.0},
+        config={"weights_sha256": "not-hex"},
+        dtype="float32",
+    )
+    return record
+
+
+def test_validate_record_reports_every_section_in_a_fixed_order():
+    """FEAT-061: splitting validate_record keeps every problem and their order."""
+    with pytest.raises(ConformanceError) as refused:
+        conformance.validate_record(_every_section_broken())
+    assert str(refused.value) == _EVERY_SECTION_REFUSAL
+
+
 def test_a_profile_declares_only_what_it_runs_and_tested_names_keep_their_settings(tmp_path):
     for settings in ({"dtype": "float16"}, {"runtime": "tensorrt"}, {"batches": ()}, {"rtol": float("nan")}):
         with pytest.raises(ConformanceError):
