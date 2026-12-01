@@ -4,7 +4,7 @@ release-please's release commit puts a generated commit list under the new
 version heading, above the curated ``## [Unreleased]`` notes. NNx publishes
 the curated notes: this moves them under the version heading in place of the
 generated list and leaves ``## [Unreleased]`` empty above it. Without curated
-notes the generated list stays. A changelog whose first section is already
+notes the generated list stays, without the bullets a change listed twice (once per develop and main commit). A changelog whose first section is already
 ``[Unreleased]`` is left unchanged, so running it again is a no-op.
 
 Nothing commits to a release PR but release-please itself (FIX-033), so the
@@ -33,6 +33,7 @@ release body the workflow publishes on release).
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -57,6 +58,30 @@ def _headings(lines: list[str]) -> list[int]:
         elif not fenced and line.startswith("## "):
             found.append(index)
     return found
+
+
+# A release-please bullet's commit link "([abc1234](url))" or issue link "([#123](url))".
+_GENERATED_LINK = re.compile(r"\s*\(\[(?:[0-9a-f]{7}|#\d+)\]\([^)]*\)\)")
+
+
+def _dedupe_generated(lines: list[str]) -> list[str]:
+    """release-please's generated list without a ``* `` bullet whose text
+    repeats an earlier one in the same ``###`` subsection once its commit and
+    issue links (and a trailing ``, closes …``) are stripped: under gitflow a
+    change lands on develop and on main, and release-please lists both
+    commits (#418)."""
+    kept: list[str] = []
+    seen: set[str] = set()
+    for line in lines:
+        if line.startswith("#"):
+            seen = set()
+        elif line.startswith("* "):
+            text = _GENERATED_LINK.sub("", re.sub(r",\s*closes\s.*$", "", line)).strip()
+            if text in seen:
+                continue
+            seen.add(text)
+        kept.append(line)
+    return kept
 
 
 def _unreleased(lines: list[str]) -> list[str]:
@@ -143,7 +168,7 @@ def finalize(text: str, released: str | None = None) -> str:
     if curated:
         body = [lines[release], "", *curated, ""]
     else:  # nothing curated: keep release-please's list
-        body = lines[release:unreleased]
+        body = _dedupe_generated(lines[release:unreleased])
     head = [UNRELEASED, "", *later, ""] if later else [UNRELEASED, ""]
     return "\n".join([*lines[:release], *head, *body, *lines[following:]])
 
