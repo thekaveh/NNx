@@ -1,5 +1,7 @@
 # 3. Quickstart recipes
 
+Sections continue [Quickstart](quickstart.md)'s numbering: §2.2–§2.22 and §3.
+
 Run the [minimal example](quickstart.md#1-minimal-example) first. The recipes here assume its imports, data loaders and `model`. A block marked `...` is partial: fill in the elided arguments.
 
 ## 2. Common variations
