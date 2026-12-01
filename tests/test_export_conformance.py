@@ -1374,3 +1374,11 @@ def test_the_script_refuses_a_folder_force_cannot_clear(tmp_path, capsys):
     err = capsys.readouterr().err
     assert refused.value.code == 2 and f"{folder} cannot be cleared: PermissionError" in err  # a usage error
     assert "sub" in os.listdir(folder) and not output.exists()  # perhaps partly cleared; nothing written
+
+
+def test_is_sha256_hex_accepts_only_64_lowercase_hex_digits():
+    from nnx._validation import is_sha256_hex
+
+    assert is_sha256_hex("0" * 64) and is_sha256_hex("0123456789abcdef" * 4)
+    for bad in ("0" * 63, "0" * 65, "A" * 64, "g" * 64, "0" * 64 + "\n", b"0" * 64, None, 64):
+        assert not is_sha256_hex(bad), bad

@@ -45,6 +45,7 @@ from .._scheduler_clock import (
     uses_update_clock,
 )
 from .._update_engine import gradients_finite, scaler_step, warn_unowned_trainables
+from .._validation import is_sha256_hex
 from ..compilation import CompileSpec, _CompileHolder, _CompileSession
 from ..components import _BUNDLE_ATTEMPT_PREFIX, ComponentRegistry, ComponentRestoreError, ResumeStatus
 from ..history import (
@@ -188,7 +189,6 @@ _HUB_TOKENIZER_FILENAME = "tokenizer.json"
 _HUB_MANIFEST_FILENAME = "nnx_hub_manifest.json"
 _HUB_MANIFEST_FORMAT = "nnx-hub-manifest"
 _HUB_MANIFEST_VERSION = 1
-_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 _HUB_DIGEST_CHUNK = 1 << 20
 _HUB_MOVE_ORDER = {_HUB_CONFIG_FILENAME: 1, _HUB_MANIFEST_FILENAME: 2}  # the last two moved into place
 
@@ -1383,7 +1383,7 @@ def _manifest_files(raw: str, *, source: str) -> dict[str, tuple[str, int]]:
             raise ValueError(f"{source}: {_HUB_MANIFEST_FILENAME} lists {name!r}, which is not a file of the artifact")
         digest = entry.get("sha256") if isinstance(entry, Mapping) else None
         size = entry.get("size") if isinstance(entry, Mapping) else None
-        if not isinstance(digest, str) or not _SHA256_HEX.fullmatch(digest) or type(size) is not int or size < 0:
+        if not is_sha256_hex(digest) or type(size) is not int or size < 0:
             raise ValueError(f"{source}: {_HUB_MANIFEST_FILENAME} has no valid sha256 and size for {name!r}")
         listed[name] = (digest, size)
     return listed
