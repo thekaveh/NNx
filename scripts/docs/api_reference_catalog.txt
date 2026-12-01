@@ -202,7 +202,7 @@ Generated from runtime signatures and source docstrings as portable Markdown so 
 
 @api nnx.decisions.NLIProvider
 
-@api nnx.decisions.jev members=
+@api nnx.decisions.jev members=SDK_RANGE
 
 @api nnx.decisions.JevProvider
 
@@ -1059,6 +1059,8 @@ End-to-end walkthrough at [Embeddings](embeddings.md). Opt-in via `pip install "
 ### 16.1. Experimental GGUF export
 
 Walkthrough and stock-runtime limitations at [Experimental GGUF export](gguf.md). Opt-in via `pip install "thekaveh-nnx[gguf-write]"`.
+
+@api nnx.interop.gguf members=SUPPORTED_QUANTIZATIONS
 
 @api nnx.interop.gguf.writer.write_gguf
 

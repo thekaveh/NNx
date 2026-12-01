@@ -3668,6 +3668,14 @@ with a ``ResourceWarning`` — close it with ``async with`` inside each
 ``asyncio.run``.
 ```
 
+##### `nnx.decisions.jev.SDK_RANGE`
+
+```python
+nnx.decisions.jev.SDK_RANGE = '>=0.7,<0.8'
+```
+
+Exported value.
+
 
 #### `nnx.decisions.JevProvider`
 
@@ -17312,6 +17320,48 @@ Raises:
 ### 16.1. Experimental GGUF export
 
 Walkthrough and stock-runtime limitations at [Experimental GGUF export](gguf.md). Opt-in via `pip install "thekaveh-nnx[gguf-write]"`.
+
+#### `nnx.interop.gguf`
+
+```python
+module nnx.interop.gguf
+```
+
+GGUF write path for NNx TransformerNN.
+
+**Details**
+
+```text
+GGUF is a container format used by llama.cpp-derived tools. NNx writes
+``TransformerNN`` under the custom ``nnx_transformer`` architecture for
+inspection, archival exchange, or runtimes explicitly patched for NNx.
+Stock llama.cpp, Ollama, and LM Studio do not implement that architecture.
+
+Public surface:
+
+* :func:`write_gguf` — write a single GGUF file from a TransformerNN +
+  tokenizer, at F32 / F16 / BF16. Sub-F16 quantization (Q4_K_M etc.)
+  requires the ``llama-quantize`` C++ binary; we raise a clear error
+  pointing at the official llama.cpp build path rather than silently
+  producing F16.
+* :data:`SUPPORTED_QUANTIZATIONS` — the tuple of quantization strings
+  ``write_gguf`` writes natively: ``('F32', 'F16', 'BF16')``. Sub-F16
+  types route through ``llama-quantize`` instead.
+
+Optional dependency: install with ``pip install 'thekaveh-nnx[gguf-write]'``
+(adds ``gguf>=0.19.0``). The ``gguf`` package is the upstream
+``llama-cpp``-maintained Python writer. Generic parsers can inspect the
+container, but executable compatibility remains architecture-specific.
+```
+
+##### `nnx.interop.gguf.SUPPORTED_QUANTIZATIONS`
+
+```python
+nnx.interop.gguf.SUPPORTED_QUANTIZATIONS = ('F32', 'F16', 'BF16')
+```
+
+Exported value.
+
 
 #### `nnx.interop.gguf.writer.write_gguf`
 
