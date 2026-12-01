@@ -281,15 +281,20 @@ def test_a_synthetic_collection_trains_saves_and_reloads_through_the_registered_
 
 def test_rendering_weights_batch_records_by_their_labeled_graph_count():
     from nnx.nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
-    from nnx.nn.params.nn_run import _mean_field
+    from nnx.nn.params.nn_run import _epoch_values, _field_total
 
     records = [
         NNEvaluationDataPoint(loss=1.5, kind="categorical", count=2, status="ok"),
         NNEvaluationDataPoint(loss=3.0, kind="categorical", count=1, status="ok"),
     ]
-    assert _mean_field(records, "loss") == pytest.approx(2.0)  # (1 + 2 + 3) / 3, not 2.25
-    assert _mean_field([NNEvaluationDataPoint(loss=1.5), NNEvaluationDataPoint(loss=3.0)], "loss") == 2.25
-    assert math.isnan(_mean_field([NNEvaluationDataPoint()], "error"))
+    total, weight = _field_total(records, "loss")
+    assert total / weight == pytest.approx(2.0)  # (1 + 2 + 3) / 3, not 2.25
+    total, weight = _field_total([NNEvaluationDataPoint(loss=1.5), NNEvaluationDataPoint(loss=3.0)], "loss")
+    assert total / weight == 2.25
+    # No record has the field: weight 0, which the chart plots as NaN.
+    missing = _field_total([NNEvaluationDataPoint()], "error")
+    assert missing == (0.0, 0)
+    assert math.isnan(_epoch_values(None, missing, missing, None, None)["train_err"])
 
 
 def test_a_history_journal_weights_its_epoch_rows_like_the_eager_chart():
