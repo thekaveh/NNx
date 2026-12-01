@@ -427,3 +427,46 @@ def test_two_unbaked_calls_compose():
     assert nnx_prune.magnitude_prune(net, 0.5, bake=False) == 2
     assert _zero_fraction(net[0]) == 0.75
     assert _zero_fraction(net[2]) == 0.75
+
+
+class _Aliased(nn.Module):
+    """One Linear registered under two names, ``a.x`` and ``b.x``, beside another."""
+
+    def __init__(self):
+        super().__init__()
+        shared = nn.Linear(8, 8)
+        self.a = nn.ModuleDict({"x": shared})
+        self.b = nn.ModuleDict({"x": shared})
+        self.other = nn.Linear(8, 8)
+
+
+def test_magnitude_prune_matches_a_shared_linear_on_its_second_path():
+    torch.manual_seed(0)
+    net = _Aliased()
+    assert nnx_prune.magnitude_prune(net, 0.5, layer_pattern="b.*") == 1
+    assert int((net.a["x"].weight == 0).sum()) == 32  # half of 64, pruned once through either name
+    assert int((net.other.weight == 0).sum()) == 0
+
+
+def test_magnitude_prune_takes_several_patterns_and_joins_the_keyword():
+    torch.manual_seed(0)
+    net = _TinyNet()
+    assert nnx_prune.magnitude_prune(net, 0.5, "layers.0", "layers.2") == 2
+    assert int((net.layers[1].weight == 0).sum()) == 0
+    other = _TinyNet()
+    assert nnx_prune.magnitude_prune(other, 0.5, "layers.0", layer_pattern="layers.1") == 2
+    assert int((other.layers[2].weight == 0).sum()) == 0
+
+
+@pytest.mark.parametrize("bad", [True, "0.5", None, float("nan")])
+def test_magnitude_prune_refuses_a_sparsity_that_is_not_a_real_number(bad):
+    net = _TinyNet()
+    before = [layer.weight.detach().clone() for layer in net.layers]
+    with pytest.raises(ValueError, match="sparsity"):
+        nnx_prune.magnitude_prune(net, bad)
+    assert all(torch.equal(b, layer.weight) for b, layer in zip(before, net.layers, strict=True))
+
+
+def test_magnitude_prune_refuses_a_pattern_that_is_not_a_string():
+    with pytest.raises(TypeError, match="a layer pattern must be a string"):
+        nnx_prune.magnitude_prune(_TinyNet(), 0.5, 3)  # type: ignore[arg-type]
