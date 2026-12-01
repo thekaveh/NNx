@@ -226,7 +226,7 @@ def _response_metadata(response: Any, provider: str, requested: Optional[str]) -
         meta["requested_model"] = requested
     try:
         request_id = response.request_id
-    except Exception:  # noqa: BLE001 - a response built without HTTP metadata has no request id
+    except Exception:  # a response built without HTTP metadata has no request id
         request_id = None
     if isinstance(request_id, str):
         meta["request_id"] = request_id
