@@ -118,11 +118,6 @@ def attempts(monkeypatch):
     return written
 
 
-def _only_run_dir() -> str:
-    (name,) = [name for name in os.listdir("runs") if not name.startswith(".")]
-    return os.path.join("runs", name)
-
-
 def _assert_same_weights(a: NNModel, b: NNModel) -> None:
     for name, tensor in a.net.state_dict().items():
         torch.testing.assert_close(b.net.state_dict()[name], tensor, rtol=RTOL, atol=ATOL)

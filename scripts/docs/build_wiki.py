@@ -784,13 +784,6 @@ def _list_items_after(text: str, open_items: ListItems) -> ListItems:
     return open_items
 
 
-def _list_indent_after(text: str, active_list_indent: int = 0) -> int:
-    """The deepest open list item's content indent after the lines of
-    ``text``, from one item open at ``active_list_indent`` (0: none)."""
-    open_items = _list_items_after(text, ((0, active_list_indent),) if active_list_indent else ())
-    return open_items[-1][1] if open_items else 0
-
-
 def iter_reference_definitions(text: str, open_items: ListItems = ()):
     """Yield single- and continuation-line reference definitions.
     ``open_items`` are the list items still open where ``text`` starts
