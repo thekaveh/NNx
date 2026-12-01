@@ -23,23 +23,30 @@ hardware should either skip pruning altogether or use
 
 from __future__ import annotations
 
-import fnmatch
+from typing import Optional
 
 from torch import nn
 
+from ._select import _matched_linears, _patterns
 
-def semi_structured_24(net: nn.Module, *, layer_pattern: str = "*") -> int:
+
+def semi_structured_24(net: nn.Module, *layer_patterns: str, layer_pattern: Optional[str] = None) -> int:
     """Swap each matched :class:`nn.Linear`'s weight with a 2:4
     semi-structured sparse tensor via :func:`torchao.sparsity.sparsify_`.
 
     Args:
         net: root module to walk. The function mutates ``net`` in place.
-        layer_pattern: fnmatch glob against dotted submodule name.
-            ``"*"`` (the default) matches every :class:`nn.Linear`.
+        *layer_patterns: fnmatch globs against dotted submodule paths, as
+            :func:`nnx.peft.apply_lora_to` takes them. Every registration
+            path counts, so a Linear shared by two paths is selected
+            through either and swapped once.
+        layer_pattern: one more glob, kept for existing callers; it joins
+            ``layer_patterns``. With neither, every :class:`nn.Linear`
+            matches (``"*"``).
 
     Returns:
         The number of :class:`nn.Linear` submodules that were swapped.
-        ``0`` if ``layer_pattern`` matched nothing (in which case the
+        ``0`` if no pattern matched (in which case the
         underlying ``torchao.sparsity.sparsify_`` is NOT invoked — this
         avoids an unnecessary torchao dispatch and the CUDA-only kernel
         error on CPU runners with no Linear targets to swap).
@@ -83,13 +90,9 @@ def semi_structured_24(net: nn.Module, *, layer_pattern: str = "*") -> int:
             "(or `pip install 'torchao>=0.17'` directly)."
         ) from error
 
-    # Two-phase: enumerate the matched-Linear set FIRST so we can
-    # return the count and short-circuit when there's nothing to do.
-    # The same name list also drives the filter_fn we pass to torchao.
-    targets: set[str] = set()
-    for name, mod in net.named_modules():
-        if isinstance(mod, nn.Linear) and fnmatch.fnmatchcase(name, layer_pattern):
-            targets.add(name)
+    # Two-phase: select the matched Linears FIRST, on every registration path,
+    # so we can return the count and short-circuit when there's nothing to do.
+    targets = _matched_linears(net, _patterns(layer_patterns, layer_pattern, "semi_structured_24"))
 
     if not targets:
         # No-op fast path: avoid invoking torchao at all when the
@@ -97,13 +100,16 @@ def semi_structured_24(net: nn.Module, *, layer_pattern: str = "*") -> int:
         # the call graph for users who want to dry-run their pattern.
         return 0
 
+    pending = {id(module) for _, module in targets}
+
     def _filter(mod: nn.Module, fqn: str) -> bool:
-        # torchao calls this for every submodule. Accept only the
-        # nn.Linear instances whose dotted name made the targets set
-        # — re-checking the isinstance here is defensive (a future
-        # torchao change could pass non-Linear modules through the
-        # filter for non-Linear sparsity workflows).
-        return isinstance(mod, nn.Linear) and fqn in targets
+        # torchao asks per submodule path. Accept each matched Linear once,
+        # by identity, so a Linear shared by two paths is swapped once,
+        # whichever path torchao reaches it by.
+        if isinstance(mod, nn.Linear) and id(mod) in pending:
+            pending.discard(id(mod))
+            return True
+        return False
 
     ao_sparsity.sparsify_(net, ao_sparsity.semi_sparse_weight(), _filter)
     return len(targets)
