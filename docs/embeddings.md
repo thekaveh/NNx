@@ -20,7 +20,7 @@ If you don't have pairs, or your off-the-shelf embedding is already good enough,
 pip install "thekaveh-nnx[embeddings]"
 ```
 
-Pulls in `faiss-cpu` and `sentence-transformers`. Both are optional at import time: `import nnx.embeddings` works even without them — the `ImportError` is deferred to the call site that actually needs each one.
+Pulls in `faiss-cpu` (used by `export_to_faiss`) and `sentence-transformers` (a convenience backbone source: NNx never imports it, and any `nn.Module` that maps `list[str]` to a tensor works). `import nnx.embeddings` works without either; `export_to_faiss` raises an `ImportError` naming the extra when `faiss` is missing.
 
 On macOS, the `faiss-cpu` and `torch` wheels each bundle their own OpenMP runtime. A process that loads both can abort ("OMP: Error #15") or crash inside a FAISS search. Set `KMP_DUPLICATE_LIB_OK=TRUE` and `OMP_NUM_THREADS=1` before you import either library. [`examples/ranking_offline.py`](https://github.com/thekaveh/NNx/blob/main/examples/ranking_offline.py) shows how.
 
