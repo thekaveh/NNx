@@ -32,8 +32,16 @@ Run:
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 import zlib
+
+# macOS: the faiss-cpu and torch wheels each bundle an OpenMP runtime, and
+# a process that loads both aborts ("OMP: Error #15") or crashes in the
+# FAISS search. Set before either library loads. Linux needs neither.
+if sys.platform == "darwin":
+    os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 import torch
 from torch import nn

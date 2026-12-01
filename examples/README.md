@@ -37,6 +37,7 @@ Working from a git checkout instead of PyPI? See [CONTRIBUTING.md §1](../CONTRI
 **Which examples are evidence.** `tests/test_examples_smoke.py` imports every
 example, runs many of them end to end and executes their bounded helpers.
 Examples that are only imported are references, not evidence that they work.
+Import-only today (no test executes them): 06, 13, 14, 17, 18, 19, 21, 23 and 24.
 Examples 01, 05 and 26 are the registered scenarios of the
 [feature-composition matrix](../docs/feature-composition.md) (`EX-01`, `EX-05`,
 `EX-26`). To check one:
