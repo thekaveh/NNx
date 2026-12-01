@@ -43,7 +43,8 @@ from __future__ import annotations
 
 import math
 import numbers
-from typing import Any, Optional
+import re
+from typing import Any, Optional, TypeGuard
 
 
 def require_finite_real(
@@ -247,3 +248,12 @@ def required_id(value: Any, what: str, *, error: type[Exception]) -> str:
     if not isinstance(value, str) or not value:
         raise error(f"{what} must be a non-empty string, got {value!r}")
     return value
+
+
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+
+
+def is_sha256_hex(value: object) -> TypeGuard[str]:
+    """Whether ``value`` is a SHA-256 digest as NNx writes it: a ``str`` of
+    exactly 64 lowercase hex digits."""
+    return isinstance(value, str) and _SHA256_HEX.fullmatch(value) is not None
