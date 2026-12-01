@@ -13,8 +13,9 @@ def pickle_with_trailing_defaults(cls: type) -> None:
     restored a half-built object that failed on first use (``repr``, ``==``,
     re-pickling). The stored layout — a list of field values in declaration
     order — is unchanged, so new fields must only ever be appended. Attached
-    after the class exists: on Python 3.10, ``dataclass(slots=True)``
-    replaces pickling hooks defined in the class body with its own.
+    after the class exists: Python 3.10 (no longer supported) replaced
+    class-body hooks of a ``dataclass(slots=True)`` with its own, and
+    attaching them afterwards works on every version.
     """
 
     def getstate(self: Any) -> list[Any]:

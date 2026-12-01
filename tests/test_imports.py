@@ -1,10 +1,7 @@
-"""Smoke tests: every module in nnx imports without error.
+"""Smoke tests: each subpackage and a sample of modules import without error.
 
 This catches broken imports early — most common rot when restructuring.
-The full list below is intentionally exhaustive: when a new module lands
-under src/nnx/, add it here so the next refactor surfaces broken imports
-loudly rather than letting them linger until someone tries to use the
-affected feature.
+The list is a sample, not every module in nnx.
 
 Each test asserts one named symbol per module rather than `module is
 not None` (Python guarantees the latter on successful import — the

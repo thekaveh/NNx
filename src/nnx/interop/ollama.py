@@ -162,12 +162,7 @@ def export_ollama_modelfile(
     )
 
     modelfile_path = out_dir / "Modelfile"
-    # encoding="utf-8" explicit so a non-ASCII SYSTEM prompt / TEMPLATE
-    # (Asian-language fine-tunes, emoji prompts) round-trips correctly
-    # on Windows pre-PEP-686, where Path.write_text would otherwise fall
-    # back to the locale code page (cp1252) and silently mojibake.
-    # Matches the convention every other text-mode write in src/nnx
-    # carries (`feedback_utf8_explicit_text_opens`).
+    # written atomically, UTF-8, through _atomic_write_text
     from ..nn.params.nn_run import _CREATED_FILE_MODE, _atomic_write_text  # lazy: the run module is heavy
 
     _atomic_write_text(
