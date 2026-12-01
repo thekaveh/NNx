@@ -209,3 +209,33 @@ def test_semi_structured_24_refuses_a_cpu_weight_with_runtime_error():
     torch.manual_seed(0)
     with pytest.raises(RuntimeError, match="CUDA"):
         nnx_prune.semi_structured_24(_LinearOnly())
+
+
+def _record_filtered(monkeypatch) -> list[str]:
+    seen: list[str] = []
+
+    def fake_sparsify_(model, config, filter_fn=None):
+        for name, mod in model.named_modules():
+            if filter_fn is not None and filter_fn(mod, name):
+                seen.append(name)
+        return model
+
+    monkeypatch.setattr(torchao_sparsity, "sparsify_", fake_sparsify_)
+    return seen
+
+
+def test_semi_structured_24_matches_a_shared_linear_on_its_second_path(monkeypatch):
+    seen = _record_filtered(monkeypatch)
+    shared = nn.Linear(32, 32)
+    net = nn.Module()
+    net.a = nn.ModuleDict({"x": shared})
+    net.b = nn.ModuleDict({"x": shared})
+    net.other = nn.Linear(32, 32)
+    assert nnx_prune.semi_structured_24(net, layer_pattern="b.*") == 1
+    assert seen == ["a.x"]  # the shared Linear, accepted by identity under the path torchao reports
+
+
+def test_semi_structured_24_takes_several_patterns(monkeypatch):
+    seen = _record_filtered(monkeypatch)
+    assert nnx_prune.semi_structured_24(_LinearOnly(), "fc1", "fc3") == 2
+    assert seen == ["fc1", "fc3"]

@@ -14803,7 +14803,7 @@ No public description is currently available.
 #### `nnx.prune.magnitude.magnitude_prune`
 
 ```python
-nnx.prune.magnitude.magnitude_prune(net: 'nn.Module', sparsity: 'float', *, layer_pattern: 'str' = '*', bake: 'bool' = True) -> 'int'
+nnx.prune.magnitude.magnitude_prune(net: 'nn.Module', sparsity: 'float', *layer_patterns: 'str', layer_pattern: 'Optional[str]' = None, bake: 'bool' = True) -> 'int'
 ```
 
 Zero the smallest-magnitude entries of every matched layer's weight.
@@ -14811,8 +14811,8 @@ Zero the smallest-magnitude entries of every matched layer's weight.
 **Details**
 
 ```text
-For each :class:`nn.Linear` submodule of ``net`` whose dotted name
-matches ``layer_pattern`` (fnmatch glob), call
+For each :class:`nn.Linear` of ``net`` one of whose dotted registration
+paths matches one of the layer patterns (fnmatch globs), call
 :func:`torch.nn.utils.prune.l1_unstructured` with
 ``amount=sparsity``. PyTorch's implementation zeros
 ``round(sparsity · weight.numel())`` entries — the ones with the
@@ -14824,8 +14824,13 @@ Args:
         is a valid no-op; ``1.0`` is rejected here — a fully-zeroed
         Linear is never useful (torch itself would accept
         ``amount=1.0`` and silently zero the whole weight).
-    layer_pattern: fnmatch glob against dotted submodule name.
-        ``"*"`` (the default) matches every :class:`nn.Linear`.
+    *layer_patterns: fnmatch globs against dotted submodule paths, as
+        :func:`nnx.peft.apply_lora_to` takes them. Every registration
+        path counts, so a Linear shared by two paths is selected
+        through either and pruned once.
+    layer_pattern: one more glob, kept for existing callers; it joins
+        ``layer_patterns``. With neither, every :class:`nn.Linear`
+        matches (``"*"``).
     bake: when ``True`` (default), call
         :func:`torch.nn.utils.prune.remove` immediately after each
         layer is pruned. The mask is baked into a plain ``weight``
@@ -14842,10 +14847,10 @@ Args:
 
 Returns:
     The number of :class:`nn.Linear` submodules that were pruned.
-    ``0`` if ``layer_pattern`` matched nothing.
+    ``0`` if no pattern matched.
 
 Raises:
-    ValueError: if ``sparsity`` is outside ``[0, 1)``; if a matched
+    ValueError: if ``sparsity`` is not a finite real number in ``[0, 1)``; if a matched
         Linear has a parametrized weight (a
         ``torch.nn.utils.parametrize`` parametrization such as
         ``parametrizations.weight_norm`` / ``spectral_norm`` /
@@ -14856,6 +14861,7 @@ Raises:
         (``nn.MultiheadAttention``'s ``out_proj``, or the ``base`` of
         a :class:`~nnx.peft.DoRALinear`). Every check runs before any
         layer is pruned, so a refused call modifies nothing.
+    TypeError: if a layer pattern is not a string.
 
 **Idempotency note:** with ``bake=True``, calling ``magnitude_prune``
 twice at the same ``sparsity`` is a no-op for the second call —
@@ -14869,7 +14875,7 @@ the remaining weights (0.5 twice leaves 0.75 zero).
 #### `nnx.prune.semi_structured.semi_structured_24`
 
 ```python
-nnx.prune.semi_structured.semi_structured_24(net: 'nn.Module', *, layer_pattern: 'str' = '*') -> 'int'
+nnx.prune.semi_structured.semi_structured_24(net: 'nn.Module', *layer_patterns: 'str', layer_pattern: 'Optional[str]' = None) -> 'int'
 ```
 
 Swap each matched `nn.Linear`'s weight with a 2:4 semi-structured sparse tensor via `torchao.sparsity.sparsify_`.
@@ -14879,12 +14885,17 @@ Swap each matched `nn.Linear`'s weight with a 2:4 semi-structured sparse tensor 
 ```text
 Args:
     net: root module to walk. The function mutates ``net`` in place.
-    layer_pattern: fnmatch glob against dotted submodule name.
-        ``"*"`` (the default) matches every :class:`nn.Linear`.
+    *layer_patterns: fnmatch globs against dotted submodule paths, as
+        :func:`nnx.peft.apply_lora_to` takes them. Every registration
+        path counts, so a Linear shared by two paths is selected
+        through either and swapped once.
+    layer_pattern: one more glob, kept for existing callers; it joins
+        ``layer_patterns``. With neither, every :class:`nn.Linear`
+        matches (``"*"``).
 
 Returns:
     The number of :class:`nn.Linear` submodules that were swapped.
-    ``0`` if ``layer_pattern`` matched nothing (in which case the
+    ``0`` if no pattern matched (in which case the
     underlying ``torchao.sparsity.sparsify_`` is NOT invoked — this
     avoids an unnecessary torchao dispatch and the CUDA-only kernel
     error on CPU runners with no Linear targets to swap).

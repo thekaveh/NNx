@@ -26,25 +26,27 @@ additions on top of the raw PyTorch API:
 
 from __future__ import annotations
 
-import fnmatch
+from typing import Optional
 
 import torch.nn.utils.prune as torch_prune
 from torch import nn
 
 from .._reparameterization import weight_reparameterization
+from .._validation import require_finite_real, shown
+from ._select import _matched_linears, _patterns
 
 
 def magnitude_prune(
     net: nn.Module,
     sparsity: float,
-    *,
-    layer_pattern: str = "*",
+    *layer_patterns: str,
+    layer_pattern: Optional[str] = None,
     bake: bool = True,
 ) -> int:
     """Zero the smallest-magnitude entries of every matched layer's weight.
 
-    For each :class:`nn.Linear` submodule of ``net`` whose dotted name
-    matches ``layer_pattern`` (fnmatch glob), call
+    For each :class:`nn.Linear` of ``net`` one of whose dotted registration
+    paths matches one of the layer patterns (fnmatch globs), call
     :func:`torch.nn.utils.prune.l1_unstructured` with
     ``amount=sparsity``. PyTorch's implementation zeros
     ``round(sparsity · weight.numel())`` entries — the ones with the
@@ -56,8 +58,13 @@ def magnitude_prune(
             is a valid no-op; ``1.0`` is rejected here — a fully-zeroed
             Linear is never useful (torch itself would accept
             ``amount=1.0`` and silently zero the whole weight).
-        layer_pattern: fnmatch glob against dotted submodule name.
-            ``"*"`` (the default) matches every :class:`nn.Linear`.
+        *layer_patterns: fnmatch globs against dotted submodule paths, as
+            :func:`nnx.peft.apply_lora_to` takes them. Every registration
+            path counts, so a Linear shared by two paths is selected
+            through either and pruned once.
+        layer_pattern: one more glob, kept for existing callers; it joins
+            ``layer_patterns``. With neither, every :class:`nn.Linear`
+            matches (``"*"``).
         bake: when ``True`` (default), call
             :func:`torch.nn.utils.prune.remove` immediately after each
             layer is pruned. The mask is baked into a plain ``weight``
@@ -74,10 +81,10 @@ def magnitude_prune(
 
     Returns:
         The number of :class:`nn.Linear` submodules that were pruned.
-        ``0`` if ``layer_pattern`` matched nothing.
+        ``0`` if no pattern matched.
 
     Raises:
-        ValueError: if ``sparsity`` is outside ``[0, 1)``; if a matched
+        ValueError: if ``sparsity`` is not a finite real number in ``[0, 1)``; if a matched
             Linear has a parametrized weight (a
             ``torch.nn.utils.parametrize`` parametrization such as
             ``parametrizations.weight_norm`` / ``spectral_norm`` /
@@ -88,6 +95,7 @@ def magnitude_prune(
             (``nn.MultiheadAttention``'s ``out_proj``, or the ``base`` of
             a :class:`~nnx.peft.DoRALinear`). Every check runs before any
             layer is pruned, so a refused call modifies nothing.
+        TypeError: if a layer pattern is not a string.
 
     **Idempotency note:** with ``bake=True``, calling ``magnitude_prune``
     twice at the same ``sparsity`` is a no-op for the second call —
@@ -96,18 +104,20 @@ def magnitude_prune(
     ``bake=False`` the masks compose: a second call prunes ``sparsity`` of
     the remaining weights (0.5 twice leaves 0.75 zero).
     """
-    if not (0.0 <= sparsity < 1.0):
-        raise ValueError(f"magnitude_prune sparsity must be in [0, 1), got {sparsity}")
+    # A bool, a string, NaN or ±inf is refused by name; the range keeps its message.
+    sparsity = require_finite_real(
+        sparsity,
+        "sparsity",
+        owner="magnitude_prune",
+        minimum=0,
+        maximum=1,
+        exclusive_max=True,
+        domain_message=f"magnitude_prune sparsity must be in [0, 1), got {shown(sparsity, real=True)}",
+    )
 
-    # Two-phase: collect targets first, then mutate. Iterating
-    # named_modules() while reassigning child attributes via
-    # `prune.l1_unstructured` registers a forward_pre_hook that doesn't
-    # alter traversal order today, but collecting up-front keeps the
-    # function defensive against any future PyTorch internals change.
-    targets: list[tuple[str, nn.Linear]] = []
-    for name, mod in net.named_modules():
-        if isinstance(mod, nn.Linear) and fnmatch.fnmatchcase(name, layer_pattern):
-            targets.append((name, mod))
+    # Two-phase: collect targets first (on every registration path, each Linear
+    # once), then mutate, so no refusal below can leave the net half pruned.
+    targets = _matched_linears(net, _patterns(layer_patterns, layer_pattern, "magnitude_prune"))
     # A parametrized weight is computed, not a registered Parameter, so torch's
     # pruning fails on it mid-loop, after earlier matches were already pruned
     # (FIX-086). Refuse every such target before touching any of them.

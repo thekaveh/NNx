@@ -19,6 +19,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **A calibrated prediction records its calibration split**, and `select_threshold` refuses to tune a threshold on it.
 - **Paradigm steps leave classification metrics unset.** The DPO, JEPA, SimCLR, text-contrastive and diffusion train steps report `f1`, `recall`, `accuracy` and `precision` as `None` instead of a fabricated `0.0`; Mixup and CutMix keep their weighted `accuracy` and report `None` for the other three. Saved records (`idps.csv`, checkpoint metadata) hold an empty value where they held `0.0`. `loss`, `error`, DPO's reward diagnostics in `extra` and run ids are unchanged.
 - **`save_lora_weights` warns on DoRA layers.** It saves only `lora_A` / `lora_B`, so a `DoRALinear`'s learned `magnitude` is not in the file; the call now raises a `UserWarning` naming those layers. Persist a DoRA adapter with the full `state_dict()`.
+- **Pruning matches a shared Linear on every path.** A Linear registered under two names (`a.x` and `b.x`) is selected by a pattern for either and pruned once; before, `layer_pattern="b.*"` missed it because only the first name was checked.
 
 ### Fixed
 
@@ -48,10 +49,12 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **`train_contrastive` validates `n_epochs` and `batch_size` as integer counts.** `n_epochs=True` ran one epoch, and `n_epochs=2.5` failed in `range()` after the backbone had moved and the optimizer was built. A bool or a float for either now raises `ValueError` before any work; NumPy integers are accepted.
 - **`TeacherRecord.provenance` is read-only.** The frozen record stored a plain dict, so `record.provenance["training_rights"] = "x"` changed its equality and `state()` while its hash stayed the same; assigning to it now raises `TypeError`. Records still pickle and deep-copy, and `state()` is unchanged.
 - **Export-conformance weight digests accept bfloat16 weights.** `_weights_digest` raised NumPy's `TypeError` on a bfloat16 tensor; it now hashes such a tensor's bytes under the dtype name `bfloat16`. Digests of every other dtype are byte-identical, so recorded FP32 evidence still replays.
+- **`magnitude_prune` validates `sparsity` as a finite real number.** A string or `None` raised a bare `TypeError` from the comparison; it now raises `ValueError` naming `sparsity`, before any layer is touched. NumPy numbers are accepted.
 
 ### Added
 
 - **DPO packs prompts by default.** `dpo_train_step_factory` places each response directly after its valid prompt, so response log-probabilities no longer depend on prompt padding. This changes DPO results for padded prompts. Pass `prompt_packing=False` to keep the previous layout.
+- **Pruning takes several layer patterns.** `magnitude_prune(net, sparsity, *layer_patterns)` and `semi_structured_24(net, *layer_patterns)` accept fnmatch globs positionally, as `apply_lora_to` does; the `layer_pattern` keyword still works and joins them.
 
 ## [0.5.0](https://github.com/thekaveh/NNx/compare/v0.4.4...v0.5.0) (2026-11-26)
 
