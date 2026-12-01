@@ -73,6 +73,7 @@ import torch
 
 from ._artifacts import parse_json
 from ._config import _freeze_config
+from ._validation import is_sha256_hex
 from .calibration import _FINGERPRINT_SEED, TemperatureCalibrator, _fingerprint_header, _state_fingerprint
 from .components import ComponentRegistry, ComponentRestoreError
 from .models import BatchAdapter, MissingModelFactoryError, ModelFactory, ModelSpec, RuntimeModule
@@ -107,7 +108,6 @@ _MODEL = "model.safetensors"
 _TRAINING = "training.safetensors"
 _GENERATION = re.compile(r"[0-9a-f]{32}")
 _PAYLOAD = re.compile(r"(state\.json|model\.safetensors|training\.safetensors|calibrator-[0-9]+\.json)")
-_SHA256 = re.compile(r"[0-9a-f]{64}")
 _TEMPORARY = re.compile(r"\.bundle\.json\..+")  # a manifest an interrupted export never renamed into place
 _MAX_DEPTH = 64  # nesting deeper than any NNx state: refused before a recursive walk
 _CAPABILITIES = ("inference", "resume")
@@ -535,8 +535,7 @@ def _check_manifest(manifest: Any) -> dict[str, Any]:
         if (
             not isinstance(entry, dict)
             or set(entry) != {"sha256", "size"}
-            or not isinstance(entry["sha256"], str)
-            or not _SHA256.fullmatch(entry["sha256"])
+            or not is_sha256_hex(entry["sha256"])
             or type(entry["size"]) is not int
             or entry["size"] < 0
         ):
