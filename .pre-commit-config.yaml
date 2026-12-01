@@ -3,9 +3,9 @@
 # Run on all files:
 #   pre-commit run --all-files
 repos:
-  # ruff rev should track the pin in pyproject.toml's [dev] extras —
-  # otherwise pre-commit lints under a different rule set than CI / local
-  # `ruff` and 96-file format drift accumulates silently.
+  # ruff rev must equal the ruff version locked in uv.lock (enforced by
+  # tests/test_pypi_publication.py::test_pre_commit_ruff_version_matches_frozen_ci_version);
+  # otherwise pre-commit lints under a different rule set than CI.
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.6
     hooks:

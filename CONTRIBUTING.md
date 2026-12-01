@@ -14,7 +14,7 @@ uv run pre-commit install       # optional but recommended
 
 Diagram fallback generation also needs the native Cairo library: install it
 with `brew install cairo` on macOS or `sudo apt-get install libcairo2` on
-Debian/Ubuntu. CairoSVG itself is pinned in the `docs-publish` dependency group.
+Debian/Ubuntu. CairoSVG itself is pinned (`cairosvg==2.9.1`) in the `docs` extra and the `docs-publish` dependency group.
 
 `--all-extras` installs every optional stack, including the `vision`,
 `graph` and `plots` domains that `import nnx` never loads. A change to the
