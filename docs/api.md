@@ -8251,6 +8251,11 @@ floating scalars are not refused: they are stored as the Python number they
 hold. A NumPy ``timedelta64`` is refused with a ``BundleError``, whatever its
 unit; store a duration as a plain number in a fixed unit instead.
 
+A checkpoint whose resume point fails verification (torn, mixed or a
+digest mismatch) raises ``ResumePointError`` before anything is
+written, and the run id ``"best"`` is refused with ``BundleError``
+(export the id ``NNRun.best_id()`` names).
+
 Every file and directory is flushed to stable storage as resume points
 are (``F_FULLFSYNC`` on macOS, ``fsync`` elsewhere). A filesystem that
 does not support the flush does not fail the export; a real I/O error
