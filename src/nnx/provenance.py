@@ -50,7 +50,7 @@ from typing import TYPE_CHECKING, Any, Optional, Union
 
 import numpy as np
 
-from ._artifacts import check_keys
+from ._artifacts import check_keys, file_digest
 from ._config import _canonical_json
 from ._json_depth import MAX_JSON_DEPTH, too_deep
 from ._probability import CONTAINER_ITERATORS, class_labels
@@ -220,11 +220,8 @@ def hash_file(path: Union[str, os.PathLike[str]], *, chunk_size: int = 1 << 20) 
     # FIX-053: read(0) returns b"" at once, so a zero chunk hashed no bytes and
     # every file got the verified digest of empty input.
     chunk_size = require_count(chunk_size, "chunk_size", owner="hash_file", minimum=1)
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(chunk_size), b""):
-            digest.update(chunk)
-    return IdentityRef("digest", f"sha256:{digest.hexdigest()}")
+    hexdigest, _ = file_digest(path, chunk_size)
+    return IdentityRef("digest", f"sha256:{hexdigest}")
 
 
 def _is_split_manifest(value: Any) -> bool:

@@ -4,7 +4,6 @@ import contextlib
 import contextvars
 import copy
 import functools
-import hashlib
 import inspect
 import json
 import math
@@ -28,7 +27,7 @@ from torch.optim import lr_scheduler
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from .._artifacts import parse_json
+from .._artifacts import file_digest, parse_json
 from .._confusion import LabelCounts, label_counts, label_kind, record_scores
 from .._json_depth import MAX_JSON_DEPTH
 from .._metrics import _resolve_metric_with_provenance, _resolve_scheduler_metric, classification_edp
@@ -189,7 +188,6 @@ _HUB_TOKENIZER_FILENAME = "tokenizer.json"
 _HUB_MANIFEST_FILENAME = "nnx_hub_manifest.json"
 _HUB_MANIFEST_FORMAT = "nnx-hub-manifest"
 _HUB_MANIFEST_VERSION = 1
-_HUB_DIGEST_CHUNK = 1 << 20
 _HUB_MOVE_ORDER = {_HUB_CONFIG_FILENAME: 1, _HUB_MANIFEST_FILENAME: 2}  # the last two moved into place
 
 
@@ -1354,15 +1352,8 @@ def _refuse_shapes_before_build(
         raise type(refusal)(f"refused before the network was built: {refusal}") from error
 
 
-def _file_digest(path: str) -> tuple[str, int]:
-    """The SHA-256 hex digest and the byte size of the file at ``path``."""
-    digest = hashlib.sha256()
-    size = 0
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(_HUB_DIGEST_CHUNK), b""):
-            digest.update(chunk)
-            size += len(chunk)
-    return digest.hexdigest(), size
+# FEAT-086: the shared digest; the old name stays for the Hub manifest code.
+_file_digest = file_digest
 
 
 def _manifest_files(raw: str, *, source: str) -> dict[str, tuple[str, int]]:
