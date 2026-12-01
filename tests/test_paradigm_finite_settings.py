@@ -55,7 +55,6 @@ def test_a_non_finite_setting_is_refused(build, bad):
 
 @pytest.mark.parametrize("bad", BAD)
 def test_text_contrastive_settings_refuse_non_finite_values(bad):
-    pytest.importorskip("sentence_transformers")
     from nnx.embeddings import text_contrastive_train_step_factory, train_contrastive
 
     with pytest.raises(ValueError, match="finite"):
@@ -160,7 +159,6 @@ def test_a_bool_setting_is_refused_naming_the_field(name, flag, tmp_path, monkey
 
 @pytest.mark.parametrize("flag", [True, False])
 def test_text_contrastive_settings_refuse_bool_values(flag):
-    pytest.importorskip("sentence_transformers")
     from nnx.embeddings import text_contrastive_train_step_factory, train_contrastive
 
     with pytest.raises(ValueError, match="temperature.*bool"):
@@ -196,7 +194,6 @@ def test_integer_settings_are_still_accepted(tmp_path, monkeypatch):
 
 
 def test_text_contrastive_integer_settings_and_disabled_clipping_are_accepted():
-    pytest.importorskip("sentence_transformers")
     from nnx.embeddings import text_contrastive_train_step_factory, train_contrastive
 
     text_contrastive_train_step_factory(temperature=1)

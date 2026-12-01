@@ -721,7 +721,8 @@ def test_numpy_strings_and_bools_in_configs_are_stored_as_plain_values():
 
 
 def test_link_categories_refuse_a_bare_string():
-    torch = pytest.importorskip("torch")
+    import torch
+
     from nnx.link_tasks import LinkTaskError, split_links
 
     edges = torch.tensor([[0, 1, 2, 3], [1, 2, 3, 0]])
