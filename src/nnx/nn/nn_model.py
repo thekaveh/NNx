@@ -2530,7 +2530,6 @@ def _distributed_validation(model: Any, ddp: Any, params: Any) -> NNEvaluationDa
     ids = [row for _, rows in gathered for row in rows]
     if len(ids) != len(set(ids)) or sorted(ids) != list(range(loader.partition.n)):
         raise RuntimeError("distributed validation did not score every row exactly once")  # pragma: no cover
-    ddp.validation_ids = ids
     batches = [batch for part, _ in gathered for batch in part]
     replay = _Replay(model)
     return _evaluate(

@@ -157,10 +157,8 @@ def select_linear_slots(
             f"{helper}: {_listed(foreign)} are the base of a {wrapper}, which reads its base's weight "
             "directly; wrapping it would break that layer. Nothing was modified."
         )
-    selected = matched
-
     aliased: dict[int, list[str]] = {}
-    for slot in selected:
+    for slot in matched:
         parent, _ = slots[slot]
         layer_id = id(getattr(parent, slot[1]))
         if len(layer_slots[layer_id]) > 1:
@@ -174,7 +172,7 @@ def select_linear_slots(
             "select only unaliased layers. Tied tensors between distinct modules are not covered "
             "by this check."
         )
-    return [(slots[slot][0], slot[1]) for slot in selected]
+    return [(slots[slot][0], slot[1]) for slot in matched]
 
 
 def wrap_selected_linears(

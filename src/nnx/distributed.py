@@ -582,7 +582,6 @@ class _DDPSession:
             _drop_ddp_frames(error)
             raise
         self.in_step = False
-        self.validation_ids: list[int] = []
 
     def release(self) -> None:
         """Drop the DDP wrapper when ``train()`` ends, however it ends (#478,
