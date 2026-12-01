@@ -31,27 +31,20 @@ keywords = [
     "pytorch", "deep-learning", "graph-neural-networks", "training",
     "checkpointing", "callbacks", "experiments", "reproducibility",
     "neural-networks", "research",
-    # Megamerge subsystems (PRs #29–#37) — surfaced here for PyPI
-    # discoverability now that the package ships these as first-class
-    # entry points rather than thekaveh/ml internals.
+    # First-class subsystems from PRs #29–#37.
     "quantization", "language-model", "transformer", "lora", "peft",
     "diffusion", "knowledge-distillation", "embeddings", "rag",
     "pruning", "model-surgery", "onnx", "gguf",
-    # Additional subsystems flagged by the post-#49 overnight-maintenance
-    # audit as missing from PyPI keywords despite being first-class
-    # entry points in nnx.*. The convention: every first-class nnx.*
-    # subsystem has a keyword here, or a comment naming the existing
-    # keyword that covers it, so PyPI search finds it.
+    # The convention: every first-class nnx.* subsystem has a keyword here,
+    # or a comment naming the existing keyword that covers it, so PyPI
+    # search finds it.
     "qat", "huggingface", "safetensors", "ollama",
     "self-supervised-learning", "jepa", "vision-transformer", "dpo", "moe",
-    # Post-#51 overnight-maintenance pass — three more first-class
-    # entry points that shipped without matching PyPI keywords:
-    # `nnx.lr_finder` (PR #35), `nnx.trainer.Trainer` multi-optim
-    # composite (PR #46), and the cross-cutting Builder pattern
-    # (`<Class>.builder()` on every params dataclass, PRs #43-#46, #48).
+    # nnx.lr_finder (PR #35), the nnx.trainer.Trainer multi-optim
+    # composite (PR #46), and the Builder pattern (`<Class>.builder()` on
+    # every params dataclass, PRs #43-#46, #48).
     "learning-rate-finder", "multi-optimizer", "builder-pattern",
-    # Post-#54 overnight-maintenance pass — nnx.viz (six model-internals
-    # primitives + Captum attribution) had no matching keyword.
+    # nnx.viz (six model-internals primitives + Captum attribution).
     "visualization", "explainability",
     # FEAT-029: nnx.compilation / nnx.benchmarking.
     "torch-compile", "profiling",
