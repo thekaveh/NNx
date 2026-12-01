@@ -68,6 +68,7 @@ import numpy as np
 import torch
 
 from ._artifacts import file_sha256
+from ._validation import is_sha256_hex
 
 __all__ = [
     "EXIT_CODES",
@@ -1111,21 +1112,14 @@ _KEYS = {
 }
 
 
-def validate_record(record: Any) -> None:
-    """Refuse a record that does not follow ``nnx.export-conformance/1``:
-    missing or unknown keys (in the record and in its ``runtime``,
-    ``exporter`` and ``opset``), anything but strict JSON, unknown statuses
-    or failure classes, a failure in the wrong stage (an input case's
-    included), an input case outcome no run gives, a stage that ran after a
-    failed one, inconsistent ``status`` / ``failure`` / ``level``, a passed
-    stage its own evidence contradicts (parity without a compared valid
-    case or with a failed case, an export that changed the model, a check
-    without an opset or a listed model file), malformed hashes or paths,
-    non-finite tolerances, or settings no profile produces (a model or
-    batch larger than a profile allows included)."""
-    if not isinstance(record, Mapping):
-        raise ConformanceError(f"a conformance record is a mapping, got {type(record).__name__}")
-    problems: list[str] = []
+def _stage_status(record: Mapping[str, Any], name: str) -> Any:
+    """The status of stage ``name``, or ``None`` when the stage is not a mapping."""
+    stage = record["stages"][name]
+    return stage.get("status") if isinstance(stage, Mapping) else None
+
+
+def _record_keys_problems(record: Mapping[str, Any], problems: list[str]) -> None:
+    """The record's strict-JSON round trip, its keys and its format."""
     try:
         if json.loads(json.dumps(record, sort_keys=True, allow_nan=False)) != record:
             problems.append("a conformance record is strict JSON: it does not survive a round trip unchanged")
@@ -1138,13 +1132,13 @@ def validate_record(record: Any) -> None:
         raise ConformanceError(f"the record lacks {missing}" + (f"; and has unknown keys {unknown}" if unknown else ""))
     if record["format"] != FORMAT:
         problems.append(f"format {record['format']!r} is not {FORMAT!r}")
+
+
+def _stage_problems(record: Mapping[str, Any], problems: list[str]) -> None:
+    """Each stage's shape, status and failure, and the record's status, failure and level."""
     stages = record["stages"]
     if not isinstance(stages, Mapping) or set(stages) != set(STAGES):
         raise ConformanceError(f"stages must be exactly {list(STAGES)}, got {stages!r}")
-
-    def status(name: str) -> Any:
-        stage = stages[name]
-        return stage.get("status") if isinstance(stage, Mapping) else None
 
     halted = False
     for name in STAGES:
@@ -1163,18 +1157,33 @@ def validate_record(record: Any) -> None:
         if halted and current != "not_run":
             problems.append(f"stage {name!r} ran after an earlier stage did not pass")
         halted = halted or current != "passed"
-    expected_status = "passed" if all(status(s) == "passed" for s in STAGES) else "failed"
+    expected_status = "passed" if all(_stage_status(record, s) == "passed" for s in STAGES) else "failed"
     if record["status"] != expected_status:
         problems.append(f"status {record['status']!r} contradicts the stages ({expected_status})")
     first = next(
-        (stages[s].get("failure") for s in STAGES if status(s) == "failed" and isinstance(stages[s], Mapping)), None
+        (
+            stages[s].get("failure")
+            for s in STAGES
+            if _stage_status(record, s) == "failed" and isinstance(stages[s], Mapping)
+        ),
+        None,
     )
     if record["failure"] != first:
         problems.append(f"failure {record['failure']!r} is not the first failing stage's ({first!r})")
-    level = "executed" if status("parity") == "passed" else "structural" if status("check") == "passed" else "none"
+    level = (
+        "executed"
+        if _stage_status(record, "parity") == "passed"
+        else "structural"
+        if _stage_status(record, "check") == "passed"
+        else "none"
+    )
     if record["level"] != level:
         problems.append(f"level {record['level']!r} contradicts the stages ({level!r})")
 
+
+def _case_problems(record: Mapping[str, Any], problems: list[str]) -> None:
+    """The input cases and their parity outcomes."""
+    stages = record["stages"]
     cases = record["input_cases"]
     if not isinstance(cases, list) or not cases or not all(isinstance(case, Mapping) for case in cases):
         problems.append("input_cases must be a non-empty list of cases")
@@ -1201,10 +1210,10 @@ def validate_record(record: Any) -> None:
             case[key] is None or (_finite(case[key]) and case[key] >= 0) for key in ("max_abs_error", "max_rel_error")
         ):
             problems.append(f"input case {case['name']!r} has a malformed detail or error")
-    if status("parity") not in ("passed", "failed"):
+    if _stage_status(record, "parity") not in ("passed", "failed"):
         if any(set(case) == _CASE_KEYS and dict(case) != _blank(case) for case in cases):
             problems.append("parity did not run, so no input case may carry an outcome")
-    elif status("parity") == "failed":
+    elif _stage_status(record, "parity") == "failed":
         # The stage names the first class its failing cases name, in the order _parity ranks them.
         named = [case.get("failure") for case in cases if case.get("passed") is False]
         ranked = next((kind for kind in _PARITY_RANK if kind in named), None)
@@ -1215,7 +1224,7 @@ def validate_record(record: Any) -> None:
     for case in cases:
         if type(case.get("passed")) is not bool:
             problems.append(f"input case {case.get('name')!r} must say passed as a bool")
-        elif status("parity") in ("passed", "failed"):
+        elif _stage_status(record, "parity") in ("passed", "failed"):
             # Parity ran every case: its outcome, the failure it names and whether it passed agree.
             outcome, failure = case.get("outcome"), case.get("failure")
             given = _OUTCOMES.get(outcome) if isinstance(outcome, str) else None
@@ -1237,27 +1246,35 @@ def validate_record(record: Any) -> None:
                     or (uncompared and described and outcome != "match")
                 ):
                     problems.append(f"input case {case.get('name')!r} {outcome!r} carries the wrong errors or detail")
-    if status("parity") == "passed" and not all(
+    if _stage_status(record, "parity") == "passed" and not all(
         case.get("passed") is True and case.get("outcome") == ("match" if case.get("expect") == "match" else "rejected")
         for case in cases
     ):
         problems.append("parity passed but an input case did not")
+
+
+def _model_state_problems(record: Mapping[str, Any], problems: list[str]) -> None:
+    """The model state against the export stage."""
+    stages = record["stages"]
     state = record["model_state"]
     kept = isinstance(state, Mapping) and set(state) == {"parameters", "gradients", "modes"}
     if kept and not all(type(value) is bool for value in state.values()):
         problems.append(f"model_state holds bools, got {state!r}")
-    elif status("export") == "passed" and not (kept and all(state.values())):
+    elif _stage_status(record, "export") == "passed" and not (kept and all(state.values())):
         problems.append(f"the export passed but the model state was not kept: {state!r}")
-    elif status("export") == "failed" and stages["export"].get("failure") == "state-changed":
+    elif _stage_status(record, "export") == "failed" and stages["export"].get("failure") == "state-changed":
         if not kept or all(state.values()):
             problems.append(f"the export changed the model state, but model_state says otherwise: {state!r}")
-    elif status("export") == "failed" and kept and not all(state.values()):
+    elif _stage_status(record, "export") == "failed" and kept and not all(state.values()):
         problems.append(f"the model state changed, so the export failed as state-changed: {state!r}")
-    elif status("export") not in ("passed", "failed") and state is not None:
+    elif _stage_status(record, "export") not in ("passed", "failed") and state is not None:
         problems.append("the export did not run, so there is no model_state")
     elif state is not None and not kept:
         problems.append(f"model_state is None or holds parameters, gradients and modes, got {state!r}")
 
+
+def _artifact_problems(record: Mapping[str, Any], problems: list[str]) -> None:
+    """The artifact entries, and a checked record's model file and opset."""
     artifacts = record["artifacts"]
     files = artifacts.get("files") if isinstance(artifacts, Mapping) else None
     if (
@@ -1284,23 +1301,24 @@ def validate_record(record: Any) -> None:
             _relative(entry["path"])
         except ConformanceError as error:
             problems.append(str(error))
-        if not (
-            isinstance(entry["sha256"], str)
-            and len(entry["sha256"]) == 64
-            and all(c in "0123456789abcdef" for c in entry["sha256"])
-        ):
+        if not is_sha256_hex(entry["sha256"]):
             problems.append(f"artifact {entry['path']!r} has a malformed sha256")
         if entry["role"] not in ("model", "external-data", "sidecar"):
             problems.append(f"artifact {entry['path']!r} has an unknown role {entry['role']!r}")
         if isinstance(entry["bytes"], bool) or not isinstance(entry["bytes"], int) or entry["bytes"] < 0:
             problems.append(f"artifact {entry['path']!r} has a malformed size {entry['bytes']!r}")
-    if status("check") == "passed":
+    if _stage_status(record, "check") == "passed":
         models = [e for e in files if isinstance(e, Mapping) and e.get("role") == "model"]
         if len(models) != 1 or models[0].get("path") != artifacts.get("model"):
             problems.append("a checked record lists its model file, once, as artifacts.model")
         opset = record["opset"].get("model") if isinstance(record["opset"], Mapping) else None
         if not isinstance(opset, Mapping) or not opset:
             problems.append("a checked record carries the model's opset")
+
+
+def _config_problems(record: Mapping[str, Any], problems: list[str]) -> None:
+    """The tolerances, the config hash, the runtime, exporter and opset, the profile settings and the model file name."""
+    artifacts = record["artifacts"]
     tolerances = record["tolerances"]
     if not isinstance(tolerances, Mapping) or set(tolerances) != {"rtol", "atol"}:
         problems.append("tolerances must hold rtol and atol")
@@ -1309,9 +1327,7 @@ def validate_record(record: Any) -> None:
     weights_sha = record["config"].get("weights_sha256") if isinstance(record["config"], Mapping) else None
     if not isinstance(record["config"], Mapping) or "weights_sha256" not in record["config"]:
         problems.append("config must carry weights_sha256")
-    elif not (
-        isinstance(weights_sha, str) and len(weights_sha) == 64 and all(c in "0123456789abcdef" for c in weights_sha)
-    ):
+    elif not is_sha256_hex(weights_sha):
         problems.append("config's weights_sha256 is malformed")
     for key in ("source", "exporter", "opset", "versions", "runtime"):
         if not isinstance(record[key], Mapping):
@@ -1352,6 +1368,29 @@ def validate_record(record: Any) -> None:
         problems.append("opset.requested must be the exporter options' opset_version")
     if isinstance(artifacts, Mapping) and artifacts.get("model") != MODEL_FILE:
         problems.append(f"artifacts.model must be {MODEL_FILE!r}, the file a profile loads")
+
+
+def validate_record(record: Any) -> None:
+    """Refuse a record that does not follow ``nnx.export-conformance/1``:
+    missing or unknown keys (in the record and in its ``runtime``,
+    ``exporter`` and ``opset``), anything but strict JSON, unknown statuses
+    or failure classes, a failure in the wrong stage (an input case's
+    included), an input case outcome no run gives, a stage that ran after a
+    failed one, inconsistent ``status`` / ``failure`` / ``level``, a passed
+    stage its own evidence contradicts (parity without a compared valid
+    case or with a failed case, an export that changed the model, a check
+    without an opset or a listed model file), malformed hashes or paths,
+    non-finite tolerances, or settings no profile produces (a model or
+    batch larger than a profile allows included)."""
+    if not isinstance(record, Mapping):
+        raise ConformanceError(f"a conformance record is a mapping, got {type(record).__name__}")
+    problems: list[str] = []
+    _record_keys_problems(record, problems)
+    _stage_problems(record, problems)
+    _case_problems(record, problems)
+    _model_state_problems(record, problems)
+    _artifact_problems(record, problems)
+    _config_problems(record, problems)
     if problems:
         raise ConformanceError("malformed conformance record: " + "; ".join(problems))
 
