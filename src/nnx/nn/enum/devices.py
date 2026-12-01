@@ -26,7 +26,7 @@ class Devices(Enum):
 
     @staticmethod
     def get() -> Devices:
-        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        if torch.backends.mps.is_available():
             return Devices.MPS
         elif torch.cuda.is_available():
             return Devices.CUDA

@@ -634,10 +634,9 @@ _CODES = {
     torch.int8: "I8",
     torch.uint8: "U8",
     torch.bool: "BOOL",
+    torch.float8_e4m3fn: "F8_E4M3",
+    torch.float8_e5m2: "F8_E5M2",
 }
-for _name, _code in (("float8_e4m3fn", "F8_E4M3"), ("float8_e5m2", "F8_E5M2")):
-    if hasattr(torch, _name):
-        _CODES[getattr(torch, _name)] = _code
 _BY_CODE = {code: dtype for dtype, code in _CODES.items()}
 
 
@@ -1398,7 +1397,7 @@ def _missing_device(device: Any) -> Optional[str]:
     value = getattr(device, "value", device)
     if value == "cuda" and not torch.cuda.is_available():
         return "the bundle's model runs on CUDA, which this host lacks; pass device=Devices.CPU"
-    if value == "mps" and not (hasattr(torch.backends, "mps") and torch.backends.mps.is_available()):
+    if value == "mps" and not torch.backends.mps.is_available():
         return "the bundle's model runs on MPS, which this host lacks; pass device=Devices.CPU"
     return None
 

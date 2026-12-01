@@ -223,3 +223,25 @@ def test_compare_compile_widens_every_mps_chunk_on_the_cpu(monkeypatch):
     assert benchmarking._abs_diff(reports_mps(a), reports_mps(b)) == benchmarking._abs_diff(a, b) == float("inf")
     b[1] = a[1]
     assert benchmarking._abs_diff(reports_mps(a), reports_mps(b)) == 2.0
+
+
+def test_no_guard_checks_for_a_torch_older_than_the_floor():
+    """FEAT-066: torch>=2.4 always has torch.backends.mps and both float8
+    dtypes, so NNx never tests for them."""
+    import pathlib
+
+    import nnx
+    from nnx.bundles import _BY_CODE, _CODES
+
+    root = pathlib.Path(nnx.__file__).parent
+    guards = [
+        f"{path.relative_to(root)}:{number}"
+        for path in root.rglob("*.py")
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if 'hasattr(torch.backends, "mps")' in line
+        or 'getattr(torch.backends, "mps"' in line
+        or 'hasattr(torch, "float8' in line
+        or "hasattr(torch, _name)" in line
+    ]
+    assert guards == []
+    assert _CODES[torch.float8_e4m3fn] == "F8_E4M3" and _BY_CODE["F8_E5M2"] is torch.float8_e5m2
