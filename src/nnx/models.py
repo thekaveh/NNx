@@ -408,6 +408,8 @@ def _lazy_layers_emulable(module: nn.Module) -> bool:
 
 
 # The lazy layer families torch ships, whose dry-run inference NNx emulates.
+# getattr: these are private torch names a future release may remove (not a
+# guard for torch versions below the floor).
 _LAZY_CONV: Optional[type] = getattr(nn.modules.conv, "_LazyConvXdMixin", None)
 _LAZY_NORM: Optional[type] = getattr(nn.modules.batchnorm, "_LazyNormBase", None)
 
@@ -472,7 +474,8 @@ def _materialized_topology(module: nn.Module, state: Mapping[str, Any]) -> Optio
 
 
 # The layer families torch's lazy layers become, whose attributes a dry run
-# infers from the input (private torch bases: absent ones are skipped).
+# infers from the input. getattr: these are private torch names a future
+# release may remove; an absent one is skipped.
 _CONV: Optional[type] = getattr(nn.modules.conv, "_ConvNd", None)
 _NORM: Optional[type] = getattr(nn.modules.batchnorm, "_NormBase", None)
 
