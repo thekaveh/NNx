@@ -126,7 +126,7 @@ dev = [
     # .[dev]` six months from now can fail CI on rules that didn't
     # exist when the codebase was written.
     "ruff>=0.6,<0.18",
-    "pyright>=1.1.380",    # CI runs `pyright --warnings`; pin here so locals match
+    "pyright>=1.1.380",    # CI runs `pyright --warnings`; floor only; uv.lock pins the version CI runs
     "pre-commit>=3.7,<5",
     "pip-audit==2.10.1",
     "tensorboard>=2.15",   # exercises TensorBoardCallback path in tests
