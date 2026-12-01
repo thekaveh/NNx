@@ -370,3 +370,19 @@ def test_first_class_subsystems_have_a_pypi_keyword(module, keyword):
 
     assert isinstance(getattr(nnx, module), types.ModuleType) and module in nnx.__all__
     assert keyword in keywords, f"pyproject.toml [project] keywords has no {keyword!r} for nnx.{module}"
+
+
+def test_no_blind_except_marker_while_the_rule_is_off():
+    """FEAT-067: ruff does not select BLE, so a `noqa: BLE001` in the package
+    suppresses nothing; none may be added until BLE is enabled."""
+    select = tomllib.loads(_PYPROJECT.read_text(encoding="utf-8"))["tool"]["ruff"]["lint"]["select"]
+    if "BLE" in select:
+        pytest.skip("BLE is enabled: the markers are meaningful")
+    package = pathlib.Path(nnx.__file__).parent
+    marked = [
+        f"{path.relative_to(package)}:{number}"
+        for path in package.rglob("*.py")
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if "BLE001" in line
+    ]
+    assert marked == []

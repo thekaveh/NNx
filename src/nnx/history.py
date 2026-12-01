@@ -944,7 +944,7 @@ class _JournalHistory:
             if not held:
                 try:
                     held.append(_WindowView(self.full()))  # read-only, like the window
-                except Exception as exc:  # noqa: BLE001 — re-raised unless tolerant
+                except Exception as exc:  # re-raised unless tolerant
                     if not tolerant:
                         raise
                     from .nn.callbacks import _warn_at_user_frame
@@ -1192,7 +1192,7 @@ def _resume_epoch(
         return parent_committed if parent_committed >= 0 else None
     try:
         loaded = NNCheckpoint.load(run=parent_id, type=_resume_checkpoint_type(checkpoint), root=root)
-    except Exception:  # noqa: BLE001 — unreadable for any reason: the documented fallback applies
+    except Exception:  # unreadable for any reason: the documented fallback applies
         return None
     return None if loaded is None else loaded.idp.epoch_idx
 
@@ -1336,7 +1336,7 @@ def _parent_prefix(
         return
     try:
         parent_committed: Optional[int] = _committed_epoch(parent, parent_path, root)
-    except Exception:  # noqa: BLE001 — a corrupt LAST: fall back to the child's first record
+    except Exception:  # a corrupt LAST: fall back to the child's first record
         parent_committed = -1
     if parent_committed == -1:
         # The parent's LAST is gone or unreadable, yet the child resumed from
