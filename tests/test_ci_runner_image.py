@@ -155,3 +155,10 @@ def test_the_no_mps_gate_job_fails_every_mps_test_on_a_runner_without_mps():
     assert gate["env"]["NNX_REQUIRE_MPS"] == "1"
     assert "pytest tests -m mps" in gate["run"] and "NNX_REQUIRE_MPS=1 and" in gate["run"]
     assert "torch.backends.mps.is_available()" in steps["The probe fails without an MPS device"]["run"]
+
+
+def test_the_no_mps_gate_job_installs_no_apt_package():
+    """FEAT-062: the hosted gate runs only `pytest -m mps`, and no mps test
+    imports cairosvg, so the job installs nothing with apt."""
+    job = dict((name, job) for workflow, name, job in _jobs() if workflow == "mps.yml")["mps-gate-without-mps"]
+    assert not [step for step in job["steps"] if re.search(r"\bapt(-get)? ", str(step.get("run", "")))]
