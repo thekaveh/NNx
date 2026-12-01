@@ -59,8 +59,8 @@ generated/
 # planning artifacts are not committed — only the implementation is).
 # Without this, a stray local file under docs/specs/ or docs/superpowers/
 # would show up untracked in `git status` and be vulnerable to an
-# accidental `git add -A`. Belt-and-braces; mkdocs.yml already excludes
-# both from the published site.
+# accidental `git add -A`. Belt-and-braces: the generated site holds only
+# the pages docs/manifest.yaml lists, so neither is published.
 docs/specs/
 docs/superpowers/
 
