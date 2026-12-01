@@ -39,11 +39,12 @@ Optional dependencies — install via the ``embeddings`` extra:
 
     pip install "thekaveh-nnx[embeddings]"
 
-The extra pulls ``faiss-cpu`` (for the FAISS index export) and
-``sentence-transformers`` (the canonical backbone source). Both are
-optional at import time; this module imports cleanly without them and
-raises a clear :class:`ImportError` only at the call site that actually
-needs them.
+The extra pulls ``faiss-cpu`` (used by :func:`export_to_faiss`) and
+``sentence-transformers`` (a convenience backbone source: NNx never
+imports it, and any ``nn.Module`` that maps ``list[str]`` to a tensor
+works). This module imports cleanly without either; only
+:func:`export_to_faiss` raises an :class:`ImportError` naming the extra,
+when ``faiss`` is missing.
 """
 
 from __future__ import annotations
