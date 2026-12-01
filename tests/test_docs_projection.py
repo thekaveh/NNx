@@ -206,6 +206,13 @@ def test_product_banner_is_a_raster_only_brand_asset():
     assert not (build_docs.ROOT / "docs" / "diagrams" / "nnx-poster.html").exists()
 
 
+def test_product_banner_stays_under_the_large_file_limit():
+    """FEAT-069: pre-commit's check-added-large-files (--maxkb=500) checks only
+    new files, so an updated banner could grow past it unnoticed."""
+    banner = build_docs.ROOT / "docs" / "assets" / "nnx-poster.png"
+    assert banner.stat().st_size < 500 * 1024
+
+
 def test_audited_copy_does_not_reintroduce_unsupported_claims():
     sources = [build_docs.ROOT / "README.md", *(build_docs.ROOT / "docs").glob("*.md")]
     text = "\n".join(path.read_text(encoding="utf-8") for path in sources)
