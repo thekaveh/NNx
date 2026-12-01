@@ -2755,6 +2755,54 @@ def _observe_epoch_summary(
     summary.observe(terms.target, terms.output, None, terms.normalization_weight, float(scored.numel()))
 
 
+def _training_bar(n_iter: Optional[int]) -> tqdm:
+    """The progress bar both training loops show: ``n_iter`` steps, blue,
+    titled "Training", hidden when ``NNX_TQDM_DISABLE`` is ``1``, ``true`` or
+    ``yes`` (any case), as in tests, CI and non-TTY runs. Use it as a context
+    manager."""
+    disabled = os.environ.get("NNX_TQDM_DISABLE", "").lower() in {"1", "true", "yes"}
+    return tqdm(colour="blue", total=n_iter, desc="Training", disable=disabled)
+
+
+def _require_epoch_batches(records: Any, idx_epoch: int) -> None:
+    """Refuse an epoch whose train loader yielded no batch (both loops): the
+    first epoch would crash on ``records.last``, a later one would attach its
+    validation record to the previous epoch's last record. The caller then
+    settles the learning rates (#541) before validating."""
+    if records.epoch_is_empty():
+        raise ValueError(
+            f"train_loader yielded no batches in epoch {idx_epoch} — check batch_size vs "
+            "dataset size with drop_last=True, or whether the loader is a one-shot iterable."
+        )
+
+
+def _close_epoch_records(
+    records: Any,
+    val_edp: Optional[NNEvaluationDataPoint],
+    train_edp: Any,
+    epoch_summary: Optional[_TrainEpochSummary],
+    tracker: Optional[MonitorTracker],
+    monitor: Optional[MonitorSpec],
+    idx_epoch: int,
+) -> Optional[MonitorRecord]:
+    """Close an epoch's records after validation (both loops): attach
+    ``val_edp`` to the epoch's last iteration record and, when the loop keeps
+    an epoch summary, that summary and the monitored value ``tracker``
+    observed (from the summary, else ``train_edp`` — the last batch's record —
+    and ``val_edp``). Returns the monitor record, or ``None`` when nothing was
+    monitored."""
+    records.replace_last(records.last.with_val_edp(val_edp))
+    record: Optional[MonitorRecord] = None
+    if epoch_summary is not None:
+        train_summary = epoch_summary.result()
+        if tracker is not None:
+            assert monitor is not None
+            value = monitor.value(train=train_summary or train_edp, val=val_edp)
+            record = tracker.observe(value, epoch=idx_epoch)
+        records.replace_last(records.last.with_epoch_summary(train_summary, record))
+    return record
+
+
 def _batch_sample_count(net: Any, batch: Any) -> int:
     """Samples in a batch, for weighting custom-step records in the epoch
     summary: graph seed rows, else the leading size of the first tensor."""
@@ -5625,14 +5673,10 @@ class NNModel(_HubMixinBase):
             pre_transform_net_state: Optional[dict[str, Any]] = None
             final_topologies: Optional[dict[str, Any]] = None
             pre_transform_rng_state: Optional[dict[str, Any]] = None
-            # Respect NNX_TQDM_DISABLE=1 in tests / CI / non-TTY environments so
-            # the progress bar doesn't pollute output. Same env var works as
-            # well in subprocess contexts where the user can't pass a flag.
-            tqdm_disabled = os.environ.get("NNX_TQDM_DISABLE", "").lower() in {"1", "true", "yes"}
 
         with (
             torch.set_grad_enabled(True),
-            tqdm(colour="blue", total=n_iter, desc="Training", disable=tqdm_disabled) as tqdm_bar,
+            _training_bar(n_iter) as tqdm_bar,
             _CallbackFinalizer(
                 normalized_callbacks, ctx, keep_error=ddp is not None, window=resume_window
             ) as callback_lifecycle,
@@ -5774,15 +5818,7 @@ class NNModel(_HubMixinBase):
                 if stopped_mid_epoch:
                     break
 
-                if records.epoch_is_empty():
-                    # Zero batches this epoch: first epoch would crash on
-                    # records.last below; later epochs would silently attach
-                    # this epoch's val_edp to the PREVIOUS epoch's last
-                    # idp and reuse its stale train_edp.
-                    raise ValueError(
-                        f"train_loader yielded no batches in epoch {idx_epoch} — check batch_size vs "
-                        "dataset size with drop_last=True, or whether the loader is a one-shot iterable."
-                    )
+                _require_epoch_batches(records, idx_epoch)
                 # #541: a tensor learning rate's per-batch copies, read back as
                 # floats once, before validation, the callbacks and the commit.
                 records.settle_lrs()
@@ -5820,15 +5856,7 @@ class NNModel(_HubMixinBase):
                     val_edp = _default_validation(self, params, _TRAIN_VALIDATION_SCORING)
                 else:
                     val_edp = None
-                records.replace_last(records.last.with_val_edp(val_edp))
-                record: Optional[MonitorRecord] = None
-                if epoch_summary is not None:
-                    train_summary = epoch_summary.result()
-                    if tracker is not None:
-                        assert monitor is not None
-                        value = monitor.value(train=train_summary or train_edp, val=val_edp)
-                        record = tracker.observe(value, epoch=idx_epoch)
-                    records.replace_last(records.last.with_epoch_summary(train_summary, record))
+                record = _close_epoch_records(records, val_edp, train_edp, epoch_summary, tracker, monitor, idx_epoch)
 
                 if clock is not None:
                     # FEAT-014: stepped on committed updates, not here.
