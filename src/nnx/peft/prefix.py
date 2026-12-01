@@ -194,16 +194,10 @@ class PrefixTuner(nn.Module):
         for p in self.prefix_values:
             nn.init.normal_(p, std=0.02)
 
-        # Monkey-patch each targeted block's MHA forward to inject the
-        # learned prefix. We keep a reference to each MHA's original
-        # forward in a sidecar list so the patch can be undone in
-        # principle (not exposed as public API, but useful for clean
-        # teardown in tests).
-        self._original_attn_forwards: list = []
+        # Monkey-patch each targeted block's MHA forward to inject the learned prefix.
         for i in range(n_layers):
             block = cast(Any, model.blocks[i])
             mha = block.attn
-            self._original_attn_forwards.append(mha.forward)
             # Deepcopy-safety: the patch is a MODULE-LEVEL function bound
             # via MethodType, with the tuner/layer refs stored on the MHA
             # itself (raw __dict__ entries — object.__setattr__ bypasses
