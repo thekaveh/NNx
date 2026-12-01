@@ -831,7 +831,7 @@ def test_an_outer_item_paragraph_after_a_nested_list_is_prose():
 
 
 def test_the_list_indent_after_a_nested_item_is_its_content_indent():
-    assert build_wiki._list_indent_after("- Guides\n    - See [qs].\n", 0) == 6
+    assert build_wiki._list_items_after("- Guides\n    - See [qs].\n", ())[-1] == (0, 6)
 
 
 @pytest.mark.parametrize("text", ['- A\n    - x\n\n        [qs]: q.md "`t`"\n', '[qs]: q.md "`t`"\n'])

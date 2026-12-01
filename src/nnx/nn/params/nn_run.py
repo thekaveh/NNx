@@ -82,13 +82,6 @@ def _field_total(records: list[Any], name: str) -> tuple[float, int]:
     return _running_sum([getattr(record, name) for record in present]), len(present)
 
 
-def _mean_field(records: list[Any], name: str) -> float:
-    """The epoch mean of a per-batch field (:func:`_field_total`); NaN when
-    no record has the field."""
-    total, weight = _field_total(records, name)
-    return total / weight if weight else float("nan")
-
-
 def _optim_summary(optim: object) -> str:
     """``str(NNRun)`` optimizer fields. A registered factory is named by its
     ``id@vN`` and config — no fabricated ``momentum`` / ``name``."""
