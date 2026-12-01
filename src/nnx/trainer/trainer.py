@@ -34,14 +34,12 @@ multi-optimizer run where it stopped.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 import torch
 from torch.optim import lr_scheduler
-from tqdm import tqdm
 
 from .._metrics import _resolve_scheduler_metric
 from .._scheduler_clock import (
@@ -68,6 +66,7 @@ from ..nn.nn_model import (
     _check_provenance,
     _check_resume_horizons,
     _check_scaler_hook,
+    _close_epoch_records,
     _default_validation,
     _dispatch_update,
     _enumerate_with_last,
@@ -76,12 +75,14 @@ from ..nn.nn_model import (
     _objective_engine,
     _objective_microbatch,
     _Optimization,
+    _require_epoch_batches,
     _resume_fit,
     _resume_hyperparameters,
     _ResumeWindow,
     _set_loader_epoch,
     _step_monitored_plateau,
     _topology_preflight,
+    _training_bar,
     _with_attempt,
 )
 from ..nn.params.nn_checkpoint import NNCheckpoint, _snapshot_state_dict
@@ -750,10 +751,9 @@ class Trainer:
             )
 
         idx_iter = 0
-        tqdm_disabled = os.environ.get("NNX_TQDM_DISABLE", "").lower() in {"1", "true", "yes"}
         with (
             torch.set_grad_enabled(True),
-            tqdm(colour="blue", total=n_iter, desc="Training", disable=tqdm_disabled) as tqdm_bar,
+            _training_bar(n_iter) as tqdm_bar,
             _CallbackFinalizer(normalized_callbacks, ctx, window=resume_window) as callback_lifecycle,
             # Innermost: a failure before the first committed update (a refused
             # on_train_begin, the component restore, the first epoch's start,
@@ -863,14 +863,7 @@ class Trainer:
                     idx_iter += 1
                     tqdm_bar.update(1)
 
-                if records.epoch_is_empty():
-                    # Same guard as NNModel.train: zero batches would
-                    # crash on records.last (first epoch) or corrupt the
-                    # previous epoch's logged metrics (later epochs).
-                    raise ValueError(
-                        f"train_loader yielded no batches in epoch {idx_epoch} — check batch_size vs "
-                        "dataset size with drop_last=True, or whether the loader is a one-shot iterable."
-                    )
+                _require_epoch_batches(records, idx_epoch)
                 # #541: as NNModel.train, a tensor learning rate's copies are
                 # read back as floats once, before the callbacks and the commit.
                 records.settle_lrs()
@@ -880,15 +873,7 @@ class Trainer:
                     val_edp = _default_validation(self.model, params, _TRAINER_VALIDATION_SCORING)
                 else:
                     val_edp = None
-                records.replace_last(records.last.with_val_edp(val_edp))
-                record: Optional[MonitorRecord] = None
-                if epoch_summary is not None:
-                    train_summary = epoch_summary.result()
-                    if tracker is not None:
-                        assert monitor is not None
-                        value = monitor.value(train=train_summary or train_edp, val=val_edp)
-                        record = tracker.observe(value, epoch=idx_epoch)
-                    records.replace_last(records.last.with_epoch_summary(train_summary, record))
+                record = _close_epoch_records(records, val_edp, train_edp, epoch_summary, tracker, monitor, idx_epoch)
 
                 # Each scheduler steps on its own optimizer's signal.
                 # We feed the SAME (val_edp, train_edp) pair to all of
