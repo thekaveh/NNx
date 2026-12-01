@@ -423,7 +423,7 @@ class ComponentRegistry:
                         f"component restore failed and could not roll back {', '.join(failed)}; "
                         "their state is undefined",
                     )
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass
             raise
         return tuple(name for name, _, _, _ in plan.to_restore)

@@ -780,7 +780,7 @@ class _AttemptRecorder:
 
             try:  # an error filter (-W error) must not replace the training error either
                 _warn_at_user_frame(f"could not record the {status} attempt {self.attempt.attempt_id}: {record_error}")
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
 
