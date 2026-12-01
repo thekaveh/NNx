@@ -1008,7 +1008,8 @@ def test_a_train_loss_monitor_on_a_stock_forward_mse_subclass_reads_the_masked_m
 def test_monitor_spec_stores_numpy_strings_as_plain_str():
     """A numpy.str_ field (a DataFrame cell, an np.array element) passed
     every check but failed the first run.yaml write (#515)."""
-    np = pytest.importorskip("numpy")
+    import numpy as np
+
     s = np.str_
     fields = dict(metric="acc", split="train", mode="max", on_missing="error", on_nonfinite="error")
     spec = MonitorSpec(**{name: s(value) for name, value in fields.items()})

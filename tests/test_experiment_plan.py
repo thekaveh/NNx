@@ -752,7 +752,6 @@ def test_a_planned_horizon_without_a_run_to_resume_is_refused_at_validation():
         report = plan.validate()
         assert report.paths == ("train.resume_epochs",) and "resumes none" in report.diagnostics[0].message
     assert planned.resuming("abc").validate().ok
-    np = pytest.importorskip("numpy")
     odd = _plan().resuming("abc", mode=np.array([1, 2]), epochs=np.array([1, 2]))  # type: ignore[arg-type]
     assert odd.validate().paths == ("resume.mode", "resume.epochs")  # diagnostics, not a crash
 
