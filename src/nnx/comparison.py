@@ -1507,6 +1507,116 @@ def _read_run(
     return run_state, idps, recorded, provenance, committed, known, run_path
 
 
+def _observation(
+    given: str,
+    *,
+    metric: Metric,
+    split: str,
+    selection: str,
+    root: Optional[str],
+    replicate: Optional[str],
+    config: Optional[Mapping[str, str]],
+    identities: dict[str, tuple[str, int]],
+    files: dict[Any, Any],
+) -> Observation:
+    """One run's observation for :func:`observations_from_runs` (``given`` is
+    the id as the caller passed it). ``identities`` and ``files`` are the
+    call's caches, shared by every run of one call."""
+    from .history import has_journal
+
+    run_id = _observed_run_id(given, root)
+    run_state, idps, recorded, provenance, committed, known, run_path = _read_run(run_id, root, files)
+    source = "history journal" if has_journal(run_path) else "idps.csv"
+    attempt = None if provenance is None else provenance.attempt
+    status = "unknown" if attempt is None else attempt.status
+    if status not in STATUSES:
+        status = "unknown"
+    last = None if attempt is None else attempt.last_committed
+    epochs: dict[int, Any] = {}
+    for idp in idps:
+        if committed is None or idp.epoch_idx <= committed:
+            epochs[idp.epoch_idx] = idp  # the epoch's last record
+    chosen = None
+    rule = selection
+    unknown_reason = "unknown: the committed epoch is not recorded" if not known else None
+    if known and not epochs:
+        unknown_reason = f"unknown: the run records no committed epoch ({source})"
+    if selection == "best":
+        # The rule is the run's declared monitor, whether or not any epoch was elected.
+        monitor = _declared_monitor(run_state)
+        if monitor is not None:
+            rule = f"best:{monitor.get('metric')}({monitor.get('split')},{monitor.get('mode') or 'metric default'})"
+    if known and epochs:
+        ordered = [epochs[epoch] for epoch in sorted(epochs)]
+        if selection == "last":
+            chosen = ordered[-1]
+        else:
+            elected = [idp for idp in ordered if idp.selection is not None and idp.selection.improved]
+            chosen = elected[-1] if elected else None
+            if chosen is None:
+                unknown_reason = (
+                    "unknown: the run's monitor elected no epoch"
+                    if _declared_monitor(run_state) is not None
+                    else "unknown: the run declares no monitor"
+                )
+    value = None
+    evaluation = unknown_reason
+    if chosen is not None:
+        if split == "validation":
+            edp, record = chosen.val_edp, "val_edp"
+        else:  # the whole-epoch summary only: a last batch is not an epoch's value
+            edp, record = chosen.train_summary, "train_summary"
+        value, note = _metric_value(
+            edp,
+            metric.name,
+            f"run {run_id}'s epoch {chosen.epoch_idx} {split} record",
+            extras=recorded[record, "extra"],
+            metrics=recorded[record, "metrics"],
+        )
+        note = "" if note is None else f": {note}"
+        evaluation = f"epoch {chosen.epoch_idx} {split} record ({source}){note}"
+        if edp is None:
+            evaluation = (
+                "unknown: no whole-epoch training summary (declare metrics or a monitor)"
+                if split == "train"
+                else f"unknown: epoch {chosen.epoch_idx} has no validation record"
+            )
+        elif value is None:
+            evaluation = f"unknown: the epoch {chosen.epoch_idx} {split} record has no {metric.name!r} value " + (
+                "(missing, or NaN — idps.csv writes NaN as an empty cell)"
+                if source == "idps.csv"
+                else "(missing, or NaN)"
+            )
+            evaluation += note  # a missing declared or task metric still names what was read
+        if committed is not None and last is not None and last.get("checkpoint") is not None:
+            evaluation += f"; committed with {last['checkpoint']} generation {last.get('generation')}"
+    # Every run records "train" (a Trainer run copies its data_id there
+    # too); "trainer" is a fallback for a run.yaml without it.
+    train = run_state.get("train") or run_state.get("trainer") or {}
+    manifest = None if provenance is None else provenance.manifest
+    data = None if manifest is None else _identities(manifest.data)
+    if data is None and train.get("data_id") is not None:
+        data = f"data_id:{train['data_id']}"
+    return Observation(
+        run_id=run_id,
+        attempt_id=None if attempt is None else attempt.attempt_id,
+        metric=metric,
+        value=value,
+        status=status,
+        split=split,
+        selection=rule,
+        config=(
+            config[given]
+            if config is not None
+            else _run_identity(run_id, root, identities, known=(run_state, run_path), provenances=files)
+        ),
+        data=data,
+        split_id=None if manifest is None else _identities(manifest.splits),
+        replicate=_replicate_key(run_state) if replicate == "seed" else None,
+        evaluation=evaluation,
+    )
+
+
 def observations_from_runs(
     run_ids: Iterable[str],
     *,
@@ -1605,103 +1715,22 @@ def observations_from_runs(
         unlabelled = [run_id for run_id in run_ids if run_id not in config]
         if unlabelled:
             raise ComparisonError(f"config= labels some runs but not {unlabelled}; label every run or none")
-    from .history import has_journal
 
     observations = []
     identities: dict[str, tuple[str, int]] = {}  # run id -> (identity with its parents', ancestor count)
     files: dict[Any, Any] = {}  # every run.yaml / provenance read in this call, read once
     for given in run_ids:
-        run_id = _observed_run_id(given, root)
-        run_state, idps, recorded, provenance, committed, known, run_path = _read_run(run_id, root, files)
-        source = "history journal" if has_journal(run_path) else "idps.csv"
-        attempt = None if provenance is None else provenance.attempt
-        status = "unknown" if attempt is None else attempt.status
-        if status not in STATUSES:
-            status = "unknown"
-        last = None if attempt is None else attempt.last_committed
-        epochs: dict[int, Any] = {}
-        for idp in idps:
-            if committed is None or idp.epoch_idx <= committed:
-                epochs[idp.epoch_idx] = idp  # the epoch's last record
-        chosen = None
-        rule = selection
-        unknown_reason = "unknown: the committed epoch is not recorded" if not known else None
-        if known and not epochs:
-            unknown_reason = f"unknown: the run records no committed epoch ({source})"
-        if selection == "best":
-            # The rule is the run's declared monitor, whether or not any epoch was elected.
-            monitor = _declared_monitor(run_state)
-            if monitor is not None:
-                rule = f"best:{monitor.get('metric')}({monitor.get('split')},{monitor.get('mode') or 'metric default'})"
-        if known and epochs:
-            ordered = [epochs[epoch] for epoch in sorted(epochs)]
-            if selection == "last":
-                chosen = ordered[-1]
-            else:
-                elected = [idp for idp in ordered if idp.selection is not None and idp.selection.improved]
-                chosen = elected[-1] if elected else None
-                if chosen is None:
-                    unknown_reason = (
-                        "unknown: the run's monitor elected no epoch"
-                        if _declared_monitor(run_state) is not None
-                        else "unknown: the run declares no monitor"
-                    )
-        value = None
-        evaluation = unknown_reason
-        if chosen is not None:
-            if split == "validation":
-                edp, record = chosen.val_edp, "val_edp"
-            else:  # the whole-epoch summary only: a last batch is not an epoch's value
-                edp, record = chosen.train_summary, "train_summary"
-            value, note = _metric_value(
-                edp,
-                metric.name,
-                f"run {run_id}'s epoch {chosen.epoch_idx} {split} record",
-                extras=recorded[record, "extra"],
-                metrics=recorded[record, "metrics"],
-            )
-            note = "" if note is None else f": {note}"
-            evaluation = f"epoch {chosen.epoch_idx} {split} record ({source}){note}"
-            if edp is None:
-                evaluation = (
-                    "unknown: no whole-epoch training summary (declare metrics or a monitor)"
-                    if split == "train"
-                    else f"unknown: epoch {chosen.epoch_idx} has no validation record"
-                )
-            elif value is None:
-                evaluation = f"unknown: the epoch {chosen.epoch_idx} {split} record has no {metric.name!r} value " + (
-                    "(missing, or NaN — idps.csv writes NaN as an empty cell)"
-                    if source == "idps.csv"
-                    else "(missing, or NaN)"
-                )
-                evaluation += note  # a missing declared or task metric still names what was read
-            if committed is not None and last is not None and last.get("checkpoint") is not None:
-                evaluation += f"; committed with {last['checkpoint']} generation {last.get('generation')}"
-        # Every run records "train" (a Trainer run copies its data_id there
-        # too); "trainer" is a fallback for a run.yaml without it.
-        train = run_state.get("train") or run_state.get("trainer") or {}
-        manifest = None if provenance is None else provenance.manifest
-        data = None if manifest is None else _identities(manifest.data)
-        if data is None and train.get("data_id") is not None:
-            data = f"data_id:{train['data_id']}"
         observations.append(
-            Observation(
-                run_id=run_id,
-                attempt_id=None if attempt is None else attempt.attempt_id,
+            _observation(
+                given,
                 metric=metric,
-                value=value,
-                status=status,
                 split=split,
-                selection=rule,
-                config=(
-                    config[given]
-                    if config is not None
-                    else _run_identity(run_id, root, identities, known=(run_state, run_path), provenances=files)
-                ),
-                data=data,
-                split_id=None if manifest is None else _identities(manifest.splits),
-                replicate=_replicate_key(run_state) if replicate == "seed" else None,
-                evaluation=evaluation,
+                selection=selection,
+                root=root,
+                replicate=replicate,
+                config=config,
+                identities=identities,
+                files=files,
             )
         )
     return observations
