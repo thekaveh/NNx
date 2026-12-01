@@ -1835,3 +1835,18 @@ def test_a_report_saved_with_twice_rounded_means_still_loads(tmp_path):
         path.write_text(json.dumps(edited), encoding="utf-8")
         with pytest.raises(ComparisonError, match="do not match"):
             ComparisonReport.load(path)
+
+
+def test_observations_from_runs_builds_one_observation_per_run_through_one_helper(monkeypatch):
+    """FEAT-080: the per-run body lives in _observation; the two caches are shared by every run of a call."""
+    import nnx.comparison as module
+
+    seen = []
+
+    def fake(given, *, identities, files, **kwargs):
+        seen.append((given, id(identities), id(files)))
+        return given
+
+    monkeypatch.setattr(module, "_observation", fake)
+    out = module.observations_from_runs(["a", "b"], metric=module.Metric("loss", "minimize"))
+    assert out == ["a", "b"] and seen[0][1:] == seen[1][1:]
