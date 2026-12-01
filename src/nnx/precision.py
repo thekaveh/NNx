@@ -371,7 +371,7 @@ def precision_support(device: Union[str, torch.device, None] = None) -> dict[str
     present = {
         "cpu": True,
         "cuda": torch.cuda.is_available(),
-        "mps": bool(getattr(torch.backends, "mps", None) and torch.backends.mps.is_available()),
+        "mps": torch.backends.mps.is_available(),
     }
     index = _torch_device(device).index if device is not None else None  # which CUDA device, when given
     device_types = [_device_type(device)] if device is not None else list(present)
