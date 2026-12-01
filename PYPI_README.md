@@ -139,7 +139,7 @@ from nnx import (
 
 # 1. Data
 X_train, y_train = torch.randn(256, 8), torch.randint(0, 3, (256,))
-X_val,   y_val   = torch.randn(64, 8),  torch.randint(0, 3, (64,))
+X_val,   y_val   = torch.randn(64,  8), torch.randint(0, 3, (64,))
 train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=32, shuffle=True)
 val_loader   = DataLoader(TensorDataset(X_val,   y_val),   batch_size=32)
 
@@ -153,10 +153,12 @@ model = NNModel(net_params=net_params, params=model_params)
 # 3. Train
 train_params = NNTrainParams(
     n_epochs=10,
+    seed=42,                       # reproducibility
     train_loader=train_loader,
     val_loader=val_loader,
     optim=NNOptimParams(name=Optims.ADAM, max_lr=1e-2,
-                        momentum=(0.9, 0.999), weight_decay=5e-5),
+                        momentum=(0.9, 0.999), weight_decay=5e-5,
+                        grad_clip_norm=1.0),
     scheduler=NNSchedulerParams(min_lr=1e-7, factor=0.5,
                                 patience=3, cooldown=1, threshold=1e-3),
 )
@@ -164,7 +166,8 @@ run = model.train(params=train_params, callbacks=[EarlyStopping(patience=5)])
 
 # 4. Use it
 print(f"trained {len(run.idps)} iterations; saved under runs/{run.id}/")
-logits, classes = model.predict(X=X_val.numpy())  # returns PredictResult(logits=..., classes=...)
+result = model.predict(X=X_val)
+print(f"predicted {len(result.classes)} samples")
 ```
 
 Run ids are content-addressed, so running the same script again in the same directory raises `FileExistsError`. Delete `runs/` first, or pass `overwrite_existing=True` to `NNTrainParams`.
@@ -325,7 +328,8 @@ The documentation below covers the public API, architecture, extension contracts
 
 - [Concepts](https://github.com/thekaveh/NNx/blob/main/docs/concepts.md) — architecture, persistence layout, the callback protocol and every specialization in detail.
 - [Capability reference](https://github.com/thekaveh/NNx/blob/main/docs/capabilities.md) — the main capabilities with their entry points, grouped by task.
-- [Quickstart](https://github.com/thekaveh/NNx/blob/main/docs/quickstart.md) — a runnable example with variations to copy and adapt.
+- [Quickstart](https://github.com/thekaveh/NNx/blob/main/docs/quickstart.md) — a runnable minimal example.
+- [Quickstart recipes](https://github.com/thekaveh/NNx/blob/main/docs/quickstart-recipes.md) — the variations and recipes beyond supervised classification.
 - [Language modeling](https://github.com/thekaveh/NNx/blob/main/docs/lm.md) — train a small decoder-only `TransformerNN` end to end on CPU and generate text.
 - [Direct Preference Optimization](https://github.com/thekaveh/NNx/blob/main/docs/dpo.md) — fine-tune a language model on `(prompt, chosen, rejected)` preference pairs against a frozen reference policy, without reward modeling or RL.
 - [Typed decisions](https://github.com/thekaveh/NNx/blob/main/docs/decisions.md) — ask `Choice`, `Boolean` or `Score` questions and get validated, labelled probabilities. Covers the providers, decision jobs and the provider benchmark.
@@ -338,6 +342,8 @@ The documentation below covers the public API, architecture, extension contracts
 - [Comparison vs Lightning / HF / fastai / Composer](https://github.com/thekaveh/NNx/blob/main/docs/comparison.md) — when to use NNx or another PyTorch training toolkit, compared axis by axis.
 - [Architecture](https://github.com/thekaveh/NNx/blob/main/docs/architecture.md) — the system overview and exact training lifecycle, including callback, scheduler, history, and checkpoint ordering.
 - [External dependency contracts](https://github.com/thekaveh/NNx/blob/main/docs/external-contracts.md) — optional integrations, version sources and verification coverage; read it before changing dependency ranges or publish workflows.
+- [Export conformance](https://github.com/thekaveh/NNx/blob/main/docs/export-conformance.md) — what an ONNX export record proves, profile by profile.
+- [Feature composition](https://github.com/thekaveh/NNx/blob/main/docs/feature-composition.md) — which feature combinations are verified, refused or unverified.
 
 ### 6.2. Workflow + history
 
