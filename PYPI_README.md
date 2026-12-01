@@ -53,7 +53,7 @@ NNx is a lightweight PyTorch toolkit for repeatable training, evaluation and vis
 - **Tasks** — classification, regression, multilabel, ranking, graph classification and link prediction.
 - **Training methods** — custom step functions and objectives, distillation, contrastive learning, Mixup and CutMix, Mixture of Experts, diffusion, I-JEPA and DPO.
 - **Fine-tuning and transforms** — layer freezing, LoRA, DoRA, IA3, prefix and prompt tuning, quantization, pruning and model surgery.
-- **Networks and export** — feed-forward, convolutional, graph, transformer and ViT networks; a small language-model path; ONNX, Hub, safetensors and experimental GGUF export.
+- **Networks and export** — feed-forward, convolutional, graph, transformer and ViT networks; a small language-model path; ONNX, Hub, safetensors and experimental GGUF / Ollama-bundle export. The GGUF file uses NNx's own `nnx_transformer` architecture, which stock llama.cpp, Ollama and LM Studio cannot load: running it needs a runtime patched for NNx.
 - **Evaluation and decisions** — reproducible splits, calibration, abstention, multi-seed comparison and typed decisions.
 
 The [Capability reference](https://github.com/thekaveh/NNx/blob/main/docs/capabilities.md) describes each item with its entry points. [Concepts](https://github.com/thekaveh/NNx/blob/main/docs/concepts.md) explains how the parts fit together.
