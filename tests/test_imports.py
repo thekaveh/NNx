@@ -546,3 +546,28 @@ def test_importing_nnx_never_imports_optuna_or_creates_a_study():
     code = "import sys, nnx; import nnx.search; print('optuna' in sys.modules)"
     completed = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert completed.stdout.strip() == "False"
+
+
+def test_import_nnx_loads_decisions_and_export_conformance_on_first_access():
+    """FEAT-059: a bare `import nnx` imports neither nnx.decisions nor
+    nnx.export_conformance; first access loads each, as the same module
+    object `import nnx.<name>` gives, and dir(nnx) lists both."""
+    code = r"""
+import sys
+import nnx
+assert "nnx.decisions" not in sys.modules, "import nnx loaded nnx.decisions"
+assert "nnx.export_conformance" not in sys.modules, "import nnx loaded nnx.export_conformance"
+assert {"decisions", "export_conformance"} <= set(dir(nnx))
+decisions = nnx.decisions
+assert decisions is sys.modules["nnx.decisions"]
+assert hasattr(decisions, "FixedHeadProvider")
+import nnx.export_conformance as conformance
+assert nnx.export_conformance is conformance and hasattr(conformance, "validate_record")
+try:
+    nnx.no_such_name
+except AttributeError:
+    pass
+else:
+    raise AssertionError("an unknown name did not raise AttributeError")
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)
