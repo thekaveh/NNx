@@ -3080,7 +3080,11 @@ export_bundle(run_id, dir) ──► inspect_bundle(dir) ──► validate_bund
     - a NumPy `timedelta64` value in any state, whatever its unit (NumPy bool, integer and float scalars are stored as the Python number they hold);
     - a recorded topology transform NNx cannot replay from data. That is
       anything but an `nnx.transforms` recipe operation or a torchao QAT
-      conversion; the error names its index and id.
+      conversion; the error names its index and id;
+    - a checkpoint whose resume point fails verification (torn, mixed or a
+      digest mismatch): `ResumePointError`, before anything is written;
+    - the run id `"best"` (`BundleError`): export the id `NNRun.best_id()`
+      names.
 - **Inspect.** `inspect_bundle` summarizes a bundle from the manifest and
   `state.json`. The summary is a `BundleInfo`: capability, source run and
   checkpoint, epoch, model, components, calibrators.
