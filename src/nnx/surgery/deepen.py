@@ -406,19 +406,14 @@ def _check_relu_activation(grandparent: nn.Module, parent_path: str, idx: int) -
     # Fast path: NNx Activations enum. The enum's `__call__` returns a
     # functional callable (e.g. F.relu), not an nn.Module — so we must
     # compare by enum identity, not by isinstance on the call result.
-    try:
-        from ..nn.enum.activations import Activations as _A
-
-        if isinstance(act, _A):
-            if act is _A.RELU:
-                return
-            raise ValueError(
-                f"deepen: the activation effective after hidden layer {idx} is {act.value!r}, "
-                "but identity-init insertion is function-preserving only for ReLU. Sigmoid/tanh/"
-                "GELU/etc. sites must be deepened by another method."
-            )
-    except ImportError:  # pragma: no cover — same package
-        pass
+    if isinstance(act, Activations):
+        if act is Activations.RELU:
+            return
+        raise ValueError(
+            f"deepen: the activation effective after hidden layer {idx} is {act.value!r}, "
+            "but identity-init insertion is function-preserving only for ReLU. Sigmoid/tanh/"
+            "GELU/etc. sites must be deepened by another method."
+        )
 
     # Fallback: probe arbitrary module factories.
     try:

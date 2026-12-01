@@ -1454,7 +1454,7 @@ def _migrate_locked(
         raise ValueError(f"run {run_id} has no idps.csv to migrate")
     # Floats parsed round-trip: the journal holds exactly the values the CSV
     # was written from.
-    records = _read_idps_csv(csv_path, exact=True)
+    records = _read_idps_csv(csv_path)
     committed = _committed_epoch(run_id, run_path, root)
     visible = [r for r in records if committed is None or r.epoch_idx <= committed]
     if len(visible) != len(records) and not discard_uncommitted:

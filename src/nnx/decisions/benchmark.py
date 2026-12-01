@@ -62,6 +62,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Optional, Union
 
+import torch
+
 from .._json_depth import MAX_JSON_DEPTH, too_deep
 from ..trainer.params import _FrozenMapping
 from .providers import _synchronous
@@ -612,13 +614,8 @@ def _batch_input(inputs: list[Any]) -> Any:
         if any(not isinstance(item, tuple) or len(item) != len(first) for item in inputs):
             raise BenchmarkError("samples with several inputs need tuples of one length")
         return tuple(_batch_input(list(part)) for part in zip(*inputs, strict=True))
-    try:
-        import torch
-
-        if isinstance(first, torch.Tensor):
-            return torch.stack(inputs)
-    except ImportError:  # pragma: no cover - torch is a core dependency
-        pass
+    if isinstance(first, torch.Tensor):
+        return torch.stack(inputs)
     import numpy as np
 
     if isinstance(first, np.ndarray):

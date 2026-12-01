@@ -239,9 +239,6 @@ class Objective:
         does nothing."""
 
 
-ObjectiveFn = Callable[[ObjectiveContext], ObjectiveResult]
-
-
 def _check_update_owner(train_step_fn: Any, objective: Any, *, step_name: str = "train_step_fn") -> None:
     """One owner per optimizer update (FEAT-004 / FEAT-040), checked before
     anything else: a step function or an objective, never both, and each

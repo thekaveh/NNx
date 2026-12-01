@@ -496,18 +496,17 @@ def _idps_csv_text(idps: list[NNIterationDataPoint]) -> str:
     return pd.json_normalize(data=[idp.state() for idp in idps]).to_csv()
 
 
-def _read_idps_csv(csv_path: str, *, exact: bool = True) -> list[NNIterationDataPoint]:
+def _read_idps_csv(csv_path: str) -> list[NNIterationDataPoint]:
     """Every record of an ``idps.csv``, its floats parsed round-trip, so a
     loaded run's finite values equal the trained run's bit for bit
     (``to_csv`` writes each float's shortest round-trip repr; pandas'
     default parser misreads about one in five by one ULP). A NaN cell reads
     back as absent: ``None``, a dropped ``extra`` / ``metrics`` key, or no
-    record when every value was NaN. ``exact=False`` is that default
-    parser."""
+    record when every value was NaN."""
     try:
         # "round_trip" is accepted by every supported pandas, though pandas 2.x
         # leaves it out of the parameter's annotation.
-        frame = pd.read_csv(csv_path, float_precision=cast(Any, "round_trip")) if exact else pd.read_csv(csv_path)
+        frame = pd.read_csv(csv_path, float_precision=cast(Any, "round_trip"))
         raw_idps = frame.to_dict(orient="records")
     except FileNotFoundError as e:
         # A committed or legacy run that lost its history (#522): name the file.
