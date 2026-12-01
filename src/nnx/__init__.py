@@ -11,24 +11,21 @@ relies on.
 from __future__ import annotations
 
 from importlib import import_module as _import_module
+
+# Underscore-aliased so neither symbol leaks into `nnx.*`: they are
+# implementation details of the `__version__` lookup, not public nnx API.
+from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
+from importlib.metadata import version as _version
 from typing import TYPE_CHECKING, Any
 
 from . import _optional
 
 try:
-    # Underscore-aliased so neither symbol leaks into `nnx.*` — these are
-    # implementation details of `__version__` lookup, not public nnx API.
-    from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
-    from importlib.metadata import version as _version
-
-    try:
-        __version__ = _version("thekaveh-nnx")
-    except _PackageNotFoundError:
-        # Editable install before metadata exists, or run from the source
-        # tree without installation. Keep in sync with pyproject.toml
-        # [project] version on every bump.
-        __version__ = "0.5.0"  # x-release-please-version
-except ImportError:  # pragma: no cover — Python <3.8.
+    __version__ = _version("thekaveh-nnx")
+except _PackageNotFoundError:
+    # Editable install before metadata exists, or run from the source tree
+    # without installation. release-please updates this line through its
+    # marker on every release; never edit the version by hand.
     __version__ = "0.5.0"  # x-release-please-version
 
 from . import (
