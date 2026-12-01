@@ -168,14 +168,24 @@ class JsonArtifact:
         atomic_write(path, self.to_json())
 
 
+def file_digest(path: Union[str, os.PathLike[str]], chunk_size: int = 1 << 20) -> tuple[str, int]:
+    """The SHA-256 hex digest and the byte size of the file at ``path``, read
+    in ``chunk_size`` blocks (1 MiB by default; the block size changes the
+    memory used, never the digest). ``chunk_size`` must be ``>= 1``: a caller
+    that takes it from users checks it first (``nnx.provenance.hash_file``)."""
+    digest = hashlib.sha256()
+    size = 0
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(chunk_size), b""):
+            digest.update(block)
+            size += len(block)
+    return digest.hexdigest(), size
+
+
 def file_sha256(path: str) -> str:
     """SHA-256 of a file's bytes, read in 1 MiB blocks. Export and checkpoint
     verification both use it, so one digest rule covers every artifact."""
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+    return file_digest(path)[0]
 
 
 def _created_file_mode() -> int:

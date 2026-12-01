@@ -550,3 +550,21 @@ def test_a_stored_manifest_with_duplicate_or_empty_labels_no_longer_loads(tmp_pa
     (run / MANIFEST_FILE).write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(TypeError, match="labels must be (unique|non-empty strings)"):
         load_provenance("b" * 32, root=str(tmp_path))
+
+
+def test_one_file_digest_serves_hash_file_file_sha256_and_the_hub_manifest(tmp_path):
+    """FEAT-086: one digest rule; the chunk size never changes it."""
+    import hashlib
+
+    import nnx.nn.nn_model as nn_model
+    from nnx._artifacts import file_digest, file_sha256
+
+    path = tmp_path / "data.bin"
+    path.write_bytes(b"abcdefgh" * 1000)
+    expected = (hashlib.sha256(path.read_bytes()).hexdigest(), 8000)
+    assert file_digest(path) == file_digest(path, 3) == expected
+    assert file_sha256(str(path)) == expected[0] and nn_model._file_digest is file_digest
+    assert hash_file(path, chunk_size=7) == hash_bytes(path.read_bytes())
+    empty = tmp_path / "empty"
+    empty.write_bytes(b"")
+    assert file_digest(empty) == (hashlib.sha256(b"").hexdigest(), 0)
