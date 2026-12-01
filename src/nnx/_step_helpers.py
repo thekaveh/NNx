@@ -294,12 +294,9 @@ def finalize_step(
     """
     _refuse_unsupported_knobs(ctx, paradigm)
 
-    # Check finiteness BEFORE backward so a diverged loss doesn't
-    # propagate NaN/Inf into gradients and (via step()) into the
-    # model's weights. `default_train_step` checks AFTER for legacy
-    # reasons (its tests pin the existing post-step ordering); the
-    # paradigm hooks have no such constraint and we choose the cleaner
-    # contract here.
+    # Checked before backward, as default_train_step does, so a diverged
+    # loss never propagates NaN/Inf into gradients and (via step()) into
+    # the model's weights.
     loss_val = float(loss.detach())
     if not np.isfinite(loss_val):
         raise FloatingPointError(
