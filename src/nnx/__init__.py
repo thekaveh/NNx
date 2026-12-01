@@ -40,10 +40,8 @@ from . import (
     compilation,
     components,
     data_splits,
-    decisions,
     distributed,
     embeddings,
-    export_conformance,
     graph_tasks,
     history,
     interop,
@@ -277,7 +275,12 @@ _LAZY_DOMAIN_NAMES = {
     "GraphSageNN": (".nn.net.graph_sage_nn", "torch_geometric"),
 }
 
+# Submodules served on first access (FEAT-059): a bare `import nnx` loads
+# neither nnx.decisions nor nnx.export_conformance. Neither needs an extra.
+_LAZY_SUBMODULES = frozenset({"decisions", "export_conformance"})
+
 if TYPE_CHECKING:
+    from . import decisions, export_conformance
     from .nn.dataset.nn_dataset import NNDataset
     from .nn.dataset.nn_graph_dataset import NNGraphDataset
     from .nn.net.graph_att_nn import GraphAttNN
@@ -286,6 +289,10 @@ if TYPE_CHECKING:
 
 
 def __getattr__(name: str) -> Any:
+    if name in _LAZY_SUBMODULES:
+        module = _import_module(f".{name}", __name__)
+        globals()[name] = module  # resolved once
+        return module
     entry = _LAZY_DOMAIN_NAMES.get(name)
     if entry is None:
         raise AttributeError(f"module 'nnx' has no attribute {name!r}")
@@ -298,7 +305,7 @@ def __dir__() -> list[str]:
     # Only names usable here: pydoc / inspect.getmembers call getattr on
     # every listed name and tolerate only AttributeError.
     usable = {name for name, (_, package) in _LAZY_DOMAIN_NAMES.items() if _optional.available(package)}
-    return sorted(set(globals()) | usable)
+    return sorted(set(globals()) | usable | _LAZY_SUBMODULES)
 
 
 __all__ = [
