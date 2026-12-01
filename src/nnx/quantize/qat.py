@@ -53,7 +53,7 @@ if TYPE_CHECKING:  # pragma: no cover — type-checking-only imports.
     from ..nn.params.nn_checkpoint import NNCheckpointTransform
 
 
-# Supported QAT recipe shortcuts. Keeping this as a small dict (rather
+# Supported QAT recipe shortcuts. Keeping this as a small tuple (rather
 # than an enum) lets future configs land as one-line additions without
 # touching call sites that already pass the string literal.
 _SUPPORTED_CONFIGS: tuple[str, ...] = ("8da4w",)

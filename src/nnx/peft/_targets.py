@@ -90,8 +90,10 @@ def select_linear_slots(
     glob in ``name_patterns`` and no wrapper of a ``skip_inside`` type sits
     on its ``.base`` chain (so re-applying never wraps an existing ``.base``).
     The root module itself is never a slot. Raises ``ValueError`` — before
-    any mutation — when ``name_patterns`` is empty or a selected layer is
-    registered in more than one slot.
+    any mutation — when ``name_patterns`` is empty, a selected layer is
+    registered in more than one slot, its parent reads its weight directly
+    (``WEIGHT_READING_PARENTS``), or it is the ``.base`` of a
+    ``refuse_inside`` wrapper.
     """
     if not name_patterns:
         raise ValueError(f"{helper} requires at least one name pattern")
