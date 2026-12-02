@@ -12,14 +12,13 @@ can compose them into dashboards or notebook layouts).
 from __future__ import annotations
 
 import math
-import numbers
 from typing import TYPE_CHECKING, Union
 
 import numpy as np
 from torch import nn
 
 from .._optional import require
-from .._validation import shown
+from ._common import positive_count
 
 if TYPE_CHECKING:
     import plotly.graph_objects as go
@@ -58,10 +57,8 @@ def weight_histogram(
     """
     # Any integer, NumPy integers included, passed on as a plain int: plotly's
     # make_subplots(cols=) and nbinsx refuse a numpy.int64.
-    for name, value in (("bins", bins), ("cols", cols)):
-        if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 1:
-            raise ValueError(f"weight_histogram: {name} must be a positive integer, got {shown(value)}")
-    bins, cols = int(bins), int(cols)
+    bins = positive_count(bins, "bins", owner="weight_histogram")
+    cols = positive_count(cols, "cols", owner="weight_histogram")
     go = require("plotly.graph_objects", "nnx.viz.weight_histogram")
     make_subplots = require("plotly.subplots", "nnx.viz.weight_histogram").make_subplots
     # Local import to avoid a circular import at package init time.
