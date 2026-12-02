@@ -24,7 +24,6 @@ Returning a Plotly `Figure` keeps the module consistent with
 from __future__ import annotations
 
 import math
-import numbers
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Union
 
@@ -32,8 +31,8 @@ import torch
 from torch import nn
 
 from .._optional import require
-from .._validation import shown
 from ..utils import _capture_training_modes, _restore_training_modes
+from ._common import positive_count
 
 if TYPE_CHECKING:
     import plotly.graph_objects as go
@@ -93,10 +92,8 @@ def activation_map(
     require("plotly.graph_objects", "nnx.viz.activation_map")
     # Any integer, NumPy integers included, passed on as a plain int: plotly's
     # make_subplots(cols=) refuses a numpy.int64.
-    for name, value in (("max_channels", max_channels), ("cols", cols)):
-        if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 1:
-            raise ValueError(f"activation_map: {name} must be a positive integer, got {shown(value)}")
-    max_channels, cols = int(max_channels), int(cols)
+    max_channels = positive_count(max_channels, "max_channels", owner="activation_map")
+    cols = positive_count(cols, "cols", owner="activation_map")
     # Local import to avoid a circular import at package init time.
     from ..nn.nn_model import NNModel
 
