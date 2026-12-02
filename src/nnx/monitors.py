@@ -183,6 +183,54 @@ def registered_metrics() -> tuple[tuple[str, int], ...]:
     return tuple(sorted(_REGISTRY))
 
 
+class _TaskOwnedMetric:
+    """The accumulator of a metric only its task's own evaluation computes:
+    anywhere else ``update`` raises ``error(message)`` rather than report
+    another quantity under the metric's name."""
+
+    def __init__(self, error: type[Exception], message: str) -> None:
+        self._error = error
+        self._message = message
+
+    def update(self, target: Any, prediction: Any) -> None:
+        raise self._error(self._message)
+
+    def result(self) -> Optional[float]:
+        return None
+
+
+def _register_task_owned_metrics(
+    specs: Mapping[str, tuple[str, str]],
+    *,
+    error: type[Exception],
+    message: str,
+    check_config: Callable[[Mapping[str, Any]], None],
+) -> None:
+    """Register each ``metric id -> (input, mode)`` of ``specs`` at version
+    1, unless that ``(id, 1)`` is already registered, as a
+    :class:`_TaskOwnedMetric` that raises ``error(message)``;
+    ``check_config`` validates a spec's options as the run starts."""
+    known = set(registered_metrics())
+    for metric_id, (kind, mode) in specs.items():
+        if (metric_id, 1) not in known:
+            register_metric(
+                metric_id,
+                1,
+                lambda config: _TaskOwnedMetric(error, message),
+                input=kind,
+                mode=mode,
+                check_config=check_config,
+            )
+
+
+def _refuse_extra_metrics(ctx: Any, *, error: type[Exception], message: str) -> None:
+    """Raise ``error(message)`` when ``ctx`` carries ``extra_metrics``: a
+    task whose records carry its own metrics refuses the per-row callables,
+    first thing in its objective and evaluation step."""
+    if getattr(ctx, "extra_metrics", None):
+        raise error(message)
+
+
 class MetricSpec:
     """Serializable declaration of a registered metric.
 

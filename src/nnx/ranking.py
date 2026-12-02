@@ -58,6 +58,7 @@ from torch.utils.checkpoint import checkpoint
 
 from ._validation import require_integer
 from .components import ComponentSpec
+from .monitors import _refuse_extra_metrics, _register_task_owned_metrics
 from .objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult
 
 __all__ = [
@@ -573,12 +574,10 @@ def _record(
     return NNEvaluationDataPoint(loss=loss, kind=KIND, count=scored, status="ok", metrics=metrics)
 
 
-def _no_extra_metrics(ctx: Any) -> None:
-    if getattr(ctx, "extra_metrics", None):
-        raise RankingError(
-            "extra_metrics (y_true, y_pred callables over rows) do not apply to query-grouped ranking; its "
-            "records carry MRR / Recall / NDCG per query — compute anything else in your own eval_step_fn"
-        )
+_EXTRA_METRICS_REFUSAL = (
+    "extra_metrics (y_true, y_pred callables over rows) do not apply to query-grouped ranking; its "
+    "records carry MRR / Recall / NDCG per query — compute anything else in your own eval_step_fn"
+)
 
 
 class RankingObjective(Objective):
@@ -610,7 +609,7 @@ class RankingObjective(Objective):
             )
 
     def __call__(self, ctx: ObjectiveContext) -> ObjectiveResult:
-        _no_extra_metrics(ctx)
+        _refuse_extra_metrics(ctx, error=RankingError, message=_EXTRA_METRICS_REFUSAL)
         if ctx.epoch_idx == 0 and ctx.batch_idx == 0:
             self.units = 0  # a fresh run (a resume starts at a later epoch, its count restored)
         model = ctx.model
@@ -672,7 +671,7 @@ class RankingEval:
     def __call__(self, ctx: Any) -> Any:
         from .utils import _capture_training_modes, _restore_training_modes
 
-        _no_extra_metrics(ctx)
+        _refuse_extra_metrics(ctx, error=RankingError, message=_EXTRA_METRICS_REFUSAL)
         model = ctx.model
         modes = _capture_training_modes(model.net)
         rows: list[tuple[Id, Id, float, int]] = []
@@ -713,21 +712,6 @@ class RankingEval:
         return _record(self.task, loss=loss, means=means, scored=scored, excluded=excluded, candidates=candidates)
 
 
-class _Unavailable:
-    """The default evaluation path sees rows, not queries: a declared
-    ranking metric is computed by :class:`RankingEval` only, and refuses
-    anywhere else rather than reporting a per-batch value."""
-
-    def update(self, target: Any, prediction: Any) -> None:
-        raise RankingError(
-            "ranking.mrr / ranking.recall / ranking.ndcg are query-grouped metrics: pass eval_step_fn=RankingTask.eval_step() "
-            "(and objective=RankingTask.objective()) so they are computed per complete query"
-        )
-
-    def result(self) -> Optional[float]:
-        return None
-
-
 def _check_k_config(config: Mapping[str, Any]) -> None:
     if set(config) != {"k"}:
         raise ValueError(f"a ranking metric takes exactly one option, k; got {sorted(config)}")
@@ -735,19 +719,18 @@ def _check_k_config(config: Mapping[str, Any]) -> None:
 
 
 def _register_metrics() -> None:
-    from .monitors import register_metric, registered_metrics
-
-    known = set(registered_metrics())
-    for metric in ("mrr", "recall", "ndcg"):
-        if (f"ranking.{metric}", 1) not in known:
-            register_metric(
-                f"ranking.{metric}",
-                1,
-                lambda config: _Unavailable(),
-                input="continuous",
-                mode="max",
-                check_config=_check_k_config,
-            )
+    # The default evaluation path sees rows, not queries: a declared ranking metric is computed by
+    # RankingEval only, and refuses anywhere else rather than reporting a per-batch value.
+    _register_task_owned_metrics(
+        {f"ranking.{metric}": ("continuous", "max") for metric in ("mrr", "recall", "ndcg")},
+        error=RankingError,
+        message=(
+            "ranking.mrr / ranking.recall / ranking.ndcg are query-grouped metrics: pass "
+            "eval_step_fn=RankingTask.eval_step() (and objective=RankingTask.objective()) so they are "
+            "computed per complete query"
+        ),
+        check_config=_check_k_config,
+    )
 
 
 _register_metrics()

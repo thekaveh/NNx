@@ -65,6 +65,7 @@ from ._artifacts import check_keys
 from ._optional import require
 from ._validation import require_integer
 from .components import ComponentSpec
+from .monitors import _refuse_extra_metrics, _register_task_owned_metrics
 from .objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult
 
 __all__ = [
@@ -1195,9 +1196,7 @@ class LinkTask:
         )
 
 
-def _no_extra_metrics(ctx: Any) -> None:
-    if getattr(ctx, "extra_metrics", None):
-        raise LinkTaskError("extra_metrics do not apply to link tasks; their records carry the link metrics")
+_EXTRA_METRICS_REFUSAL = "extra_metrics do not apply to link tasks; their records carry the link metrics"
 
 
 class LinkObjective(Objective):
@@ -1218,7 +1217,7 @@ class LinkObjective(Objective):
         self._expect_epoch: Optional[int] = None
 
     def __call__(self, ctx: ObjectiveContext) -> ObjectiveResult:
-        _no_extra_metrics(ctx)
+        _refuse_extra_metrics(ctx, error=LinkTaskError, message=_EXTRA_METRICS_REFUSAL)
         batch = ctx.batch
         self.task.check_batch(batch)  # before any forward pass: a leak never trains
         if batch.link_split != "train":
@@ -1326,7 +1325,7 @@ class LinkEval:
     def __call__(self, ctx: Any) -> Any:
         from .nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
 
-        _no_extra_metrics(ctx)
+        _refuse_extra_metrics(ctx, error=LinkTaskError, message=_EXTRA_METRICS_REFUSAL)
         prediction = self.task.predict(ctx.model, ctx.val_loader)
         if prediction.split != "val":
             raise LinkTaskError(
@@ -1470,28 +1469,18 @@ def _link_eval_preflight(
         raise LinkTaskError(problems[0][1])
 
 
-class _Unavailable:
-    def update(self, target: Any, prediction: Any) -> None:
-        raise LinkTaskError("link.auroc / link.ap are computed by LinkTask.eval_step() over the whole candidate set")
-
-    def result(self) -> Optional[float]:
-        return None
-
-
 def _no_config(config: Mapping[str, Any]) -> None:
     if config:
         raise ValueError(f"link metrics take no options, got {sorted(config)}")
 
 
 def _register_metrics() -> None:
-    from .monitors import register_metric, registered_metrics
-
-    known = set(registered_metrics())
-    for metric in ("link.auroc", "link.ap"):
-        if (metric, 1) not in known:
-            register_metric(
-                metric, 1, lambda config: _Unavailable(), input="probabilities", mode="max", check_config=_no_config
-            )
+    _register_task_owned_metrics(
+        {metric: ("probabilities", "max") for metric in ("link.auroc", "link.ap")},
+        error=LinkTaskError,
+        message="link.auroc / link.ap are computed by LinkTask.eval_step() over the whole candidate set",
+        check_config=_no_config,
+    )
 
 
 def _register() -> None:
