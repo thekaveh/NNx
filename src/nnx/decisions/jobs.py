@@ -1024,6 +1024,115 @@ class _Runner:
 
     # ---------- async ----------
 
+    def _cancelled(self, cancel: Optional[asyncio.Event], stop: Optional[asyncio.Future[Any]]) -> bool:
+        """Whether ``cancel`` was set since the run began (``stop`` watches
+        it). A watcher that failed — an event bound to another loop — is
+        no cancellation: it raises :class:`InvalidJob`."""
+        if stop is None:
+            return False
+        if stop.done() and not stop.cancelled() and stop.exception() is not None:
+            # The watcher itself failed (an event bound to another loop): not a cancellation.
+            raise InvalidJob(
+                f"the cancel event cannot be awaited in this event loop: {stop.exception()}"
+            ) from stop.exception()
+        return stop.done() or cast(asyncio.Event, cancel).is_set()
+
+    async def _started_call(
+        self, launch: int, chunk: list[_Ready], started: set[int], threads: list[asyncio.Future[Any]]
+    ) -> list[Sequence[DecisionResult]]:
+        """One provider call for ``chunk``: ``launch`` counts as sent once it begins."""
+        started.add(launch)
+        self.calls += 1
+        return await self._acall(chunk, threads)
+
+    def _abandon(self, in_flight: dict[asyncio.Future[Any], tuple[int, list[_Ready], bool]], started: set[int]) -> None:
+        """Cancel the job's in-flight calls; a started one was sent."""
+        for task, (launch, chunk, _) in in_flight.items():
+            task.cancel()
+            self._mark([chunk], "cancelled", sent=launch in started)
+
+    def _launch(
+        self,
+        queue: list[list[_Ready]],
+        in_flight: dict[asyncio.Future[Any], tuple[int, list[_Ready], bool]],
+        started: set[int],
+        threads: list[asyncio.Future[Any]],
+        launches: int,
+    ) -> tuple[Optional[tuple[type[JobError], str]], int]:
+        """Start queued chunks while the concurrency rules allow (a
+        synchronous call runs alone; others up to ``max_concurrency``).
+        Returns the limit that stopped sending (``None`` when none did) and
+        the next launch number."""
+        while queue:
+            sync = not self._is_async(queue[0])
+            if in_flight and (
+                sync or len(in_flight) >= self.limits.max_concurrency or any(entry[2] for entry in in_flight.values())
+            ):
+                break  # a synchronous call runs alone; others up to max_concurrency
+            stopping = self._limit()
+            if stopping is not None:
+                return stopping, launches  # nothing more is sent; calls in flight finish first
+            chunk = queue.pop(0)
+            self.launched += 1
+            in_flight[asyncio.ensure_future(self._started_call(launches, chunk, started, threads))] = (
+                launches,
+                chunk,
+                sync,
+            )
+            launches += 1
+        return None, launches
+
+    def _harvest(
+        self,
+        done: set[asyncio.Future[Any]],
+        in_flight: dict[asyncio.Future[Any], tuple[int, list[_Ready], bool]],
+    ) -> list[tuple[list[_Ready], BaseException]]:
+        """Record each finished call of ``done`` in launch order and remove
+        it from ``in_flight``; return the failures, recorded after every
+        success of this tick (a call the provider cancelled is one)."""
+        failures: list[tuple[list[_Ready], BaseException]] = []
+        for _, task in sorted((in_flight[t][0], t) for t in done if t in in_flight):
+            _, chunk, _ = in_flight.pop(task)
+            if task.cancelled():  # the job cancels nothing before this point: the provider did
+                failures.append((chunk, ProviderFailure("the provider's call was cancelled")))
+                continue
+            try:
+                self._record(chunk, task.result())
+            except Exception as error:  # recorded after every success of this tick
+                failures.append((chunk, error))
+        return failures
+
+    async def _drain(
+        self,
+        in_flight: dict[asyncio.Future[Any], tuple[int, list[_Ready], bool]],
+        threads: list[asyncio.Future[Any]],
+        stop: Optional[asyncio.Future[Any]],
+        started: set[int],
+    ) -> None:
+        """The run's exit, however it ends: cancel the watcher and every
+        call still in flight (a sent request is never presented as rolled
+        back), then wait for the job's own tasks and threads; a
+        cancellation that arrives meanwhile is delivered once they are
+        done, never lost."""
+        if stop is not None:
+            stop.cancel()
+        for task, (launch, chunk, _) in in_flight.items():
+            task.cancel()
+            for item in chunk:  # a sent request is never presented as rolled back
+                self.outcomes.setdefault(item.ask.id, QuestionOutcome(item.ask.id, "cancelled", sent=launch in started))
+        # Wait for the job's own tasks and threads; a cancellation that
+        # arrives meanwhile is delivered once they are done, never lost.
+        pending = [work for work in (*in_flight, *threads, *([stop] if stop is not None else [])) if not work.done()]
+        interrupted = False
+        while pending:
+            try:
+                await asyncio.shield(asyncio.gather(*pending, return_exceptions=True))
+            except asyncio.CancelledError:
+                interrupted = True
+            pending = [work for work in pending if not work.done()]
+        if interrupted:
+            raise asyncio.CancelledError
+
     async def arun(self, cancel: Optional[asyncio.Event]) -> JobResult:
         threads: list[asyncio.Future[Any]] = []  # worker threads of synchronous calls
         in_flight: dict[asyncio.Future[Any], tuple[int, list[_Ready], bool]] = {}  # task -> (launch, chunk, sync)
@@ -1032,35 +1141,13 @@ class _Runner:
             raise InvalidJob(f"cancel must be an asyncio.Event, got {type(cancel).__name__}")
         stop: Optional[asyncio.Future[Any]] = None
         launches = 0
-
-        def cancelled() -> bool:
-            if stop is None:
-                return False
-            if stop.done() and not stop.cancelled() and stop.exception() is not None:
-                # The watcher itself failed (an event bound to another loop): not a cancellation.
-                raise InvalidJob(
-                    f"the cancel event cannot be awaited in this event loop: {stop.exception()}"
-                ) from stop.exception()
-            return stop.done() or cast(asyncio.Event, cancel).is_set()
-
-        async def call(launch: int, chunk: list[_Ready]) -> list[Sequence[DecisionResult]]:
-            started.add(launch)
-            self.calls += 1
-            return await self._acall(chunk, threads)
-
-        def abandon() -> None:
-            """Cancel the job's in-flight calls; a started one was sent."""
-            for task, (launch, chunk, _) in in_flight.items():
-                task.cancel()
-                self._mark([chunk], "cancelled", sent=launch in started)
-
         try:
             if cancel is not None:
                 # Set at any point (even if cleared again), the event cancels the run.
                 stop = asyncio.ensure_future(cancel.wait())
                 await asyncio.sleep(0)  # the watcher starts: an unusable event is refused before any call
             while True:
-                if cancelled():  # before any continuation runs; known questions were never sent
+                if self._cancelled(cancel, stop):  # before any continuation runs; known questions were never sent
                     for question_id in self.registered:
                         if question_id not in self.outcomes:
                             self.order.setdefault(question_id, None)
@@ -1072,25 +1159,12 @@ class _Runner:
                 queue = list(chunks)
                 stopping: Optional[tuple[type[JobError], str]] = None
                 while queue or in_flight:
-                    if cancelled():
+                    if self._cancelled(cancel, stop):
                         self._mark(queue, "cancelled", sent=False)
-                        abandon()
+                        self._abandon(in_flight, started)
                         return JobResult(None, self._ordered(), self.calls, status="cancelled")
-                    while queue and stopping is None:
-                        sync = not self._is_async(queue[0])
-                        if in_flight and (
-                            sync
-                            or len(in_flight) >= self.limits.max_concurrency
-                            or any(entry[2] for entry in in_flight.values())
-                        ):
-                            break  # a synchronous call runs alone; others up to max_concurrency
-                        stopping = self._limit()
-                        if stopping is not None:
-                            break  # nothing more is sent; calls in flight finish first
-                        chunk = queue.pop(0)
-                        self.launched += 1
-                        in_flight[asyncio.ensure_future(call(launches, chunk))] = (launches, chunk, sync)
-                        launches += 1
+                    if stopping is None:
+                        stopping, launches = self._launch(queue, in_flight, started, threads, launches)
                     if stopping is not None and not in_flight:
                         self._mark(queue, "skipped", sent=False)
                         raise stopping[0](stopping[1], outcomes=self._ordered())
@@ -1100,48 +1174,18 @@ class _Runner:
                     )
                     if not done:  # the timeout elapsed with calls in flight
                         self._mark(queue, "skipped", sent=False)
-                        abandon()
+                        self._abandon(in_flight, started)
                         raise JobTimeout(
                             f"the run exceeded its timeout of {self.limits.timeout}s; in-flight requests that were "
                             "sent are not rolled back",
                             outcomes=self._ordered(),
                         )
-                    failures: list[tuple[list[_Ready], BaseException]] = []
-                    for _, task in sorted((in_flight[t][0], t) for t in done if t in in_flight):
-                        _, chunk, _ = in_flight.pop(task)
-                        if task.cancelled():  # the job cancels nothing before this point: the provider did
-                            failures.append((chunk, ProviderFailure("the provider's call was cancelled")))
-                            continue
-                        try:
-                            self._record(chunk, task.result())
-                        except Exception as error:  # recorded after every success of this tick
-                            failures.append((chunk, error))
+                    failures = self._harvest(done, in_flight)
                     if failures:  # fail-fast: nothing more is scheduled
-                        abandon()
+                        self._abandon(in_flight, started)
                         raise self._fail(failures, queue) from failures[0][1]
         except asyncio.CancelledError:
-            abandon()
+            self._abandon(in_flight, started)
             raise
         finally:
-            if stop is not None:
-                stop.cancel()
-            for task, (launch, chunk, _) in in_flight.items():
-                task.cancel()
-                for item in chunk:  # a sent request is never presented as rolled back
-                    self.outcomes.setdefault(
-                        item.ask.id, QuestionOutcome(item.ask.id, "cancelled", sent=launch in started)
-                    )
-            # Wait for the job's own tasks and threads; a cancellation that
-            # arrives meanwhile is delivered once they are done, never lost.
-            pending = [
-                work for work in (*in_flight, *threads, *([stop] if stop is not None else [])) if not work.done()
-            ]
-            interrupted = False
-            while pending:
-                try:
-                    await asyncio.shield(asyncio.gather(*pending, return_exceptions=True))
-                except asyncio.CancelledError:
-                    interrupted = True
-                pending = [work for work in pending if not work.done()]
-            if interrupted:
-                raise asyncio.CancelledError
+            await self._drain(in_flight, threads, stop, started)
