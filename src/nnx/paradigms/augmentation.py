@@ -39,6 +39,7 @@ from .._step_helpers import (
     imperative_step,
     predicted_labels,
     require_row_logits,
+    supervised_input,
     task_record,
     task_step,
     task_term,
@@ -51,7 +52,6 @@ from ..nn.nn_model import (
     _check_scorable_target,
     _classification_metric_tensors,
     _loss_input,
-    _single_input_batch,
 )
 from ..nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
 from ..precision import full_precision_only
@@ -68,7 +68,7 @@ def _unpack_supervised(ctx: TrainStepContext) -> tuple[torch.Tensor, torch.Tenso
     with multiple feature tensors) or keyword-input modules raise
     ``ValueError`` here. Use a custom train_step_fn for those.
     """
-    return _single_input_batch(ctx.model, ctx.batch, who="mixup / cutmix")
+    return supervised_input(ctx.model, ctx.batch, who="mixup / cutmix")
 
 
 def _mixed_task_step(

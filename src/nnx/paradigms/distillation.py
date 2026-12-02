@@ -44,6 +44,7 @@ from .._step_helpers import (
     predicted_labels,
     require_row_logits,
     softened_kl,
+    supervised_input,
     task_record,
     task_step,
     task_term,
@@ -56,7 +57,6 @@ from ..nn.nn_model import (
     _check_scorable_target,
     _classification_edp_for_loss,
     _loss_input,
-    _single_input_batch,
 )
 from ..nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
 from ..precision import full_precision_only
@@ -174,7 +174,7 @@ def kd_train_step_factory(
         m.net.zero_grad()
 
         # One positional input, split by the model's batch adapter.
-        X, Y = _single_input_batch(m, ctx.batch, who="kd_train_step_factory")
+        X, Y = supervised_input(m, ctx.batch, who="kd_train_step_factory")
 
         student_logits = m._net_forward((X,), {})
         require_row_logits(student_logits, "distillation")
@@ -316,7 +316,7 @@ def feature_kd_train_step_factory(
         m.net.train()
         m.net.zero_grad()
 
-        X, Y = _single_input_batch(m, ctx.batch, who="feature_kd_train_step_factory")
+        X, Y = supervised_input(m, ctx.batch, who="feature_kd_train_step_factory")
 
         # Resolve student layers per-step (cheap, and keeps us robust
         # if the user swapped m.net between factory build and first
