@@ -5874,7 +5874,7 @@ Memberships are sample ids (``ids="sample"``) or row positions
 (``ids="position"``, which can be replayed only against a recorded source
 identity). They are disjoint, stored in sorted order, and ``excluded``
 holds the rows a chronological ``gap`` left out. Equality and hashing
-follow :meth:`canonical_bytes`, computed once (the manifest is frozen).
+follow the canonical bytes of the state (``provenance.canonical_bytes``), computed once (the manifest is frozen).
 ```
 
 ##### `nnx.data_splits.SplitManifest.n_rows`
@@ -5915,14 +5915,6 @@ Raises:
         constructor refuses (a mix of id types, a repeated id, an
         unknown ``strategy``, a ``seed`` that is not a count).
 ```
-
-##### `nnx.data_splits.SplitManifest.canonical_bytes`
-
-```python
-nnx.data_splits.SplitManifest.canonical_bytes(self) -> 'bytes'
-```
-
-No public description is currently available.
 
 ##### `nnx.data_splits.SplitManifest.digest`
 
@@ -5966,14 +5958,6 @@ Raises:
         :meth:`from_state` refuses.
 ```
 
-##### `nnx.data_splits.SplitManifest.save`
-
-```python
-nnx.data_splits.SplitManifest.save(self, path: 'Union[str, os.PathLike[str]]') -> 'None'
-```
-
-Write the manifest as JSON, atomically.
-
 ##### `nnx.data_splits.SplitManifest.load`
 
 ```python
@@ -6011,6 +5995,22 @@ ids, and on an empty train split. Excluded sample ids may be absent
 (they are in no split); a positional manifest needs every position,
 since a dropped row would shift the rest.
 ```
+
+##### `nnx.data_splits.SplitManifest.canonical_bytes`
+
+```python
+nnx.data_splits.SplitManifest.canonical_bytes(self) -> 'bytes'
+```
+
+No public description is currently available.
+
+##### `nnx.data_splits.SplitManifest.save`
+
+```python
+nnx.data_splits.SplitManifest.save(self, path: 'Union[str, os.PathLike[str]]') -> 'None'
+```
+
+Write `to_json` to ``path`` atomically.
 
 
 #### `nnx.data_splits.SplitIndices`
@@ -6051,7 +6051,7 @@ order (``str`` or ``int`` labels; ``None`` for unnamed arrays);
 ``fit_membership`` identify the training rows it was fitted on. Calling
 the standardizer on one sample (a 1-D row) standardizes that row, so it
 also works as a :class:`SplitView` transform. Equality and hashing
-follow :meth:`canonical_bytes`.
+follow the canonical bytes of the state (``provenance.canonical_bytes``).
 ```
 
 ##### `nnx.preprocessing.Standardizer.fit`
@@ -6130,14 +6130,6 @@ without its column schema. ``"columns": null`` (an unnamed fit) is
 exact, and reads DataFrames by position.
 ```
 
-##### `nnx.preprocessing.Standardizer.canonical_bytes`
-
-```python
-nnx.preprocessing.Standardizer.canonical_bytes(self) -> 'bytes'
-```
-
-No public description is currently available.
-
 ##### `nnx.preprocessing.Standardizer.digest`
 
 ```python
@@ -6145,14 +6137,6 @@ nnx.preprocessing.Standardizer.digest(self) -> 'str'
 ```
 
 ``sha256:<hex>`` of the canonical state: the schema identity.
-
-##### `nnx.preprocessing.Standardizer.to_json`
-
-```python
-nnx.preprocessing.Standardizer.to_json(self) -> 'str'
-```
-
-No public description is currently available.
 
 ##### `nnx.preprocessing.Standardizer.from_json`
 
@@ -6162,14 +6146,6 @@ nnx.preprocessing.Standardizer.from_json(text: 'str') -> 'Standardizer'
 
 Rebuild from `to_json` text; text that is not strict JSON (truncated, ``NaN``, an integer too long to parse) or nests more than 256 levels raises `PreprocessingError`, and so does any state `from_state` refuses.
 
-##### `nnx.preprocessing.Standardizer.save`
-
-```python
-nnx.preprocessing.Standardizer.save(self, path: 'Union[str, os.PathLike[str]]') -> 'None'
-```
-
-Write the statistics and schema as JSON, atomically.
-
 ##### `nnx.preprocessing.Standardizer.load`
 
 ```python
@@ -6177,6 +6153,30 @@ nnx.preprocessing.Standardizer.load(path: 'Union[str, os.PathLike[str]]') -> 'St
 ```
 
 Read a standardizer written by `save`; a file that is not UTF-8, or whose text `from_json` refuses, raises `PreprocessingError`.
+
+##### `nnx.preprocessing.Standardizer.canonical_bytes`
+
+```python
+nnx.preprocessing.Standardizer.canonical_bytes(self) -> 'bytes'
+```
+
+No public description is currently available.
+
+##### `nnx.preprocessing.Standardizer.to_json`
+
+```python
+nnx.preprocessing.Standardizer.to_json(self) -> 'str'
+```
+
+No public description is currently available.
+
+##### `nnx.preprocessing.Standardizer.save`
+
+```python
+nnx.preprocessing.Standardizer.save(self, path: 'Union[str, os.PathLike[str]]') -> 'None'
+```
+
+Write `to_json` to ``path`` atomically.
 
 
 #### `nnx.preprocessing.SplitView`
