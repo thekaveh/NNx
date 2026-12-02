@@ -56,6 +56,7 @@ import numpy as np
 import torch
 from torch.utils.checkpoint import checkpoint
 
+from ._validation import require_integer
 from .components import ComponentSpec
 from .objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult
 
@@ -84,9 +85,7 @@ class RankingError(ValueError):
 
 
 def _count(value: Any, what: str, *, minimum: int) -> int:
-    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < minimum:
-        raise RankingError(f"{what} must be an integer >= {minimum}, got {value!r}")
-    return int(value)
+    return require_integer(value, what, error=RankingError, minimum=minimum)
 
 
 # --- per-query metrics ----------------------------------------------------------------------------

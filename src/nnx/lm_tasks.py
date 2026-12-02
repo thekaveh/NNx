@@ -53,6 +53,7 @@ from typing import Any, Optional
 
 import torch
 
+from ._validation import require_integer
 from .components import ComponentSpec
 from .objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult
 
@@ -83,9 +84,7 @@ class LMTaskError(ValueError):
 
 
 def _integer(value: Any, what: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, numbers.Integral):
-        raise LMTaskError(f"{what} must be an integer, got {value!r}")
-    return int(value)
+    return require_integer(value, what, error=LMTaskError)
 
 
 def _token_nll(flat: torch.Tensor, chosen: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
