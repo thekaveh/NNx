@@ -629,7 +629,7 @@ class NNCheckpoint:
     def _require_replayable(self) -> None:
         """Refuse a recorded transform NNx cannot replay from data, before
         anything is written (the same condition ``save_pretrained`` applies)."""
-        from ..nn_model import _unportable_transform
+        from ...transforms import _unportable_transform
 
         unportable = _unportable_transform(self.transforms)
         if unportable is not None:

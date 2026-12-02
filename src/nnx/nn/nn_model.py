@@ -99,7 +99,15 @@ from ..precision import PrecisionPolicy, PrecisionUnsupportedError, ResolvedPrec
 from ..provenance import ExperimentManifest
 from ..seeding import _capture_rng_state, _restore_rng_state  # the loop's checkpointed RNG streams
 from ..tasks import TaskAdapter, _bounded_extra_metrics_error, _check_step_task, task_adapter
-from ..transforms import _canonical_transforms, _recipe_transforms, _replayable, _snapshot_transforms, _state_shapes
+from ..transforms import (
+    _canonical_transforms,
+    _is_qat_conversion,
+    _recipe_transforms,
+    _replayable,
+    _snapshot_transforms,
+    _state_shapes,
+    _unportable_transform,
+)
 from ..utils import Utils, _capture_training_modes, _restore_training_modes, _writable
 from .enum.checkpoints import Checkpoints, phase_tag
 from .enum.devices import Devices
@@ -1093,7 +1101,7 @@ def _apply_checkpoint_transform(model: NNModel, transform: NNCheckpointTransform
 
         _replay(model, transform)
         return
-    if transform.name == "torchao_qat" and transform.version == 1:
+    if _is_qat_conversion(transform):
         from ..quantize.qat import _build_quantizer
 
         try:
@@ -1111,28 +1119,6 @@ def _apply_checkpoint_transform(model: NNModel, transform: NNCheckpointTransform
         "newer NNx (upgrade NNx, or load it with the producer's compatible version) or a callback's own transform, "
         "which only its producer can rebuild"
     )
-
-
-def _unportable_transform(transforms: Sequence[NNCheckpointTransform]) -> Optional[str]:
-    """Why the first recorded transform NNx cannot replay from data alone
-    (``"topology transform <index> (<id> version <v>) ..."``), or ``None``.
-    Recipe operations (FEAT-016) of a known version and the torchao QAT
-    conversion replay; any other id is an operation only its producer can
-    rebuild — a callback's own train-end transform, say."""
-    from ..transforms import _VERSIONS, RecipeError, TransformOp
-
-    for index, transform in enumerate(transforms):
-        where = f"topology transform {index} ({transform.name!r} version {transform.version})"
-        if _replayable(transform):
-            if transform.version not in _VERSIONS[transform.name]:
-                return f"{where} has a version this NNx does not know"
-            try:
-                TransformOp.from_checkpoint_transform(transform)
-            except RecipeError as error:
-                return f"{where} has malformed options: {error}"
-        elif not (transform.name == "torchao_qat" and transform.version == 1):
-            return f"{where} is not an operation NNx can replay; only its producer can rebuild it"
-    return None
 
 
 def _replay_transforms(model: NNModel, transforms: Sequence[NNCheckpointTransform]) -> None:
