@@ -15,12 +15,13 @@ same run.id.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Generic, Optional, TypeVar, Union
+from typing import TYPE_CHECKING, Optional, TypeVar, Union
 
 from torch.utils.data import DataLoader
 
+from .._frozen import FrozenMapping
 from .._validation import plain_str
 from ..monitors import MetricSpec, MonitorSpec
 from ..nn.params.nn_optim_params import NNOptimParams
@@ -41,53 +42,8 @@ if TYPE_CHECKING:
 _V = TypeVar("_V")
 
 
-class _FrozenMapping(Mapping[str, _V], Generic[_V]):
-    """Insertion-ordered, read-only snapshot of a name-keyed mapping.
-
-    `NNTrainerParams.__post_init__` wraps `optims`, `schedulers` and
-    `extra_metrics` in this so a caller (or a reused builder) mutating
-    the dict it passed in can no longer change an already-constructed
-    configuration — its `state()` and the `run.id` derived from it must
-    describe the optimizers that actually execute. Only the *container*
-    is copied: values are the existing immutable params dataclasses or
-    intentionally shared runtime callables, never deep-copied.
-
-    Item assignment / deletion raise `TypeError` (the `Mapping` ABC
-    defines neither). Runtime insertion order is preserved for
-    deterministic optimizer construction; `state()` still sorts keys.
-    Equality and the hash ignore that order, so equal snapshots (a
-    `from_state` reload, which rebuilds sorted, included) hash equal.
-    Shallow/deep copy and pickle rebuild an equivalent snapshot via
-    `__reduce__` (pickling requires pickleable values, as before).
-    """
-
-    __slots__ = ("_items",)
-
-    def __init__(self, values: Optional[Mapping[str, _V]] = None) -> None:
-        self._items: dict[str, _V] = dict(values or {})
-
-    def __getitem__(self, key: str) -> _V:
-        return self._items[key]
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(self._items)
-
-    def __len__(self) -> int:
-        return len(self._items)
-
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, Mapping) and dict(self.items()) == dict(other.items())
-
-    def __hash__(self) -> int:
-        # Order-free, like __eq__ (#563); a frozenset needs no orderable keys,
-        # and plans._frozen_mapping wraps any mapping.
-        return hash(frozenset(self._items.items()))
-
-    def __repr__(self) -> str:
-        return f"{type(self).__name__}({self._items!r})"
-
-    def __reduce__(self):
-        return (_FrozenMapping, (self._items,))
+# The old name: pickles written by NNx 0.5.0 and earlier name nnx.trainer.params._FrozenMapping.
+_FrozenMapping = FrozenMapping
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -188,14 +144,14 @@ class NNTrainerParams:
             raise ValueError("NNTrainerParams.extra_metrics must be a mapping of name -> callable or None")
         for name in ("optims", "schedulers", "extra_metrics"):
             value = getattr(self, name)
-            if value is not None and not isinstance(value, _FrozenMapping):
-                object.__setattr__(self, name, _FrozenMapping(value))
+            if value is not None and not isinstance(value, FrozenMapping):
+                object.__setattr__(self, name, FrozenMapping(value))
         # Optimizer / scheduler names are serialized as state() keys: a
         # numpy.str_ name becomes the plain str (#515).
         for name in ("optims", "schedulers"):
             value = getattr(self, name)
             if any(type(key) is not str for key in value):
-                object.__setattr__(self, name, _FrozenMapping({plain_str(key): item for key, item in value.items()}))
+                object.__setattr__(self, name, FrozenMapping({plain_str(key): item for key, item in value.items()}))
         # Fail-fast: `n_epochs` drives `range(params.n_epochs)` in Trainer.train,
         # so a value < 1 silently makes training a no-op. Symmetric with
         # NNTrainParams.__post_init__.
