@@ -21,6 +21,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **`save_lora_weights` warns on DoRA layers.** It saves only `lora_A` / `lora_B`, so a `DoRALinear`'s learned `magnitude` is not in the file; the call now raises a `UserWarning` naming those layers. Persist a DoRA adapter with the full `state_dict()`.
 - **Pruning matches a shared Linear on every path.** A Linear registered under two names (`a.x` and `b.x`) is selected by a pattern for either and pruned once; before, `layer_pattern="b.*"` missed it because only the first name was checked.
 - **`import nnx` no longer imports `nnx.decisions` and `nnx.export_conformance`.** Each loads on first use (`nnx.decisions`, `from nnx import decisions`, `import nnx.export_conformance`) as the same module as before, so existing code keeps working, and a bare `import nnx` skips about 6,200 lines it did not use.
+- **Read-only parameter mappings moved to `nnx._frozen`.** `NNTrainerParams.optims`, `schedulers` and `extra_metrics`, `MetricSnapshot.values` and a plan's frozen `extra_metrics` are `FrozenMapping` snapshots from `nnx._frozen`, and `nnx.decisions` no longer imports `nnx.trainer.params` for it. Their `repr` names `FrozenMapping`. Pickles written by earlier releases still load; a pickle of one of these objects written by this release does not load in NNx 0.5.0 or earlier. No file NNx writes contains one.
 
 ### Fixed
 

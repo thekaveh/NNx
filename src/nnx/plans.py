@@ -62,6 +62,7 @@ from typing import TYPE_CHECKING, Any, Optional
 import numpy as np
 import torch
 
+from ._frozen import FrozenMapping
 from .nn.enum.checkpoints import Checkpoints
 from .nn.enum.devices import Devices
 from .nn.enum.losses import Losses
@@ -257,9 +258,8 @@ def _frozen_mapping(value: Any) -> Any:
     """A read-only copy of a mapping — a borrowed dict edited later cannot
     reach the plan, and the copy still copies, deep-copies and pickles —
     or anything else as is, for validate() to report."""
-    from .trainer.params import _FrozenMapping
 
-    return _FrozenMapping(value) if isinstance(value, Mapping) else value
+    return FrozenMapping(value) if isinstance(value, Mapping) else value
 
 
 @dataclass(frozen=True, eq=False)
@@ -331,9 +331,7 @@ class ExperimentPlan:
                 object.__setattr__(self, name, tuple(value))  # generators too, read once here
         train = self.train
         if isinstance(train, NNTrainParams) and isinstance(train.extra_metrics, Mapping):
-            from .trainer.params import _FrozenMapping
-
-            if not isinstance(train.extra_metrics, _FrozenMapping):
+            if not isinstance(train.extra_metrics, FrozenMapping):
                 object.__setattr__(self, "train", replace(train, extra_metrics=_frozen_mapping(train.extra_metrics)))
 
     def with_train(self, train: NNTrainParams) -> ExperimentPlan:
