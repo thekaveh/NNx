@@ -46,6 +46,7 @@ from typing import Any, Optional, Union, cast
 
 import torch
 
+from .._validation import require_count
 from .logits_processors import (
     LogitsProcessor,
     RepetitionPenalty,
@@ -98,9 +99,7 @@ class LogitsStage:
         if self.kind not in _BUILTIN_KINDS:
             raise ValueError(f"unknown stage kind {self.kind!r}; expected one of {list(_BUILTIN_KINDS)}")
         if self.kind == "top_k":
-            if isinstance(self.value, bool) or not isinstance(self.value, numbers.Integral) or self.value < 1:
-                raise ValueError(f"a top_k stage needs an integer >= 1, got {self.value!r}")
-            object.__setattr__(self, "value", int(self.value))
+            object.__setattr__(self, "value", require_count(self.value, "top_k", owner="LogitsStage", minimum=1))
             return
         value = _real(self.value, self.kind)
         if self.kind == "temperature" and value < 0:

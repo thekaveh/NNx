@@ -367,7 +367,7 @@ def test_a_reused_objective_restarts_its_stream_for_each_run():
 
 
 def test_seeds_and_custom_timesteps_are_validated_before_use():
-    with pytest.raises(ValueError, match=r"\[0, 2\*\*64\)"):
+    with pytest.raises(ValueError, match=r"requires seed >= 0 and <= 18446744073709551615"):
         diffusion_objective(SCHEDULE, seed=2**70)
     model = _model()
     calls: list[int] = []
