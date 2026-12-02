@@ -3643,6 +3643,7 @@ def _resolve_net_descriptor(
     state: Optional[Callable[[], Mapping[str, Any]]] = None,
     reloading: bool = False,
     explain_state: Optional[Callable[[ValueError, torch.nn.Module], Optional[Exception]]] = None,
+    descriptor: Optional[RuntimeModule] = None,
 ) -> NNModelParams:
     """Check how a model's network is described (FEAT-006) and return the
     params to keep — with a wrapped module's :class:`RuntimeModule`
@@ -3658,7 +3659,7 @@ def _resolve_net_descriptor(
             raise TypeError(f"module must be a torch.nn.Module, got {type(module).__name__}")
         if net_params is not None:
             raise ValueError("pass net_params (a built-in net) or module= (a caller-owned module), not both")
-        descriptor = RuntimeModule.of(module)
+        descriptor = RuntimeModule.of(module) if descriptor is None else descriptor
         if net is None:
             return replace(params, net=descriptor)
         if isinstance(net, RuntimeModule):
@@ -3864,6 +3865,123 @@ def _fits_state(module: torch.nn.Module, state: Mapping[str, Any]) -> bool:
     return True
 
 
+# The attributes a pickle stores for _LazyTracker: its fields before it existed as one (#562).
+_LAZY_LEGACY_ATTRIBUTES = ("_lazy_wrap_keys", "_lazy_layers", "_lazy_places", "_lazy_stamp", "_lazy_wrapped")
+
+
+class _LazyTracker:
+    """How ``NNModel`` follows a wrapped lazy module until it materializes
+    (#562): ``keys``, its tensor keys at the wrap; ``layers``, the lazy
+    layers seen pending at the wrap and at each walk since; ``places``,
+    those layers by the names a walk found them at; ``stamp``, the
+    registration stamp after that walk (:func:`nnx.models._module_registrations`);
+    ``wrapped``, the module the keys describe (``None``: not recorded, as in
+    a pickle written before it was, so any net is the wrapped one)."""
+
+    __slots__ = ("keys", "layers", "places", "stamp", "wrapped")
+
+    def __init__(
+        self,
+        *,
+        keys: set[str],
+        layers: list[torch.nn.Module],
+        places: dict[str, torch.nn.Module],
+        stamp: Optional[tuple[object, int]],
+        wrapped: Optional[torch.nn.Module],
+    ) -> None:
+        self.keys = keys
+        self.layers = layers
+        self.places = places
+        self.stamp = stamp
+        self.wrapped = wrapped
+
+    @classmethod
+    def of(cls, module: torch.nn.Module) -> Optional[_LazyTracker]:
+        """The tracker of a module wrapped with ``module=``; ``None`` when there
+        is nothing to follow: no pending lazy layer, or one torch does not ship
+        (nothing could check a fresh instance against a later descriptor)."""
+        if not (_has_pending_lazy(module) and _lazy_layers_emulable(module)):
+            return None
+        pending = _pending_lazy_modules(module)
+        return cls(
+            keys=_tensor_keys(module.state_dict()),
+            layers=[layer for _, layer in pending],
+            places=dict(pending),
+            stamp=_module_registrations() if pending else None,
+            wrapped=module,
+        )
+
+    @classmethod
+    def from_legacy(cls, state: Mapping[str, Any]) -> Optional[_LazyTracker]:
+        """The tracker a pickle's ``_lazy_*`` attributes describe; ``None``
+        when it holds no wrap keys (nothing tracked)."""
+        keys = state.get("_lazy_wrap_keys")
+        if keys is None:
+            return None
+        return cls(
+            keys=keys,
+            layers=state.get("_lazy_layers", []),
+            places=state.get("_lazy_places", {}),
+            stamp=state.get("_lazy_stamp"),
+            wrapped=state.get("_lazy_wrapped"),
+        )
+
+    def legacy_state(self) -> dict[str, Any]:
+        """The ``_lazy_*`` attributes a pickle stores for this tracker."""
+        return {
+            "_lazy_wrap_keys": self.keys,
+            "_lazy_layers": self.layers,
+            "_lazy_places": self.places,
+            "_lazy_stamp": self.stamp,
+            "_lazy_wrapped": self.wrapped,
+        }
+
+    def refresh(self, model: NNModel) -> None:
+        """One ``params`` read of ``model``: see :meth:`NNModel._refresh_lazy_descriptor`.
+        Tracking ends with ``model._lazy = None``."""
+        module = getattr(model, "net", None)
+        if module is None:
+            return
+        if (self.wrapped is not None and module is not self.wrapped) or "params" not in model.__dict__:
+            # Another net, or a subclass keeping params elsewhere: nothing to
+            # take afresh here.
+            model._lazy = None
+            return
+        stamp = _module_registrations()
+        if (
+            self.stamp == stamp
+            and any(_is_pending_lazy(layer) for layer in self.places.values())
+            and all(_submodule_at(module, name) is layer for name, layer in self.places.items())
+        ):
+            return
+        pending = _pending_lazy_modules(module)
+        if pending:
+            self.layers.extend(layer for _, layer in pending if all(layer is not other for other in self.layers))
+            # The places still holding their layer, materialized ones
+            # included, so a layer put in place of one is seen; then the
+            # pending ones found now.
+            kept = {name: layer for name, layer in self.places.items() if _submodule_at(module, name) is layer}
+            self.places = {**kept, **dict(pending)}
+            self.stamp = stamp
+            return
+        model._lazy = None
+        net = model.__dict__["params"].net
+        if isinstance(net, RuntimeModule) and _tensor_keys(module.state_dict()) == self.keys:
+            reachable = {id(sub) for sub in module.modules()}
+            _settle_loaded_lazy_layers(layer for layer in self.layers if id(layer) in reachable)
+            descriptor = RuntimeModule.of(module)
+            if _same_class_once_materialized(descriptor.module, net.module):
+                model.__dict__["params"] = replace(model.__dict__["params"], net=descriptor)
+
+
+def _lazy_legacy_state(lazy: Optional[_LazyTracker]) -> dict[str, Any]:
+    """The five ``_lazy_*`` attributes a pickle stores for ``lazy``; an absent
+    or ended tracker stores the values NNx always wrote for it."""
+    if lazy is not None:
+        return lazy.legacy_state()
+    return {"_lazy_wrap_keys": None, "_lazy_layers": [], "_lazy_places": {}, "_lazy_stamp": None, "_lazy_wrapped": None}
+
+
 @dataclass(frozen=True)
 class _LazyReload:
     """``from_checkpoint``'s saved weights (``None`` once transforms were
@@ -3936,12 +4054,13 @@ class NNModel(_HubMixinBase):
             reload = None
         # A pending lazy module accepted for a descriptor it does not match
         # exactly is materialized to that descriptor once every check passed.
-        inexact = (
-            module is not None
-            and isinstance(params.net, RuntimeModule)
-            and isinstance(module, torch.nn.Module)
-            and RuntimeModule.of(module) != params.net
+        # The wrapped module is fingerprinted once, here, and handed to _resolve_net_descriptor.
+        descriptor = (
+            RuntimeModule.of(module)
+            if module is not None and isinstance(params.net, RuntimeModule) and isinstance(module, torch.nn.Module)
+            else None
         )
+        inexact = descriptor is not None and descriptor != params.net
         params = _resolve_net_descriptor(
             net_params,
             params,
@@ -3949,6 +4068,7 @@ class NNModel(_HubMixinBase):
             state=None if reload is None else reload.weights,
             reloading=reload is not None,
             explain_state=None if reload is None else reload.explain_state,
+            descriptor=descriptor,
         )
         if batch_adapter is not None and not isinstance(batch_adapter, BatchAdapter):
             raise TypeError(f"batch_adapter must be an nnx.models.BatchAdapter, got {type(batch_adapter).__name__}")
@@ -3978,25 +4098,8 @@ class NNModel(_HubMixinBase):
             # are still these: materialization, never surgery.
             # Lazy layers torch does not ship keep the wrap-time descriptor:
             # nothing could check a fresh instance against a later one.
-            self._lazy_wrap_keys: Optional[set[str]] = (
-                _tensor_keys(module.state_dict())
-                if _has_pending_lazy(module) and _lazy_layers_emulable(module)
-                else None
-            )
-            # The lazy layers seen pending, at the wrap and at each walk of the
-            # module until none is: the only layers the refresh settles.
-            pending = _pending_lazy_modules(module) if self._lazy_wrap_keys is not None else []
-            self._lazy_layers: list[torch.nn.Module] = [layer for _, layer in pending]
-            # Those layers by the names a walk found them at, which a params
-            # read checks instead of walking the module (_refresh_lazy_descriptor).
-            self._lazy_places: dict[str, torch.nn.Module] = dict(pending)
-            # The registration stamp after that walk: a pending lazy layer
-            # registered since (swapped in elsewhere) makes a read walk again.
-            self._lazy_stamp: Optional[tuple[object, int]] = _module_registrations() if pending else None
-            # The module those keys describe: a model given another net (a
-            # copy made by quantize_int8, say) keeps its descriptor.
-            self._lazy_wrapped: Optional[torch.nn.Module] = module if self._lazy_wrap_keys is not None else None
-            if inexact and reload is None and self._lazy_wrap_keys is not None:
+            self._lazy: Optional[_LazyTracker] = _LazyTracker.of(module)
+            if inexact and reload is None and self._lazy is not None:
                 # The module's own loaded weights checked out against a
                 # descriptor taken after materialization (_match_lazy_module):
                 # materialize it as that dry run did. from_checkpoint finishes
@@ -4036,7 +4139,7 @@ class NNModel(_HubMixinBase):
         lazy layer stays unreached or its state keys changed after the wrap."""
         # Kept in the instance dict under its own name, as before it was a
         # property, so pickles load across nnx versions in both directions.
-        if getattr(self, "_lazy_wrap_keys", None) is not None:
+        if getattr(self, "_lazy", None) is not None:
             self._refresh_lazy_descriptor()
         try:
             return self.__dict__["params"]
@@ -4055,6 +4158,22 @@ class NNModel(_HubMixinBase):
         except KeyError:
             raise AttributeError("params") from None
 
+    def __getstate__(self) -> dict[str, Any]:
+        """The instance dict, with the lazy-module tracker stored as the five
+        ``_lazy_*`` attributes it replaced (#562): a pickle loads in older and
+        newer nnx alike."""
+        state = dict(self.__dict__)
+        if "_lazy" in state:
+            state.update(_lazy_legacy_state(state.pop("_lazy")))
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        state = dict(state)
+        legacy = {name: state.pop(name) for name in _LAZY_LEGACY_ATTRIBUTES if name in state}
+        if legacy:
+            state["_lazy"] = _LazyTracker.from_legacy(legacy)
+        self.__dict__.update(state)
+
     def _refresh_lazy_descriptor(self) -> None:
         """Take a wrapped lazy module's :class:`RuntimeModule` descriptor
         afresh once it has materialized (its first forward, or
@@ -4071,44 +4190,9 @@ class NNModel(_HubMixinBase):
         the wrap), or once a module holding a pending lazy layer was
         registered anywhere since that walk (a lazy layer swapped in at
         another name: _module_registrations)."""
-        keys = getattr(self, "_lazy_wrap_keys", None)
-        module = getattr(self, "net", None)
-        if keys is None or module is None:
-            return
-        if module is not getattr(self, "_lazy_wrapped", module) or "params" not in self.__dict__:
-            # Another net, or a subclass keeping params elsewhere: nothing to
-            # take afresh here.
-            self._lazy_wrap_keys = None
-            return
-        # getattr: a model pickled before the places were kept walks once.
-        places: dict[str, torch.nn.Module] = getattr(self, "_lazy_places", {})
-        stamp = _module_registrations()
-        if (
-            getattr(self, "_lazy_stamp", None) == stamp
-            and any(_is_pending_lazy(layer) for layer in places.values())
-            and all(_submodule_at(module, name) is layer for name, layer in places.items())
-        ):
-            return
-        pending = _pending_lazy_modules(module)
-        if pending:
-            seen = getattr(self, "_lazy_layers", [])
-            seen.extend(layer for _, layer in pending if all(layer is not other for other in seen))
-            self._lazy_layers = seen
-            # The places still holding their layer, materialized ones
-            # included, so a layer put in place of one is seen; then the
-            # pending ones found now.
-            kept = {name: layer for name, layer in places.items() if _submodule_at(module, name) is layer}
-            self._lazy_places = {**kept, **dict(pending)}
-            self._lazy_stamp = stamp
-            return
-        self._lazy_wrap_keys = None
-        net = self.__dict__["params"].net
-        if isinstance(net, RuntimeModule) and _tensor_keys(module.state_dict()) == keys:
-            reachable = {id(sub) for sub in module.modules()}
-            _settle_loaded_lazy_layers(layer for layer in getattr(self, "_lazy_layers", []) if id(layer) in reachable)
-            descriptor = RuntimeModule.of(module)
-            if _same_class_once_materialized(descriptor.module, net.module):
-                self.__dict__["params"] = replace(self.__dict__["params"], net=descriptor)
+        lazy = getattr(self, "_lazy", None)  # getattr: stand-ins and subclasses that bypass __init__
+        if lazy is not None:
+            lazy.refresh(self)
 
     @property
     def task_adapter(self) -> Optional[TaskAdapter]:
@@ -4619,7 +4703,7 @@ class NNModel(_HubMixinBase):
         # descriptor taken before materialization (an older checkpoint) the
         # module is then described as it now is. A lazy layer the saved
         # weights leave uninitialized stays.
-        if getattr(model, "_lazy_wrap_keys", None) is not None:
+        if getattr(model, "_lazy", None) is not None:
             plan = _dry_run_materialization(model.net)
             if plan is not None:
                 _finish_materialization(plan)
