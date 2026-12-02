@@ -120,6 +120,90 @@ def _validate_monitoring(params: Any, owner: str) -> None:
         params.monitor.check_names(params.metrics, owner=f"{owner}.monitor")
 
 
+def _validate_common(params: Any, owner: str, flags: tuple[str, ...]) -> None:
+    """The checks NNTrainParams and NNTrainerParams share, in this order:
+    ``n_epochs``, ``seed``, ``data_id``, plain-str lineage (#515), the bool
+    ``flags``, the checkpoint tag, parent/resume exclusivity and the resume
+    mode. Normalized values are written back on the frozen ``params``;
+    messages name ``owner``."""
+    object.__setattr__(
+        params,
+        "n_epochs",
+        require_count(
+            params.n_epochs,
+            "n_epochs",
+            owner=owner,
+            minimum=1,
+            domain_message=f"{owner} requires n_epochs >= 1, got {params.n_epochs}",
+        ),
+    )
+    if params.seed is not None:
+        object.__setattr__(
+            params, "seed", require_count(params.seed, "seed", owner=owner, minimum=0, maximum=2**32 - 1)
+        )
+    if params.data_id is not None and (not isinstance(params.data_id, str) or not params.data_id.strip()):
+        raise ValueError(f"{owner}.data_id must be a non-empty string when provided, got {params.data_id!r}")
+    # Identity and lineage strings are stored as plain str: a numpy.str_
+    # failed the first run.yaml write after an epoch trained (#515).
+    object.__setattr__(params, "data_id", plain_str(params.data_id))
+    object.__setattr__(params, "resume_from_run_id", plain_str(params.resume_from_run_id))
+    object.__setattr__(params, "parent_run_id", _parent_run_id(params.parent_run_id, owner))
+    # Flags are real bools: a truthy string would act as True while
+    # run.yaml recorded the string (and shifted the run id).
+    for flag in flags:
+        if not isinstance(getattr(params, flag), bool):
+            raise ValueError(f"{owner}.{flag} must be a bool, got {getattr(params, flag)!r}")
+    object.__setattr__(
+        params,
+        "resume_from_checkpoint",
+        _checkpoint_tag(params.resume_from_checkpoint, owner, resuming=params.resume_from_run_id is not None),
+    )
+    if params.parent_run_id is not None and params.resume_from_run_id is not None:
+        raise ValueError("set resume_from_run_id or parent_run_id, not both")
+    _validate_resume_mode(params.resume_mode, owner)
+
+
+def _common_state(params: Any, d: dict[str, object]) -> None:
+    """Add to ``d``, in this order, the omit-when-default keys both params
+    classes emit: ``seed``, ``data_id``, the lineage pair and
+    ``save_phase_checkpoints``. A key appears only when its value differs
+    from the default, so existing run ids never shift."""
+    if params.seed is not None:
+        d["seed"] = params.seed
+    if params.data_id is not None:
+        d["data_id"] = params.data_id
+    lineage = params.parent_run_id or params.resume_from_run_id
+    if lineage is not None:
+        d["parent_run_id"] = lineage
+        d["parent_checkpoint"] = params.resume_from_checkpoint
+    if params.save_phase_checkpoints is not True:
+        d["save_phase_checkpoints"] = params.save_phase_checkpoints
+
+
+def _monitoring_state(params: Any, d: dict[str, object]) -> None:
+    """Add ``metrics`` and ``monitor`` to ``d`` when declared (both classes, last)."""
+    if params.metrics:
+        d["metrics"] = [spec.state() for spec in params.metrics]
+    if params.monitor is not None:
+        d["monitor"] = params.monitor.state()
+
+
+def _common_from_state_kwargs(state: Mapping[str, Any]) -> dict[str, Any]:
+    """The constructor keywords both classes rebuild from ``state()`` alike.
+    A saved lineage the constructor now refuses is passed as ``None``; the
+    caller restores it with ``_restore_saved_lineage(params, state.get("parent_run_id"))``."""
+    lineage = state.get("parent_run_id")
+    return dict(
+        seed=state.get("seed"),
+        data_id=state.get("data_id"),
+        parent_run_id=lineage if lineage is None or _is_run_id_text(lineage) else None,
+        resume_from_checkpoint=state.get("parent_checkpoint", "last"),
+        save_phase_checkpoints=state.get("save_phase_checkpoints", True),
+        metrics=tuple(MetricSpec.from_state(m) for m in state.get("metrics") or ()),
+        monitor=MonitorSpec.from_state(state["monitor"]) if state.get("monitor") is not None else None,
+    )
+
+
 @dataclass(frozen=True, kw_only=True, slots=True)
 class NNTrainParams:
     """Training configuration.
@@ -226,44 +310,7 @@ class NNTrainParams:
         # run.id for any valid config.
         # `n_epochs` is an integer count (FIX-021): a fractional value would
         # otherwise reach `range()` only when training starts.
-        object.__setattr__(
-            self,
-            "n_epochs",
-            require_count(
-                self.n_epochs,
-                "n_epochs",
-                owner="NNTrainParams",
-                minimum=1,
-                domain_message=f"NNTrainParams requires n_epochs >= 1, got {self.n_epochs}",
-            ),
-        )
-        if self.seed is not None:
-            # set_seed feeds Python, NumPy and torch, whose common domain
-            # is [0, 2**32 - 1]; a bool or fraction would otherwise fail
-            # only when train() starts (or hash as a different run).
-            object.__setattr__(
-                self, "seed", require_count(self.seed, "seed", owner="NNTrainParams", minimum=0, maximum=2**32 - 1)
-            )
-        if self.data_id is not None and (not isinstance(self.data_id, str) or not self.data_id.strip()):
-            raise ValueError(f"NNTrainParams.data_id must be a non-empty string when provided, got {self.data_id!r}")
-        # Identity and lineage strings are stored as plain str: a numpy.str_
-        # failed the first run.yaml write after an epoch trained (#515).
-        object.__setattr__(self, "data_id", plain_str(self.data_id))
-        object.__setattr__(self, "resume_from_run_id", plain_str(self.resume_from_run_id))
-        object.__setattr__(self, "parent_run_id", _parent_run_id(self.parent_run_id, "NNTrainParams"))
-        # Flags are real bools: a truthy string would act as True while
-        # run.yaml recorded the string (and shifted the run id).
-        for flag in ("save_phase_checkpoints", "overwrite_existing"):
-            if not isinstance(getattr(self, flag), bool):
-                raise ValueError(f"NNTrainParams.{flag} must be a bool, got {getattr(self, flag)!r}")
-        object.__setattr__(
-            self,
-            "resume_from_checkpoint",
-            _checkpoint_tag(self.resume_from_checkpoint, "NNTrainParams", resuming=self.resume_from_run_id is not None),
-        )
-        if self.parent_run_id is not None and self.resume_from_run_id is not None:
-            raise ValueError("set resume_from_run_id or parent_run_id, not both")
-        _validate_resume_mode(self.resume_mode, "NNTrainParams")
+        _validate_common(self, "NNTrainParams", ("save_phase_checkpoints", "overwrite_existing"))
         _validate_resume_epochs(self.resume_epochs, "NNTrainParams")
         object.__setattr__(self, "resume_epochs", plain_str(self.resume_epochs))
         _validate_monitoring(self, "NNTrainParams")
@@ -288,22 +335,10 @@ class NNTrainParams:
         # them hashes to the same run.id as before these fields existed.
         # Existing on-disk runs without these keys are loadable via .get()
         # defaults in from_state below.
-        if self.seed is not None:
-            d["seed"] = self.seed
-        if self.data_id is not None:
-            d["data_id"] = self.data_id
-        lineage = self.parent_run_id or self.resume_from_run_id
-        if lineage is not None:
-            d["parent_run_id"] = lineage
-            d["parent_checkpoint"] = self.resume_from_checkpoint
-        if self.save_phase_checkpoints is not True:
-            d["save_phase_checkpoints"] = self.save_phase_checkpoints
+        _common_state(self, d)
         if self.resume_epochs != "additional":
             d["resume_epochs"] = self.resume_epochs
-        if self.metrics:
-            d["metrics"] = [spec.state() for spec in self.metrics]
-        if self.monitor is not None:
-            d["monitor"] = self.monitor.state()
+        _monitoring_state(self, d)
         return d
 
     @staticmethod
@@ -311,19 +346,11 @@ class NNTrainParams:
         # Lazy import: nnx.optimizers imports this package's params.
         from ...optimizers import optim_params_from_state
 
-        lineage = state.get("parent_run_id")
         params = NNTrainParams(
             n_epochs=state["n_epochs"],
             optim=optim_params_from_state(state["optim"]),
             scheduler=NNSchedulerParams.from_state(state["scheduler"]),
-            seed=state.get("seed"),
-            data_id=state.get("data_id"),
-            # A saved lineage the constructor now refuses is restored below.
-            parent_run_id=lineage if lineage is None or _is_run_id_text(lineage) else None,
-            resume_from_checkpoint=state.get("parent_checkpoint", "last"),
-            save_phase_checkpoints=state.get("save_phase_checkpoints", True),
             resume_epochs=state.get("resume_epochs", "additional"),
-            metrics=tuple(MetricSpec.from_state(m) for m in state.get("metrics") or ()),
-            monitor=MonitorSpec.from_state(state["monitor"]) if state.get("monitor") is not None else None,
+            **_common_from_state_kwargs(state),
         )
-        return _restore_saved_lineage(params, lineage)
+        return _restore_saved_lineage(params, state.get("parent_run_id"))
