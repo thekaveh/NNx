@@ -20,7 +20,6 @@ for large expert counts.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 import torch
 import torch.nn.functional as F
@@ -85,10 +84,9 @@ class FeedFwdMoENN(nn.Module):
             (params.activation_for(i)(), params.dropout_for(i)) for i in range(len(params.dims) - 2)
         )
 
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        # A whole-module pickle from 0.3.x or 0.4.x stored params as a plain
-        # attribute and no cached fields: set it through the property (FIX-065).
-        restore_params_property(self, state)
+    # A whole-module pickle from 0.3.x or 0.4.x stored params as a plain
+    # attribute and no cached fields: set it through the property (FIX-065).
+    __setstate__ = restore_params_property
 
     def unpack_batch(self, batch):
         if isinstance(batch, (list, tuple)):
