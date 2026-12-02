@@ -55,7 +55,7 @@ from typing import Any, Optional, Union
 
 import numpy as np
 
-from ._artifacts import check_keys, parse_json, read_text
+from ._artifacts import JsonArtifact, check_keys, parse_json, read_text
 from ._json_depth import MAX_JSON_DEPTH, too_deep
 from ._validation import require_count, require_finite_real
 from .provenance import IdentityRef, _freeze, _thaw, canonical_bytes, hash_bytes
@@ -164,14 +164,14 @@ class SplitIndices:
 
 
 @dataclass(frozen=True, eq=False)
-class SplitManifest:
+class SplitManifest(JsonArtifact):
     """Who is in which split, and how that was decided.
 
     Memberships are sample ids (``ids="sample"``) or row positions
     (``ids="position"``, which can be replayed only against a recorded source
     identity). They are disjoint, stored in sorted order, and ``excluded``
     holds the rows a chronological ``gap`` left out. Equality and hashing
-    follow :meth:`canonical_bytes`, computed once (the manifest is frozen).
+    follow the canonical bytes of the state (``provenance.canonical_bytes``), computed once (the manifest is frozen).
     """
 
     strategy: str
@@ -215,18 +215,12 @@ class SplitManifest:
         if self.seed is not None:
             object.__setattr__(self, "seed", require_count(self.seed, "seed", owner="SplitManifest"))
 
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, SplitManifest) and self.canonical_bytes() == other.canonical_bytes()
-
     def __repr__(self) -> str:  # counts, not every id: a plan can hold millions
         sizes = ", ".join(f"{name}={len(getattr(self, name))}" for name in _MEMBERS)
         return (
             f"SplitManifest(strategy={self.strategy!r}, ids={self.ids!r}, {sizes}, seed={self.seed!r}, "
             f"source={self.source.kind!r}, digest={self.digest()[:19]!r})"
         )
-
-    def __hash__(self) -> int:
-        return hash(self.canonical_bytes())
 
     @property
     def n_rows(self) -> int:
@@ -286,10 +280,8 @@ class SplitManifest:
 
     @cached_property
     def _canonical(self) -> bytes:
+        """``provenance.canonical_bytes`` of the state, not ``JsonArtifact``'s encoding: the split identity is persisted."""
         return canonical_bytes(self.state())
-
-    def canonical_bytes(self) -> bytes:
-        return self._canonical
 
     @cached_property
     def _identity(self) -> IdentityRef:
@@ -317,12 +309,6 @@ class SplitManifest:
                 :meth:`from_state` refuses.
         """
         return SplitManifest.from_state(parse_json(text, "split manifest", SplitError, max_depth=MAX_JSON_DEPTH))
-
-    def save(self, path: Union[str, os.PathLike[str]]) -> None:
-        """Write the manifest as JSON, atomically."""
-        from .nn.params.nn_run import _atomic_write_text
-
-        _atomic_write_text(os.fspath(path), self.to_json())
 
     @staticmethod
     def load(path: Union[str, os.PathLike[str]]) -> SplitManifest:
