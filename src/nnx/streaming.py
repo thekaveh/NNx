@@ -59,6 +59,7 @@ import numpy as np
 import torch
 
 from ._confusion import integers
+from ._frozen import FrozenMapping
 from ._probability import categorical_probabilities, class_labels, to_numpy
 from ._validation import require_finite_real, shown
 from .monitors import (
@@ -775,7 +776,6 @@ class StreamingMetrics:
     def finalize(self) -> MetricSnapshot:
         """The metrics over every sample seen, as a read-only snapshot.
         Repeatable, and never changes the accumulation."""
-        from .trainer.params import _FrozenMapping
 
         self._require_intact()
         values: dict[str, float] = {}
@@ -786,7 +786,7 @@ class StreamingMetrics:
                 unavailable.append(spec.label)
             else:
                 values[spec.label] = float(value)
-        return MetricSnapshot(count=self._count, values=_FrozenMapping(values), unavailable=tuple(unavailable))
+        return MetricSnapshot(count=self._count, values=FrozenMapping(values), unavailable=tuple(unavailable))
 
     def __repr__(self) -> str:
         return (
