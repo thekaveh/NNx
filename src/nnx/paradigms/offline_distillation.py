@@ -75,6 +75,7 @@ from .._frozen import FrozenMapping
 from .._step_helpers import full_precision
 from .._validation import checked, require_count, shown
 from ..components import ComponentSpec
+from ..monitors import _register_task_owned_metrics
 from ..objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult
 from ..utils import _writable
 
@@ -816,37 +817,24 @@ _METRICS = {
 }
 
 
-class _Unavailable:
-    """The default paths see batches, not this evaluation's denominators: a
-    declared offline-distillation metric is computed by
-    :class:`OfflineDistillationEval` only, and refuses anywhere else rather
-    than reporting another quantity under its name."""
-
-    def update(self, target: Any, prediction: Any) -> None:
-        raise TeacherRecordError(
-            "offline.teacher_kl / offline.teacher_agreement / offline.label_accuracy / offline.label_nll are computed "
-            "by the offline evaluation: pass eval_step_fn=TeacherDataset.eval_step() (and "
-            "objective=TeacherDataset.objective()) over loaders of teacher batches"
-        )
-
-    def result(self) -> Optional[float]:
-        return None
-
-
 def _no_config(config: Mapping[str, Any]) -> None:
     if config:
         raise ValueError(f"offline-distillation metrics take no options, got {sorted(config)}")
 
 
 def _register_metrics() -> None:
-    from ..monitors import register_metric, registered_metrics
-
-    known = set(registered_metrics())
-    for name, (kind, mode) in _METRICS.items():
-        if (f"offline.{name}", 1) not in known:
-            register_metric(
-                f"offline.{name}", 1, lambda config: _Unavailable(), input=kind, mode=mode, check_config=_no_config
-            )
+    # The default paths see batches, not this evaluation's denominators: a declared offline-distillation
+    # metric is computed by OfflineDistillationEval only, and refuses anywhere else.
+    _register_task_owned_metrics(
+        {f"offline.{name}": spec for name, spec in _METRICS.items()},
+        error=TeacherRecordError,
+        message=(
+            "offline.teacher_kl / offline.teacher_agreement / offline.label_accuracy / offline.label_nll are "
+            "computed by the offline evaluation: pass eval_step_fn=TeacherDataset.eval_step() (and "
+            "objective=TeacherDataset.objective()) over loaders of teacher batches"
+        ),
+        check_config=_no_config,
+    )
 
 
 _register_metrics()
