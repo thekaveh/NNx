@@ -39,13 +39,13 @@ timesteps must be int64 (or int32) values in ``[0, T)``.
 from __future__ import annotations
 
 import hashlib
-import numbers
 from collections.abc import Callable, Mapping
 from typing import Any, Optional
 
 import torch
 
 from .._step_helpers import first_input, full_precision
+from .._validation import require_count
 from ..components import ComponentSpec
 from ..nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
 from ..objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult
@@ -103,10 +103,8 @@ class DiffusionObjective(Objective):
         super().__init__(nonfinite=nonfinite)
         if not isinstance(schedule, NoiseSchedule):
             raise TypeError(f"schedule must be a NoiseSchedule, got {type(schedule).__name__}")
-        if seed is not None and (
-            isinstance(seed, bool) or not isinstance(seed, numbers.Integral) or not 0 <= int(seed) < 2**64
-        ):
-            raise ValueError(f"seed must be an integer in [0, 2**64) or None, got {seed!r}")
+        if seed is not None:
+            seed = require_count(seed, "seed", owner="DiffusionObjective", minimum=0, maximum=2**64 - 1)
         if noise_fn is not None and not callable(noise_fn):
             raise TypeError(f"noise_fn must be callable, got {type(noise_fn).__name__}")
         self.schedule = schedule

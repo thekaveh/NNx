@@ -3294,3 +3294,23 @@ def test_an_iterable_conv_channels_is_materialized_once():
             _conv(channels)
     with pytest.raises(ValueError, match=re.escape("all > 0, got [4, -1]")):
         _conv(iter([4, -1]))
+
+
+def test_generation_and_diffusion_counts_use_the_shared_count_message():
+    import numpy as np
+
+    from nnx import NoiseSchedulers
+    from nnx.diffusion.objective import DiffusionObjective
+    from nnx.generation.logits_processors import TopKFilter
+    from nnx.generation.pipeline import LogitsStage
+
+    with pytest.raises(ValueError, match=r"^TopKFilter requires top_k >= 1, got 0$"):
+        TopKFilter(0)
+    with pytest.raises(ValueError, match=r"^LogitsStage requires top_k to be an integer >= 1, got 2\.5 of type float$"):
+        LogitsStage("top_k", 2.5)
+    with pytest.raises(
+        ValueError, match=r"^DiffusionObjective requires seed >= 0 and <= 18446744073709551615, got -1$"
+    ):
+        DiffusionObjective(NoiseSchedulers.LINEAR(T=10), seed=-1)
+    assert TopKFilter(np.int64(3)).top_k == 3 and LogitsStage("top_k", np.int64(3)).value == 3
+    assert DiffusionObjective(NoiseSchedulers.LINEAR(T=10), seed=np.uint64(2**64 - 1)).seed == 2**64 - 1
