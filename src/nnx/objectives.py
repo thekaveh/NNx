@@ -401,18 +401,17 @@ class KDObjective(Objective):
         _freeze_teacher(model.net, self.teacher)
 
     def __call__(self, ctx: ObjectiveContext) -> ObjectiveResult:
-        from ._step_helpers import pinned_eval, predicted_labels, require_row_logits, softened_kl
+        from ._step_helpers import pinned_eval, predicted_labels, require_row_logits, softened_kl, supervised_input
         from .nn.nn_model import (
             _KD_OBJECTIVE_SCORING,
             _check_scorable_target,
             _classification_edp_for_loss,
-            _single_input_batch,
         )
         from .nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
 
         model = ctx.model
         model.net.train()
-        X, Y = _single_input_batch(model, ctx.batch, who="kd_objective")
+        X, Y = supervised_input(model, ctx.batch, who="kd_objective")
         student = ctx.full_precision(model._net_forward((X,), {}))
         require_row_logits(student, "kd_objective")
         # model.net.train() or a callback may have switched the teacher to train mode; its modes are given back after.

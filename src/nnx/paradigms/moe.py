@@ -32,6 +32,7 @@ from .._step_helpers import (
     imperative_step,
     predicted_labels,
     require_row_logits,
+    supervised_input,
     task_record,
     task_step,
     task_term,
@@ -44,7 +45,6 @@ from ..nn.nn_model import (
     _check_scorable_target,
     _classification_edp_for_loss,
     _loss_input,
-    _single_input_batch,
 )
 from ..nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
 from ..precision import full_precision_only
@@ -102,7 +102,7 @@ def moe_train_step_factory(*, aux_loss_weight: float = 0.01) -> TrainStepFn:
         # Single-input batches — same contract as the other supervised
         # paradigm factories (Mixup / CutMix / KD). Multi-input nets need a
         # custom step.
-        X, Y = _single_input_batch(m, ctx.batch, who="moe_train_step_factory")
+        X, Y = supervised_input(m, ctx.batch, who="moe_train_step_factory")
 
         # Clear stale aux losses BEFORE the forward: a MoELinear that's
         # registered but not exercised by this batch (conditional branch,

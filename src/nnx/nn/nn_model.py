@@ -2211,25 +2211,10 @@ def _reset_accumulation(accumulation_state: Optional[GradientAccumulationState])
 
 
 def _single_input_batch(model: Any, batch: Any, *, who: str) -> tuple[torch.Tensor, torch.Tensor]:
-    """``(X, Y)`` of a supervised batch with exactly one positional input,
-    split by the model's batch adapter (a built-in net's own
-    ``unpack_batch``, FEAT-006) and moved to the model's device. Shared by
-    the paradigm steps that transform ``X`` (Mixup / CutMix, KD, MoE)."""
-    args, kwargs, target = model._split_batch(batch)
-    if kwargs or len(args) != 1 or target is None:
-        raise ValueError(
-            f"{who} needs batches of one positional input and a target; the model's batch adapter gave "
-            f"{len(args)} positional and {len(kwargs)} keyword input(s)"
-            f"{' and no target' if target is None else ''} — use a custom train_step_fn for other layouts"
-        )
-    X, Y = args[0], target
-    # A row-wise net (FeedFwdNN) on a graph split batch: only the leading seed
-    # rows belong to the split; the rest are other splits' neighbours.
-    seed_count = getattr(model.net, "seed_count", None)
-    n_seed = seed_count(batch) if callable(seed_count) else None
-    if n_seed is not None:
-        X, Y = X[:n_seed], Y[:n_seed]
-    return X.to(model.device), Y.to(model.device)
+    """The old home of :func:`nnx._step_helpers.supervised_input`, kept importable."""
+    from .._step_helpers import supervised_input  # _step_helpers imports nn_model at module level
+
+    return supervised_input(model, batch, who=who)
 
 
 _GRAPH_NETS = frozenset({Nets.GRAPH_ATT, Nets.GRAPH_CONV, Nets.GRAPH_SAGE})
