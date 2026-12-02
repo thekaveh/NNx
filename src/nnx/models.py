@@ -420,22 +420,41 @@ def _known_lazy(sub: nn.Module) -> bool:
     )
 
 
+def _dry_run_value(kind: str, shape_of: Callable[[str], Optional[tuple[int, ...]]], layer: nn.Module) -> Optional[int]:
+    """What a dry-run forward sets as ``kind`` (``"in_features"``,
+    ``"in_channels"`` or ``"num_features"``) on a lazy ``layer``, read from
+    its tensor shapes (``shape_of(name)``: ``None`` when the layer holds no
+    such tensor): ``weight[-1]``; ``weight[0]`` for a transposed conv, else
+    ``weight[1] * groups``; ``weight[0]``, else ``running_mean[0]``. ``None``
+    when the tensor that gives it is absent."""
+    weight = shape_of("weight")
+    if kind == "num_features":
+        held = weight if weight is not None else shape_of("running_mean")
+        return None if held is None else held[0]
+    if weight is None:
+        return None
+    if kind == "in_features":
+        return weight[-1]
+    return weight[0] if bool(layer.transposed) else weight[1] * cast(int, layer.groups)
+
+
 def _inferred_attributes(sub: nn.Module, shapes: Mapping[str, Optional[tuple[int, ...]]]) -> Optional[dict[str, int]]:
     """What a dry-run forward sets on the pending lazy layer ``sub``, read
     from its parameter shapes (``shapes``: its own tensor names): ``None``
     for a lazy layer torch does not ship, whose inference NNx cannot tell."""
-    weight = shapes.get("weight")
     if isinstance(sub, nn.LazyLinear):
-        return None if weight is None else {"in_features": weight[-1]}
-    if _LAZY_CONV is not None and isinstance(sub, _LAZY_CONV):
-        if weight is None:
-            return None
-        return {"in_channels": weight[0] if sub.transposed else weight[1] * cast(int, sub.groups)}
-    if _LAZY_NORM is not None and isinstance(sub, _LAZY_NORM):
-        held = weight if weight is not None else shapes.get("running_mean")
+        kind = "in_features"
+    elif _LAZY_CONV is not None and isinstance(sub, _LAZY_CONV):
+        kind = "in_channels"
+    elif _LAZY_NORM is not None and isinstance(sub, _LAZY_NORM):
+        value = _dry_run_value("num_features", shapes.get, sub)
         # Without affine weights or running statistics nothing materializes:
         # the dry run leaves num_features at 0 as well.
-        return {} if held is None else {"num_features": held[0]}
+        return {} if value is None else {"num_features": value}
+    else:
+        return None
+    value = _dry_run_value(kind, shapes.get, sub)
+    return None if value is None else {kind: value}
     return None
 
 
@@ -509,17 +528,7 @@ def _left_by_a_loaded_forward(layer: nn.Module) -> dict[str, int]:
         return {}
     if getattr(layer, key) != 0:  # checked first: the tensors are read only for a 0
         return {}
-    if key == "num_features":
-        shape = _held_shape(layer, "weight") or _held_shape(layer, "running_mean")
-        value = shape[0] if shape else 0
-    else:
-        shape = _held_shape(layer, "weight")
-        if shape is None:
-            value = 0
-        elif key == "in_features":
-            value = shape[-1]
-        else:
-            value = shape[0] if bool(layer.transposed) else shape[1] * cast(int, layer.groups)
+    value = _dry_run_value(key, lambda name: _held_shape(layer, name), layer)
     return {key: value} if value else {}
 
 
