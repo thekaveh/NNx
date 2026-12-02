@@ -25,6 +25,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **`SplitManifest` and `Standardizer` share the artifact base class.** They inherit equality, hashing, JSON text and atomic saving from the same base as the calibration and abstention artifacts. Digests and files are unchanged; an instance of a user subclass no longer compares equal to a base instance with the same state.
 - **The decision benchmark computes NLL, Brier and macro-F1 with the shared metric code.** `evaluate` and `bootstrap_interval` now use the same terms as the named `nll`, `brier` and `f1` metrics; NLL stays exact by default (`epsilon=None`). Values can differ from earlier releases in the last bits (below 1e-12 relative).
 - **Decision counts are validated like every other NNx count.** `Budget`, `collect(batch_size=)`, `Resources`, `evaluate(n_bins=)`, `bootstrap_interval(seed=, resamples=)`, `Limits`, `Capabilities(max_batch=)`, `FixedHeadProvider(max_batch=)` and `NLIProvider`'s `max_length`, `pair_batch_size` and `max_batch` refuse a non-integer or out-of-range value with the shared message (`nnx.decisions.<module> requires <field> >= 1, got …`). The error types are unchanged.
+- **Generation, diffusion and plan counts use the shared count validator.** `TopKFilter(top_k=)`, a `top_k` `LogitsStage`, `diffusion_objective(seed=)` and an `ExperimentPlan` seed refuse a non-integer or out-of-range value with the shared message (`TopKFilter requires top_k >= 1, got 0`). The error type stays `ValueError`.
 
 ### Fixed
 
