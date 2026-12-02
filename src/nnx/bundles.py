@@ -1189,9 +1189,10 @@ def export_bundle(
     """
     from filelock import FileLock
 
-    from .nn.nn_model import _resume_checkpoint_type, _unportable_transform
+    from .nn.nn_model import _resume_checkpoint_type
     from .nn.params.nn_checkpoint import NNCheckpoint
     from .nn.params.nn_run import _addresses_best_pointer
+    from .transforms import _unportable_transform
 
     if _addresses_best_pointer(run_id, root):  # a moving alias: a bundle records the run it came from
         raise BundleError('export a run by its own id, not the "best" pointer (NNRun.best_id() names it)')
