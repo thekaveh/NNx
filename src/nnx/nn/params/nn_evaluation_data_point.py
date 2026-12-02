@@ -41,7 +41,7 @@ class _FrozenMetrics(Mapping[str, float]):
 _RECORD_STATUSES = ("ok", "empty")
 
 
-def _is_count(value: Any) -> bool:
+def _csv_count(value: Any) -> bool:
     """Whether ``value`` is a non-negative whole number. CSV reload yields
     floats for integer columns, so an integral float (``3.0``) counts; a
     non-integral value is tested for finiteness *before* ``int()`` (#545),
@@ -59,6 +59,9 @@ def _is_count(value: Any) -> bool:
         if not finite or number != int(number):
             return False
     return number >= 0
+
+
+_is_count = _csv_count  # the old name, kept importable
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -116,7 +119,7 @@ class NNEvaluationDataPoint:
         if not isinstance(self.kind, str) or not self.kind:
             raise ValueError(f"NNEvaluationDataPoint kind must be a non-empty string, got {self.kind!r}")
         count: Any = self.count
-        if not _is_count(count):
+        if not _csv_count(count):
             raise ValueError(f"NNEvaluationDataPoint count must be a non-negative integer, got {count!r}")
         object.__setattr__(self, "count", int(count))
         expected = "ok" if self.count else "empty"

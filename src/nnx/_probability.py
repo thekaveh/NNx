@@ -50,6 +50,8 @@ LOW_PRECISION_FACTOR = 2
 C in {2, 3, 64, 1100, 152064}, logit scales 2 and 4, five seeds): the largest row-sum error, times 2 and divided
 by ``eps * (1 + log2 C)``, is 0.29 at most, so 2 is the smallest integer at or above twice the largest observed
 error. A bfloat16 row [0.5, 0.56] (sum 1.0586) is refused; so is a float16 row [0.6, 0.4, 0.01] (sum 1.0096)."""
+BFLOAT16_EPS = 2.0**-7
+"""Machine epsilon of bfloat16 (8 significand bits), which NumPy has no dtype for."""
 SET_ITERATOR = type(iter(set()))
 """The built-in iterator over a set or frozenset, refused by
 :func:`class_labels` as the set is."""
@@ -73,6 +75,12 @@ def is_tensor(value: Any) -> bool:
     """Whether ``value`` is a ``torch.Tensor`` (checked by type, never by
     duck typing, and without importing torch)."""
     return any(cls.__name__ == "Tensor" and cls.__module__ == "torch" for cls in type(value).__mro__)
+
+
+def _source_eps(value: Any) -> Optional[float]:
+    """bfloat16's epsilon for a bfloat16 tensor, which arrives upcast to
+    float32 so its rounding is bfloat16's; ``None`` for anything else."""
+    return BFLOAT16_EPS if is_tensor(value) and str(value.dtype) == "torch.bfloat16" else None
 
 
 def to_numpy(value: Any, *, copy: bool) -> np.ndarray:
@@ -107,8 +115,7 @@ def logit_probabilities(logits: Any, *, error: type[Exception]) -> Optional[tupl
     ``None`` for any other shape or dtype: the caller reads its
     probabilities as given. ``error`` for an unreadable array or non-finite
     logits; the input is never modified."""
-    # bfloat16 tensors arrive upcast to float32; their rounding is bfloat16's.
-    source_eps = 2.0**-7 if is_tensor(logits) and str(logits.dtype) == "torch.bfloat16" else None
+    source_eps = _source_eps(logits)
     array = read_array(logits, copy=False, error=error)
     if array.ndim != 2 or array.shape[1] < 2 or array.dtype.kind not in "fiu":
         return None
@@ -198,8 +205,7 @@ def categorical_probabilities_eps(
     """:func:`categorical_probabilities` and the machine epsilon of the
     input's own dtype (``0.0`` for integers), for :func:`rounding_tolerance`
     of any other comparison its rounding can blur."""
-    # bfloat16 tensors arrive upcast to float32; their rounding is bfloat16's.
-    source_eps = 2.0**-7 if is_tensor(value) and str(value.dtype) == "torch.bfloat16" else None
+    source_eps = _source_eps(value)
     array = read_array(value, copy=False, error=error)
     if array.dtype.kind not in "fiu":
         raise error(f"{what} must be a real numeric array, got dtype {array.dtype}")
