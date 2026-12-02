@@ -30,7 +30,7 @@ Line numbers are from `87dda79b`.
 
 Nothing is High. The only behaviour regression is #864: a false warning on TorchScript ONNX exports.
 
-**Full test suite at `87dda79b`:** see §6.
+**Full test suite at `87dda79b`:** 7,782 passed, 48 skipped, 0 failed (§6).
 
 **How each ticket was checked.** Six reviewers each took a group of tickets. Each reviewer, for each ticket:
 1. Ran the ticket's own "Check:" commands at develop head.
@@ -290,6 +290,12 @@ These are not implementation defects. The ticket's own check could not give the 
 
 ## 6. Full test suite at `87dda79b`
 
-The run (`pytest tests -n 3`, CPU only) was still in progress when this file was first committed. The result will be added here.
+**7,782 passed, 48 skipped, 0 failed** in 8 min 40 s (`pytest tests -n 3 --dist loadgroup`, Linux, CPU only, Python 3.13, torch 2.15).
 
-An earlier run with 8 workers crashed: the kernel's out-of-memory killer stopped two workers while six reviewers were also running. It is not a test failure.
+- The skips were not itemised. In the reviewers' targeted runs, skips came from:
+  - CUDA-, MPS- or macOS-only tests;
+  - tests that need a case-insensitive filesystem;
+  - read-only-folder tests that cannot run as root;
+  - the packages missing from this environment (`wandb`, `typesafe_sdk`, `netron`).
+- An earlier run with 8 workers crashed. The kernel's out-of-memory killer stopped two workers while six reviewers were also running. It was not a test failure.
+- The suite passing does not clear the defects in §2. Each defect is a gap the tests do not cover: no test exports a TorchScript net, simulates Windows on a bundle, feeds a sparse tensor, or offers a shared Linear twice.
