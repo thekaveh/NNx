@@ -184,6 +184,9 @@ def test_lr_finder_restores_every_cuda_device_stream(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_rng_state_all", lambda: ["streams before the sweep"])
     monkeypatch.setattr(torch.cuda, "set_rng_state_all", restored.append)
+    # The optimizer's graph-capture check asks the accelerator for its stream once CUDA
+    # looks available; a CPU pin has no CUDA context to offer, so it reports none.
+    monkeypatch.setattr(torch.accelerator, "current_accelerator", lambda check_available=False: None)
 
     class Stays:
         def __init__(self, tensor):
