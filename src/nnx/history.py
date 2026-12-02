@@ -72,7 +72,7 @@ import os
 import tempfile
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Optional, Union
+from typing import TYPE_CHECKING, Any, NamedTuple, Optional, Union
 
 from ._json_depth import MAX_JSON_DEPTH, too_deep
 
@@ -396,6 +396,17 @@ def _manifest_text(manifest: dict[str, Any]) -> str:
     return json.dumps(manifest, sort_keys=True, indent=1) + "\n"
 
 
+class _Counters(NamedTuple):
+    """A journal writer's counters, as of its last published manifest."""
+
+    chunks: int
+    records: int
+    index_bytes: int
+    index_chain: str
+    epochs: int
+    epochs_bytes: int
+
+
 class _JournalWriter:
     """Appends one run's records as immutable chunks and publishes the
     manifest; memory is bounded by ``chunk_size`` records (and one file
@@ -419,8 +430,8 @@ class _JournalWriter:
         self._previous: Optional[str] = None
         self._committed = self._counters()  # as of the last published manifest
 
-    def _counters(self) -> tuple[int, int, int, str, int, int]:
-        return (self.chunks, self.records, self.index_bytes, self.index_chain, self.epochs, self.epochs_bytes)
+    def _counters(self) -> _Counters:
+        return _Counters(self.chunks, self.records, self.index_bytes, self.index_chain, self.epochs, self.epochs_bytes)
 
     def _ensure(self) -> None:
         if not os.path.isdir(self.directory):
@@ -460,8 +471,8 @@ class _JournalWriter:
         than its committed prefix is corruption: refused before anything
         changes, never extended."""
         cuts = (
-            (os.path.join(self.directory, _INDEX), self._committed[2]),
-            (os.path.join(self.directory, _EPOCHS), self._committed[5]),
+            (os.path.join(self.directory, _INDEX), self._committed.index_bytes),
+            (os.path.join(self.directory, _EPOCHS), self._committed.epochs_bytes),
         )
         for path, committed_bytes in cuts:
             if os.path.exists(path) and os.path.getsize(path) < committed_bytes:

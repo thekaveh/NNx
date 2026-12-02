@@ -41,6 +41,7 @@ import contextvars
 import hashlib
 import json
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Optional, cast
 
 import torch
@@ -327,10 +328,19 @@ def _submodule_at(module: nn.Module, name: str) -> Optional[nn.Module]:
     return found
 
 
-# _module_registrations' stamp: a token of this process's own (a stamp copied
-# or unpickled with a model never equals one taken here) and the count. Then
-# whether a registration was made while tracing, and the hook, once installed.
-_REGISTRATIONS: list[Any] = [object(), 0, False]
+@dataclass
+class _RegistrationStamp:
+    """_module_registrations' state: ``token``, this process's own (a stamp
+    copied or unpickled with a model never equals one taken here); ``count``;
+    and ``traced``, whether a registration was made while tracing."""
+
+    token: object
+    count: int
+    traced: bool
+
+
+_REGISTRATIONS = _RegistrationStamp(token=object(), count=0, traced=False)
+# The registration hook, once installed.
 _REGISTRATION_HOOK: list[Any] = []
 
 
@@ -343,14 +353,14 @@ def _count_registration(parent: nn.Module, name: str, sub: Optional[nn.Module]) 
     # lazy layer counts: any other can add none. A plain increment under the
     # GIL: the stamp only has to change.
     if torch.compiler.is_compiling():
-        _REGISTRATIONS[2] = True
+        _REGISTRATIONS.traced = True
         return
     try:
         brings = sub is not None and any(_is_pending_lazy(m) for m in sub.modules())
     except Exception:  # a hook on every registration in the process never raises; count when unsure
         brings = True
     if brings:
-        _REGISTRATIONS[1] += 1
+        _REGISTRATIONS.count += 1
 
 
 def _module_registrations() -> tuple[object, int]:
@@ -364,10 +374,10 @@ def _module_registrations() -> tuple[object, int]:
     ``_modules`` (``insert``, hand-written code) leaves the stamp as it was."""
     if not _REGISTRATION_HOOK:
         _REGISTRATION_HOOK.append(register_module_module_registration_hook(_count_registration))
-    if _REGISTRATIONS[2]:
-        _REGISTRATIONS[2] = False
-        _REGISTRATIONS[1] += 1
-    return (_REGISTRATIONS[0], _REGISTRATIONS[1])
+    if _REGISTRATIONS.traced:
+        _REGISTRATIONS.traced = False
+        _REGISTRATIONS.count += 1
+    return (_REGISTRATIONS.token, _REGISTRATIONS.count)
 
 
 def _has_pending_lazy(module: nn.Module) -> bool:

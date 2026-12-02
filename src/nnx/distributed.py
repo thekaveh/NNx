@@ -236,6 +236,9 @@ def _int(value: Any, what: str, *, owner: str, minimum: int, maximum: Optional[i
     return require_count(value, what, owner=owner, minimum=minimum, maximum=maximum)
 
 
+_exit_hook_registered = False
+
+
 def init_process_group(backend: Optional[str] = None, *, timeout_seconds: float = 120.0) -> tuple[int, int]:
     """Join the process group ``torchrun`` described in the environment
     (``env://``) and return ``(rank, world_size)``. ``backend`` defaults to
@@ -279,9 +282,6 @@ def init_process_group(backend: Optional[str] = None, *, timeout_seconds: float 
         atexit.register(_destroy_left_group)
         _exit_hook_registered = True
     return dist.get_rank(), dist.get_world_size()
-
-
-_exit_hook_registered = False
 
 
 def _destroy_left_group() -> None:
