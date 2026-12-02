@@ -82,20 +82,12 @@ class NNCheckpointTransform:
         )
 
 
-def _checkpoint_path(run: str, type: Checkpoints, root: Optional[str] = None, *, new: bool = False) -> str:
-    """Resolve the on-disk path for a checkpoint. Defaults to cwd-relative
-    so existing notebook code stays untouched.
-
-    Validates ``run`` to reject path-traversal identifiers — see
-    :func:`nnx.nn.params.nn_run._validate_run_id` for the threat model.
-    Internal callers pass the md5 hex of ``NNRun.state()`` (always safe),
-    but ``NNCheckpoint.load`` / ``load_optimizer_state`` accept ``run``
-    from the public API surface, so we validate here at the single
-    path-construction site that every caller funnels through.
-    ``new=True`` (``NNCheckpoint.save``) also refuses, on every platform, a
-    run id Windows would read as another directory's name
-    (:func:`nnx.nn.params.nn_run._validate_new_run_id`).
-    """
+def _validate_checkpoint_args(run: str, type: Checkpoints, *, new: bool = False) -> None:
+    """Refuse a ``run`` that is not a safe run id (path traversal; see
+    :func:`nnx.nn.params.nn_run._validate_run_id`) and a ``type`` that is
+    neither a ``Checkpoints`` member nor a filename-safe tag. ``new=True``
+    (a save) also refuses a run id Windows would read as another directory's
+    name (:func:`nnx.nn.params.nn_run._validate_new_run_id`)."""
     # Local import — _validate_run_id lives in the sibling module and
     # this module can't import it at module load time (nn_run imports
     # nn_checkpoint, so the reverse direction is a cycle). The function
@@ -113,19 +105,37 @@ def _checkpoint_path(run: str, type: Checkpoints, root: Optional[str] = None, *,
             f"checkpoint type must be a Checkpoints member or a filename-safe tag "
             f"(letters, digits, '.', '_' or '-'), got {type!r}"
         )
+
+
+def _checkpoint_path(run: str, type: Checkpoints, root: Optional[str] = None, *, new: bool = False) -> str:
+    """Resolve the on-disk path for a checkpoint. Defaults to cwd-relative
+    so existing notebook code stays untouched.
+
+    Validates ``run`` to reject path-traversal identifiers — see
+    :func:`nnx.nn.params.nn_run._validate_run_id` for the threat model.
+    Internal callers pass the md5 hex of ``NNRun.state()`` (always safe),
+    but ``NNCheckpoint.load`` / ``load_optimizer_state`` accept ``run``
+    from the public API surface, so we validate here at the single
+    path-construction site that every caller funnels through.
+    ``new=True`` (``NNCheckpoint.save``) also refuses, on every platform, a
+    run id Windows would read as another directory's name
+    (:func:`nnx.nn.params.nn_run._validate_new_run_id`).
+    """
+    _validate_checkpoint_args(run, type, new=new)
     base = root if root is not None else "."
     return os.path.join(base, "runs", run, "checkpoints", str(type) + ".pt")
 
 
 def _read_checkpoint_path(run: str, type: Checkpoints, root: Optional[str] = None) -> Optional[tuple[str, str]]:
     """The run and checkpoint path a reader opens: ``_checkpoint_path``
-    (``run`` and ``type`` validated first) with the ``runs/best`` pointer
+    (``run`` and ``type`` validated first, by :func:`_validate_checkpoint_args`)
+    with the ``runs/best`` pointer
     resolved once (``nn_run._resolve_run_id``), or ``None`` when no run
     holds it, which each reader answers as for an absent run. Saves use
     ``_checkpoint_path``, which never resolves."""
     from .nn_run import _resolve_run_id
 
-    _checkpoint_path(run, type, root=root)
+    _validate_checkpoint_args(run, type)
     resolved = _resolve_run_id(run, root)
     return None if resolved is None else (resolved, _checkpoint_path(resolved, type, root=root))
 
@@ -146,6 +156,15 @@ def _run_directory_exists(checkpoint_path: str) -> bool:
     sidecar inside an existing run is still an integrity error).
     """
     return os.path.isdir(os.path.dirname(os.path.dirname(checkpoint_path)))
+
+
+def _existing_checkpoint(run: str, type: Checkpoints, root: Optional[str] = None) -> Optional[tuple[str, str]]:
+    """:func:`_read_checkpoint_path`, or ``None`` also when the run directory
+    does not exist (FIX-007): the training-state readers then return their
+    absent result before the lock, whose implementation would create
+    ``runs/<id>/checkpoints/`` and reserve the run."""
+    target = _read_checkpoint_path(run, type, root=root)
+    return None if target is None or not _run_directory_exists(target[1]) else target
 
 
 def _generation_sidecar_path(checkpoint_path: str, generation: str) -> str:
@@ -890,7 +909,7 @@ class NNCheckpoint:
         returned (the writer's next save makes it live). ``run="best"``
         checks the run the ``runs/best`` pointer names (``None`` when no
         run holds it), as :meth:`load` does."""
-        target = _read_checkpoint_path(run, type, root=root)
+        target = _existing_checkpoint(run, type, root=root)
         if target is None:
             return None
         run, ckpt_path = target
@@ -947,8 +966,8 @@ class NNCheckpoint:
         ``run="best"`` reads the run the ``runs/best`` pointer names
         (``None`` when no run holds it), as :meth:`load` does.
         """
-        target = _read_checkpoint_path(run, type, root=root)
-        if target is None or not _run_directory_exists(target[1]):
+        target = _existing_checkpoint(run, type, root=root)
+        if target is None:
             return None
         checkpoint_path = target[1]
         with FileLock(checkpoint_path + ".lock"):
@@ -969,8 +988,8 @@ class NNCheckpoint:
         ``run="best"`` reads the run the ``runs/best`` pointer names
         (``(None, None)`` when no run holds it), as :meth:`load` does.
         """
-        target = _read_checkpoint_path(run, type, root=root)
-        if target is None or not _run_directory_exists(target[1]):
+        target = _existing_checkpoint(run, type, root=root)
+        if target is None:
             return None, None
         checkpoint_path = target[1]
         with FileLock(checkpoint_path + ".lock"):
@@ -997,8 +1016,8 @@ class NNCheckpoint:
         that stopped between publishing its checkpoint and its live manifest
         leaves the verified generation live over the next one's file, which
         only its digest tells apart."""
-        target = _read_checkpoint_path(run, type, root=root)
-        if target is None or not _run_directory_exists(target[1]):
+        target = _existing_checkpoint(run, type, root=root)
+        if target is None:
             return None, None
         run, checkpoint_path = target
         label = f"{run}/{type}"
