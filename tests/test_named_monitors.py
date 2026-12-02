@@ -1137,3 +1137,31 @@ def test_a_trainer_bernoulli_nll_validation_reads_its_own_loss(tmp_path, monkeyp
     idp = next(idp for idp in run.idps if idp.selection is not None)
     assert idp.val_edp.metrics["nll"] == pytest.approx(idp.val_edp.loss, abs=1e-3)
     assert idp.selection.value == pytest.approx(idp.val_edp.loss, abs=1e-3)
+
+
+def test_task_owned_metrics_refuse_outside_their_evaluation():
+    import numpy as np
+
+    from nnx.monitors import _REGISTRY, _register_task_owned_metrics, registered_metrics, unregister_metric
+
+    def register():
+        _register_task_owned_metrics(
+            {"demo.owned": ("labels", "max")},
+            error=KeyError,
+            message="owned",
+            check_config=lambda config: None,
+        )
+
+    try:
+        register()
+        definition = _REGISTRY[("demo.owned", 1)]
+        accumulator = definition.factory({})
+        with pytest.raises(KeyError, match="owned"):
+            accumulator.update(np.zeros(1), np.zeros(1))
+        assert accumulator.result() is None
+        known = registered_metrics()
+        register()
+        assert registered_metrics() == known
+        assert _REGISTRY[("demo.owned", 1)] is definition
+    finally:
+        unregister_metric("demo.owned", 1)

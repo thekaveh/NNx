@@ -55,6 +55,7 @@ import torch
 
 from ._validation import require_integer
 from .components import ComponentSpec
+from .monitors import _refuse_extra_metrics
 from .objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult
 
 try:  # private torch helpers: a torch change may remove them, and that must not break ``import nnx``
@@ -523,12 +524,10 @@ def _record(*, loss: Optional[float], nll: float, correct: int, n: int, with_per
     return NNEvaluationDataPoint(loss=loss, kind=KIND, count=n, status="ok", metrics=metrics)
 
 
-def _no_extra_metrics(ctx: Any) -> None:
-    if getattr(ctx, "extra_metrics", None):
-        raise LMTaskError(
-            "extra_metrics (y_true, y_pred callables) do not apply to the causal-LM task; its records carry "
-            "nll, perplexity and token_accuracy — compute anything else in your own eval_step_fn"
-        )
+_EXTRA_METRICS_REFUSAL = (
+    "extra_metrics (y_true, y_pred callables) do not apply to the causal-LM task; its records carry "
+    "nll, perplexity and token_accuracy — compute anything else in your own eval_step_fn"
+)
 
 
 class CausalLMObjective(Objective):
@@ -552,7 +551,7 @@ class CausalLMObjective(Objective):
         self.tokens = 0  # valid target tokens scored in this run (restored on resume)
 
     def __call__(self, ctx: ObjectiveContext) -> ObjectiveResult:
-        _no_extra_metrics(ctx)
+        _refuse_extra_metrics(ctx, error=LMTaskError, message=_EXTRA_METRICS_REFUSAL)
         if ctx.epoch_idx == 0 and ctx.batch_idx == 0:
             self.tokens = 0  # a fresh run (a resume starts at a later epoch, its count restored)
         model = ctx.model
@@ -608,7 +607,7 @@ class CausalLMEval:
     def __call__(self, ctx: Any) -> Any:
         from .utils import _capture_training_modes, _restore_training_modes
 
-        _no_extra_metrics(ctx)
+        _refuse_extra_metrics(ctx, error=LMTaskError, message=_EXTRA_METRICS_REFUSAL)
         model = ctx.model
         modes = _capture_training_modes(model.net)
         total_nll, total_correct, total, batches = 0.0, 0, 0, 0
