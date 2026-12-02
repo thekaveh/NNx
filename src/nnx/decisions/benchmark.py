@@ -70,6 +70,7 @@ from .._confusion import ConfusionCounts
 from .._frozen import FrozenMapping
 from .._json_depth import MAX_JSON_DEPTH, too_deep
 from .._probability import brier_terms, nll_terms
+from .._validation import checked, require_count
 from .providers import _synchronous
 from .schema import (
     PROBABILITY_TOLERANCE,
@@ -131,6 +132,12 @@ Question = Union[Choice, Boolean, Score]
 class BenchmarkError(DecisionError, ValueError):
     """A malformed sample, record, budget or report, or reports that cannot
     be compared."""
+
+
+def _count(value: Any, field: str, **domain: Any) -> int:
+    """``value`` as an integral count (:func:`nnx._validation.require_count`),
+    refused as :class:`BenchmarkError`."""
+    return checked(require_count, value, field, owner="nnx.decisions.benchmark", error=BenchmarkError, **domain)
 
 
 def _text(value: Any, what: str, *, optional: bool = False) -> Optional[str]:
@@ -595,8 +602,7 @@ class Budget:
             value = getattr(self, name)
             if value is None and name == "max_samples":
                 continue
-            if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 1:
-                raise BenchmarkError(f"Budget.{name} must be a positive integer, got {value!r}")
+            _count(value, f"Budget.{name}", minimum=1)
 
 
 @dataclass(frozen=True)
@@ -708,8 +714,7 @@ def collect(
     _text(prompt_identity, "prompt_identity", optional=True)
     if not isinstance(budget, Budget):
         raise BenchmarkError(f"collect() needs an explicit Budget, got {budget!r}")
-    if isinstance(batch_size, bool) or not isinstance(batch_size, numbers.Integral) or batch_size < 1:
-        raise BenchmarkError(f"batch_size must be a positive integer, got {batch_size!r}")
+    _count(batch_size, "batch_size", minimum=1)
     samples = list(samples)  # iterated twice: a generator is read once
     identity = prompt_identity if prompt_identity is not None else _identity(provider)
     batches: dict[str, list[Sample]] = {}
@@ -1026,10 +1031,8 @@ class Resources:
             object.__setattr__(self, "seconds", seconds)  # a builtin float: the report stays JSON
         for name in ("warmup", "concurrency", "batch_count"):
             value = getattr(self, name)
-            if value is not None and (isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 0):
-                raise BenchmarkError(f"Resources.{name} must be a non-negative integer or None, got {value!r}")
             if value is not None:
-                object.__setattr__(self, name, int(value))
+                object.__setattr__(self, name, _count(value, f"Resources.{name}", minimum=0))
         for name in ("hardware", "timing_boundary"):
             _text(getattr(self, name), f"Resources.{name}", optional=True)
 
@@ -1270,8 +1273,7 @@ def evaluate(
         raise BenchmarkError(f"evaluate() needs Samples, got {bad}")
     records, providers = _for_provider(records, provider)
     _check_epsilon(epsilon)
-    if isinstance(n_bins, bool) or not isinstance(n_bins, numbers.Integral) or not 1 <= n_bins <= 10_000:
-        raise BenchmarkError(f"n_bins must be an integer in [1, 10000], got {n_bins!r}")
+    _count(n_bins, "n_bins", minimum=1, maximum=10_000)
     if policy is not None:
         from ..abstention import AbstentionPolicy
 
@@ -1414,10 +1416,8 @@ def bootstrap_interval(
 
     if metric not in (*_STATISTICS, "nll"):
         raise BenchmarkError(f"bootstrap_interval() covers accuracy, macro_f1, nll and brier, not {metric!r}")
-    if isinstance(seed, bool) or not isinstance(seed, numbers.Integral) or seed < 0:
-        raise BenchmarkError(f"seed must be a non-negative integer, got {seed!r}")
-    if isinstance(resamples, bool) or not isinstance(resamples, numbers.Integral) or resamples < 1:
-        raise BenchmarkError(f"resamples must be a positive integer, got {resamples!r}")
+    _count(seed, "seed", minimum=0)
+    _count(resamples, "resamples", minimum=1)
     if isinstance(level, bool) or not isinstance(level, numbers.Real) or not 0 < level < 1:
         raise BenchmarkError(f"level must be in (0, 1), got {level!r}")
     _check_epsilon(epsilon)

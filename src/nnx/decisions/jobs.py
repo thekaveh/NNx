@@ -84,6 +84,7 @@ from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Se
 from dataclasses import dataclass, field, replace
 from typing import Any, Optional, Union, cast
 
+from .._validation import checked, require_count
 from .providers import _synchronous
 from .schema import (
     Boolean,
@@ -244,12 +245,14 @@ class JobTimeout(JobError, TimeoutError):
 # --- configuration and outcomes ----------------------------------------------------------------
 
 
+def _count(value: Any, field: str, **domain: Any) -> int:
+    """``value`` as an integral count (:func:`nnx._validation.require_count`),
+    refused as :class:`InvalidJob`."""
+    return checked(require_count, value, field, owner="nnx.decisions.jobs", error=InvalidJob, **domain)
+
+
 def _optional_positive(value: Any, what: str) -> Optional[int]:
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 1:
-        raise InvalidJob(f"{what} must be a positive integer or None, got {value!r}")
-    return int(value)
+    return None if value is None else _count(value, what, minimum=1)
 
 
 @dataclass(frozen=True)
@@ -292,13 +295,8 @@ class Limits:
         object.__setattr__(self, "max_questions", _optional_positive(self.max_questions, "max_questions"))
         object.__setattr__(self, "max_tokens", _optional_positive(self.max_tokens, "max_tokens"))
         object.__setattr__(self, "max_requests", _optional_positive(self.max_requests, "max_requests"))
-        depth = self.max_depth
-        if isinstance(depth, bool) or not isinstance(depth, numbers.Integral) or depth < 0:
-            raise InvalidJob(f"max_depth must be a non-negative integer, got {depth!r}")
-        concurrency = self.max_concurrency
-        if isinstance(concurrency, bool) or not isinstance(concurrency, numbers.Integral) or concurrency < 1:
-            raise InvalidJob(f"max_concurrency must be a positive integer, got {concurrency!r}")
-        object.__setattr__(self, "max_concurrency", int(concurrency))
+        _count(self.max_depth, "max_depth", minimum=0)
+        object.__setattr__(self, "max_concurrency", _count(self.max_concurrency, "max_concurrency", minimum=1))
         timeout = self.timeout
         if timeout is not None and (
             isinstance(timeout, bool) or not isinstance(timeout, numbers.Real) or not timeout > 0
