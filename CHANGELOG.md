@@ -23,6 +23,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **`import nnx` no longer imports `nnx.decisions` and `nnx.export_conformance`.** Each loads on first use (`nnx.decisions`, `from nnx import decisions`, `import nnx.export_conformance`) as the same module as before, so existing code keeps working, and a bare `import nnx` skips about 6,200 lines it did not use.
 - **Read-only parameter mappings moved to `nnx._frozen`.** `NNTrainerParams.optims`, `schedulers` and `extra_metrics`, `MetricSnapshot.values` and a plan's frozen `extra_metrics` are `FrozenMapping` snapshots from `nnx._frozen`, and `nnx.decisions` no longer imports `nnx.trainer.params` for it. Their `repr` names `FrozenMapping`. Pickles written by earlier releases still load; a pickle of one of these objects written by this release does not load in NNx 0.5.0 or earlier. No file NNx writes contains one.
 - **`SplitManifest` and `Standardizer` share the artifact base class.** They inherit equality, hashing, JSON text and atomic saving from the same base as the calibration and abstention artifacts. Digests and files are unchanged; an instance of a user subclass no longer compares equal to a base instance with the same state.
+- **The decision benchmark computes NLL, Brier and macro-F1 with the shared metric code.** `evaluate` and `bootstrap_interval` now use the same terms as the named `nll`, `brier` and `f1` metrics; NLL stays exact by default (`epsilon=None`). Values can differ from earlier releases in the last bits (below 1e-12 relative).
 
 ### Fixed
 
