@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING, Any, Union
 import torch
 from torch import nn
 
+from ..seeding import _global_rng_kept
+
 if TYPE_CHECKING:
     from torchinfo import ModelStatistics
 
@@ -174,13 +176,7 @@ def _run_summary(
             isinstance(input_size, (list, tuple)) and len(input_size) > 0 and isinstance(input_size[0], (list, tuple))
         )
         dtypes = [floating] * (len(input_size) if several else 1)
-    cpu_rng_state = torch.get_rng_state()
-    device_rng_state = None
-    if dev.type == "cuda":
-        device_rng_state = torch.cuda.get_rng_state(dev)
-    elif dev.type == "mps":
-        device_rng_state = torch.mps.get_rng_state()
-    try:
+    with _global_rng_kept():
         return _ti_summary(
             model,
             input_size=input_size,
@@ -191,11 +187,3 @@ def _run_summary(
             device=dev,
             dtypes=dtypes,
         )
-    finally:
-        torch.set_rng_state(cpu_rng_state)
-        if dev.type == "cuda":
-            assert device_rng_state is not None
-            torch.cuda.set_rng_state(device_rng_state, dev)
-        elif dev.type == "mps":
-            assert device_rng_state is not None
-            torch.mps.set_rng_state(device_rng_state)

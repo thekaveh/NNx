@@ -6,8 +6,9 @@ recommended ``max_lr`` is the LR at the steepest descent point of the
 smoothed loss curve — the classic Smith (2017) heuristic.
 
 The sweep is **non-destructive**: the model's initial weights AND every
-RNG stream the sweep consumes (global CPU, the active device's, and any
-loader/sampler-attached torch ``generator=``) are snapshotted before
+RNG stream the sweep consumes (Python, NumPy and torch CPU, every CUDA
+device's on a CUDA sweep, MPS, and any loader/sampler-attached torch
+``generator=``) are snapshotted before
 the sweep starts and restored on exit, so the caller can use this as a
 pre-flight check before the real training run without disturbing any
 subsequent reproducibility. (A non-torch stream a custom sampler may
@@ -17,12 +18,10 @@ carry — e.g. a numpy ``Generator`` — is skipped: it stays caller-owned.)
 from __future__ import annotations
 
 import math
-import random
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional, cast
 
-import numpy as np
 import torch
 from torch import nn
 from torch.utils.data import DataLoader
@@ -30,6 +29,7 @@ from torch.utils.data import DataLoader
 from ._optional import require
 from ._validation import require_count, require_finite_real
 from .nn.params.nn_checkpoint import _snapshot_state_dict
+from .seeding import _capture_rng_state, _loader_generators, _restore_rng_state
 from .utils import _capture_training_modes, _restore_training_modes
 
 if TYPE_CHECKING:
@@ -156,32 +156,19 @@ def lr_finder(
         (parameter, None if parameter.grad is None else parameter.grad.detach().clone())
         for parameter in model.parameters()
     ]
-    python_rng_state = random.getstate()
-    numpy_rng_state = np.random.get_state()
-    cpu_rng_state = torch.get_rng_state()
-    device_rng_state: Optional[torch.Tensor] = None
-    if device.type == "cuda":
-        device_rng_state = torch.cuda.get_rng_state(device)
-    elif device.type == "mps":
-        device_rng_state = torch.mps.get_rng_state()
+    rng_state = _capture_rng_state(None, cuda=device.type == "cuda")
     # A loader built per the PyTorch reproducibility recipe draws its
     # shuffle permutation and worker base-seed from its OWN generator
-    # (DataLoader(generator=...) or an explicit sampler's), not global
-    # RNG — a third stream the global restore can't cover.
-    loader_generators = (
-        getattr(train_loader, "generator", None),
-        getattr(getattr(train_loader, "sampler", None), "generator", None),
-        # An explicit batch_sampler= hides its stream one level deeper —
-        # torch fills loader.sampler with a dummy SequentialSampler then.
-        getattr(getattr(getattr(train_loader, "batch_sampler", None), "sampler", None), "generator", None),
-        # A custom batch sampler may own its generator directly.
-        getattr(getattr(train_loader, "batch_sampler", None), "generator", None),
-    )
+    # (DataLoader(generator=...), an explicit sampler's or batch sampler's),
+    # not global RNG — a stream the global restore can't cover. The loader
+    # is not handed to _restore_rng_state: it matches several generators by
+    # seed (a resume check), and two default generators share one.
     # isinstance filter: an exotic sampler may carry e.g. a numpy
     # Generator under the same attribute name — no get_state(), and not
     # a stream this helper can restore; it stays caller-owned.
     loader_gen_states = [
-        (g, g.get_state()) for g in dict.fromkeys(g for g in loader_generators if isinstance(g, torch.Generator))
+        (g, g.get_state())
+        for g in dict.fromkeys(g for _, g in _loader_generators(train_loader) if isinstance(g, torch.Generator))
     ]
     # persistent_workers caches the first iterator ON the loader: if the
     # sweep creates it, the caller's first epoch would _reset() that
@@ -267,15 +254,7 @@ def lr_finder(
         for parameter, gradient in initial_gradients:
             parameter.grad = None if gradient is None else gradient.clone()
         _restore_training_modes(training_modes)
-        random.setstate(python_rng_state)
-        np.random.set_state(numpy_rng_state)
-        torch.set_rng_state(cpu_rng_state)
-        if device.type == "cuda":
-            assert device_rng_state is not None
-            torch.cuda.set_rng_state(device_rng_state, device)
-        elif device.type == "mps":
-            assert device_rng_state is not None
-            torch.mps.set_rng_state(device_rng_state)
+        _restore_rng_state(rng_state, None)
         for g, s in loader_gen_states:
             g.set_state(s)
         if not had_cached_iterator and getattr(train_loader, "_iterator", None) is not None:
