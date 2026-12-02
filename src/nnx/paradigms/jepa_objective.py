@@ -32,7 +32,7 @@ from typing import Any, Optional, cast
 import torch
 from torch import nn
 
-from .._step_helpers import adapter_output, first_input, full_precision, placement_in, submodule_path
+from .._step_helpers import adapter_output, first_input, freeze_module, full_precision, placement_in, submodule_path
 from ..components import ComponentSpec
 from ..nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
 from ..objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult, UpdateEvent
@@ -233,7 +233,7 @@ class JEPAObjective(Objective):
                 "correspondence and the predictor reference; train without them, or with the imperative step"
             )
         self._predictor_path = path
-        _freeze(self.target_encoder)
+        freeze_module(self.target_encoder)
         self.ema_updates = 0  # this run's EMA steps (a stateful resume restores the saved count)
 
     # ---------- per microbatch ----------
@@ -335,14 +335,11 @@ class JEPAObjective(Objective):
 
     def load_component_state(self, state: Mapping[str, Any], *, version: int) -> None:
         self.target_encoder.load_state_dict(state["target_encoder"])
-        _freeze(self.target_encoder)  # the EMA copy stays frozen and in eval mode
+        freeze_module(self.target_encoder)  # the EMA copy stays frozen and in eval mode
         self.ema_updates = int(state["ema_updates"])
 
 
-def _freeze(module: nn.Module) -> None:
-    module.eval()
-    for param in module.parameters():
-        param.requires_grad = False
+_freeze = freeze_module  # the old name, kept importable
 
 
 def jepa_objective(
