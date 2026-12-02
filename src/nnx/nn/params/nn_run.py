@@ -10,6 +10,7 @@ import os
 import shutil
 import tempfile
 import warnings
+from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from copy import deepcopy
@@ -25,9 +26,16 @@ from ..._metrics import _resolve_metric
 from ..._validation import plain_str
 from ...compilation import CompileRecord
 from ...components import ResumeStatus
-from ...history import HISTORY_DIR, HistoryCorruptionError, _journal_epoch_series, _JournalReader, has_journal
+from ...history import (
+    _SERIES,
+    HISTORY_DIR,
+    HistoryCorruptionError,
+    _journal_epoch_series,
+    _JournalReader,
+    has_journal,
+)
 from ...precision import ResolvedPrecision
-from ...provenance import ProvenanceRecord, load_provenance
+from ...provenance import ATTEMPT_FILE, MANIFEST_FILE, ProvenanceRecord, load_provenance
 from ..enum.checkpoints import Checkpoints
 from ..params.nn_checkpoint import (
     _UNSUPPORTED_FLUSH,
@@ -48,8 +56,6 @@ if TYPE_CHECKING:
 
 
 _HISTORY_PROTOCOL_FILE = ".history-committed-by-last"
-_PROVENANCE_MANIFEST_FILE = "provenance.json"  # nnx.provenance.MANIFEST_FILE
-_PROVENANCE_ATTEMPT_FILE = "attempt.json"  # nnx.provenance.ATTEMPT_FILE
 _BEST_POINTER = "best"
 _BEST_TEMP = f"{_BEST_POINTER}.tmp"  # _point_best's temporary symlink
 
@@ -357,7 +363,7 @@ def _release_empty_reservation(run_path: str) -> None:
         return
     # Provenance files (FEAT-019) are reservation bookkeeping too: an attempt
     # that failed before its first committed epoch leaves nothing behind.
-    bookkeeping = (_HISTORY_PROTOCOL_FILE, _PROVENANCE_MANIFEST_FILE, _PROVENANCE_ATTEMPT_FILE, ".run.lock")
+    bookkeeping = (_HISTORY_PROTOCOL_FILE, MANIFEST_FILE, ATTEMPT_FILE, ".run.lock")
     # ".run.lock" is NNRun.save's lock: a first save that failed before
     # writing any run file leaves only it behind.
     temps = tuple(f".{name}." for name in bookkeeping)
@@ -550,8 +556,6 @@ def _point_best(best_run_path: str, run_path: str) -> None:
             # Prior POINTER.txt fallback layout — clear the directory so
             # os.replace can land the symlink (one-time layout upgrade;
             # this transition window existed before and is unavoidable).
-            import shutil
-
             shutil.rmtree(best_run_path)
         os.replace(tmp_link, best_run_path)
     except (OSError, NotImplementedError):
@@ -1023,14 +1027,10 @@ class NNRun:
                     RuntimeWarning,
                     stacklevel=3,
                 )
-        from collections import defaultdict
-
         epoch_buckets: dict[int, list[NNIterationDataPoint]] = defaultdict(list)
         for idp in cast(list[NNIterationDataPoint], self.idps or []):
             epoch_buckets[idp.epoch_idx].append(idp)
-        series: dict[str, list[Any]] = {
-            name: [] for name in ("epochs", "train_loss", "train_err", "val_loss", "val_err", "monitor", "improved")
-        }
+        series: dict[str, list[Any]] = {name: [] for name in ("epochs", *_SERIES, "improved")}
         for epoch_idx in sorted(epoch_buckets):
             idp_list = epoch_buckets[epoch_idx]
             series["epochs"].append(epoch_idx)

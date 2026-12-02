@@ -70,6 +70,7 @@ from ..models import (
     _materialized_topology,
     _module_registrations,
     _pending_lazy_modules,
+    _qualified,
     _same_class_once_materialized,
     _settle_loaded_lazy_layers,
     _submodule_at,
@@ -207,8 +208,7 @@ CallbackLike = Union["Callback", LegacyCallback]
 
 
 def _component_type(value: Any) -> str:
-    cls = type(value)
-    return f"{cls.__module__}.{cls.__qualname__}"
+    return _qualified(type(value))
 
 
 def _optimizer_topology(optimizer: torch.optim.Optimizer, net: torch.nn.Module) -> list[list[dict[str, Any]]]:
