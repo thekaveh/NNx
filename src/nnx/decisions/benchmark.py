@@ -37,8 +37,9 @@ metrics — replayed from saved records, with no provider and no network.
   it ``None``.
 
 Metrics are defined per row over each question's own options, so samples
-with different label spaces share one report: NLL and Brier follow the
-definitions of the named ``nll`` / ``brier`` metrics (``nnx.monitors``),
+with different label spaces share one report: NLL, Brier and macro-F1 are
+computed by the same code as the named ``nll`` / ``brier`` / ``f1`` metrics
+(``nnx.monitors``),
 a Boolean is the two options ``("true", "false")`` and the top-1 prediction
 is the first option of maximal probability. One difference: the replay NLL
 is exact by default (``epsilon=None``: ``inf`` when a true option has
@@ -62,10 +63,13 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Optional, Union
 
+import numpy as np
 import torch
 
+from .._confusion import ConfusionCounts
 from .._frozen import FrozenMapping
 from .._json_depth import MAX_JSON_DEPTH, too_deep
+from .._probability import brier_terms, nll_terms
 from .providers import _synchronous
 from .schema import (
     PROBABILITY_TOLERANCE,
@@ -883,6 +887,16 @@ class _Row:
         return self.top == self.truth
 
 
+def _row_arrays(rows: Sequence[_Row]) -> tuple[np.ndarray, np.ndarray]:
+    """Each row's true-option index and its probabilities, zero-padded to the
+    widest row (rows may offer different numbers of options; a padded 0 adds
+    nothing to a row's NLL or Brier term)."""
+    probabilities = np.zeros((len(rows), max(len(row.probabilities) for row in rows)), dtype=np.float64)
+    for index, row in enumerate(rows):
+        probabilities[index, : len(row.probabilities)] = row.probabilities
+    return np.array([row.truth for row in rows], dtype=np.int64), probabilities
+
+
 def _accuracy(rows: Sequence[_Row]) -> float:
     return sum(row.correct for row in rows) / len(rows)
 
@@ -890,29 +904,22 @@ def _accuracy(rows: Sequence[_Row]) -> float:
 def _macro_f1(rows: Sequence[_Row]) -> float:
     true = [row.labels[row.truth] for row in rows]
     predicted = [row.labels[row.top] for row in rows]
-    scores = []
-    for label in sorted(set(true) | set(predicted)):
-        tp = sum(t == label and p == label for t, p in zip(true, predicted, strict=True))
-        fp = sum(t != label and p == label for t, p in zip(true, predicted, strict=True))
-        fn = sum(t == label and p != label for t, p in zip(true, predicted, strict=True))
-        precision = tp / (tp + fp) if tp + fp else 0.0
-        recall = tp / (tp + fn) if tp + fn else 0.0
-        scores.append(2 * precision * recall / (precision + recall) if precision + recall else 0.0)
-    return sum(scores) / len(scores)
+    code = {label: index for index, label in enumerate(sorted(set(true) | set(predicted)))}
+    counts = ConfusionCounts()
+    counts.update(np.array([code[label] for label in true]), np.array([code[label] for label in predicted]))
+    scores = counts.scores("macro")
+    assert scores is not None  # rows is never empty here
+    return scores[2]
 
 
 def _nll(rows: Sequence[_Row], epsilon: Optional[float]) -> float:
-    total = 0.0
-    for row in rows:
-        p = row.probabilities[row.truth]
-        if epsilon is not None:
-            p = max(p, epsilon)
-        total += math.inf if p == 0.0 else -math.log(p)
-    return total / len(rows)
+    truth, probabilities = _row_arrays(rows)
+    return sum(nll_terms(truth, probabilities, epsilon).tolist()) / len(rows)
 
 
 def _brier(rows: Sequence[_Row]) -> float:
-    return sum(sum((p - (i == row.truth)) ** 2 for i, p in enumerate(row.probabilities)) for row in rows) / len(rows)
+    truth, probabilities = _row_arrays(rows)
+    return sum(brier_terms(truth, probabilities).tolist()) / len(rows)
 
 
 def _bins(rows: Sequence[_Row], n_bins: int) -> tuple[Any, ...]:
