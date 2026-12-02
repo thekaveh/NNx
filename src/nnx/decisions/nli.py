@@ -76,6 +76,7 @@ from typing import Any, Optional, Union, cast
 
 import numpy as np
 
+from .._validation import checked, require_count
 from .providers import Capabilities, Question
 from .schema import (
     Boolean,
@@ -147,9 +148,7 @@ def _class_id(value: Any, what: str, n_labels: Optional[int], names: Mapping[str
 
 
 def _positive(value: Any, what: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 1:
-        raise InvalidDecisionRequest(f"{what} must be a positive integer, got {value!r}")
-    return int(value)
+    return checked(require_count, value, what, owner="nnx.decisions.nli", error=InvalidDecisionRequest, minimum=1)
 
 
 def _texts(inputs: Any) -> list[str]:
