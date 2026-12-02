@@ -563,6 +563,7 @@ def test_paradigm_steps_on_a_graph_split_batch_read_only_the_seed_rows():
     from torch_geometric.data import Data
 
     from nnx import Activations, Devices, Losses, Nets, NNModel, NNModelParams, NNParams
+    from nnx._step_helpers import supervised_input
     from nnx.nn.dataset.nn_graph_dataset import _full_batch_loader
     from nnx.nn.nn_model import _single_input_batch
 
@@ -574,8 +575,10 @@ def test_paradigm_steps_on_a_graph_split_batch_read_only_the_seed_rows():
         net_params=NNParams(input_dim=3, output_dim=2, hidden_dims=[4], dropout_prob=0.0, activation=Activations.RELU),
         params=NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
     )
-    X, Y = _single_input_batch(mlp, batch, who="kd")  # the KD / Mixup / CutMix / MoE steps' reader
+    X, Y = supervised_input(mlp, batch, who="kd")  # the KD / Mixup / CutMix / MoE steps' reader
     assert X.shape[0] == Y.shape[0] == 4
+    old_X, old_Y = _single_input_batch(mlp, batch, who="kd")  # the old name still reads the same rows
+    assert torch.equal(old_X, X) and torch.equal(old_Y, Y)
 
 
 def test_predict_takes_a_full_graph_loader_list_like_evaluate(tmp_path, monkeypatch):

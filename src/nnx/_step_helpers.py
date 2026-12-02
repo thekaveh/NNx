@@ -71,6 +71,31 @@ def first_input(model: Any, batch: Any, *, who: str) -> torch.Tensor:
     return x.to(model.device)
 
 
+def supervised_input(model: Any, batch: Any, *, who: str) -> tuple[torch.Tensor, torch.Tensor]:
+    """``(X, Y)`` of a supervised batch with exactly one positional input,
+    split by the model's batch adapter (a built-in net's own
+    ``unpack_batch``, FEAT-006) and moved to the model's device; a graph
+    split batch read by a row-wise net keeps its seed rows only. Shared by
+    the paradigm steps that transform ``X`` (Mixup / CutMix, KD, MoE) and
+    ``KDObjective``. :func:`first_input` is the self-supervised reader (no
+    target)."""
+    args, kwargs, target = model._split_batch(batch)
+    if kwargs or len(args) != 1 or target is None:
+        raise ValueError(
+            f"{who} needs batches of one positional input and a target; the model's batch adapter gave "
+            f"{len(args)} positional and {len(kwargs)} keyword input(s)"
+            f"{' and no target' if target is None else ''} — use a custom train_step_fn for other layouts"
+        )
+    X, Y = args[0], target
+    # A row-wise net (FeedFwdNN) on a graph split batch: only the leading seed
+    # rows belong to the split; the rest are other splits' neighbours.
+    seed_count = getattr(model.net, "seed_count", None)
+    n_seed = seed_count(batch) if callable(seed_count) else None
+    if n_seed is not None:
+        X, Y = X[:n_seed], Y[:n_seed]
+    return X.to(model.device), Y.to(model.device)
+
+
 def adapter_output(model: Any, raw: Any) -> torch.Tensor:
     """The output tensor of ``raw``, the return value of a module called
     outside the model, such as the JEPA EMA target (a copy of ``model.net``):
