@@ -28,6 +28,7 @@ from typing import Any
 
 import torch
 
+from .._step_helpers import freeze_module
 from .._validation import require_count
 from ..nn.enum.nets import Nets
 from ..nn.nn_model import NNModel
@@ -190,9 +191,7 @@ def born_again_train(
         # that does); freezing + eval-mode is then enforced here (and
         # again by every KD step as belt-and-braces).
         teacher = copy.deepcopy(model)
-        teacher.net.eval()
-        for p in teacher.net.parameters():
-            p.requires_grad = False
+        freeze_module(teacher.net)
         generation_params = replace(
             train_params,
             resume_from_run_id=None,
