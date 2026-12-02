@@ -63,6 +63,7 @@ import numpy as np
 import torch
 
 from ._frozen import FrozenMapping
+from ._validation import require_count
 from .nn.enum.checkpoints import Checkpoints
 from .nn.enum.devices import Devices
 from .nn.enum.losses import Losses
@@ -674,8 +675,10 @@ class ExperimentPlan:
         path, seed = ("seed", self.seed) if self.seed is not None else ("train.seed", train_seed)
         if seed is None:
             return
-        if isinstance(seed, bool) or not isinstance(seed, numbers.Integral) or not 0 <= int(seed) < _SEED_LIMIT:
-            report(path, f"must be an integer in [0, 2**32), got {seed!r}")
+        try:
+            require_count(seed, path, owner="ExperimentPlan", minimum=0, maximum=_SEED_LIMIT - 1)
+        except ValueError as exc:
+            report(path, str(exc))
 
     def _check_callbacks(self, report: Callable[[str, str], None]) -> None:
         for name in ("callbacks", "callback_factories", "components"):

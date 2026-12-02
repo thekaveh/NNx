@@ -10,12 +10,11 @@ canonical composition order).
 
 from __future__ import annotations
 
-import numbers
 from typing import Protocol
 
 import torch
 
-from .._validation import require_finite_real, shown
+from .._validation import require_count, require_finite_real, shown
 
 
 class LogitsProcessor(Protocol):
@@ -97,9 +96,7 @@ class TopKFilter:
 
     def __init__(self, top_k: int):
         # As LogitsStage.top_k: a float, bool or NaN failed mid-decode in torch.topk.
-        if isinstance(top_k, bool) or not isinstance(top_k, numbers.Integral) or top_k < 1:
-            raise ValueError(f"top_k must be an integer > 0, got {top_k!r}")
-        self.top_k = int(top_k)
+        self.top_k = require_count(top_k, "top_k", owner="TopKFilter", minimum=1)
 
     def __call__(self, logits: torch.Tensor, token_history: list[int]) -> torch.Tensor:
         k = min(self.top_k, logits.size(-1))
