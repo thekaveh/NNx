@@ -176,6 +176,21 @@ def require_count(
     return count
 
 
+def require_integer(value: Any, what: str, *, error: type[Exception], minimum: Optional[int] = None) -> int:
+    """Return ``value`` as a plain ``int`` once it is a non-``bool``
+    :class:`numbers.Integral` (NumPy integers included) of at least
+    ``minimum``. Otherwise raises ``error("<what> must be an integer >=
+    <minimum>, got <value!r>")``, or ``error("<what> must be an integer,
+    got <value!r>")`` when ``minimum`` is ``None``. These are the wordings of
+    the task modules; :func:`require_count` is the ``owner requires field``
+    form.
+    """
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or (minimum is not None and value < minimum):
+        bound = "" if minimum is None else f" >= {minimum}"
+        raise error(f"{what} must be an integer{bound}, got {value!r}")
+    return int(value)
+
+
 _SPLITS = ("train", "val", "test")
 
 
