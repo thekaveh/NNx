@@ -47,6 +47,7 @@ from ..nn.callbacks import Callback
 from ..nn.nn_model import TrainStepFn, default_train_step
 from ..peft._targets import _MAX_LISTED_PATHS, _listed, _registrations
 from ..peft.dora import DoRALinear
+from ..transforms import QAT_TRANSFORM
 
 if TYPE_CHECKING:  # pragma: no cover — type-checking-only imports.
     from ..nn.nn_model import _CallbackContext
@@ -380,8 +381,8 @@ class QATLifecycleCallback(Callback):
 
         return (
             NNCheckpointTransform(
-                name="torchao_qat",
-                version=1,
+                name=QAT_TRANSFORM[0],
+                version=QAT_TRANSFORM[1],
                 options={"qat_config": self.qat_config, "groupsize": self.groupsize},
             ),
         )

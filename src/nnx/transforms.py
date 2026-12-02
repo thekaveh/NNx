@@ -73,6 +73,9 @@ __all__ = [
 LORA = "lora"
 LOW_RANK = "low_rank"
 _VERSIONS = {LORA: (1,), LOW_RANK: (1,)}
+# The torchao QAT conversion QATLifecycleCallback records (nnx.quantize.qat): not a recipe
+# operation, but replayed by NNModel.from_checkpoint / from_pretrained as well.
+QAT_TRANSFORM = ("torchao_qat", 1)
 _GLOB_CHARACTERS = set("*?[]")
 _Problem = tuple[Optional[int], str, Optional[str], str]
 _Shape = tuple[Optional[int], ...]
@@ -611,6 +614,31 @@ def _build(op: TransformOp, linear: nn.Module, *, allocate_only: bool) -> nn.Mod
 
 def _replayable(transform: NNCheckpointTransform) -> bool:
     return transform.name in _VERSIONS
+
+
+def _is_qat_conversion(transform: NNCheckpointTransform) -> bool:
+    """Whether ``transform`` is the torchao QAT conversion (:data:`QAT_TRANSFORM`)."""
+    return (transform.name, transform.version) == QAT_TRANSFORM
+
+
+def _unportable_transform(transforms: Sequence[NNCheckpointTransform]) -> Optional[str]:
+    """Why the first recorded transform NNx cannot replay from data alone
+    (``"topology transform <index> (<id> version <v>) ..."``), or ``None``.
+    Recipe operations (FEAT-016) of a known version and the torchao QAT
+    conversion replay; any other id is an operation only its producer can
+    rebuild — a callback's own train-end transform, say."""
+    for index, transform in enumerate(transforms):
+        where = f"topology transform {index} ({transform.name!r} version {transform.version})"
+        if _replayable(transform):
+            if transform.version not in _VERSIONS[transform.name]:
+                return f"{where} has a version this NNx does not know"
+            try:
+                TransformOp.from_checkpoint_transform(transform)
+            except RecipeError as error:
+                return f"{where} has malformed options: {error}"
+        elif not _is_qat_conversion(transform):
+            return f"{where} is not an operation NNx can replay; only its producer can rebuild it"
+    return None
 
 
 def _snapshot_transforms(transforms: Iterable[NNCheckpointTransform]) -> tuple[NNCheckpointTransform, ...]:
