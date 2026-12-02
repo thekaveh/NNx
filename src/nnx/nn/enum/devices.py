@@ -22,7 +22,7 @@ class Devices(Enum):
     def torch_device(self) -> torch.device:
         """Explicit alias for ``self()`` — more readable in code that mixes
         the enum and torch.device usage."""
-        return torch.device(self.value)
+        return self()
 
     @staticmethod
     def get() -> Devices:

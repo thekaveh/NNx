@@ -5,7 +5,7 @@ from typing import Any
 from torch import nn
 
 
-def restore_params_property(net: nn.Module, state: dict[str, Any]) -> None:
+def restore_params_property(self: nn.Module, state: dict[str, Any]) -> None:
     """``nn.Module.__setstate__`` for a net whose ``params`` is a property
     that fills the fields its forward reads.
 
@@ -23,6 +23,6 @@ def restore_params_property(net: nn.Module, state: dict[str, Any]) -> None:
     state = dict(state)
     legacy = "params" in state
     params = state.pop("params", None)
-    nn.Module.__setstate__(net, state)
+    nn.Module.__setstate__(self, state)
     if legacy:
-        net.params = params
+        self.params = params
