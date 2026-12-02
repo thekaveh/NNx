@@ -61,7 +61,7 @@ import torch
 
 from ._confusion import ConfusionCounts, average_scores, record_scores
 from ._probability import class_labels, read_array, row_ids
-from ._validation import checked, plain_str, require_finite_real, shown
+from ._validation import checked, plain_str, require_finite_real, require_integer, shown
 from .monitors import _not_ignored
 from .nn.enum.losses import Losses
 from .nn.enum.nets import Nets
@@ -95,11 +95,10 @@ class TaskValidationError(ValueError):
 
 
 def _count(value: Any, name: str, *, minimum: int) -> int:
-    if isinstance(value, bool) or not isinstance(value, numbers.Integral):
-        raise TaskValidationError(f"TaskSpec {name} must be an integer, got {value!r}")
-    if int(value) < minimum:
+    count = require_integer(value, f"TaskSpec {name}", error=TaskValidationError)
+    if count < minimum:
         raise TaskValidationError(f"TaskSpec {name} must be >= {minimum}, got {value!r}")
-    return int(value)
+    return count
 
 
 @dataclass(frozen=True, slots=True)

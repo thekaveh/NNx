@@ -63,6 +63,7 @@ from torch import nn
 
 from ._artifacts import check_keys
 from ._optional import require
+from ._validation import require_integer
 from .components import ComponentSpec
 from .objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult
 
@@ -110,9 +111,7 @@ class LinkTaskError(ValueError):
 
 
 def _count(value: Any, what: str, *, minimum: int) -> int:
-    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < minimum:
-        raise LinkTaskError(f"{what} must be an integer >= {minimum}, got {value!r}")
-    return int(value)
+    return require_integer(value, what, error=LinkTaskError, minimum=minimum)
 
 
 def is_link_batch(batch: Any) -> bool:

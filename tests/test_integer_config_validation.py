@@ -298,3 +298,16 @@ def test_valid_accumulation_windows_end_at_documented_indices(tmp_path, monkeypa
         ).idps
         if idp.train_edp.loss is not None
     )
+
+
+def test_require_integer_keeps_the_task_module_wording():
+    from nnx._validation import require_integer
+
+    value = require_integer(np.int64(3), "k", error=KeyError, minimum=1)
+    assert value == 3 and type(value) is int
+    with pytest.raises(KeyError, match="k must be an integer >= 1, got 0"):
+        require_integer(0, "k", error=KeyError, minimum=1)
+    with pytest.raises(KeyError, match="k must be an integer, got True"):
+        require_integer(True, "k", error=KeyError)
+    with pytest.raises(KeyError):
+        require_integer(2.0, "k", error=KeyError, minimum=1)
