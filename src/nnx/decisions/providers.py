@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import numbers
 from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -14,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Optional, Protocol, Union, runtime_checka
 import numpy as np
 
 from .._probability import class_labels
+from .._validation import checked, require_count
 from .schema import (
     Boolean,
     Choice,
@@ -67,10 +67,15 @@ Question = Union[Choice, Boolean, Score]
 
 
 def _check_max_batch(max_batch: Any) -> None:
-    if max_batch is not None and (
-        isinstance(max_batch, bool) or not isinstance(max_batch, numbers.Integral) or max_batch < 1
-    ):
-        raise InvalidDecisionRequest(f"max_batch must be a positive integer or None, got {max_batch!r}")
+    if max_batch is not None:
+        checked(
+            require_count,
+            max_batch,
+            "max_batch",
+            owner="nnx.decisions.providers",
+            error=InvalidDecisionRequest,
+            minimum=1,
+        )
 
 
 def _check_name(name: Any) -> None:
