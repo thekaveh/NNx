@@ -1733,3 +1733,45 @@ def test_registering_a_half_built_module_after_a_lazy_wrap_does_not_raise():
     before = _module_registrations()
     nn.Module().half = Half()
     assert _module_registrations() != before  # counted, since NNx cannot tell
+
+
+def test_lazy_tracking_pickles_as_the_attributes_older_nnx_reads():
+    import pickle
+
+    from nnx.nn.nn_model import _LazyTracker
+
+    model = NNModel(module=_lazy(), params=NNModelParams(loss=Losses.CROSS_ENTROPY))
+    assert isinstance(model._lazy, _LazyTracker)
+    state = model.__getstate__()
+    assert "_lazy" not in state
+    assert state["_lazy_wrap_keys"] == model._lazy.keys and state["_lazy_wrapped"] is model.net
+    loaded = pickle.loads(pickle.dumps(model))
+    assert isinstance(loaded._lazy, _LazyTracker) and loaded._lazy.wrapped is loaded.net
+    loaded.net(torch.zeros(1, 4))
+    assert loaded.params.net == RuntimeModule.of(loaded.net) and loaded._lazy is None
+
+
+def test_a_pickle_without_the_later_lazy_attributes_still_refreshes():
+    model = NNModel(module=_lazy(), params=NNModelParams(loss=Losses.CROSS_ENTROPY))
+    state = model.__getstate__()
+    for name in ("_lazy_places", "_lazy_stamp", "_lazy_wrapped"):  # absent from earlier pickles
+        del state[name]
+    restored = object.__new__(NNModel)
+    restored.__setstate__(state)
+    assert restored._lazy is not None and restored._lazy.places == {} and restored._lazy.wrapped is None
+    restored.net(torch.zeros(1, 4))
+    assert restored.params.net == RuntimeModule.of(restored.net) and restored._lazy is None
+
+
+def test_a_wrapped_module_is_fingerprinted_once(monkeypatch):
+    params = NNModelParams(net=RuntimeModule.of(Classifier()), loss=Losses.CROSS_ENTROPY)
+    calls = []
+    original = RuntimeModule.of.__func__
+
+    def counting(cls, module):
+        calls.append(module)
+        return original(cls, module)
+
+    monkeypatch.setattr(RuntimeModule, "of", classmethod(counting))
+    NNModel(module=Classifier(), params=params)
+    assert len(calls) == 1
