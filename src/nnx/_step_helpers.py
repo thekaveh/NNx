@@ -159,6 +159,17 @@ def placement_in(net: torch.nn.Module, module: torch.nn.Module) -> tuple[Optiona
     return None, next((n for n, p in module.named_parameters() if id(p) in trained), None)
 
 
+def freeze_module(module: torch.nn.Module, *, eval_mode: bool = True) -> None:
+    """Set ``requires_grad=False`` on every parameter of ``module`` (a JEPA
+    target encoder, a KD teacher, a DPO reference) and, with ``eval_mode``,
+    put it in eval mode. :func:`freeze_apart` passes ``eval_mode=False``: its
+    mode is left to :func:`pinned_eval`, around each forward."""
+    if eval_mode:
+        module.eval()
+    for param in module.parameters():
+        param.requires_grad = False
+
+
 def freeze_apart(net: torch.nn.Module, frozen: torch.nn.Module, *, role: str, remedy: str) -> None:
     """Freeze ``frozen`` (a KD teacher's or DPO reference's net) once it is
     known to be apart from ``net`` (``model.net``, the network being
@@ -179,8 +190,7 @@ def freeze_apart(net: torch.nn.Module, frozen: torch.nn.Module, *, role: str, re
             f"the {role} shares parameters with model.net (e.g. {shared}): it must be kept apart from the "
             f"network being trained, since freezing it freezes any shared parameter that network trains; {remedy}"
         )
-    for param in frozen.parameters():
-        param.requires_grad = False
+    freeze_module(frozen, eval_mode=False)
 
 
 def imperative_step(step: _StepT, *, paradigm: str) -> _StepT:

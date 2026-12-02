@@ -38,7 +38,14 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from .._step_helpers import adapter_output, finalize_step, first_input, imperative_step, require_real_or_scalar_tensor
+from .._step_helpers import (
+    adapter_output,
+    finalize_step,
+    first_input,
+    freeze_module,
+    imperative_step,
+    require_real_or_scalar_tensor,
+)
 from .._validation import require_finite_real
 from ..components import ComponentSpec
 from ..nn.nn_model import TrainStepContext, TrainStepFn
@@ -56,9 +63,7 @@ def build_target_encoder(source: nn.Module) -> nn.Module:
     and the optimizer's state empty for those tensors.
     """
     target = copy.deepcopy(source)
-    for p in target.parameters():
-        p.requires_grad = False
-    target.eval()
+    freeze_module(target)
     return target
 
 
@@ -410,7 +415,7 @@ def jepa_train_step_factory(
     # freezing it could freeze (part of) model.net.
 
     def step(ctx: TrainStepContext) -> NNEvaluationDataPoint:
-        from .jepa_objective import _check_masks, _check_target_placement, _freeze
+        from .jepa_objective import _check_masks, _check_target_placement
 
         m = ctx.model
         # The objective's placement check, before any freeze or mode change: a
@@ -421,7 +426,7 @@ def jepa_train_step_factory(
         # Frozen and in eval mode at every target forward, also a hand-made
         # copy or one switched to train mode since the last step: dropout and
         # BatchNorm in train mode would change the targets.
-        _freeze(target_encoder)
+        freeze_module(target_encoder)
         # The optimizer, checkpoints and clipping cover model.net only: a
         # predictor outside it would get gradients and never be updated.
         if not any(module is predictor for module in m.net.modules()):
