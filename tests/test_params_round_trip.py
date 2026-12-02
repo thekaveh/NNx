@@ -31,6 +31,68 @@ from nnx.nn.params.nn_scheduler_params import NNSchedulerParams
 from nnx.nn.params.nn_train_params import NNTrainParams
 from nnx.nn.params.nn_transformer_params import NNTransformerParams
 
+_PINNED_STATES = {
+    "train_full": {
+        "data_id": "d1",
+        "metrics": [{"id": "accuracy", "name": "acc", "version": 1}],
+        "monitor": {
+            "metric": "acc",
+            "min_delta": 0.0,
+            "mode": "max",
+            "on_missing": "error",
+            "on_nonfinite": "skip",
+            "split": "val",
+        },
+        "n_epochs": 3,
+        "optim": {"max_lr": 0.01, "momentum": "(0.9, 0.999)", "name": "adam", "weight_decay": 5e-05},
+        "parent_checkpoint": "last",
+        "parent_run_id": "abc",
+        "resume_epochs": "planned",
+        "save_phase_checkpoints": False,
+        "scheduler": {"cooldown": 2, "factor": 0.95, "min_lr": 1e-07, "patience": 8, "threshold": 0.001},
+        "seed": 7,
+    },
+    "train_minimal": {
+        "n_epochs": 2,
+        "optim": {"max_lr": 0.01, "momentum": "(0.9, 0.999)", "name": "adam", "weight_decay": 5e-05},
+        "scheduler": {"cooldown": 2, "factor": 0.95, "min_lr": 1e-07, "patience": 8, "threshold": 0.001},
+    },
+    "train_resume": {
+        "n_epochs": 1,
+        "optim": {"max_lr": 0.01, "momentum": "(0.9, 0.999)", "name": "adam", "weight_decay": 5e-05},
+        "parent_checkpoint": "last",
+        "parent_run_id": "abc",
+        "scheduler": {"cooldown": 2, "factor": 0.95, "min_lr": 1e-07, "patience": 8, "threshold": 0.001},
+    },
+    "trainer_full": {
+        "auto_step_schedulers": False,
+        "data_id": "d2",
+        "metrics": [{"id": "accuracy", "name": "acc", "version": 1}],
+        "monitor": {
+            "metric": "acc",
+            "min_delta": 0.0,
+            "mode": "max",
+            "on_missing": "error",
+            "on_nonfinite": "skip",
+            "split": "val",
+        },
+        "n_epochs": 4,
+        "optims": {
+            "a": {"max_lr": 0.01, "momentum": "(0.9, 0.999)", "name": "adam", "weight_decay": 5e-05},
+            "b": {"max_lr": 0.01, "momentum": "(0.9, 0.999)", "name": "adam", "weight_decay": 5e-05},
+        },
+        "parent_checkpoint": "last",
+        "parent_run_id": "abc",
+        "save_phase_checkpoints": False,
+        "schedulers": {"a": {"cooldown": 2, "factor": 0.95, "min_lr": 1e-07, "patience": 8, "threshold": 0.001}},
+        "seed": 0,
+    },
+    "trainer_minimal": {
+        "n_epochs": 2,
+        "optims": {"main": {"max_lr": 0.01, "momentum": "(0.9, 0.999)", "name": "adam", "weight_decay": 5e-05}},
+    },
+}
+
 
 def test_nn_params_round_trip():
     obj = NNParams(
@@ -1217,3 +1279,51 @@ def test_nn_model_params_state_omits_precision_when_unset():
     )
     assert with_policy.state()["precision"] == {"mode": "bf16"}
     assert NNModelParams.from_state(with_policy.state()) == with_policy
+
+
+def _shared_params_cases():
+    from nnx.monitors import MetricSpec, MonitorSpec
+    from nnx.nn.params.nn_train_params import NNTrainParams
+    from nnx.trainer import NNTrainerParams
+
+    optim, scheduler = NNTrainParams(n_epochs=1).optim, NNTrainParams(n_epochs=1).scheduler
+    metrics = (MetricSpec("accuracy", name="acc"),)
+    monitor = MonitorSpec(metric="acc", split="val", mode="max", on_missing="error")
+    return {
+        "train_minimal": NNTrainParams(n_epochs=2),
+        "train_full": NNTrainParams(
+            n_epochs=3,
+            seed=7,
+            data_id="d1",
+            parent_run_id="abc",
+            save_phase_checkpoints=False,
+            resume_epochs="planned",
+            metrics=metrics,
+            monitor=monitor,
+        ),
+        "train_resume": NNTrainParams(n_epochs=1, resume_from_run_id="abc"),
+        "trainer_minimal": NNTrainerParams(n_epochs=2, optims={"main": optim}),
+        "trainer_full": NNTrainerParams(
+            n_epochs=4,
+            optims={"b": optim, "a": optim},
+            schedulers={"a": scheduler},
+            seed=0,
+            data_id="d2",
+            parent_run_id="abc",
+            save_phase_checkpoints=False,
+            auto_step_schedulers=False,
+            metrics=metrics,
+            monitor=monitor,
+        ),
+    }
+
+
+def test_the_shared_params_state_is_pinned_and_round_trips():
+    """FEAT-087: refactoring the shared validation and serialization keeps
+    every state() (and so every run id) byte for byte."""
+    import yaml
+
+    for name, params in _shared_params_cases().items():
+        assert params.state() == _PINNED_STATES[name], name
+        assert type(params).from_state(params.state()).state() == _PINNED_STATES[name], name
+        assert yaml.safe_dump(params.state(), sort_keys=True) == yaml.safe_dump(_PINNED_STATES[name], sort_keys=True)

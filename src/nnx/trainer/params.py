@@ -21,17 +21,17 @@ from typing import TYPE_CHECKING, Generic, Optional, TypeVar, Union
 
 from torch.utils.data import DataLoader
 
-from .._validation import plain_str, require_count
+from .._validation import plain_str
 from ..monitors import MetricSpec, MonitorSpec
 from ..nn.params.nn_optim_params import NNOptimParams
 from ..nn.params.nn_scheduler_params import NNSchedulerParams
 from ..nn.params.nn_train_params import (
-    _checkpoint_tag,
-    _is_run_id_text,
-    _parent_run_id,
+    _common_from_state_kwargs,
+    _common_state,
+    _monitoring_state,
     _restore_saved_lineage,
+    _validate_common,
     _validate_monitoring,
-    _validate_resume_mode,
 )
 
 if TYPE_CHECKING:
@@ -200,42 +200,9 @@ class NNTrainerParams:
         # so a value < 1 silently makes training a no-op. Symmetric with
         # NNTrainParams.__post_init__.
         # Integer count, normalized to plain `int` (FIX-021).
-        object.__setattr__(
-            self,
-            "n_epochs",
-            require_count(
-                self.n_epochs,
-                "n_epochs",
-                owner="NNTrainerParams",
-                minimum=1,
-                domain_message=f"NNTrainerParams requires n_epochs >= 1, got {self.n_epochs}",
-            ),
+        _validate_common(
+            self, "NNTrainerParams", ("save_phase_checkpoints", "auto_step_schedulers", "overwrite_existing")
         )
-        if self.seed is not None:
-            object.__setattr__(
-                self, "seed", require_count(self.seed, "seed", owner="NNTrainerParams", minimum=0, maximum=2**32 - 1)
-            )
-        if self.data_id is not None and (not isinstance(self.data_id, str) or not self.data_id.strip()):
-            raise ValueError(f"NNTrainerParams.data_id must be a non-empty string when provided, got {self.data_id!r}")
-        # Plain str identity and lineage, as on NNTrainParams (#515).
-        object.__setattr__(self, "data_id", plain_str(self.data_id))
-        object.__setattr__(self, "resume_from_run_id", plain_str(self.resume_from_run_id))
-        object.__setattr__(self, "parent_run_id", _parent_run_id(self.parent_run_id, "NNTrainerParams"))
-        # Flags are real bools: a truthy string would act as True while
-        # run.yaml recorded the string (and shifted the run id).
-        for flag in ("save_phase_checkpoints", "auto_step_schedulers", "overwrite_existing"):
-            if not isinstance(getattr(self, flag), bool):
-                raise ValueError(f"NNTrainerParams.{flag} must be a bool, got {getattr(self, flag)!r}")
-        object.__setattr__(
-            self,
-            "resume_from_checkpoint",
-            _checkpoint_tag(
-                self.resume_from_checkpoint, "NNTrainerParams", resuming=self.resume_from_run_id is not None
-            ),
-        )
-        if self.parent_run_id is not None and self.resume_from_run_id is not None:
-            raise ValueError("set resume_from_run_id or parent_run_id, not both")
-        _validate_resume_mode(self.resume_mode, "NNTrainerParams")
         _validate_monitoring(self, "NNTrainerParams")
         if not self.optims:
             raise ValueError(
@@ -269,44 +236,24 @@ class NNTrainerParams:
         # follows the project-wide omit-when-default convention.
         if self.schedulers:
             d["schedulers"] = {k: self.schedulers[k].state() for k in sorted(self.schedulers.keys())}
-        if self.seed is not None:
-            d["seed"] = self.seed
-        if self.data_id is not None:
-            d["data_id"] = self.data_id
-        lineage = self.parent_run_id or self.resume_from_run_id
-        if lineage is not None:
-            d["parent_run_id"] = lineage
-            d["parent_checkpoint"] = self.resume_from_checkpoint
-        if self.save_phase_checkpoints is not True:
-            d["save_phase_checkpoints"] = self.save_phase_checkpoints
+        _common_state(self, d)
         if self.auto_step_schedulers is not True:
             d["auto_step_schedulers"] = self.auto_step_schedulers
-        if self.metrics:
-            d["metrics"] = [spec.state() for spec in self.metrics]
-        if self.monitor is not None:
-            d["monitor"] = self.monitor.state()
+        _monitoring_state(self, d)
         return d
 
     @staticmethod
     def from_state(state: dict) -> NNTrainerParams:
         from ..optimizers import optim_params_from_state
 
-        lineage = state.get("parent_run_id")
         params = NNTrainerParams(
             n_epochs=state["n_epochs"],
             optims={k: optim_params_from_state(v) for k, v in state["optims"].items()},
             schedulers={k: NNSchedulerParams.from_state(v) for k, v in state.get("schedulers", {}).items()},
-            seed=state.get("seed"),
-            data_id=state.get("data_id"),
-            # A saved lineage the constructor now refuses is restored below.
-            parent_run_id=lineage if lineage is None or _is_run_id_text(lineage) else None,
-            resume_from_checkpoint=state.get("parent_checkpoint", "last"),
-            save_phase_checkpoints=state.get("save_phase_checkpoints", True),
             auto_step_schedulers=state.get("auto_step_schedulers", True),
-            metrics=tuple(MetricSpec.from_state(m) for m in state.get("metrics") or ()),
-            monitor=MonitorSpec.from_state(state["monitor"]) if state.get("monitor") is not None else None,
+            **_common_from_state_kwargs(state),
         )
-        return _restore_saved_lineage(params, lineage)
+        return _restore_saved_lineage(params, state.get("parent_run_id"))
 
     @classmethod
     def builder(cls) -> NNTrainerParamsBuilder:
