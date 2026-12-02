@@ -64,8 +64,8 @@ from typing import Any, Optional, Union
 
 import torch
 
+from .._frozen import FrozenMapping
 from .._json_depth import MAX_JSON_DEPTH, too_deep
-from ..trainer.params import _FrozenMapping
 from .providers import _synchronous
 from .schema import (
     PROBABILITY_TOLERANCE,
@@ -378,8 +378,8 @@ class _FrozenList(tuple[Any, ...]):
         return (_frozen, (_plain(self),))
 
 
-class _FrozenDict(_FrozenMapping[Any]):
-    """A JSON object frozen by :func:`_frozen`: a :class:`_FrozenMapping`
+class _FrozenDict(FrozenMapping[Any]):
+    """A JSON object frozen by :func:`_frozen`: a :class:`FrozenMapping`
     copied and pickled, like a :class:`_FrozenList`, as its plain form."""
 
     __slots__ = ()
@@ -410,7 +410,7 @@ def _check_depth(value: Any, what: str, holder: str) -> None:
 def _plain(value: Any) -> Any:
     """The plain JSON form (dicts and lists) of a value :func:`_frozen` made,
     whole or in part; anything else as it is."""
-    if isinstance(value, (dict, _FrozenMapping)):
+    if isinstance(value, (dict, FrozenMapping)):
         return {key: _plain(item) for key, item in value.items()}
     if isinstance(value, (list, _FrozenList)):
         return [_plain(item) for item in value]
@@ -425,7 +425,7 @@ def _snapshot(value: Any, what: str, *, deep: bool = False) -> Any:
     if not isinstance(value, Mapping):
         raise BenchmarkError(f"{what} must be a mapping, got {value!r}")
     if not deep:
-        return _FrozenMapping(value)
+        return FrozenMapping(value)
     _check_depth(value, what, "a report file")
     return _frozen(value)
 

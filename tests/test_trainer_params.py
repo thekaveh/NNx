@@ -431,9 +431,26 @@ def test_trainer_params_with_param_groups_optimizer_hash_by_value():
 def test_frozen_mapping_hash_needs_no_orderable_keys():
     """`plans._frozen_mapping` wraps any mapping, so the order-free hash
     must not sort keys of mixed types."""
-    from nnx.trainer.params import _FrozenMapping
+    from nnx._frozen import FrozenMapping
 
-    first, second = _FrozenMapping({1: "x", "a": "y"}), _FrozenMapping({"a": "y", 1: "x"})
+    first, second = FrozenMapping({1: "x", "a": "y"}), FrozenMapping({"a": "y", 1: "x"})
     assert first == second
     assert hash(first) == hash(second)
     assert list(first) == [1, "a"] and list(second) == ["a", 1]
+
+
+def test_a_frozen_mapping_pickled_under_its_old_name_still_loads():
+    """A pickle written by NNx 0.5.0 names nnx.trainer.params._FrozenMapping."""
+    import pickle
+
+    from nnx._frozen import FrozenMapping
+    from nnx.trainer.params import _FrozenMapping
+
+    legacy = (
+        b"\x80\x02cnnx.trainer.params\n_FrozenMapping\nq\x00}q\x01(X\x02\x00\x00\x00lrq\x02G?\xe0\x00\x00\x00"
+        b"\x00\x00\x00X\x04\x00\x00\x00nameq\x03X\x04\x00\x00\x00adamq\x04u\x85q\x05Rq\x06."
+    )
+    loaded = pickle.loads(legacy)
+    assert type(loaded) is FrozenMapping and _FrozenMapping is FrozenMapping
+    assert loaded == {"lr": 0.5, "name": "adam"} and list(loaded) == ["lr", "name"]
+    assert pickle.loads(pickle.dumps(loaded)) == loaded
