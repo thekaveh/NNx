@@ -176,6 +176,39 @@ def test_lr_finder_restores_the_mps_generator(monkeypatch):
     assert len(result.losses) == 2 and torch.equal(mps.state, before)
 
 
+def test_lr_finder_restores_every_cuda_device_stream(monkeypatch):
+    """FEAT-122: a CUDA sweep restores every CUDA device's stream through
+    nnx.seeding, not only the swept device's. A CPU pin: the batches stay on
+    the CPU and the CUDA stream calls are recorded."""
+    restored = []
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_rng_state_all", lambda: ["streams before the sweep"])
+    monkeypatch.setattr(torch.cuda, "set_rng_state_all", restored.append)
+    # Newer torch's optimizer asks the accelerator for its stream once CUDA looks
+    # available; a CPU pin has no CUDA context to offer, so it reports none. (torch
+    # 2.4, the floor, has no torch.accelerator and no such query.)
+    if hasattr(torch, "accelerator"):
+        monkeypatch.setattr(torch.accelerator, "current_accelerator", lambda check_available=False: None)
+
+    class Stays:
+        def __init__(self, tensor):
+            self.tensor = tensor
+
+        def to(self, device):
+            assert device == torch.device("cuda")
+            return self.tensor
+
+    torch.manual_seed(0)
+    data = TensorDataset(torch.randn(16, 4), torch.randint(0, 3, (16,)))
+    loader = DataLoader(
+        data, batch_size=8, collate_fn=lambda rows: tuple(Stays(torch.stack(c)) for c in zip(*rows, strict=True))
+    )
+    result = lr_finder(
+        nn.Linear(4, 3), loader, loss_fn=nn.functional.cross_entropy, num_iter=2, device=torch.device("cuda")
+    )
+    assert len(result.losses) == 2 and restored == [["streams before the sweep"]]
+
+
 def test_lr_finder_restores_existing_parameter_gradients():
     model, loader = _tiny_model_and_loader()
     parameters = list(model.parameters())
