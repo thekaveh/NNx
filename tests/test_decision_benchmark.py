@@ -1400,3 +1400,38 @@ def test_benchmark_metrics_match_their_reference_definitions():
     assert _brier(rows) == pytest.approx(brier, rel=1e-12)
     # true a, b, c, a; predicted a, a, c, b: F1 a = 0.5, b = 0, c = 1.
     assert _macro_f1(rows) == pytest.approx(0.5, rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("build", "error", "message"),
+    [
+        (
+            lambda: Budget(max_calls=0),
+            BenchmarkError,
+            r"nnx\.decisions\.benchmark requires Budget\.max_calls >= 1, got 0",
+        ),
+        (
+            lambda: Budget(max_calls=True),
+            BenchmarkError,
+            r"nnx\.decisions\.benchmark requires Budget\.max_calls to be an integer >= 1, got True of type bool",
+        ),
+        (lambda: Resources(warmup=-1), BenchmarkError, r"requires Resources\.warmup >= 0, got -1"),
+    ],
+)
+def test_benchmark_counts_use_the_shared_count_message(build, error, message):
+    with pytest.raises(error, match=message):
+        build()
+    assert Resources(warmup=np.int64(3)).warmup == 3 and type(Resources(warmup=np.int64(3)).warmup) is int
+
+
+def test_job_provider_and_nli_counts_use_the_shared_count_message():
+    from nnx.decisions import InvalidDecisionRequest, InvalidJob, Limits
+    from nnx.decisions.nli import _positive
+
+    with pytest.raises(InvalidJob, match=r"nnx\.decisions\.jobs requires max_depth >= 0, got -1"):
+        Limits(max_depth=-1)
+    assert Limits(max_concurrency=np.int64(2)).max_concurrency == 2
+    with pytest.raises(InvalidDecisionRequest, match=r"nnx\.decisions\.providers requires max_batch >= 1, got 0"):
+        Capabilities(primitives={"choice"}, modalities={"text"}, max_batch=0)
+    with pytest.raises(InvalidDecisionRequest, match=r"nnx\.decisions\.nli requires max_length to be an integer"):
+        _positive(2.5, "max_length")
