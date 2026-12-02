@@ -644,3 +644,20 @@ def test_every_saved_split_manifest_reloads_equal_with_its_digest(tmp_path):
         assert SplitManifest.from_state(manifest.state()) == manifest
     with pytest.raises(ValueError, match="nest more than"):  # it could be written, never read back
         SplitManifest(strategy="explicit", train=("a",), validation=(), test=(), parameters={"deep": {"k": deepest}})
+
+
+_PINNED_SPLIT_DIGEST = "sha256:6302c38f9df4a81e790dda9a42d635e6f31115fad5221670b8f748a5af30ac8f"
+
+
+def test_the_split_manifest_digest_and_json_text_are_pinned():
+    """FEAT-109: the split identity is persisted, and its JSON keeps non-ASCII text."""
+    from nnx.data_splits import SplitManifest
+
+    manifest = SplitManifest(
+        strategy="explicit", train=("b", "a"), validation=("c",), test=("é",), parameters={"note": "ü"}, seed=7
+    )
+    assert manifest.digest() == _PINNED_SPLIT_DIGEST
+    text = manifest.to_json()
+    assert '"é"' in text and "\\u00e9" not in text  # ensure_ascii=False
+    again = SplitManifest.from_json(text)
+    assert manifest == again and hash(manifest) == hash(again)
