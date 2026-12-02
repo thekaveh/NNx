@@ -25,7 +25,6 @@ reloaded standardizer exactly once to raw rows before calling it.
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 import numbers
 import os
@@ -38,7 +37,7 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from ._artifacts import check_keys, parse_json, read_text
+from ._artifacts import JsonArtifact, check_keys, parse_json, read_text
 from ._json_depth import MAX_JSON_DEPTH
 from .provenance import IdentityRef, _ref, canonical_bytes
 
@@ -236,7 +235,7 @@ def _floats(values: Any, what: str) -> tuple[float, ...]:
 
 
 @dataclass(frozen=True, eq=False)
-class Standardizer:
+class Standardizer(JsonArtifact):
     """Frozen per-column ``(x - mean) / scale`` with a declared schema.
 
     Build one with :meth:`fit`; reload one with :meth:`load` /
@@ -246,7 +245,7 @@ class Standardizer:
     ``fit_membership`` identify the training rows it was fitted on. Calling
     the standardizer on one sample (a 1-D row) standardizes that row, so it
     also works as a :class:`SplitView` transform. Equality and hashing
-    follow :meth:`canonical_bytes`.
+    follow the canonical bytes of the state (``provenance.canonical_bytes``).
     """
 
     mean: tuple[float, ...]
@@ -438,23 +437,12 @@ class Standardizer:
 
     @cached_property
     def _canonical(self) -> bytes:
+        """``provenance.canonical_bytes`` of the state, not ``JsonArtifact``'s encoding: the schema identity is persisted."""
         return canonical_bytes(self.state())
-
-    def canonical_bytes(self) -> bytes:
-        return self._canonical
-
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, Standardizer) and self.canonical_bytes() == other.canonical_bytes()
-
-    def __hash__(self) -> int:
-        return hash(self.canonical_bytes())
 
     def digest(self) -> str:
         """``sha256:<hex>`` of the canonical state: the schema identity."""
         return f"sha256:{hashlib.sha256(self.canonical_bytes()).hexdigest()}"
-
-    def to_json(self) -> str:
-        return json.dumps(self.state(), indent=2, sort_keys=True, allow_nan=False) + "\n"
 
     @staticmethod
     def from_json(text: str) -> Standardizer:
@@ -463,12 +451,6 @@ class Standardizer:
         than 256 levels raises :class:`PreprocessingError`, and so does any
         state :meth:`from_state` refuses."""
         return Standardizer.from_state(parse_json(text, "standardizer", PreprocessingError, max_depth=MAX_JSON_DEPTH))
-
-    def save(self, path: Union[str, os.PathLike[str]]) -> None:
-        """Write the statistics and schema as JSON, atomically."""
-        from .nn.params.nn_run import _atomic_write_text
-
-        _atomic_write_text(os.fspath(path), self.to_json())
 
     @staticmethod
     def load(path: Union[str, os.PathLike[str]]) -> Standardizer:

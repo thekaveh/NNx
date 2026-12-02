@@ -576,3 +576,15 @@ def test_transform_never_mutates_its_input_and_views_forward_classes():
     assert view.classes == ["a", "b", "c"]
     with pytest.raises(TypeError, match="dict"):
         SplitView([{"x": torch.zeros(1), "y": 0}], [0], transform=_AddOne())[0]
+
+
+_PINNED_STANDARDIZER_DIGEST = "sha256:acceb53ffb8c4f1f10b474ea63d652560ddcb5073c5f28976e6eb03d972def9b"
+
+
+def test_the_standardizer_digest_is_pinned():
+    from nnx.preprocessing import Standardizer
+
+    standardizer = Standardizer(mean=(0.5, -1.0), scale=(2.0, 0.25), columns=("a", "b"))
+    assert standardizer.digest() == _PINNED_STANDARDIZER_DIGEST
+    again = Standardizer.from_json(standardizer.to_json())
+    assert again == standardizer and hash(again) == hash(standardizer)
