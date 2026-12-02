@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Post the review tickets in this directory to a GitHub repository with the GitHub CLI (`gh`).
+"""Post the review tickets in this directory to a GitHub repository with the GitHub CLI's REST client (`gh api`).
 
-Run it from a machine where `gh auth status` shows an account with write access to the repository:
+Run it where `gh auth status` shows an account with write access to the repository (only REST calls are used):
 
     python3 review-tickets/_meta/post_tickets.py                  # dry run: print the plan, post nothing
     python3 review-tickets/_meta/post_tickets.py --yes            # post every ticket
@@ -59,6 +59,17 @@ def gh(*args, capture=True):
     return result.stdout
 
 
+def gh_json(method, path, payload=None):
+    """One REST call; the JSON payload goes through a file, so no value is ever parsed as a gh flag."""
+    args = ["api", "-X", method, path]
+    if payload is not None:
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as handle:
+            json.dump(payload, handle)
+        args += ["--input", handle.name]
+    out = gh(*args)
+    return json.loads(out) if out.strip() else None
+
+
 def linked(body, own_id, numbers):
     def sub(m):
         tid = m.group(1)
@@ -101,33 +112,26 @@ def main():
         print("Dry run only. Rerun with --yes to post.")
         return
 
-    existing = {json.loads(line)["name"] for line in gh("label", "list", "--repo", args.repo, "--limit", "500",
-                                                       "--json", "name", "--jq", ".[] | tostring").splitlines()}
+    existing = set(gh("api", "--paginate", f"repos/{args.repo}/labels?per_page=100", "--jq", ".[].name").split("\n"))
     for label in labels:
         if label not in existing:
             print(f"creating label {label!r}")
-            gh("label", "create", label, "--repo", args.repo, "--color", "ededed")
+            gh_json("POST", f"repos/{args.repo}/labels", {"name": label, "color": "ededed"})
 
     footer = "" if args.no_footer else FOOTER
     for tid in ids:  # pass 1: create
         if tid in numbers:
             continue
         fm, body = tickets[tid]
-        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as handle:
-            handle.write(linked(body, tid, numbers) + footer)
-        cmd = ["issue", "create", "--repo", args.repo, "--title", fm["title"], "--body-file", handle.name]
-        for label in fm["labels"]:
-            cmd += ["--label", label]
-        url = gh(*cmd).strip().splitlines()[-1]
-        numbers[tid] = int(url.rstrip("/").rsplit("/", 1)[-1])
+        issue = gh_json("POST", f"repos/{args.repo}/issues",
+                        {"title": fm["title"], "body": linked(body, tid, numbers) + footer, "labels": fm["labels"]})
+        numbers[tid] = issue["number"]
         STATE.write_text(json.dumps(numbers, indent=1, sort_keys=True))
         print(f"{tid} -> #{numbers[tid]}")
 
     for tid in ids:  # pass 2: link every cross-reference to its issue number
         fm, body = tickets[tid]
-        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as handle:
-            handle.write(linked(body, tid, numbers) + footer)
-        gh("issue", "edit", str(numbers[tid]), "--repo", args.repo, "--body-file", handle.name)
+        gh_json("PATCH", f"repos/{args.repo}/issues/{numbers[tid]}", {"body": linked(body, tid, numbers) + footer})
     print(f"done: {len(ids)} issues posted and linked; numbers saved in {STATE}")
 
 

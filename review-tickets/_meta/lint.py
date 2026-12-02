@@ -94,7 +94,7 @@ def main():
         ev = section(body, "Evidence") or ""
         links = PERMALINK.findall(body)
         if status != "DROP" and not links: p.append("no permalinks")
-        if any(sha[:7] not in ("9ad461e", "1402b49") for sha in links): p.append("permalink not at 9ad461e")
+        if any(sha[:7] not in ("9ad461e", "1402b49", "9dff2a3") for sha in links): p.append("permalink not at a review baseline")
         for d in fm.get("depends_on") or []:
             if d not in PLAN_IDS: p.append(f"depends_on unknown {d}")
         if re.search(r"\b(" + "|".join(["Cla"+"ude","Hai"+"ku","Op"+"us","Son"+"net"]) + r"|subagent|LLM-generated)\b", body): p.append("mentions tooling/model")
