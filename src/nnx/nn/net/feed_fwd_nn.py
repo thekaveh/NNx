@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable
-from typing import Any, Optional
+from typing import Optional
 
 import torch
 import torch.nn.functional as F
@@ -50,10 +50,9 @@ class FeedFwdNN(nn.Module):
             (params.activation_for(i)(), params.dropout_for(i)) for i in range(len(params.dims) - 2)
         )
 
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        # A whole-module pickle from 0.3.x stored params as a plain attribute
-        # and no cached fields: set it through the property (FIX-065).
-        restore_params_property(self, state)
+    # A whole-module pickle from 0.3.x stored params as a plain attribute
+    # and no cached fields: set it through the property (FIX-065).
+    __setstate__ = restore_params_property
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
         X = X.reshape(X.size(0), -1)  # a non-contiguous input (a transposed array) too
