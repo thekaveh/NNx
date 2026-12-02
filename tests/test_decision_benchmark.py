@@ -1379,3 +1379,24 @@ def test_evaluate_scores_samples_whose_inputs_have_no_stable_digest(value):
     assert metric(report, "accuracy").value == pytest.approx(0.75)
     deltas = compare_reports(report, report)
     assert all(delta in (0.0, None) for row in deltas.values() for delta in row.values())
+
+
+def test_benchmark_metrics_match_their_reference_definitions():
+    from nnx.decisions.benchmark import _brier, _macro_f1, _nll, _Row
+
+    three = Choice("Pick?", (("a", "A"), ("b", "B"), ("c", "C")))
+    rows = [
+        _Row(Sample("s0", AB, "x", "a"), ("a", "b"), (0.8, 0.2)),
+        _Row(Sample("s1", AB, "x", "b"), ("a", "b"), (0.6, 0.4)),
+        _Row(Sample("s2", three, "x", "c"), ("a", "b", "c"), (0.1, 0.2, 0.7)),
+        _Row(Sample("s3", three, "x", "a"), ("a", "b", "c"), (0.3, 0.5, 0.2)),
+    ]
+    nll = sum(-math.log(row.probabilities[row.truth]) for row in rows) / len(rows)
+    brier = sum(sum((p - (i == row.truth)) ** 2 for i, p in enumerate(row.probabilities)) for row in rows) / len(rows)
+    assert _nll(rows, None) == pytest.approx(nll, rel=1e-12)
+    assert _nll(rows, 0.5) == pytest.approx(
+        sum(-math.log(max(r.probabilities[r.truth], 0.5)) for r in rows) / 4, rel=1e-12
+    )
+    assert _brier(rows) == pytest.approx(brier, rel=1e-12)
+    # true a, b, c, a; predicted a, a, c, b: F1 a = 0.5, b = 0, c = 1.
+    assert _macro_f1(rows) == pytest.approx(0.5, rel=1e-12)
