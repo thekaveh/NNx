@@ -267,3 +267,19 @@ def test_low_rank_factorize_keeps_the_specific_reparameterization_messages():
     prune.l1_unstructured(pruned, "weight", amount=0.5)
     with pytest.raises(ValueError, match="carries an unbaked prune mask"):
         low_rank_factorize(pruned, rank=2)
+
+
+def test_legacy_reparameterized_paths_lists_module_and_tensor():
+    import warnings
+
+    import torch
+    from torch import nn
+
+    from nnx._reparameterization import legacy_reparameterized_paths
+
+    net = nn.Sequential(nn.Linear(2, 2), nn.Linear(2, 2))
+    torch.nn.utils.prune.l1_unstructured(net[0], "weight", 0.5)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        torch.nn.utils.weight_norm(net[1])
+    assert legacy_reparameterized_paths(net) == ([("0", "weight")], [("1", "weight")])
