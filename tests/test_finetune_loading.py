@@ -429,3 +429,14 @@ def test_mixed_tensor_and_non_tensor_extra_state_loads_through_set_extra_state(t
     else:
         assert target.extra == source_extra
     assert torch.equal(target.lin.weight, source.lin.weight)
+
+
+def test_reshaped_keys_skips_lazy_and_keeps_key_order():
+    import torch
+    from torch import nn
+
+    from nnx.models import reshaped_keys
+
+    source = {"a": torch.zeros(2), "b": torch.zeros(3), "c": torch.zeros(1)}
+    target = {"a": torch.zeros(4), "b": torch.zeros(3), "c": nn.LazyLinear(2).weight}
+    assert reshaped_keys(source, target, ["c", "a", "b"]) == [("a", (2,), (4,))]

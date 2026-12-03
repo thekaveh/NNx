@@ -296,7 +296,7 @@ def module_topology(module: nn.Module) -> str:
     lazy module differs before and after its first forward, and the one
     taken before does not see the input width the layers will infer."""
     tensors = {name: value for name, value in module.state_dict().items() if isinstance(value, torch.Tensor)}
-    return _fingerprint(tensors, {name: _shape(value) for name, value in tensors.items()}, repr(module))
+    return _fingerprint(tensors, {name: state_shape(value) for name, value in tensors.items()}, repr(module))
 
 
 def _fingerprint(tensors: Mapping[str, torch.Tensor], shapes: Mapping[str, Any], text: str) -> str:
@@ -477,10 +477,10 @@ def _shapes_once_loaded(
     tensors = {name: value for name, value in module.state_dict().items() if isinstance(value, torch.Tensor)}
     shapes: dict[str, tuple[int, ...]] = {}
     for name, value in tensors.items():
-        shape = _shape(value)
+        shape = state_shape(value)
         if shape is None:
             saved = state.get(name)
-            shape = _shape(saved) if isinstance(saved, torch.Tensor) else None
+            shape = state_shape(saved) if isinstance(saved, torch.Tensor) else None
             if shape is None:
                 return None
         shapes[name] = shape
@@ -563,7 +563,7 @@ def _unmaterialized_topology(module: nn.Module) -> Optional[str]:
     if not _lazy_layers_emulable(module):
         return None
     tensors = {name: value for name, value in module.state_dict().items() if isinstance(value, torch.Tensor)}
-    shapes = {name: _shape(value) for name, value in tensors.items()}
+    shapes = {name: state_shape(value) for name, value in tensors.items()}
     for name, sub in _pending_lazy_modules(module):
         prefix = f"{name}." if name else ""
         # Every tensor torch's lazy layers create is lazy, except the norm
@@ -632,13 +632,33 @@ def _finish_materialization(plan: _Plan) -> None:
             sub.__class__ = final
 
 
-def _shape(value: torch.Tensor) -> Optional[tuple[int, ...]]:
+def state_shape(value: torch.Tensor) -> Optional[tuple[int, ...]]:
     """A tensor's shape, or ``None`` for an uninitialized lazy parameter."""
     return None if nn.parameter.is_lazy(value) else tuple(value.shape)
 
 
+_shape = state_shape  # the old private name, kept importable
+
+
+def reshaped_keys(
+    source: Mapping[str, Any], target: Mapping[str, Any], keys: Iterable[str]
+) -> list[tuple[str, tuple[int, ...], tuple[int, ...]]]:
+    """``(key, source shape, target shape)`` for each of ``keys`` whose
+    source and target values both have a shape (:func:`state_shape`: an
+    uninitialized lazy tensor has none and matches any) and the shapes
+    differ, in ``keys`` order. Loaders call it before ``load_state_dict``,
+    which would copy every other tensor before raising.
+    """
+    found: list[tuple[str, tuple[int, ...], tuple[int, ...]]] = []
+    for key in keys:
+        source_shape, target_shape = state_shape(source[key]), state_shape(target[key])
+        if source_shape is not None and target_shape is not None and source_shape != target_shape:
+            found.append((key, source_shape, target_shape))
+    return found
+
+
 def _state_schema(state: Mapping[str, Any]) -> dict[str, Optional[tuple[int, ...]]]:
-    return {name: _shape(value) for name, value in state.items() if isinstance(value, torch.Tensor)}
+    return {name: state_shape(value) for name, value in state.items() if isinstance(value, torch.Tensor)}
 
 
 def check_state_schema(module: nn.Module, state: Mapping[str, Any], *, what: str) -> None:
