@@ -10,6 +10,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Optional, Union
 
+from .._probability import SUM_TOLERANCE
+
 __all__ = [
     "PROBABILITY_TOLERANCE",
     "Boolean",
@@ -30,7 +32,7 @@ __all__ = [
     "validate_response",
 ]
 
-PROBABILITY_TOLERANCE = 1e-6
+PROBABILITY_TOLERANCE = SUM_TOLERANCE
 """How far a distribution's sum may be from 1. Never renormalized."""
 
 
