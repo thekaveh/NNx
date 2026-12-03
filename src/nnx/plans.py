@@ -63,21 +63,48 @@ import numpy as np
 import torch
 
 from ._frozen import FrozenMapping
+from ._scheduler_clock import planned_updates, uses_update_clock
 from ._validation import require_count
+from .components import StatefulComponent
+from .distributed import _refuse_multi_rank
+from .link_tasks import FACTORY_ID, _link_eval_problems
+from .models import BatchAdapter, MissingModelFactoryError, ModelSpec, resolve_model_factory
+from .monitors import MonitorSpec
+from .nn.callbacks import Callback, _edp_metric_iter
+from .nn.enum import schedulers as _schedulers  # called through the module: tests replace _horizon_problem there
 from .nn.enum.checkpoints import Checkpoints
 from .nn.enum.devices import Devices
 from .nn.enum.losses import Losses
 from .nn.enum.nets import Nets
+from .nn.enum.schedulers import Schedulers
+from .nn.nn_model import (
+    NNModel,
+    _check_metric_inputs,
+    _check_provenance,
+    _check_resume_horizon,
+    _check_step_precision,
+    _inference_precision,
+    _is_streaming_eval_step,
+    _metric_context_of,
+    _monitor_problem,
+    _resolve_net_descriptor,
+    _resume_checkpoint_type,
+    _step_loss_terms,
+    default_train_step,
+)
 from .nn.params.nn_model_params import NNModelParams
 from .nn.params.nn_optim_params import NNOptimParams
 from .nn.params.nn_params import NNParams
 from .nn.params.nn_scheduler_params import NNSchedulerParams
 from .nn.params.nn_train_params import NNTrainParams, _validate_resume_epochs, _validate_resume_mode
+from .objectives import _check_update_owner
+from .optimizers import NNOptimFactoryParams, resolve_optimizer_factory
 from .precision import PrecisionUnsupportedError, ResolvedPrecision, resolve_precision
-from .tasks import TaskSpec, TaskValidationError, _check_step_task
+from .seeding import _seed_scope, _set_seed
+from .streaming import _streaming_problems
+from .tasks import TaskSpec, TaskValidationError, _check_step_task, task_adapter
 
 if TYPE_CHECKING:
-    from .nn.nn_model import NNModel
     from .nn.params.nn_run import NNRun
 
 __all__ = [
@@ -512,7 +539,6 @@ class ExperimentPlan:
     def _streaming_validation(self, has_val: bool) -> bool:
         """Whether the fit validates with ``nnx.streaming.streaming_eval_step``
         (checked only with validation data, as ``NNModel.train`` checks it)."""
-        from .nn.nn_model import _is_streaming_eval_step
 
         return has_val and _is_streaming_eval_step(self.eval_step_fn)
 
@@ -521,14 +547,9 @@ class ExperimentPlan:
         what a link task's validation would refuse (#548), as
         ``NNModel.train`` checks before reserving a run."""
         if self._streaming_validation(has_val):
-            from .streaming import _streaming_problems
-
             for path, message in _streaming_problems(train):
                 report(path, message)
         if has_val:
-            from .link_tasks import FACTORY_ID, _link_eval_problems
-            from .models import ModelSpec
-
             net = self.model.net if isinstance(self.model, NNModelParams) else None
             for path, message in _link_eval_problems(
                 self._sources(train)[1],  # read, never iterated (nor a factory called)
@@ -539,8 +560,6 @@ class ExperimentPlan:
                 report("data.val" if path == "val_loader" else path, message)
 
     def _check_model(self, report: Callable[[str, str], None]) -> None:
-        from .models import MissingModelFactoryError
-        from .nn.nn_model import _resolve_net_descriptor
 
         paths: list[str] = []
 
@@ -556,8 +575,6 @@ class ExperimentPlan:
                 report("model.net", str(exc))
 
     def _check_model_parts(self, report: Callable[[str, str], None]) -> None:
-        from .models import BatchAdapter, MissingModelFactoryError, ModelSpec, resolve_model_factory
-        from .tasks import task_adapter
 
         if self.model is None:
             report("model", "required: set NNModelParams with with_model(...)")
@@ -617,7 +634,6 @@ class ExperimentPlan:
             report("train", f"must be NNTrainParams, got {type(self.train).__name__}")
             return None
         train = self.train
-        from .optimizers import NNOptimFactoryParams, resolve_optimizer_factory
 
         if not isinstance(train.optim, (NNOptimParams, NNOptimFactoryParams)) or not train.optim.is_valid():
             report(
@@ -713,7 +729,6 @@ class ExperimentPlan:
                     f"callback_factories[{index}]",
                     f"must be a zero-argument callable, got {factory!r}{spread('callback_factories', factory)}",
                 )
-        from .components import StatefulComponent
 
         for index, component in enumerate(items("components")):
             if not isinstance(component, StatefulComponent):
@@ -737,7 +752,6 @@ class ExperimentPlan:
             return None
 
     def _check_steps(self, report: Callable[[str, str], None], precision: Optional[ResolvedPrecision]) -> None:
-        from .nn.nn_model import _check_provenance, _check_step_precision
 
         for path, value in (
             ("train_step_fn", self.train_step_fn),
@@ -749,8 +763,6 @@ class ExperimentPlan:
         if self.objective is not None and self.train_step_fn is not None:
             report("objective", "pass train_step_fn or objective, not both: one owner per optimizer update")
         elif callable(self.objective) or callable(self.train_step_fn):
-            from .objectives import _check_update_owner
-
             path = "objective" if self.objective is not None else "train_step_fn"
             try:  # train()'s own rule: each update owner passed as what it is (FEAT-040)
                 _check_update_owner(self.train_step_fn, self.objective)
@@ -781,7 +793,6 @@ class ExperimentPlan:
             return
         if not isinstance(resume.run_id, str) or not resume.run_id.strip():
             report("resume.run_id", f"must be a non-empty run id, got {resume.run_id!r}")
-        from .nn.nn_model import _resume_checkpoint_type
 
         try:
             _resume_checkpoint_type(resume.checkpoint)  # the loop's own rule: a tag or a ModelCheckpoint stem
@@ -852,7 +863,6 @@ class ExperimentPlan:
         # An invalid mode is the resume's own diagnostic.
         if fields["resume_from_run_id"] is None or not (isinstance(mode, str) and mode in ("auto", "stateful")):
             return
-        from .nn.nn_model import _check_resume_horizon
 
         try:
             _check_resume_horizon(
@@ -871,8 +881,6 @@ class ExperimentPlan:
         starts). With a broken metric declared, a monitor that fails to
         resolve is not reported: it would only restate that metric's
         problem."""
-        from .monitors import MonitorSpec
-        from .nn.nn_model import _monitor_problem
 
         broken = False
         for index, spec in enumerate(train.metrics):
@@ -923,8 +931,6 @@ class ExperimentPlan:
         but on a shallow copy, so the callback itself is never bound — for
         the borrowed callbacks in :meth:`validate` and the factory-made ones
         when a fit starts."""
-        from .monitors import MonitorSpec
-        from .nn.nn_model import _monitor_problem
 
         for index, callback in enumerate(callbacks):
             if not _is_callback(callback) or not callable(getattr(callback, "_bind_metrics", None)):
@@ -951,8 +957,6 @@ class ExperimentPlan:
         """``train()``'s check that the model can provide every declared
         metric's input, run on the model's parameters alone: the loss, the
         task adapter and the output width — no model is built."""
-        from .nn.nn_model import _check_metric_inputs, _metric_context_of
-        from .tasks import task_adapter
 
         if not self._model_usable:
             return None  # the model's own diagnostic says why
@@ -1012,7 +1016,6 @@ class ExperimentPlan:
     def _default_step(self) -> bool:
         """Whether NNx's default training step runs (no step function or
         objective of the plan's own)."""
-        from .nn.nn_model import default_train_step
 
         return self.objective is None and self.train_step_fn in (None, default_train_step)
 
@@ -1024,12 +1027,9 @@ class ExperimentPlan:
     def _apply_seed(self, *, scoped: bool = False) -> None:
         seed = self._seed()
         if seed is not None:
-            from .seeding import _set_seed
-
             _set_seed(seed, scoped=scoped)
 
     def _build_model(self) -> NNModel:
-        from .nn.nn_model import NNModel
 
         return NNModel(net_params=self.net, params=self.model, batch_adapter=self.batch_adapter)
 
@@ -1124,8 +1124,6 @@ class ExperimentPlan:
         for a ``BatchNorm`` net in train mode.
         """
         self._probe_validation().raise_for_errors()
-        from .nn.nn_model import _inference_precision, _step_loss_terms
-        from .seeding import _seed_scope
 
         assert isinstance(self.model, NNModelParams)
         if self.model.device().type == "cuda" and torch.cuda.is_available() and not torch.cuda.is_initialized():
@@ -1206,7 +1204,6 @@ class ExperimentPlan:
         calling a factory or creating a run; a one-rank group behaves as no
         group.
         """
-        from .distributed import _refuse_multi_rank
 
         _refuse_multi_rank("ExperimentPlan.fit()")  # before seeding, a factory call or a run
         found = self.validate().diagnostics
@@ -1310,7 +1307,6 @@ def _is_callback(value: Any) -> bool:
     class or a callable that can be called with no arguments (a factory),
     which would be called with the history instead of building a
     callback."""
-    from .nn.callbacks import Callback
 
     if isinstance(value, Callback):
         return True
@@ -1326,9 +1322,6 @@ _UNKNOWN_LOADER = object()
 
 def _update_budget_problem(scheduler: Any, train_step_fn: Any, loader: Any) -> Optional[str]:
     """Why train() would refuse ``scheduler``'s missing update budget, if it would."""
-    from ._scheduler_clock import uses_update_clock
-    from .nn.enum.schedulers import Schedulers
-    from .nn.nn_model import default_train_step
 
     if not isinstance(scheduler, NNSchedulerParams) or not uses_update_clock(scheduler) or scheduler.kind is None:
         return None
@@ -1360,9 +1353,6 @@ def _schedule_horizon_problem(train: NNTrainParams, train_step_fn: Any, loader: 
     updates when NNx owns the update windows. ``len()`` is the only thing
     read from ``loader``; an unknown one (a data factory not yet called)
     leaves an update-clock horizon unchecked."""
-    from ._scheduler_clock import planned_updates, uses_update_clock
-    from .nn.enum.schedulers import _horizon_problem
-    from .nn.nn_model import default_train_step
 
     scheduler = train.scheduler
     if not isinstance(scheduler, NNSchedulerParams) or scheduler.kind is None:
@@ -1374,7 +1364,7 @@ def _schedule_horizon_problem(train: NNTrainParams, train_step_fn: Any, loader: 
         if train_step_fn in (None, default_train_step):  # train()'s planned updates
             window = getattr(train.optim, "accumulate_grad_batches", 1)
             n_updates = planned_updates(loader, window if isinstance(window, int) else 1, train.n_epochs)
-    return _horizon_problem(scheduler.kind, scheduler, n_epochs=train.n_epochs, n_updates=n_updates)
+    return _schedulers._horizon_problem(scheduler.kind, scheduler, n_epochs=train.n_epochs, n_updates=n_updates)
 
 
 def _check_made(sources: tuple[Any, Any], loaders: list[Any], callbacks: list[Any]) -> None:
@@ -1399,7 +1389,6 @@ def _values(record: Any) -> Mapping[str, float]:
     the extra metrics (so an extra metric can never shadow a recorded
     field). Non-finite values are kept, so a diverged loss shows as
     ``nan`` rather than vanishing."""
-    from .nn.callbacks import _edp_metric_iter
 
     values: dict[str, float] = {}
     for name, value in _edp_metric_iter(record):
