@@ -118,7 +118,7 @@ print(f"[Forecaster/NNx predict()] logits shape={np.asarray(pr.logits).shape}; '
 
 # ---- zero-shot baseline behind a callable contract; P-FM-ADAPTERS would make Chronos-2 / TimesFM satisfy it ----
 def seasonal_naive(context, horizon, quantiles, period=25):
-    """Stand-in for a pretrained TSFM: (B, ctx) -> (B, Q, H). Quantiles from in-context seasonal residuals."""
+    """Stand-in for a pretrained TSFM: (B, ctx) -> (B, Q, H), from in-context seasonal residuals. # not in NNx yet (P-FM-ADAPTERS): no forecast-baseline adapter."""
     reps = np.concatenate([context[:, -period:]] * math.ceil(horizon / period), 1)[:, :horizon]
     resid = context[:, period:] - context[:, :-period]
     spread = np.quantile(resid, quantiles, axis=1).T[:, :, None]          # (B, Q, 1)

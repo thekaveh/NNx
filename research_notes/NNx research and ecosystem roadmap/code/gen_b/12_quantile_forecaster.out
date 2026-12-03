@@ -4,5 +4,5 @@
 [nnx.comparison] WQL delta (NNx - baseline) mean=-0.0106 over n=8 shards, 95% bootstrap interval=(-0.0107, -0.0104)
 [CQR on NNx quantiles] test coverage 0.766 -> 0.806 (target 0.80)
 [Forecaster/raw ref] test WQL=0.0313 coverage=0.766 median MAE=0.256
-[bench forecaster b128] NNx objective: 3.16 ms/step marginal, 63 ms fixed per train() | raw loop: 2.27 ms/step | ratio 1.39x | amortized over 60 steps: NNx 4.21 vs raw 2.31 ms/step
-[exit=0 wall=12s]
+[bench forecaster b128] NNx objective: 2.84 ms/step marginal, 82 ms fixed per train() | raw loop: 2.70 ms/step | ratio 1.05x | amortized over 60 steps: NNx 4.21 vs raw 2.65 ms/step
+[exit=0 wall=16s]

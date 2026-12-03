@@ -102,7 +102,7 @@ artifact = {"format": "nnx.conformal/1 (PROPOSED)", "kind": "classification_sets
             "train": SPLIT_IDS["train"], "test": SPLIT_IDS["test"], "temperature": SPLIT_IDS["temp_calib"], "disjointness": "unverified"}}
 print(f"[artifact today] {len(json.dumps(artifact))} bytes of hand-rolled JSON; keys={sorted(artifact)}")
 
-# ============================ abstention: (a) LAC singleton policy, (b) CRC-guaranteed threshold ============================
+# ===== abstention: (a) LAC singleton policy, (b) CRC-guaranteed threshold (# not in NNx yet: POLICY_KINDS has no set-size kind, abstention.py:119; ThresholdSelection basis is 'empirical' only, abstention.py:1198, 1219-1220) =====
 q_lac = results["LAC"][0]
 pol = AbstentionPolicy(kind="max_probability", threshold=float(1 - q_lac), labels=LABELS, model_id=MODEL_ID,
                        tuning_split_id=SPLIT_IDS["conformal"], input_field="calibrated_probabilities", calibrator_id=cal.id)

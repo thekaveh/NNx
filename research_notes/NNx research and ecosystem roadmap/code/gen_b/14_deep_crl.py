@@ -17,7 +17,7 @@ def quiet(fn, *a, **k):
     with contextlib.redirect_stdout(io.StringIO()):
         return fn(*a, **k)
 
-# ============================ toy environment + offline hindsight data ============================
+# ===== toy environment + offline hindsight data (# not in NNx yet: an RL environment / rollout loop -- out of NNx's scope by design) =====
 ACTS = torch.tensor([[0.05, 0], [-0.05, 0], [0, 0.05], [0, -0.05], [0, 0]])
 def env_step(s, a_idx): return (s + ACTS[a_idx]).clamp(0, 1)
 
