@@ -95,6 +95,17 @@ def _check_live_teacher(teacher: NNModel) -> None:
         )
 
 
+def _refuse_placeholder_metrics(extra_metrics: object, owner: str) -> None:
+    """At ``alpha=1`` without a declared task the labels are placeholders the
+    loss never reads (#513): ``extra_metrics`` would score them, so they are
+    refused instead of silently never called."""
+    if extra_metrics:
+        raise ValueError(
+            f"{owner}(alpha=1) does not score labels without a TaskSpec: extra_metrics would run on placeholder "
+            "labels; drop extra_metrics, declare a task, or use alpha < 1"
+        )
+
+
 def _freeze_teacher(net: torch.nn.Module, teacher: NNModel) -> None:
     """Freeze the teacher once it is known to be apart from ``net`` (the
     student's ``model.net``): one that is the net, lies inside it or shares
@@ -146,7 +157,8 @@ def kd_train_step_factory(
     records ``status="empty"``. A regression task is refused before any run
     is reserved. Without a task and at ``alpha=1`` the labels are
     placeholders the loss never reads, so the record carries the loss alone:
-    accuracy, F1, precision and recall are left unset.
+    accuracy, F1, precision and recall are left unset, and ``extra_metrics``
+    passed to ``train()`` are refused.
 
     Returns:
         A ``TrainStepFn`` suitable for ``NNModel.train(..., train_step_fn=...)``.
@@ -158,7 +170,8 @@ def kd_train_step_factory(
             student's net, lies inside it or shares a parameter with it
             (freezing it would freeze the student); a single-logit head
             with ``alpha > 0`` (no class distribution to distill), or a
-            teacher of another shape. ``NNModel.train`` refuses a model
+            teacher of another shape, or ``extra_metrics`` at ``alpha=1``
+            without a declared task. ``NNModel.train`` refuses a model
             that declares a regression task (``TaskValidationError``)
             before any run is reserved.
         TypeError: if ``teacher`` is not an ``NNModel`` (stored teacher
@@ -169,6 +182,8 @@ def kd_train_step_factory(
 
     def step(ctx: TrainStepContext) -> NNEvaluationDataPoint:
         m = ctx.model
+        if alpha == 1 and m.task_adapter is None:  # before anything is frozen, run or updated
+            _refuse_placeholder_metrics(ctx.extra_metrics, "kd_train_step_factory")
         _freeze_teacher(m.net, teacher)  # before any mode change or forward: refuses a teacher in the student's net
         m.net.train()
         m.net.zero_grad()
@@ -244,7 +259,8 @@ def feature_kd_train_step_factory(
             logits of the same shape as the student's, kept apart from the
             student's net. Each step checks that, then freezes the
             teacher's parameters (``requires_grad=False``) and puts its
-            net in eval mode before every teacher forward — same guarantee
+            net in eval mode around every teacher forward, then gives each
+            submodule's training flag back — same guarantee
             as :func:`kd_train_step_factory`.
         auxiliary_layers: dict mapping ``teacher_layer_name ->
             student_layer_name`` for each (teacher, student) pair to
@@ -268,6 +284,9 @@ def feature_kd_train_step_factory(
     the hard term scores the valid targets only, a batch with nothing to
     learn from (every target masked at ``alpha=0, beta=0``) takes no
     update, and a regression task is refused before any run is reserved.
+
+    Without a task and at ``alpha=1`` the record carries the loss alone and
+    ``extra_metrics`` are refused, as by :func:`kd_train_step_factory`.
 
     Returns:
         A ``TrainStepFn`` suitable for ``NNModel.train(...,
@@ -312,6 +331,8 @@ def feature_kd_train_step_factory(
 
     def step(ctx: TrainStepContext) -> NNEvaluationDataPoint:
         m = ctx.model
+        if alpha == 1 and m.task_adapter is None:  # as kd_train_step_factory: before anything runs
+            _refuse_placeholder_metrics(ctx.extra_metrics, "feature_kd_train_step_factory")
         _freeze_teacher(m.net, teacher)  # as kd_train_step_factory: before any mode change or forward
         m.net.train()
         m.net.zero_grad()
