@@ -30,6 +30,15 @@ freezes it. A reference that fails the check raises a `ValueError` at
 the first step, before anything is frozen, since freezing it would
 freeze the policy.
 
+A chosen or rejected response with no valid token (empty, or every
+position `pad_token_id`) is refused: the step raises `ValueError` at
+the first batch that holds one, before any forward, because its
+log-prob would be 0 with no gradient yet still count as a preference
+pair. This holds with and without `prompt_packing`. With the default
+packing, an all-pad prompt is refused the same way (§3).
+`NNPreferenceDataset` pads an empty prompt or response to all-pad
+without refusing it, so drop such rows before building the dataset.
+
 ## 2. When DPO beats SFT
 
 SFT (supervised fine-tuning on `(prompt, good_response)` pairs)
@@ -139,7 +148,7 @@ policy.train(
 )
 ```
 
-**Prompt padding (`prompt_packing`).** Prompts are right-padded to a fixed length, and the model has no attention mask. With `prompt_packing=False`, each response is therefore scored after prompt pad tokens that generation never produces. `prompt_packing=True` places each response directly after its valid prompt tokens and puts all padding at the end, where causal attention cannot change the response scores. The default is unchanged, so existing results do not move. Use it for new runs. In this mode, a prompt with no valid token is refused.
+**Prompt padding (`prompt_packing`).** Prompts are right-padded to a fixed length, and the model has no attention mask. With `prompt_packing=False`, each response is therefore scored after prompt pad tokens that generation never produces. `prompt_packing=True` places each response directly after its valid prompt tokens and puts all padding at the end, where causal attention cannot change the response scores. Packing is the default. It changes results for padded prompts compared with NNx 0.5.0; `prompt_packing=False` restores the previous layout. In this mode, a prompt with no valid token is refused.
 
 ## 4. The `beta` knob
 

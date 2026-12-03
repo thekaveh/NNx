@@ -113,6 +113,10 @@ def dpo_train_step_factory(
             step, before anything is frozen or run: a reference that is
             the policy's net, lies inside it or shares a parameter with it
             (freezing it would freeze the policy).
+            At every step, before any forward: a chosen or rejected
+            response with no valid token (empty, or all ``pad_token_id``)
+            and, with ``prompt_packing=True`` (the default), a prompt
+            with no valid token. Drop such rows from the dataset.
         TypeError: if ``ref_model`` has no ``net`` module.
     """
     # A bool, NaN, ±inf or an integer too large for a float (10**400) is refused by name.
