@@ -274,6 +274,9 @@ class SearchSpace:
         return [param.state() for param in self.params]
 
     def digest(self) -> str:
+        # Saved (a study's records name the space by it): json.dumps's default separators,
+        # ASCII-escaped, bare hex. Never change the form; new artifacts use
+        # nnx._config._canonical_json and a "sha256:" prefix (see nnx._artifacts).
         return hashlib.sha256(json.dumps(self.state(), sort_keys=True).encode("utf-8")).hexdigest()
 
 
