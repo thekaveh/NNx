@@ -42,7 +42,7 @@ L+=["","- **READY:** start once the tickets in `Blocked by` have merged.",
 "- **DECISION:** the owner records an option in a comment first; the worker steps for each option are in the ticket.",
 "- **Order:** a work order that respects every dependency, highest priority first.",
 "- **Labels:** every ticket also carries `roadmap: 2026-12-03`.",
-"- **Posting:** `python3 _meta/post_tickets.py` (dry run), then `--yes`. `_meta/posted.json` records each ID's issue number, so a rerun never posts a ticket twice. Tickets with status DROP are skipped.",
+"- **Posting:** `python3 _meta/post_tickets.py` (dry run), then `--yes`. `_meta/posted.json` records each ID's issue number, so a rerun never posts a ticket twice. Tickets with status DROP are skipped. A body longer than GitHub allows (FEAT-179, FEAT-181, FEAT-186 and FEAT-204) is split at a Proposal step, and the rest of the Proposal is posted as the issue's first comment.",
 "- **Board:** these are issues in the repository's Issues list. To put every issue on a GitHub Projects board and keep its Status in step, run `python3 ../review-tickets/_meta/sync_project.py` (dry run), then `--yes`; it covers every issue in the repository, including these. It needs `gh` with the `project` scope.","",
 "| Order | ID | Issue | Title | Pri | Size | Status | Blocked by | Sources | Board history |","|---:|---|---|---|---|---|---|---|---|---|"]
 for k in sorted(T,key=key):
