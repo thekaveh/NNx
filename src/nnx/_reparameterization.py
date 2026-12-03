@@ -10,6 +10,13 @@ type, never by parameter names. A ``torch.nn.utils.parametrize``
 parametrization also replaces ``weight`` with a computed tensor;
 :func:`weight_reparameterization` detects it alongside the legacy hooks, for
 ``magnitude_prune``.
+The refusals that read these helpers keep the error types their issues
+chose, one per API: GGUF export (``nnx.interop.gguf``) raises
+``TypeError`` (#525), wrapping a DoRA base ``TypeError`` (#523), the
+surgery primitives ``ValueError`` (#524), ``magnitude_prune``
+``ValueError`` (#554), and the training preflight (a recipe whose
+checkpoints could not rebuild the net) ``ValueError``. A new caller
+follows the API family it belongs to.
 """
 
 from __future__ import annotations
@@ -36,6 +43,28 @@ def legacy_reparameterizations(module: nn.Module) -> tuple[list[str], list[str]]
         elif isinstance(hook, (WeightNorm, SpectralNorm)):
             normed.append(getattr(hook, "name", UNNAMED))
     return sorted(masked), sorted(normed)
+
+
+def qualified_name(path: str, name: str) -> str:
+    """``name`` under the module at ``path`` (``"blocks.0.w1"`` + ``"weight"``);
+    ``name`` itself for the root (``path == ""``)."""
+    return f"{path}.{name}" if path else name
+
+
+def legacy_reparameterized_paths(net: nn.Module) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """``(masked, normed)``: a ``(module path, tensor name)`` pair for every
+    tensor an unbaked prune mask or a legacy ``weight_norm`` /
+    ``spectral_norm`` hook anywhere in ``net`` recomputes, in
+    ``named_modules()`` order (sorted within a module), :data:`UNNAMED`
+    for a hook without a name. Callers qualify the names
+    (:func:`qualified_name`) and decide what an unnamed hook means."""
+    masked: list[tuple[str, str]] = []
+    normed: list[tuple[str, str]] = []
+    for path, module in net.named_modules():
+        masks, norms = legacy_reparameterizations(module)
+        masked.extend((path, name) for name in masks)
+        normed.extend((path, name) for name in norms)
+    return masked, normed
 
 
 def weight_reparameterization(module: nn.Module) -> str | None:

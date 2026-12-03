@@ -30,7 +30,7 @@ import numpy as np
 import torch
 from torch.nn.utils import parametrize
 
-from ..._reparameterization import UNNAMED, legacy_reparameterizations, weight_reparameterization
+from ..._reparameterization import UNNAMED, legacy_reparameterized_paths, qualified_name, weight_reparameterization
 
 if TYPE_CHECKING:
     # Type-only import — same rationale as in writer.py.
@@ -105,14 +105,10 @@ def _refuse_reparameterized(net: torch.nn.Module) -> None:
     ``torch.nn.utils.parametrize`` forms compute ``.weight`` on every read,
     so they export, except on a tied head or embedding
     (:func:`_refuse_untied_tied_weights`)."""
-    masked: list[str] = []
-    normed: list[str] = []
-    for path, module in net.named_modules():
-        masks, norms = legacy_reparameterizations(module)
-        for names, found in ((masks, masked), (norms, normed)):
-            for name in names:
-                # The tensor's qualified name, or the module's for a hook without one.
-                found.append((path or "<root>") if name == UNNAMED else f"{path}.{name}" if path else name)
+    masked_at, normed_at = legacy_reparameterized_paths(net)
+    # The tensor's qualified name, or the module's for a hook without one.
+    masked = [(path or "<root>") if name == UNNAMED else qualified_name(path, name) for path, name in masked_at]
+    normed = [(path or "<root>") if name == UNNAMED else qualified_name(path, name) for path, name in normed_at]
     if not masked and not normed:
         return
     problems: list[str] = []
