@@ -38,7 +38,7 @@ When neither `fused` nor `foreach` is given, torch's `adam()` calls `_default_to
 
 **History.**
 - #502 (FIX-035) made a stateful resume refuse changed optimizer hyperparameters, comparing the recorded configuration (`_check_resume_hyperparameters`). `fused` is not in the configuration, so a resume never refuses over it.
-- Open #948 (FEAT-099) proposes a shared reader for `metadata.yaml` records. If it lands first, write `_load_fused_optimizers` (Proposal step 3) with that reader; the field, key and behaviour stay as given here.
+- Open #948 (FEAT-099) proposes a shared reader for `metadata.yaml` records. It lands after this ticket (P3) and leaves `_load_fused_optimizers` unchanged.
 - Open #928 (FEAT-079) extracts helpers from `NNModel._train_impl`. It does not move the run-record chain this ticket edits (Proposal step 4), but its line numbers shift if it lands first; find the chain by its text.
 - The plan orders this ticket before FEAT-155 (parameter names in optimizer groups); both touch the optimizer-building path (`nn/enum/optims.py`, `optimizers.py`), so FEAT-155 lands second.
 
@@ -110,7 +110,7 @@ When neither `fused` nor `foreach` is given, torch's `adam()` calls `_default_to
    The fallback is `None` (torch's default), not `foreach=True`: on CUDA torch's default already is foreach, and on CPU an explicit foreach is slower than the default loop (2,220 vs 2,037 µs in the study).
 
 3. `src/nnx/nn/params/nn_run.py`, following the `compile` record (FEAT-029):
-   - After `_load_compile` (it ends at L859), add:
+   - After `_load_compile` (it ends at L847), add:
 
      ```python
      def _load_fused_optimizers(metadata: Optional[Mapping[str, Any]]) -> Optional[dict[str, bool]]:
@@ -396,5 +396,5 @@ When neither `fused` nor `foreach` is given, torch's `adam()` calls `_default_to
 ## Dependencies
 
 **Blocked by:** none.
-**Blocks:** FEAT-155 (lands after this ticket by the plan's optimizer-factory order).
+**Blocks:** FEAT-155 (lands after this ticket by the plan's optimizer-factory order), FEAT-099 (#948) (it rewrites the `metadata.yaml` readers beside the one this ticket adds).
 **Related:** #502 (FIX-035), #928 (FEAT-079, open), #948 (FEAT-099, open).

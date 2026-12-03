@@ -86,7 +86,7 @@ All edits are in `src/nnx/interop/gguf/writer.py` unless named otherwise. Line n
    - In the `ValueError` text, `f"{SUPPORTED_QUANTIZATIONS}. Sub-F16 quantizations require the C++ "` → `f"{SUPPORTED_QUANTIZATIONS}. The other llama.cpp quantizations require the C++ "`.
 
 5. In `write_gguf`:
-   1. Before `partial = _reserve_partial(out_path)` (L249) add `fallback: list[str] = []`.
+   1. Directly above `with _atomic_io.partial_file(out_path) as partial:` add `fallback: list[str] = []`. (FEAT-073 (#922) lands first and puts that line in place of `partial = _reserve_partial(out_path)` / `try:`, L249-L250 at `a237f15`; the block below it keeps its indentation.)
    2. Replace `writer.add_file_type(int(getattr(gguf.LlamaFileType, _QUANTIZATIONS[quantization][1])))` (L263) with:
 
       ```python
@@ -407,6 +407,6 @@ All edits are in `src/nnx/interop/gguf/writer.py` unless named otherwise. Line n
 
 ## Dependencies
 
-**Blocked by:** FEAT-175 (`architecture="llama"` and its test helpers `_llama_cpp_reference_logits`, `_nontrivial`, `_llama_tokens`).
+**Blocked by:** FEAT-175 (`architecture="llama"` and its test helpers `_llama_cpp_reference_logits`, `_nontrivial`, `_llama_tokens`), FEAT-073 (#922) (it rewrites `write_gguf`'s partial-file block, step 5.1's anchor).
 **Blocks:** none.
 **Related:** #972, #885; FEAT-195 (QuantizedLinear), FEAT-197 (GPTQ).

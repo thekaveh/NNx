@@ -47,12 +47,12 @@ So `to_pt2` raises `RuntimeError` on torch < 2.6, and its tests skip there (the 
 **Background for the worker.**
 - **`torch.export`:** captures a module's forward into an `ExportedProgram`, a graph with no Python control flow left (PyTorch 2.x, `torch.export.export(module, args, dynamic_shapes=...)`). `Dim("batch", min=1)` marks a dimension as symbolic. An example of size 1 in that dimension is fixed as a constant, so the example must have at least 2 rows.
 - **AOTInductor:** TorchInductor's ahead-of-time mode. It compiles an `ExportedProgram` to C++/CUDA kernels in a shared library and packages it as a `.pt2` zip (`torch._inductor.aoti_compile_and_package`, torch ≥ 2.6). `torch._inductor.aoti_load_package(path)` returns a callable; C++ loads the same file with `torch::inductor::AOTIModelPackageLoader`. It needs a C++ compiler at compile time; the CI lanes already compile with Inductor (`tests/test_compile_execution.py`).
-- **Partial files:** `_reserve_partial(path)` creates a hidden file beside `path`; `_commit_partial` renames it onto `path`; `_discard_partial` deletes it. `export_state_dict` uses the same three (L5182-L5187). Since #865 (#1168), `to_onnx` stages in a hidden directory instead (`_reserve_export_dir` / `_commit_export_dir` / `_discard_export_dir`), because its exporter writes external data beside the file; a `.pt2` package is one file, so `to_pt2` keeps the partial file.
+- **Partial files:** `_atomic_io.reserve_partial(path)` creates a hidden file beside `path`; `_atomic_io.commit_partial` flushes it and renames it onto `path`; `_atomic_io.discard_partial` deletes it. They live in `nnx._atomic_io` once FEAT-071 (#920) and FEAT-073 (#922) have landed (before them they were `nn_run`'s `_reserve_partial` / `_commit_partial` / `_discard_partial`), and FEAT-073 adds `from .. import _atomic_io` to `nn_model.py` and a test that forbids importing them from `nn_run`. `export_state_dict` uses the same three (L5182-L5187). Since #865 (#1168), `to_onnx` stages in a hidden directory instead (`_reserve_export_dir` / `_commit_export_dir` / `_discard_export_dir`), because its exporter writes external data beside the file; a `.pt2` package is one file, so `to_pt2` keeps the partial file.
 - **Mode capture:** `_capture_training_modes(net)` records every module's `training` flag, and `_restore_training_modes` puts them back. This is the non-destructive contract in `docs/concepts.md` §13.2.
 
 **Proposal.**
 
-1. Apply this diff to `src/nnx/nn/nn_model.py`. It adds `to_pt2` right after `to_onnx` (which ends at L4551, `return path`). Every helper it uses is already imported at the top of the module:
+1. Apply this diff to `src/nnx/nn/nn_model.py`. It adds `to_pt2` right after `to_onnx` (which ends at L4551, `return path`). Every helper it uses is already imported at the top of the module (the partial-file helpers through `from .. import _atomic_io`, which FEAT-073 (#922) adds):
 
    ```diff
    --- a/src/nnx/nn/nn_model.py
@@ -147,7 +147,7 @@ So `to_pt2` raises `RuntimeError` on torch < 2.6, and its tests skip there (the 
    +            batch = Dim("batch", min=1)
    +            dynamic_shapes = tuple({0: batch} for _ in example)
    +        Path(target).parent.mkdir(parents=True, exist_ok=True)
-   +        partial = _reserve_partial(target)
+   +        partial = _atomic_io.reserve_partial(target)
    +        training_modes = _capture_training_modes(self.net)
    +        self.net.eval()
    +        try:
@@ -163,9 +163,9 @@ So `to_pt2` raises `RuntimeError` on torch < 2.6, and its tests skip there (the 
    +                with contextlib.suppress(FileNotFoundError):
    +                    os.unlink(staged)
    +                raise
-   +            _commit_partial(partial, target)
+   +            _atomic_io.commit_partial(partial, target)
    +        except BaseException:
-   +            _discard_partial(partial)
+   +            _atomic_io.discard_partial(partial)
    +            raise
    +        return target
    +
@@ -324,7 +324,7 @@ So `to_pt2` raises `RuntimeError` on torch < 2.6, and its tests skip there (the 
 |---|---|
 | [nn_model.py L4338-L4551](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4338-L4551) | `to_onnx`: example normalization, `Dim("batch", min=1)` and mode restore that `to_pt2` follows |
 | [nn_model.py L5182-L5187](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5182-L5187) | `export_state_dict`: the partial file that `to_pt2` follows |
-| [nn_model.py L3-L19, L112, L136-L144](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L112) | `contextlib`, `Mapping`, `Path`, `_capture_training_modes`, `_restore_training_modes`, `_writable`, `_reserve_partial` / `_commit_partial` / `_discard_partial` already imported |
+| [nn_model.py L3-L19, L112, L136-L144](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L112) | `contextlib`, `Mapping`, `Path`, `_capture_training_modes`, `_restore_training_modes`, `_writable` already imported; the partial-file helpers come from `nnx._atomic_io` after FEAT-073 (#922) |
 | [pyproject.toml L88](https://github.com/thekaveh/NNx/blob/747ac31/pyproject.toml#L88) | `torch>=2.4` |
 | [docs/capabilities.md L200-L204](https://github.com/thekaveh/NNx/blob/747ac31/docs/capabilities.md#L200-L204) | The export bullets |
 | [docs/concepts.md L1878-L1890](https://github.com/thekaveh/NNx/blob/747ac31/docs/concepts.md#L1878-L1890) | §13.2 non-destructive helpers list |
@@ -347,6 +347,6 @@ So `to_pt2` raises `RuntimeError` on torch < 2.6, and its tests skip there (the 
 
 ## Dependencies
 
-**Blocked by:** FEAT-177 (`TRANSFORMER_MODEL`, `CONV_MODEL` and `build_model` for the transformer and conv nets).
+**Blocked by:** FEAT-177 (`TRANSFORMER_MODEL`, `CONV_MODEL` and `build_model` for the transformer and conv nets), FEAT-073 (#922) (it moves the partial-file helpers this ticket's diff calls into `nnx._atomic_io`).
 **Blocks:** none.
 **Related:** #956, #865, #994; FEAT-177.

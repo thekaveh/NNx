@@ -64,7 +64,7 @@ FEAT-175: `write_gguf` labels every file `nnx_transformer`, an architecture stoc
 - **`LLAMA_ROPE_TYPE_NORM` vs `NEOX`:** llama.cpp's two rotary layouts. NORM rotates consecutive pairs `(2k, 2k+1)` (the original RoFormer layout, Su et al. 2021, arXiv:2104.09864, and NNx's); NEOX rotates `(k, k + D/2)` (Hugging Face's rotate-half). The `llama` architecture uses NORM.
 - **Token type codes:** GGUF marks each vocabulary entry NORMAL (1), CONTROL (3, special tokens) or UNUSED (5, padding).
 - **`_tokenizer_vocab` / `_Vocab`:** the writer reads the tokenizer once into a frozen `_Vocab(tokens, token_types, merges, special_ids)` before writing (`writer.py` L320-L375).
-- **Partial file:** the writer fills a hidden file beside `out_path` and renames it on success, so a refusal before the write leaves nothing (`_reserve_partial` / `_commit_partial`).
+- **Partial file:** the writer fills a hidden file beside `out_path` and renames it on success, so a refusal before the write leaves nothing (`_atomic_io.partial_file`, from FEAT-073 (#922); before it, `nn_run`'s `_reserve_partial` / `_commit_partial`).
 
 **Proposal.**
 
@@ -498,4 +498,4 @@ FEAT-175: `write_gguf` labels every file `nnx_transformer`, an architecture stoc
 
 **Blocked by:** none.
 **Blocks:** FEAT-171, FEAT-176.
-**Related:** #255, #885, #905, #1141, #972; FIX-167 (gguf.md §5), FEAT-174 (Hugging Face export), FEAT-171 (GQA export).
+**Related:** #255, #885, #905, #1141, #972, #922 (FEAT-073: `write_gguf`'s partial file); FIX-167 (gguf.md §5), FEAT-174 (Hugging Face export), FEAT-171 (GQA export).
