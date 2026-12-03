@@ -8,7 +8,7 @@ related_issues: [218, 890, 1004]
 status: READY
 ---
 
-**Category:** Decisions · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Decisions · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -44,7 +44,7 @@ Measured for this ticket with the code below (a 1500-row Dirichlet pool, 300 re-
 **History.**
 - #218 (FEAT-008) put "guaranteed error rates" out of scope and wrote "The ceiling is empirical." The `basis` field exists (L1198) and is serialized, but only `"empirical"` loads. This ticket adds the second value; the empirical path is untouched.
 - #1004 made `test_split_id` required on `select_threshold`; nothing here changes that.
-- #890 (FIX-133, open) rewrites §19's **Threshold selection** bullet (`docs/concepts.md` L2693-L2697). This ticket edits the **Choosing a threshold** bullet (L2703-L2708) and adds a bullet after it; the lines do not overlap.
+- #890 (FIX-133): #1176 rewrote §19's **Threshold selection** bullet on develop (`docs/concepts.md` L2697-L2704 at `a237f15`) and added a paragraph to §18, so the lines cited here moved down 7. This ticket edits the **Choosing a threshold** bullet (L2710-L2715) and adds a bullet after it; the lines do not overlap.
 
 **Background for the worker.**
 - **Conformal risk control (CRC)** (Angelopoulos, Bates, Fisch, Lei & Schuster, "Conformal Risk Control", 2022, arXiv 2208.02814, Theorem 1). Let each tuning row `i` have a loss `L_i(t)` in `[0, B]` that never increases as the parameter `t` increases. Choose `t_hat` as the smallest `t` with `(n / (n + 1)) * mean_i L_i(t) + B / (n + 1) <= alpha`. If the `n` tuning rows and a new row are exchangeable, then `E[L_new(t_hat)] <= alpha`, where the expectation is over the tuning draw and the new row.
@@ -178,7 +178,7 @@ Measured for this ticket with the code below (a 1500-row Dirichlet pool, 300 re-
    ```
 
 7. `docs/concepts.md` §19:
-   - **Choosing a threshold**, old text (L2704-L2705):
+   - **Choosing a threshold**, old text (L2711-L2712):
 
      ```text
        risk is at or below the ceiling, or returns `"no_feasible_policy"`. The
@@ -348,12 +348,12 @@ No config field, run-id input or torch API is involved: `ThresholdSelection.stat
 | [abstention.py L1219-L1220](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/abstention.py#L1219-L1220) | the refusal of any other basis |
 | [abstention.py L1241-L1265](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/abstention.py#L1241-L1265) | the stored policy must be `_best`'s; `require()` message |
 | [abstention.py L1340-L1422](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/abstention.py#L1340-L1422) | `select_threshold` |
-| [concepts.md L2703-L2708](https://github.com/thekaveh/NNx/blob/747ac31/docs/concepts.md#L2703-L2708) | §19 **Choosing a threshold**: "The ceiling is **empirical**" |
+| [concepts.md L2710-L2715](https://github.com/thekaveh/NNx/blob/a237f15/docs/concepts.md#L2710-L2715) | §19 **Choosing a threshold**: "The ceiling is **empirical**" |
 | [test_abstention.py L1428-L1440](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_abstention.py#L1428-L1440) | stored-selection literal that must keep loading |
 | [15_conformal.py](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/gen_b/15_conformal.py) | `crc_lambda` (L117-L121) and the 300-re-split validity loop (L142-L148) |
 | [15_conformal.out](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/gen_b/15_conformal.out) | CRC mean joint risk 0.0493 (sd 0.0084); empirical selection 0.083 |
 | [nnx_mapping_generative_b.md](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/nnx_mapping_generative_b.md) | §7 P-CONFORMAL change list, item 2 (basis, refuse selective risk) |
-| #218, #1004, #890 | empirical ceiling by design; required `test_split_id`; open §19 docs fix |
+| #218, #1004, #890 | empirical ceiling by design; required `test_split_id`; §19 docs fix (#1176) |
 
 ## Scope
 

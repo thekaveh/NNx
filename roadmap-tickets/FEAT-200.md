@@ -8,7 +8,7 @@ related_issues: [241, 227, 509, 923]
 status: READY
 ---
 
-**Category:** Model transforms · **Priority:** P3 · **Size:** L · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Model transforms · **Priority:** P3 · **Size:** L · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -30,7 +30,7 @@ FEAT-200: Add `nnx.merge.merge(base, finetuned, *, method="task_arithmetic", wei
 [lineage NNx records] experts: NNTrainParams(parent_run_id=base) on their runs; merged model: no run, no parents, no merge recipe; Hub config.json keys ['net_params', 'params', 'tokenizer', 'transforms'], transforms []
 ```
 
-(Lines 1-3, 6-7, 10-11 and 13-14 of the file; the numbers are per-domain validation perplexity.) The Hub writer records only `params`, `transforms` and `net_params` ([`nn/nn_model.py` L4892-L4898](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L4892-L4898)):
+(Lines 1-3, 6-7, 10-11 and 13-14 of the file; the numbers are per-domain validation perplexity.) The Hub writer records only `params`, `transforms` and `net_params` ([`nn/nn_model.py` L4924-L4930](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4924-L4930)):
 
 ```python
         config: dict[str, Any] = {
@@ -59,7 +59,7 @@ FEAT-200: Add `nnx.merge.merge(base, finetuned, *, method="task_arithmetic", wei
 - *DARE*: Yu et al., "Language Models are Super Mario: Absorbing Abilities from Homologous Models as a Free Lunch" (2024, arXiv:2311.03099). Keep each entry with probability `density` and divide the kept ones by `density`, so the expected task vector is unchanged. `dare_linear` then sums; `dare_ties` then elects signs as TIES does.
 - *Weight semantics*: this ticket follows `peft`'s `LoraModel.add_weighted_adapter` (huggingface/peft), which multiplies each task vector by its weight **before** the sign election and disjoint mean. For `ties` and `dare_ties`, weights of 1 therefore keep the fine-tunes' scale, and weights of `1/n` shrink the merge `n` times. For the summing methods, weights of `1/n` give the uniform average.
 - *Weight digest*: `nnx.benchmarking._weights_digest(net)` hashes every state-dict entry's name, dtype, shape and bytes into one SHA-256 hex string ([`benchmarking.py` L95-L152](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/benchmarking.py#L95-L152)). The record names the base and each fine-tune by it, as `"sha256:<hex>"`.
-- *Hub mixin injection*: `huggingface_hub`'s `from_pretrained` copies only the `config.json` keys that name a constructor parameter into the call ([`nn_model.py` L4973-L4978](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L4973-L4978) explains NNx's handling). `NNModel.__init__` takes `net_params`, `params`, `module` and `batch_adapter`, and `GenerativeNNModel.__init__` takes `tokenizer`; neither takes `**kwargs`. A new `"merge"` key is therefore never injected, and `_from_pretrained` reads it itself. `test_the_record_reaches_the_manifest_and_survives_the_hub_round_trip` covers this.
+- *Hub mixin injection*: `huggingface_hub`'s `from_pretrained` copies only the `config.json` keys that name a constructor parameter into the call ([`nn_model.py` L5005-L5010](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5005-L5010) explains NNx's handling). `NNModel.__init__` takes `net_params`, `params`, `module` and `batch_adapter`, and `GenerativeNNModel.__init__` takes `tokenizer`; neither takes `**kwargs`. A new `"merge"` key is therefore never injected, and `_from_pretrained` reads it itself. `test_the_record_reaches_the_manifest_and_survives_the_hub_round_trip` covers this.
 - *Reference implementation*: the study's core, "`cores/c12_merge.py` (verbatim)" ([`15_merge.py` L107-L139](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/post_b/15_merge.py#L107-L139)). Step 1's `_trim`, `_drop` and `_merged` are that core with three changes: the trim mask is built on the tensor's device, the DARE draw is made on the CPU in float32 and moved to the tensor's device (so a seed gives the same merge on every device), and the arithmetic runs in float32 and is cast back to the base's dtype. For float32 CPU tensors the result is identical bit for bit, which `test_every_method_matches_the_study_core_bit_for_bit` checks against a verbatim copy of the core.
 
 **Proposal.**
@@ -370,13 +370,13 @@ FEAT-200: Add `nnx.merge.merge(base, finetuned, *, method="task_arithmetic", wei
    `MergeRecord.from_state` raises `ValueError` with `a merge record is a mapping with exactly the keys [...]`, `a merge record's parents are a list of digests, got ...`, `a merge record's seed is an int or null, got ...`, `a merge record names weights by 'sha256:' and 64 hex digits, got ...`, or one of the `method`, `weights` and `density` messages above.
 
 2. **`src/nnx/nn/nn_model.py`**, four edits.
-   1. In the `if TYPE_CHECKING:` block ([L148-L151](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L148-L151)), add as its first line:
+   1. In the `if TYPE_CHECKING:` block ([L151-L154](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L151-L154)), add as its first line:
 
       ```python
           from ..merge import MergeRecord
       ```
 
-   2. In the `NNModel` class body, after `_ddp_session: Optional[Any] = None` ([L4004](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L4004)), add:
+   2. In the `NNModel` class body, after `_ddp_session: Optional[Any] = None` ([L4006](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4006)), add:
 
       ```python
           # FEAT-200: how nnx.merge.merge built this model's weights; None for a
@@ -384,14 +384,14 @@ FEAT-200: Add `nnx.merge.merge(base, finetuned, *, method="task_arithmetic", wei
           merge_record: Optional[MergeRecord] = None
       ```
 
-   3. In `_save_pretrained`, right after the `config` dict literal closes ([L4895](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L4895), before `if self.net_params is not None:`), add:
+   3. In `_save_pretrained`, right after the `config` dict literal closes ([L4927](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4927), before `if self.net_params is not None:`), add:
 
       ```python
               if self.merge_record is not None:
                   config["merge"] = self.merge_record.state()
       ```
 
-   4. In `_from_pretrained`, after `transforms = tuple(NNCheckpointTransform.from_state(item) for item in config.get("transforms", []))` ([L5087](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L5087)), add:
+   4. In `_from_pretrained`, after `transforms = tuple(NNCheckpointTransform.from_state(item) for item in config.get("transforms", []))` ([L5119](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5119)), add:
 
       ```python
               # FEAT-200: a merged model's record, checked before anything is built.
@@ -402,7 +402,7 @@ FEAT-200: Add `nnx.merge.merge(base, finetuned, *, method="task_arithmetic", wei
                   merge_record = MergeRecord.from_state(config["merge"])
       ```
 
-      and after `model._topology_transforms = _canonical_transforms(transforms)` ([L5097](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L5097)) add:
+      and after `model._topology_transforms = _canonical_transforms(transforms)` ([L5129](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5129)) add:
 
       ```python
               model.merge_record = merge_record
@@ -830,7 +830,7 @@ FEAT-200: Add `nnx.merge.merge(base, finetuned, *, method="task_arithmetic", wei
 
    5. Regenerate `docs/api.md`: `uv run python -m scripts.docs.build_api_reference`. It adds §11.2 and updates the `for_model` docstring.
 
-7. **`CHANGELOG.md`**, under `## [Unreleased]` → `### Added`, after the last bullet ([L66](https://github.com/thekaveh/NNx/blob/747ac31/CHANGELOG.md#L66)):
+7. **`CHANGELOG.md`**, under `## [Unreleased]` → `### Added`, after the last bullet ([L67](https://github.com/thekaveh/NNx/blob/a237f15/CHANGELOG.md#L67)):
 
    ```markdown
    - **Model merging.** `nnx.merge.merge(base, finetuned, method=..., weights=..., density=..., seed=...)` merges models fine-tuned from one base by task arithmetic, magnitude trimming, TIES, DARE-linear or DARE-TIES. It refuses fine-tunes of another architecture, task or tokenizer and models with recorded transforms. The result's `merge_record` (method, arguments, weight digests of the base and each fine-tune) is recorded by `ExperimentManifest.for_model` and written to the Hub `config.json`.
@@ -860,10 +860,10 @@ Every torch call in step 1 (`topk`, `bernoulli(generator=)`, `where` with scalar
 
 | Location | What it shows |
 |---|---|
-| [nn/nn_model.py L4892-L4898](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L4892-L4898) | The Hub `config.json` writer |
-| [nn/nn_model.py L4973-L5011](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L4973-L5011) | How `from_pretrained` treats the keys the mixin injects, and its refusal of unknown kwargs |
-| [nn/nn_model.py L5087-L5097](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L5087-L5097) | The Hub reader: transforms read, model built, transforms replayed |
-| [nn/nn_model.py L4006-L4013](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L4006-L4013) | `NNModel.__init__` takes no `**kwargs` |
+| [nn/nn_model.py L4924-L4930](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4924-L4930) | The Hub `config.json` writer |
+| [nn/nn_model.py L5005-L5043](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5005-L5043) | How `from_pretrained` treats the keys the mixin injects, and its refusal of unknown kwargs |
+| [nn/nn_model.py L5119-L5129](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5119-L5129) | The Hub reader: transforms read, model built, transforms replayed |
+| [nn/nn_model.py L4008-L4015](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4008-L4015) | `NNModel.__init__` takes no `**kwargs` |
 | [provenance.py L411-L471](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/provenance.py#L411-L471) | `ExperimentManifest.for_model` |
 | [benchmarking.py L95-L152](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/benchmarking.py#L95-L152) | `_weights_digest` |
 | [quantize/ptq.py L98-L121](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/quantize/ptq.py#L98-L121) | The copy pattern `merge` follows |

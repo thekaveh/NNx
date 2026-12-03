@@ -8,7 +8,7 @@ related_issues: [238, 509, 767, 924, 940, 957]
 status: READY
 ---
 
-**Category:** Model transforms · **Priority:** P3 · **Size:** L · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Model transforms · **Priority:** P3 · **Size:** L · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -718,7 +718,7 @@ So a module-swapping method that NNx does not ship cannot be saved and reloaded.
    4. `scripts/docs/api_reference_catalog.txt`: after `@api nnx.transforms.check_optimizer` ([L567](https://github.com/thekaveh/NNx/blob/747ac31/scripts/docs/api_reference_catalog.txt#L557-L569)) add, each preceded by a blank line, `@api nnx.transforms.register_transform_op`, `@api nnx.transforms.unregister_transform_op` and `@api nnx.transforms.registered_transform_ops`.
    5. Regenerate `docs/api.md`: `uv run python -m scripts.docs.build_api_reference`.
 
-5. **`CHANGELOG.md`**, under `## [Unreleased]` → `### Added` ([L63](https://github.com/thekaveh/NNx/blob/747ac31/CHANGELOG.md#L63)), add:
+5. **`CHANGELOG.md`**, under `## [Unreleased]` → `### Added` ([L65](https://github.com/thekaveh/NNx/blob/a237f15/CHANGELOG.md#L65)), add:
 
    ```
    - **Recipes accept operations you register.** `nnx.transforms.register_transform_op(id, version, apply_fn)` adds a recipe operation that replaces `nn.Linear` targets with a module of your own (an online Hadamard rotation, say). It validates, materializes, trains and is recorded like `lora` and `low_rank`, and `from_checkpoint`, `from_pretrained` and run bundles rebuild it bit-exactly in any process that registers the same id and version. A process that has not registered it refuses the artifact before loading any tensor and names `register_transform_op`. `unregister_transform_op` and `registered_transform_ops` manage the registry.
@@ -750,7 +750,7 @@ So a module-swapping method that NNx does not ship cannot be saved and reloaded.
 | [transforms.py L624-L641](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/transforms.py#L624-L641) | `_unportable_transform`: "only its producer can rebuild it" |
 | [transforms.py L658-L668](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/transforms.py#L658-L668) | `_replay`: `_validate(..., replay=True)` then `_build(..., allocate_only=True)` |
 | [transforms.py L680-L775](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/transforms.py#L680-L775) | `_expected_state` and `_topology_problems`, which predict and check each operation's tensors and module |
-| [nn_model.py L1095-L1121](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L1095-L1121) | The load-time refusal "unsupported checkpoint transform" |
+| [nn_model.py L1098-L1124](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L1098-L1124) | The load-time refusal "unsupported checkpoint transform" |
 | [models.py L689-L720](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/models.py#L689-L720) | The registry pattern this API follows |
 | [docs/hub.md L184-L187](https://github.com/thekaveh/NNx/blob/747ac31/docs/hub.md#L184-L187) | The documented causes of an unknown transform |
 | [report L340-L349](https://github.com/thekaveh/NNx/blob/173f95b/reports/NNx%20research%20and%20ecosystem%20roadmap.md#L340-L349) | "Transforms that change module types or add hooks do not survive" |

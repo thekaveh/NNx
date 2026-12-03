@@ -116,7 +116,7 @@ and its checkpointed component state (L196–L207):
  
  @dataclass(frozen=True)
  class ObjectiveResult:
-@@ -239,6 +248,114 @@ class Objective:
+@@ -239,6 +248,119 @@ class Objective:
          does nothing."""
  
  

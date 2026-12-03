@@ -7,7 +7,7 @@ depends_on: ["FIX-166"]
 related_issues: [996, 974, 201]
 status: READY
 ---
-**Category:** PEFT · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** PEFT · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -44,12 +44,12 @@ No function in `src/nnx/peft/` merges, unmerges or disables an adapter (the road
 **Background for the worker.**
 - **LoRA** (Hu et al., 2021, arXiv 2106.09685): the layer computes `W·x + b + scaling · B(A(x))` with frozen `W`, `b` and trainable `A` `(r, in)`, `B` `(out, r)`. Because the residual is linear in `x`, `W' = W + scaling · B @ A` gives the same output with one matmul. That is the **merge**. Subtracting the same product is the **unmerge**.
 - **Hugging Face PEFT** (repo `huggingface/peft`) has the same three operations: `LoraLayer.merge()` / `unmerge()` and the `PeftModel.disable_adapter()` context manager. NNx's names follow the roadmap study: `merge_lora`, `unmerge_lora`, `disable_adapters`.
-- **DoRA** (Liu et al., "DoRA: Weight-Decomposed Low-Rank Adaptation", 2024, arXiv 2402.09353): `DoRALinear` (`peft/dora.py` L156) subclasses `LoRALinear` and rescales each output row of `W + scaling · B @ A` by a learned `magnitude`. A merge would have to bake the magnitude into `W`, and unmerging would then need the original row norms. This ticket does not merge DoRA.
+- **DoRA** (Liu et al., "DoRA: Weight-Decomposed Low-Rank Adaptation", 2024, arXiv 2402.09353): `DoRALinear` (`peft/dora.py` L157) subclasses `LoRALinear` and rescales each output row of `W + scaling · B @ A` by a learned `magnitude`. A merge would have to bake the magnitude into `W`, and unmerging would then need the original row norms. This ticket does not merge DoRA.
 - **Rounding.** A float32 merge and unmerge round once each; the base weight comes back to about 1e-7 relative error. For float16 / bfloat16 weights the sum is computed in float32 and stored once in the weight's dtype.
 - **Tied weights.** `TransformerNN` ties `lm_head.weight` to `tok_embed.weight` (one tensor registered under two names). Rewriting it in place would change the embedding too, so `merge_lora` refuses a tied base weight and names the other registration.
 - **Weights recomputed on read.** `torch.nn.utils.parametrize` (for example `orthogonal`), a prune mask (`weight_orig` plus `weight_mask`) and legacy `weight_norm` / `spectral_norm` hooks recompute `.weight` from other tensors on each forward, so writing `.weight` in place does not persist. `nnx._reparameterization.legacy_reparameterizations(module)` (L27) returns the prune-mask and legacy-norm names of a module; `parametrize.is_parametrized(module, "weight")` tells the new-style case.
 - **`_save_to_state_dict` / `_load_from_state_dict`**: the per-module hooks `nn.Module.state_dict()` and `load_state_dict()` call for each submodule (present in torch since 1.0, so at the 2.4 floor). Overriding them on `LoRALinear` lets a merged layer refuse both, whatever entry point the caller used.
-- **`_is_torchao_tensor(t)`** (`peft/dora.py` L62): true for a torchao quantized weight subclass. Such a weight cannot take an in-place float add.
+- **`_is_torchao_tensor(t)`** (`peft/dora.py` L63): true for a torchao quantized weight subclass. Such a weight cannot take an in-place float add.
 - **Class-attribute defaults.** `merged: bool = False` declared on the class makes an instance pickled before this ticket (by `torch.save(module)`) read as unmerged and enabled.
 
 **Proposal.**
@@ -113,7 +113,7 @@ No function in `src/nnx/peft/` merges, unmerges or disables an adapter (the road
 
    `prefix` is the layer's dotted path plus a trailing dot (`"0."`), so `prefix[:-1]` is its path. `save_lora_weights` calls `module.state_dict()`, so it refuses a merged module through this override.
 
-3. In `src/nnx/peft/dora.py`, make the first statement of `DoRALinear.forward` (L241):
+3. In `src/nnx/peft/dora.py`, make the first statement of `DoRALinear.forward` (L242):
 
    ```python
            if self.disabled:  # inside disable_adapters: the base layer alone
@@ -568,10 +568,10 @@ No function in `src/nnx/peft/` merges, unmerges or disables an adapter (the road
 | [lora.py L163-L168](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/peft/lora.py#L163-L168) | `LoRALinear.forward`: always base plus the low-rank branch. |
 | [lora.py L170-L174](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/peft/lora.py#L170-L174) | `extra_repr`, after which the state hooks go. |
 | [lora.py L322-L351](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/peft/lora.py#L322-L351) | `load_lora_weights`, which gains the merged-layer refusal. |
-| [dora.py L156](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/peft/dora.py#L156) | `DoRALinear(LoRALinear)`. |
-| [dora.py L238-L241](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/peft/dora.py#L238-L241) | DoRA's `magnitude` and `forward`, which gains the disabled branch. |
-| [dora.py L62](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/peft/dora.py#L62) | `_is_torchao_tensor`, reused to refuse a quantized weight. |
-| [_reparameterization.py L27](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_reparameterization.py#L27) | `legacy_reparameterizations`, reused to refuse pruned and legacy-norm weights. |
+| [dora.py L157](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/peft/dora.py#L157) | `DoRALinear(LoRALinear)`. |
+| [dora.py L239-L242](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/peft/dora.py#L239-L242) | DoRA's `magnitude` and `forward`, which gains the disabled branch. |
+| [dora.py L63](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/peft/dora.py#L63) | `_is_torchao_tensor`, reused to refuse a quantized weight. |
+| [_reparameterization.py L34](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_reparameterization.py#L34) | `legacy_reparameterizations`, reused to refuse pruned and legacy-norm weights. |
 | [peft/__init__.py L32-L54](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/peft/__init__.py#L32-L54) | The `nnx.peft` import and `__all__`. |
 | [nnx/__init__.py L226-L244](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/__init__.py#L226-L244) | The top-level PEFT import block. |
 | [nnx/__init__.py L557-L575](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/__init__.py#L557-L575) | The PEFT names in `__all__`. |

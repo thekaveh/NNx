@@ -8,7 +8,7 @@ related_issues: []
 status: READY
 ---
 
-**Category:** Training · **Priority:** P2 · **Size:** L · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Training · **Priority:** P2 · **Size:** L · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -450,7 +450,7 @@ FEAT-185: Preference and RL objectives (DPO, KTO, GRPO) score the policy against
 
    An object that is not a component itself, such as an objective, lists the components it owns in a `__nnx_components__` tuple (`nnx.components.NESTED_COMPONENTS`). `train` registers them right after the object. `dpo_objective` and `kto_objective` register their reference this way.
    ````
-7. `CHANGELOG.md`, `## [Unreleased]` → `### Added` (L63): add at the end of the list:
+7. `CHANGELOG.md`, `## [Unreleased]` → `### Added` (L65): add at the end of the list:
 
    ```
    - **Frozen reference models are checkpointed once per run.** `nnx.freeze_reference(model, *, policy=None)` freezes a reference model and, given the policy, first refuses one that shares parameters with it. `nnx.FrozenModel(model, *, name="reference", save="once")` is a component that writes the reference's weights once per run, to `runs/<run_id>/components/<name>.pt`, and stores only their SHA-256 digest in each checkpoint; a resume restores a changed reference from that file. `save="every"` keeps a copy in every checkpoint and `save="never"` keeps only the digest. An object such as an objective registers the components it owns through `__nnx_components__` (`nnx.components.NESTED_COMPONENTS`).
@@ -705,13 +705,13 @@ FEAT-185: Preference and RL objectives (DPO, KTO, GRPO) score the policy against
 |---|---|
 | [components.py L265-L280](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/components.py#L265-L280) | `discover` registers only sources that are components themselves. |
 | [components.py L394-L429](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/components.py#L394-L429) | `restore` rolls back with each component's pre-call `component_state()` snapshot. |
-| [nn_model.py L5513-L5515](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L5513-L5515) | The objective is a `discover` source. |
-| [nn_model.py L6698-L6719](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L6698-L6719) | `_commit_epoch`: history, then the checkpoints with `components=registry.collect()`. |
-| [nn_model.py L6100-L6122](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L6100-L6122) | `_save_final_last`: the writer-only return and the final collect. |
-| [_step_helpers.py L162-L197](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_step_helpers.py#L162-L197) | `freeze_module` and `freeze_apart`, private today. |
-| [dpo.py L156](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/paradigms/dpo.py#L156) | The DPO factory freezes its reference and saves nothing for it. |
+| [nn_model.py L5545-L5547](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5545-L5547) | The objective is a `discover` source. |
+| [nn_model.py L6730-L6751](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L6730-L6751) | `_commit_epoch`: history, then the checkpoints with `components=registry.collect()`. |
+| [nn_model.py L6132-L6154](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L6132-L6154) | `_save_final_last`: the writer-only return and the final collect. |
+| [_step_helpers.py L157-L192](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_step_helpers.py#L157-L192) | `freeze_module` and `freeze_apart`, private today. |
+| [dpo.py L160](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/paradigms/dpo.py#L160) | The DPO factory freezes its reference and saves nothing for it. |
 | [jepa.py L502-L538](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/paradigms/jepa.py#L502-L538) | The JEPA target encoder: a component whose full weights go into every sidecar (they change every step). |
-| [nn_run.py L1126-L1147](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_run.py#L1126-L1147) | `overwrite_existing` removes the run directory. |
+| [nn_run.py L1163-L1184](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/params/nn_run.py#L1163-L1184) | `overwrite_existing` removes the run directory. |
 | [nn_checkpoint.py L317](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_checkpoint.py#L317) | `_atomic_torch_save`. |
 | [01_grpo.py](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/post_a/01_grpo.py) | L166-L178: the hand-written `FrozenModelState`; L289: passed through `components=`. |
 | [01_grpo.out](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/post_a/01_grpo.out) | Line 8: the reference in 8 sidecar files; line 9: the reference unchanged and frozen after training. |

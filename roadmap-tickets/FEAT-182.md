@@ -8,7 +8,7 @@ related_issues: [888, 981]
 status: READY
 ---
 
-**Category:** Training · **Priority:** P3 · **Size:** L · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Training · **Priority:** P3 · **Size:** L · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -38,7 +38,7 @@ FEAT-182: NNx can only train on paired preferences `(prompt, chosen, rejected)`.
   - There is no weight-ratio warning. The objective only sees microbatches, so it cannot count the labels. The dataset exposes `n_desirable` and `n_undesirable` instead, and the docs give the rule.
   - The dataset refuses a train batching that leaves a one-row batch, so the `B < 2` refusal cannot fire mid-epoch on a loader it built.
 - FIX-164's refusal says a 1-D third entry "is an unpaired (prompt, completion, label) batch, which DPO cannot train". This ticket appends "; train it with kto_objective" to that message. FIX-164's test matches a prefix, so it still passes.
-- #888 (FIX-131, open) documents the DPO refusals; this ticket adds a new `docs/dpo.md` section and edits none of #888's places. #981 (FEAT-132, open) keeps the signatures of `_require_response_tokens` and `_require_prompt_tokens`, which this objective calls.
+- #888 (FIX-131) landed on develop in #1164 (`a237f15`): it documents the DPO refusals in `docs/dpo.md` §1 and §3 and the factory's `Raises:`; this ticket adds a new `docs/dpo.md` section and edits none of #888's places. #981 (FEAT-132, open) keeps the signatures of `_require_response_tokens` and `_require_prompt_tokens`, which this objective calls.
 
 **Background for the worker.**
 - **KTO** (Ethayarajh et al., "KTO: Model Alignment as Prospect Theoretic Optimization", 2024, arXiv 2402.01306) scores a completion by its implied reward `r = P - R`, the policy's minus the frozen reference's summed log-probability of the completion. It compares `r` with a reference point `z0`, an estimate of the KL divergence between policy and reference. A desirable completion is pushed above `z0`, an undesirable one below it. With `b = beta` and `σ` the logistic sigmoid, each row's loss is `desirable_weight · (1 - σ(b·(r - z0)))` or `undesirable_weight · (1 - σ(b·(z0 - r)))`, averaged over the rows. Eq. 8 of the paper recommends `desirable_weight · n_desirable / (undesirable_weight · n_undesirable)` in `[1, 4/3]`.
@@ -615,7 +615,7 @@ FEAT-182: NNx can only train on paired preferences `(prompt, chosen, rejected)`.
    - A KTO batch passed to `dpo_train_step_factory` or `dpo_objective` is
      refused before any forward, with a message that names `kto_objective`.
    ````
-7. `CHANGELOG.md`, `## [Unreleased]` → `### Added` (L63): add at the end of the list, after FEAT-181's bullet:
+7. `CHANGELOG.md`, `## [Unreleased]` → `### Added` (L65): add at the end of the list, after FEAT-181's bullet:
 
    ```
    - **KTO trains on unpaired feedback.** `nnx.NNUnpairedPreferenceDataset(prompts=, completions=, labels=, tokenizer=, ...)` yields `(prompt_ids, completion_ids, labels)` batches with `torch.bool` labels (`True` = desirable) and counts each label in the training split. `nnx.kto_objective(ref_model, *, beta=0.1, desirable_weight=1.0, undesirable_weight=1.0, pad_token_id=None, prompt_packing=True, nonfinite="fail")` trains them with TRL's KTO loss and per-batch KL reference point; gradient accumulation and mixed precision work, and the reference is checkpointed once per run as `"kto.reference"`. The DPO batch check now names `kto_objective` when it is given a KTO batch.
@@ -908,7 +908,7 @@ FEAT-182: NNx can only train on paired preferences `(prompt, chosen, rejected)`.
 |---|---|
 | [nn_preference_dataset.py L84-L255](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/dataset/nn_preference_dataset.py#L84-L255) | `NNPreferenceDataset`: paired rows only; the validation the new dataset follows. |
 | [nn_preference_dataset.py L163-L168](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/dataset/nn_preference_dataset.py#L163-L168) | The tokenizer-size lookup moved into `_tokenizer_vocab`. |
-| [dpo.py L225-L244](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/paradigms/dpo.py#L225-L244) | `_unpack_preference_batch`, whose FIX-164 hint gains the `kto_objective` pointer. |
+| [dpo.py L229-L248](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/paradigms/dpo.py#L229-L248) | `_unpack_preference_batch`, whose FIX-164 hint gains the `kto_objective` pointer. |
 | [nnx/__init__.py L141](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/__init__.py#L141) | The dataset import the new class joins. |
 | [api_reference_catalog.txt L783-L793](https://github.com/thekaveh/NNx/blob/747ac31/scripts/docs/api_reference_catalog.txt#L783-L793) | §5.1 dataset classes. |
 | [05_kto.py](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/post_a/05_kto.py) | The study's KTO objective on NNx's engine and its reference loss. |
@@ -919,7 +919,7 @@ FEAT-182: NNx can only train on paired preferences `(prompt, chosen, rejected)`.
 | [TRL kto_trainer.py L1531-L1572](https://github.com/huggingface/trl/blob/v1.19.0/trl/trainer/kto_trainer.py#L1531-L1572) | `kl` detached and clamped at 0; the desirable and undesirable losses and weights. |
 | [TRL kto_trainer.py L933-L935](https://github.com/huggingface/trl/blob/v1.19.0/trl/trainer/kto_trainer.py#L933-L935) | A per-device batch of 1 is refused. |
 | [TRL kto_trainer.py L1250-L1260](https://github.com/huggingface/trl/blob/v1.19.0/trl/trainer/kto_trainer.py#L1250-L1260) | The weight-ratio bounds from Eq. 8 of the KTO paper. |
-| #888 | FIX-131: documents the DPO refusals; not edited here. |
+| #888 | FIX-131, landed in #1164: documents the DPO refusals; not edited here. |
 | #981 | FEAT-132: keeps the two empty-row checks' signatures. |
 
 ## Scope

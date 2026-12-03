@@ -8,7 +8,7 @@ related_issues: [515, 525, 889]
 status: READY
 ---
 
-**Category:** Model Integration · **Priority:** P2 · **Size:** S · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Model Integration · **Priority:** P2 · **Size:** S · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -167,7 +167,7 @@ FEAT-170: `TransformerNN` cannot gate its attention output, the change that won 
 | [nn_transformer_params.py L132-L145](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_transformer_params.py#L132-L145) | The `state()` omit block. |
 | [_validation.py L129-L137](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_validation.py#L129-L137) | `plain_str`. |
 | [nn_transformer_params_builder.py L37-L55](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_transformer_params_builder.py#L37-L55) | `_PARAMS_FIELDS`. |
-| [tensor_name_map.py L240-L298](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/interop/gguf/tensor_name_map.py#L240-L298) | The GGUF map has no gate slot. |
+| [tensor_name_map.py L236-L294](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/interop/gguf/tensor_name_map.py#L236-L294) | The GGUF map has no gate slot. |
 | [prefix.py L378-L382](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/peft/prefix.py#L378-L382) | `PrefixTuner`'s patched forward projects with `w_o` directly. |
 | [arch_a/01_gated_attention.py](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/arch_a/01_gated_attention.py) | `GatedMHCA`: the gate on NNx's own attention (L158–L173). |
 | [arch_a/01_gated_attention.out](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/arch_a/01_gated_attention.out) | Gated `TransformerNN` trains (2.772 → 0.065) and cached == uncached greedy. |

@@ -8,7 +8,7 @@ related_issues: [525, 972]
 status: READY
 ---
 
-**Category:** Model Integration · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Model Integration · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -36,7 +36,7 @@ FEAT-171: every `TransformerNN` block projects as many key/value heads as query 
         expected_head_dim = self.params.d_model // expected_heads
 ```
 
-The GGUF map slices three equal blocks (`src/nnx/interop/gguf/tensor_name_map.py` L255–L263):
+The GGUF map slices three equal blocks (`src/nnx/interop/gguf/tensor_name_map.py` L251–L259):
 
 ```python
         # Split the fused QKV projection. Layout in NNx:
@@ -181,12 +181,12 @@ and the writer records `writer.add_head_count_kv(n_heads)  # NNx is MHA (not GQA
    - Extend the `forward_with_cache` docstring's `past_kvs` entry: "each `(k, v)` has shape `(batch, n_kv_heads, cached_len, head_dim)`; `n_kv_heads` is `n_heads` unless the net uses grouped-query attention."
 
 5. `src/nnx/interop/gguf/tensor_name_map.py`, `map_tensors`:
-   - After `d_model = net.params.d_model` (L247):
+   - After `d_model = net.params.d_model` (L243):
      ```python
          assert net.params.n_heads is not None  # validated by NNTransformerParams
          kv_dim = net.params.kv_heads * (d_model // net.params.n_heads)  # K and V rows per block
      ```
-   - Replace L255–L263 with:
+   - Replace L251–L259 with:
      ```python
              # Split the fused QKV projection. Layout in NNx:
              #   w_qkv.weight has shape (d_model + 2 * kv_dim, d_model) and the
@@ -312,7 +312,7 @@ and the writer records `writer.add_head_count_kv(n_heads)  # NNx is MHA (not GQA
 | [transformer_layers.py L116-L137](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/net/transformer_layers.py#L116-L137) | `apply_rotary` works on any head count. |
 | [transformer_nn.py L141-L145](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/net/transformer_nn.py#L141-L145) | Cache validation expects `n_heads` heads. |
 | [transformer_nn.py L168-L169](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/net/transformer_nn.py#L168-L169) | The head-count error message. |
-| [tensor_name_map.py L255-L263](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/interop/gguf/tensor_name_map.py#L255-L263) | Equal three-way QKV split. |
+| [tensor_name_map.py L251-L259](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/interop/gguf/tensor_name_map.py#L251-L259) | Equal three-way QKV split. |
 | [writer.py L273-L274](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/interop/gguf/writer.py#L273-L274) | `head_count_kv` is written as `n_heads`. |
 | [prefix.py L149-L180](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/peft/prefix.py#L149-L180), [L328-L330](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/peft/prefix.py#L328-L330) | `PrefixTuner` allocates `n_heads` prefix heads and views K/V with `n_heads`. |
 | [nn_transformer_params.py L99-L109](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_transformer_params.py#L99-L109) | Head divisibility and head-width checks the new check sits beside. |

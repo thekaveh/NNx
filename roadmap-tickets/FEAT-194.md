@@ -54,7 +54,7 @@ NNx's existing hooks do not aggregate. `nnx.viz.activation_map` captures one out
 - *Wanda input norm*: Wanda (Sun et al., "A Simple and Effective Pruning Approach for Large Language Models", 2023, arXiv:2306.11695) scores weight `W[i, j]` by `|W[i, j]| · ‖X[:, j]‖₂`, the column norm of the input over all calibration rows. `input_sq_sum[j] = Σ_rows x[j]²` is that norm squared. The script's `InputNormStat` keeps a running mean instead of a sum. That rescales every column by the same positive factor, so Wanda's ranking within a row does not change.
 - *Streaming reduction*: `input_sq_sum` and `hessian` are added to batch by batch, so their memory does not grow with the data. Only `"inputs"` keeps every row.
 - *Training modes*: `_capture_training_modes(net)` / `_restore_training_modes(modes)` (`src/nnx/utils.py` L30-L51) snapshot and restore every submodule's `training` flag exactly, including mixed train/eval trees. `NNModel.predict` uses the same pair.
-- *How an `NNModel` reads a batch*: `NNModel._split_inference_batch(batch)` ([`nn/nn_model.py` L6494-L6508](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L6494-L6508)) returns `(args, kwargs, target)`. It handles a bare tensor, a 1-tuple, a supervised `(X, y)` tuple (through the net's `unpack_batch`) and a model's `batch_adapter`. `_to_device(value, device)` ([L2670-L2674](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L2670-L2674)) moves anything with `.to`.
+- *How an `NNModel` reads a batch*: `NNModel._split_inference_batch(batch)` ([`nn/nn_model.py` L6526-L6540](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L6526-L6540)) returns `(args, kwargs, target)`. It handles a bare tensor, a 1-tuple, a supervised `(X, y)` tuple (through the net's `unpack_batch`) and a model's `batch_adapter`. `_to_device(value, device)` ([L2672-L2676](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L2672-L2676)) moves anything with `.to`.
 - *Block-sequential calibration*: GPTQ, SparseGPT and Wanda calibrate block `b` on the outputs of the blocks before it after those blocks were already quantized or pruned. With `capture`, a method calls it once per block with `targets=f"blocks.{b}.*"` and re-runs the full forward each time (PB Q3 "Gaps": fine for small models; caching block inputs is a later follow-up).
 
 **Proposal.**
@@ -507,8 +507,8 @@ NNx's existing hooks do not aggregate. `nnx.viz.activation_map` captures one out
 |---|---|
 | [prune/_select.py L13-L36](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/prune/_select.py#L13-L36) | `_patterns` and `_matched_linears`, the selection `capture` reuses |
 | [utils.py L30-L51](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/utils.py#L30-L51) | `_capture_training_modes` / `_restore_training_modes` |
-| [nn/nn_model.py L6494-L6508](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L6494-L6508) | `_split_inference_batch`, how `predict` reads a batch |
-| [nn/nn_model.py L2670-L2674](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L2670-L2674) | `_to_device` |
+| [nn/nn_model.py L6526-L6540](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L6526-L6540) | `_split_inference_batch`, how `predict` reads a batch |
+| [nn/nn_model.py L2672-L2676](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L2672-L2676) | `_to_device` |
 | [_validation.py L140-L176](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_validation.py#L140-L176) | `require_count`, the shared count check and its message |
 | [__init__.py L31-L64](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/__init__.py#L31-L64) | The eager `from . import (...)` list (`calibration` at L35) |
 | [__init__.py L468-L469](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/__init__.py#L468-L469) | `"calibration"` in `__all__`, the pattern to follow |

@@ -8,7 +8,7 @@ related_issues: [261, 525, 889]
 status: READY
 ---
 
-**Category:** Model Integration · **Priority:** P3 · **Size:** S · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Model Integration · **Priority:** P3 · **Size:** S · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -32,7 +32,7 @@ and so does the network's output norm (`src/nnx/nn/net/transformer_nn.py` L36 an
         self.norm_out = RMSNorm(params.d_model)
 ```
 
-The GGUF map exports each norm as one weight vector (`blk.{i}.attn_norm.weight`, `blk.{i}.ffn_norm.weight`, `output_norm.weight`; `src/nnx/interop/gguf/tensor_name_map.py` L252–L253, L268–L269, L277–L278), and the writer records RMSNorm's epsilon (`writer.py` L275).
+The GGUF map exports each norm as one weight vector (`blk.{i}.attn_norm.weight`, `blk.{i}.ffn_norm.weight`, `output_norm.weight`; `src/nnx/interop/gguf/tensor_name_map.py` L248–L249, L264–L265, L273–L274), and the writer records RMSNorm's epsilon (`writer.py` L275).
 
 **Why it matters.** The roadmap study (reports/NNx research and ecosystem roadmap.md, [permalink](https://github.com/thekaveh/NNx/blob/173f95b/reports/NNx%20research%20and%20ecosystem%20roadmap.md)) lists `norm` among the `NNTransformerParams` options (P-TFM-OPTS). Its DyT experiment ([`nnx_mapping_architecture_b.md`](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/nnx_mapping_architecture_b.md) §3, script [`code/arch_b/10_dyt.py`](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/arch_b/10_dyt.py)) found:
 - A generic `replace_norms` helper "silently replaces **0** modules on NNx nets, because NNx uses its own `RMSNorm` class" (`norms replaced by replace_norms(): 0 | NNx RMSNorm modules left: 5`). The script needed its own `swap_nnx_norms` and a registered factory (`arch_b.lm_norm@1`) to train a DyT `TransformerNN`.
@@ -260,7 +260,7 @@ The GGUF map exports each norm as one weight vector (`blk.{i}.attn_norm.weight`,
 | [transformer_layers.py L320-L361](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/net/transformer_layers.py#L320-L361) | `TransformerBlock` builds `RMSNorm` for `norm1` and `norm2`. |
 | [transformer_layers.py L39-L68](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/net/transformer_layers.py#L39-L68) | NNx's own `RMSNorm` class (not `nn.RMSNorm`). |
 | [transformer_nn.py L21-L68](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/net/transformer_nn.py#L21-L68) | `norm_out: RMSNorm` and its construction. |
-| [tensor_name_map.py L250-L278](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/interop/gguf/tensor_name_map.py#L250-L278) | GGUF exports each norm as one weight vector. |
+| [tensor_name_map.py L246-L274](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/interop/gguf/tensor_name_map.py#L246-L274) | GGUF exports each norm as one weight vector. |
 | [writer.py L275](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/interop/gguf/writer.py#L275) | The writer records RMSNorm's epsilon. |
 | [prompt.py L158](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/peft/prompt.py#L158) | `PromptTuner` calls `norm_out` as a module. |
 | [nnx_mapping_architecture_b.md](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/nnx_mapping_architecture_b.md) | §3: DyT grade, `replace_norms` replaced 0 modules, proposed `norm` field and GGUF refusal. |

@@ -293,7 +293,7 @@ so autograd keeps the attention scores, the SwiGLU hidden state (`ffn_mult × d_
 | [ranking.py L57](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/ranking.py#L57), [L265-L276](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/ranking.py#L265-L276) | NNx's existing non-reentrant `checkpoint` use. |
 | [nn_train_params.py L179-L180](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_train_params.py#L179-L180) | `save_phase_checkpoints` is stored when non-default. |
 | [nn_model_params.py L121-L123](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_model_params.py#L121-L123) | `precision` is stored when set. |
-| [nn_run.py L871-L878](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_run.py#L871-L878) | Runtime `precision` / `compile` records stay out of the run id; they are not params fields. |
+| [nn_run.py L908-L915](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/params/nn_run.py#L908-L915) | Runtime `precision` / `compile` records stay out of the run id; they are not params fields. |
 | [performance_avenues.md](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/performance_avenues.md) | L61 (ranking only), L223 (row 9), L299–L304 (sketch), L349 (rank 10). |
 | [libraries_training_frameworks.md](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/libraries_training_frameworks.md) | L452 and L518–L525 (top-10 item 7), L76 (`gradient_checkpointing` in `transformers`). |
 

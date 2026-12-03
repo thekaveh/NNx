@@ -8,7 +8,7 @@ related_issues: [956, 865, 994]
 status: READY
 ---
 
-**Category:** Interoperability · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop)
+**Category:** Interoperability · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`
 
 ## Summary
 
@@ -16,7 +16,7 @@ FEAT-178: NNx exports to ONNX, safetensors, the Hub and GGUF, but not to PyTorch
 
 ## Context
 
-**What happens today.** `NNModel` has `to_onnx` (`src/nnx/nn/nn_model.py` L4336-L4531) and no other compiled export. `grep -rn --include="*.py" "aoti\|torch\.export\.export" src/nnx` finds nothing; the only `torch.export` use is `Dim` in `to_onnx`'s dynamo branch (L4447).
+**What happens today.** `NNModel` has `to_onnx` (`src/nnx/nn/nn_model.py` L4338-L4551) and no other compiled export. `grep -rn --include="*.py" "aoti\|torch\.export\.export" src/nnx` finds nothing; the only `torch.export` use is `Dim` in `to_onnx`'s dynamo branch (L4466).
 
 **What the roadmap study says.** The roadmap study ([reports/NNx research and ecosystem roadmap.md](https://github.com/thekaveh/NNx/blob/173f95b/reports/NNx%20research%20and%20ecosystem%20roadmap.md#L625)) recommends that other languages consume NNx's artifacts, "`.pt2`/AOTInductor and ONNX first", because TorchScript is deprecated. Phase 1 of its plan ([L637](https://github.com/thekaveh/NNx/blob/173f95b/reports/NNx%20research%20and%20ecosystem%20roadmap.md#L637)) is "`.pt2` export and executed ONNX parity for `TransformerNN` and `ConvNN`". FEAT-177 is the ONNX half; this ticket is the `.pt2` half.
 
@@ -41,23 +41,23 @@ So `to_pt2` raises `RuntimeError` on torch < 2.6, and its tests skip there (the 
 
 **History.**
 - #956 (FEAT-107, open) builds `to_onnx`'s and `netron_export`'s export arguments in one place. `to_pt2` copies `to_onnx`'s example normalization (about 10 lines). If #956 has merged with a shared helper for that normalization, call it instead.
-- #865 (FIX-108, open) concerns `to_onnx`'s external-data file; a `.pt2` package is one file, so it does not apply.
+- #865 (FIX-108) landed on develop in #1168 (`a237f15`): `to_onnx` now stages its export in a hidden directory so its external-data file keeps the final name. A `.pt2` package is one file, so it does not apply.
 - #994 (DEC-018, open): see the departure above.
 
 **Background for the worker.**
 - **`torch.export`:** captures a module's forward into an `ExportedProgram`, a graph with no Python control flow left (PyTorch 2.x, `torch.export.export(module, args, dynamic_shapes=...)`). `Dim("batch", min=1)` marks a dimension as symbolic. An example of size 1 in that dimension is fixed as a constant, so the example must have at least 2 rows.
 - **AOTInductor:** TorchInductor's ahead-of-time mode. It compiles an `ExportedProgram` to C++/CUDA kernels in a shared library and packages it as a `.pt2` zip (`torch._inductor.aoti_compile_and_package`, torch ≥ 2.6). `torch._inductor.aoti_load_package(path)` returns a callable; C++ loads the same file with `torch::inductor::AOTIModelPackageLoader`. It needs a C++ compiler at compile time; the CI lanes already compile with Inductor (`tests/test_compile_execution.py`).
-- **Partial files:** `_reserve_partial(path)` creates a hidden file beside `path`; `_commit_partial` renames it onto `path`; `_discard_partial` deletes it. `to_onnx` uses the same three.
+- **Partial files:** `_reserve_partial(path)` creates a hidden file beside `path`; `_commit_partial` renames it onto `path`; `_discard_partial` deletes it. `export_state_dict` uses the same three (L5182-L5187). Since #865 (#1168), `to_onnx` stages in a hidden directory instead (`_reserve_export_dir` / `_commit_export_dir` / `_discard_export_dir`), because its exporter writes external data beside the file; a `.pt2` package is one file, so `to_pt2` keeps the partial file.
 - **Mode capture:** `_capture_training_modes(net)` records every module's `training` flag, and `_restore_training_modes` puts them back. This is the non-destructive contract in `docs/concepts.md` §13.2.
 
 **Proposal.**
 
-1. Apply this diff to `src/nnx/nn/nn_model.py`. It adds `to_pt2` right after `to_onnx` (which ends at L4531, `return path`). Every helper it uses is already imported at the top of the module:
+1. Apply this diff to `src/nnx/nn/nn_model.py`. It adds `to_pt2` right after `to_onnx` (which ends at L4551, `return path`). Every helper it uses is already imported at the top of the module:
 
    ```diff
    --- a/src/nnx/nn/nn_model.py
    +++ b/src/nnx/nn/nn_model.py
-   @@ -4530,6 +4530,114 @@
+   @@ -4550,6 +4550,114 @@
                 )
             return path
     
@@ -296,7 +296,7 @@ So `to_pt2` raises `RuntimeError` on torch < 2.6, and its tests skip there (the 
    - `docs/concepts.md` §13.2 list (L1888): after the line `` - `NNModel.to_onnx` `` add the line `` - `NNModel.to_pt2` ``.
    - Regenerate `docs/api.md` (`@api nnx.nn.nn_model.NNModel` renders every public method): `uv run python -m scripts.docs.build_api_reference`.
 
-4. `CHANGELOG.md`, `[Unreleased]` → `### Added` (L63):
+4. `CHANGELOG.md`, `[Unreleased]` → `### Added` (L65):
 
    ```markdown
    - **`.pt2` export.** `NNModel.to_pt2(path, example_input, *, dynamic_batch=True)` compiles the network with `torch.export` and AOTInductor into a package that Python and C++ load without NNx. Needs torch ≥ 2.6 and a C++ compiler; older torch raises `RuntimeError`.
@@ -322,8 +322,9 @@ So `to_pt2` raises `RuntimeError` on torch < 2.6, and its tests skip there (the 
 
 | Location | What it shows |
 |---|---|
-| [nn_model.py L4336-L4531](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L4336-L4531) | `to_onnx`: example normalization, `Dim("batch", min=1)`, partial file and mode restore that `to_pt2` follows |
-| [nn_model.py L3-L19, L112, L135-L141](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L112) | `contextlib`, `Mapping`, `Path`, `_capture_training_modes`, `_restore_training_modes`, `_writable`, `_reserve_partial` / `_commit_partial` / `_discard_partial` already imported |
+| [nn_model.py L4338-L4551](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4338-L4551) | `to_onnx`: example normalization, `Dim("batch", min=1)` and mode restore that `to_pt2` follows |
+| [nn_model.py L5182-L5187](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5182-L5187) | `export_state_dict`: the partial file that `to_pt2` follows |
+| [nn_model.py L3-L19, L112, L136-L144](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L112) | `contextlib`, `Mapping`, `Path`, `_capture_training_modes`, `_restore_training_modes`, `_writable`, `_reserve_partial` / `_commit_partial` / `_discard_partial` already imported |
 | [pyproject.toml L88](https://github.com/thekaveh/NNx/blob/747ac31/pyproject.toml#L88) | `torch>=2.4` |
 | [docs/capabilities.md L200-L204](https://github.com/thekaveh/NNx/blob/747ac31/docs/capabilities.md#L200-L204) | The export bullets |
 | [docs/concepts.md L1878-L1890](https://github.com/thekaveh/NNx/blob/747ac31/docs/concepts.md#L1878-L1890) | §13.2 non-destructive helpers list |

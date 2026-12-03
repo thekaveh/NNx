@@ -8,7 +8,7 @@ related_issues: [212]
 status: READY
 ---
 
-**Category:** Training · **Priority:** P3 · **Size:** L · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Training · **Priority:** P3 · **Size:** L · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -45,7 +45,7 @@ A regression task needs targets shaped like the output, so `(N, Q, H)` quantile 
 - **Weighted quantile loss (WQL)** (as used to evaluate Chronos: Ansari et al., "Chronos: Learning the Language of Time Series", 2024, arXiv 2403.07815). `WQL = sum over cells and levels of 2 * rho_tau(u) / (Q * sum over cells of |y|)`. The study computes it in `wql_cov` (L92-L95) as the per-level ratio averaged over levels, which is the same number. It is scale-free, so it compares series of different magnitudes; it is undefined when every target is 0, and the record then omits it.
 - **Coverage.** The share of targets inside `[q_low, q_high]`, the predictions at the lowest and highest declared levels. For levels 0.1 and 0.9 a calibrated model covers about 80%. The study measured 0.766.
 - **Quantile crossing.** Independently trained quantile outputs can decrease from one level to the next, which no distribution allows (Chernozhukov, Fernández-Val & Galichon, "Quantile and Probability Curves Without Crossing", Econometrica 78(3), 2010). `crossing_rate` is the share of target cells whose predictions are not non-decreasing across the levels. This ticket reports it and does not fix it (sorting or monotone heads are out of scope).
-- **The levels live on the task.** `NNModel` builds `self.loss_fn = self.params.loss().to(self.device)` (`nn_model.py` L4078), and `ExperimentPlan` calls `self.model.loss()` (`plans.py` L574, L961). `tests/test_losses.py::test_all_enum_variants_have_a_factory_branch` (L37-L43) calls every member with no arguments and expects an `nn.Module`. So `Losses.PINBALL()` returns a `PinballLoss()` without levels; the quantile adapter scores the loss with the task's levels, and the unbound module refuses to score on its own. (The roadmap note proposed a `TypeError` from `Losses.PINBALL()`; that would break all three call sites.)
+- **The levels live on the task.** `NNModel` builds `self.loss_fn = self.params.loss().to(self.device)` (`nn_model.py` L4078), and `ExperimentPlan` calls `self.model.loss()` (`plans.py` L591, L965). `tests/test_losses.py::test_all_enum_variants_have_a_factory_branch` (L37-L43) calls every member with no arguments and expects an `nn.Module`. So `Losses.PINBALL()` returns a `PinballLoss()` without levels; the quantile adapter scores the loss with the task's levels, and the unbound module refuses to score on its own. (The roadmap note proposed a `TypeError` from `Losses.PINBALL()`; that would break all three call sites.)
 - **Adapter contract** (`TaskAdapter`, `tasks.py` L391-L547): `check_model` (the `_enum_losses` rule, L405-L427), `check_loss_fn`, `prepare(output, target) -> (output, target, valid)`, `loss_terms(...) -> (display loss, additive numerator, weight)` (L442-L472, which also fixes the all-masked convention), `decode`, `decode_array`, `accumulator`, `prediction`. Records are `NNEvaluationDataPoint`s with `kind`, `count`, `status` and `metrics`.
 - **Paradigm steps.** `_StepTasks` (`tasks.py` L266-L283) lists `("categorical", "multilabel")` by default, so KD, feature-KD, MoE, Mixup, CutMix and `kd_objective` refuse a quantile task exactly as they refuse a regression task, with no code change (checked: `mixup_train_step_factory trains categorical and multilabel tasks only, but this model declares a quantile task (TaskSpec.quantile): …`).
 - **`predict()` keeps its type.** It returns `PredictResult(logits, classes)` (`nn_model.py` L1518-L1528), a `NamedTuple` of two arrays that callers unpack. It cannot return a `QuantilePrediction`, so quantile results come from a new `predict_quantiles(X)`, and `predict().classes` holds the quantile values (as for regression) instead of an argmax.
@@ -732,11 +732,11 @@ A regression task needs targets shaped like the output, so `(N, Q, H)` quantile 
 | [tasks.py L266-L283](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/tasks.py#L266-L283) | `_StepTasks`: paradigm steps train categorical and multilabel only |
 | [tasks.py L405-L472](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/tasks.py#L405-L472) | `check_model` loss rule; `loss_terms` contract and the all-masked convention |
 | [tasks.py L812-L904](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/tasks.py#L812-L904) | `_RegressionAdapter` (the model for the new adapter) and `_ADAPTERS` |
-| [nn_model.py L1518-L1528](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L1518-L1528) | `PredictResult` is a two-array `NamedTuple` |
-| [nn_model.py L4078](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L4078) | `self.loss_fn = self.params.loss()`: the enum is called with no arguments |
-| [nn_model.py L6197-L6210](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L6197-L6210) | `_decode_classes`: the adapter's decoding, else an argmax over axis 1 |
-| [nn_model.py L6247-L6335](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L6247-L6335) | `iter_predict` and `predict_proba` task branches |
-| [plans.py L574](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/plans.py#L574) | the plan builds the loss with no arguments too (also L961) |
+| [nn_model.py L1520-L1530](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L1520-L1530) | `PredictResult` is a two-array `NamedTuple` |
+| [nn_model.py L4080](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4080) | `self.loss_fn = self.params.loss()`: the enum is called with no arguments |
+| [nn_model.py L6229-L6242](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L6229-L6242) | `_decode_classes`: the adapter's decoding, else an argmax over axis 1 |
+| [nn_model.py L6279-L6367](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L6279-L6367) | `iter_predict` and `predict_proba` task branches |
+| [plans.py L591](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/plans.py#L591) | the plan builds the loss with no arguments too (also L965) |
 | [streaming.py L438-L449](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/streaming.py#L438-L449) | `for_task` subscripts a three-kind dict |
 | [providers.py L343-L348](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/decisions/providers.py#L343-L348) | regression heads are refused as decision providers |
 | [test_losses.py L37-L43](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_losses.py#L37-L43) | every `Losses` member must build an `nn.Module` with no arguments |

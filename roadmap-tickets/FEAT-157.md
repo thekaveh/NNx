@@ -8,7 +8,7 @@ related_issues: [236, 506, 546, 547]
 status: READY
 ---
 
-**Category:** Training · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Training · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -281,7 +281,7 @@ with `shape(p) = 1 − p` (`"linear"`), `(1 + cos(π p)) / 2` (`"cosine"`) or `1
 
 5. `src/nnx/nn/nn_model.py` `_check_resume_horizon` L316: change `str(kind) == "linear_warmup_decay"` to `str(kind) in ("linear_warmup_decay", "wsd")` (an epoch-clock resume with the default warm-up would warm up over another length), and in its docstring "A resumed one-cycle / warmup-decay schedule" to "A resumed one-cycle / warmup-decay / WSD schedule".
 
-6. `src/nnx/plans.py` `_update_budget_problem` L1336–L1341: add `Schedulers.WSD: "total_steps",` to the mapping.
+6. `src/nnx/plans.py` `_update_budget_problem` L1328–L1333: add `Schedulers.WSD: "total_steps",` to the mapping.
 
 7. Docs:
    - `docs/capabilities.md` L17–L18: replace "`STEP`, `COSINE_ANNEALING`, `ONE_CYCLE` and `LINEAR_WARMUP_DECAY`." with "`STEP`, `COSINE_ANNEALING`, `ONE_CYCLE`, `LINEAR_WARMUP_DECAY`, `WSD` (warmup-stable-decay with a linear, cosine or 1-sqrt decay) and `CONSTANT`."
@@ -293,7 +293,7 @@ with `shape(p) = 1 − p` (`"linear"`), `(1 + cos(π p)) / 2` (`"cosine"`) or `1
    - `README.md` L293: `# Or: STEP, ONE_CYCLE, LINEAR_WARMUP_DECAY, WSD, CONSTANT`, then `uv run python -m scripts.docs.build_pypi_readme`.
    - Regenerate `docs/api.md`: `uv run python -m scripts.docs.build_api_reference`.
 
-8. `CHANGELOG.md`, `## [Unreleased]`, `### Added` (L63), as the last bullet of that list:
+8. `CHANGELOG.md`, `## [Unreleased]`, `### Added` (L65), as the last bullet of that list:
    ``- **Warmup-stable-decay and constant schedulers.** `Schedulers.WSD` (builder `.wsd(...)`) warms up linearly, holds the LR, and decays over the last `decay_fraction` of `total_steps` to 0 with a linear, cosine or 1-sqrt shape; `Schedulers.CONSTANT` (`.constant(...)`) keeps the optimizer's LR. Both work on the epoch and optimizer-update clocks; existing configurations keep their run ids.``
 
 9. Tests, appended to `tests/test_schedulers.py` (add `import math` and `import pytest` to its imports):
@@ -333,8 +333,8 @@ with `shape(p) = 1 − p` (`"linear"`), `(1 + cos(π p)) / 2` (`"cosine"`) or `1
 | [nn_scheduler_params_builder.py L39-L52](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_scheduler_params_builder.py#L39-L52) | `_PARAMS_FIELDS` |
 | [nn_scheduler_params_builder.py L216-L274](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_scheduler_params_builder.py#L216-L274) | `linear_warmup_decay` and `build()`'s message |
 | [_scheduler_clock.py L45-L47](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_scheduler_clock.py#L45-L47) | `HORIZON_KINDS` |
-| [nn_model.py L290-L332](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L290-L332) | `_check_resume_horizon` |
-| [plans.py L1328-L1355](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/plans.py#L1328-L1355) | `_update_budget_problem` |
+| [nn_model.py L293-L335](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L293-L335) | `_check_resume_horizon` |
+| [plans.py L1323-L1345](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/plans.py#L1323-L1345) | `_update_budget_problem` |
 | [test_params_round_trip.py L537-L556](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_params_round_trip.py#L537-L556) | The scheduler state-key invariant |
 | [test_builder_branching.py L447](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_builder_branching.py#L447) | `_PARAMS_FIELDS` must equal the init fields |
 | [AB §14](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/nnx_mapping_architecture_b.md) | P-SCHED (WSD kind S, CONSTANT, registry and branching M) |

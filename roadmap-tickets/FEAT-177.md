@@ -8,7 +8,7 @@ related_issues: [255, 994, 865, 956]
 status: READY
 ---
 
-**Category:** Interoperability · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop)
+**Category:** Interoperability · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`
 
 ## Summary
 
@@ -42,7 +42,7 @@ and the code enforces it: `_check_model` (L231-L276) refuses any `net` other tha
 **History.**
 - #255 (FEAT-038, closed) created the harness. Its Scope In was "Executable CPU conformance profiles for the FP32 feed-forward model under both exporters"; other architectures were left structural.
 - #994 (DEC-018, open) decides whether `nnx.export_conformance` stays in the runtime package or moves to `scripts/`. This ticket adds profiles to the module wherever it lives; it does not move it. If #994's option B lands first, apply the same diff to the moved file.
-- #865 (FIX-108, open) changes how `to_onnx` names its external-data file. The new profiles' records list every file the export writes, as the existing ones do, so they follow #865 with no change here.
+- #865 (FIX-108) changed how `to_onnx` names its external-data file; it landed on develop in #1168 (`a237f15`), and a `dynamo=True` export now writes `<name>.data` beside the file. The new profiles' records list every file the export writes, as the existing ones do, so they follow #865 with no change here.
 - #956 (FEAT-107, open) builds `to_onnx`'s export arguments in one place. No overlap: this ticket only calls `to_onnx`.
 - FIX-169 (this roadmap batch) adds a sentence to the `to_onnx` docstring and `docs/capabilities.md` saying executed parity covers only the 4-8-2 `FeedFwdNN`. Step 6 updates it.
 
@@ -540,13 +540,13 @@ and the code enforces it: `_check_model` (L231-L276) refuses any `net` other tha
      When the grep finds nothing, FIX-169 has not merged: leave both files, and add a comment on the FIX-169 pull request quoting these two replacements.
    - Regenerate `docs/api.md` (the module docstring and `to_onnx` docstring are rendered there): `uv run python -m scripts.docs.build_api_reference`.
 
-7. `CHANGELOG.md`, `[Unreleased]` → `### Added` (L63):
+7. `CHANGELOG.md`, `[Unreleased]` → `### Added` (L65):
 
    ```markdown
    - **Executed ONNX parity for TransformerNN and ConvNN.** `nnx.export_conformance` adds `transformer-fp32-torchscript`, `transformer-fp32-dynamo`, `conv-fp32-torchscript` and `conv-fp32-dynamo`: a small `TransformerNN` and `ConvNN` run in ONNX Runtime on CPU and match every PyTorch logit at batches 1, 2, 3 and 7 under both exporters. `TRANSFORMER_MODEL` and `CONV_MODEL` describe them.
    ```
 
-**Torch floor.** NNx supports torch ≥ 2.4. `to_onnx(dynamo=True)` raises `RuntimeError` "to_onnx(dynamo=True) requires torch>=2.5 …" on torch 2.4 (`nn_model.py` L4477-L4481), so on 2.4 both new dynamo profiles fail at their export stage, exactly as `feedfwd-fp32-dynamo` does today. No CI lane runs them there: the `floor-deps` lane installs no `onnx` / `onnxruntime`, so `test_export_conformance.py`'s runtime tests skip, and the `export-conformance` job uses the locked torch (2.15.0). The profiles were run only on torch 2.15.0; torch 2.5–2.14 are untested. `test_a_transformer_or_conv_profile_may_change_only_its_weights` builds `Profile` objects only and runs on every lane.
+**Torch floor.** NNx supports torch ≥ 2.4. `to_onnx(dynamo=True)` raises `RuntimeError` "to_onnx(dynamo=True) requires torch>=2.5 …" on torch 2.4 (`nn_model.py` L4497-L4501), so on 2.4 both new dynamo profiles fail at their export stage, exactly as `feedfwd-fp32-dynamo` does today. No CI lane runs them there: the `floor-deps` lane installs no `onnx` / `onnxruntime`, so `test_export_conformance.py`'s runtime tests skip, and the `export-conformance` job uses the locked torch (2.15.0). The profiles were run only on torch 2.15.0; torch 2.5–2.14 are untested. `test_a_transformer_or_conv_profile_may_change_only_its_weights` builds `Profile` objects only and runs on every lane.
 
 **Worker setup.** Branch from `develop`. `uv sync --frozen --extra onnx-runtime --extra onnx-dynamo --extra dev` installs onnx, onnxruntime and onnxscript, as the CI job does. Run the conformance tests with `NNX_REQUIRE_ONNX_RUNTIME=1` so a missing runtime fails instead of skipping. The six profiles take about 50 s on a laptop CPU.
 
@@ -573,7 +573,7 @@ and the code enforces it: `_check_model` (L231-L276) refuses any `net` other tha
 | [export_conformance.py L140-L214](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/export_conformance.py#L140-L214) | `Profile`, `options()` (`"features"`), `cases()` (`input_dim` width) |
 | [export_conformance.py L231-L276](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/export_conformance.py#L231-L276) | `_check_model` refuses every `net` but `feed_fwd` |
 | [export_conformance.py L393-L440](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/export_conformance.py#L393-L440) | `PROFILES` (two entries); `build_model` builds only `FeedFwdNN` |
-| [nn_model.py L4470-L4481](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L4470-L4481) | `to_onnx(dynamo=True)` refuses torch < 2.5 |
+| [nn_model.py L4490-L4501](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4490-L4501) | `to_onnx(dynamo=True)` refuses torch < 2.5 |
 | [tests/test_examples_smoke.py L641-L650](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_examples_smoke.py#L641-L650) | The test pinning the profile list |
 | [docs/export-conformance.md L17-L38](https://github.com/thekaveh/NNx/blob/747ac31/docs/export-conformance.md#L17-L38) | §1 tables and the scope sentence |
 | [docs/external-contracts.md L25](https://github.com/thekaveh/NNx/blob/747ac31/docs/external-contracts.md#L25) | Contract row |

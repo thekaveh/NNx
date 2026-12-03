@@ -8,7 +8,7 @@ related_issues: [972, 885]
 status: READY
 ---
 
-**Category:** Interoperability · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Interoperability · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -354,7 +354,7 @@ All edits are in `src/nnx/interop/gguf/writer.py` unless named otherwise. Line n
    - `examples/17_export_transformer_to_gguf.py` L90 (L91 after FEAT-175): `` "\n[gguf] For Q4_K_M / Q5_K_M / Q8_0 quantization, build `llama-quantize`\n" `` → `` "\n[gguf] Q8_0 and Q4_0 are written directly; for Q4_K_M / Q5_K_M / Q6_K, build `llama-quantize`\n" ``.
    - Regenerate `docs/api.md`: `uv run python -m scripts.docs.build_api_reference`.
 
-9. `CHANGELOG.md`, `[Unreleased]` → `### Added` (L63):
+9. `CHANGELOG.md`, `[Unreleased]` → `### Added` (L65):
 
    ```markdown
    - **Q8_0 and Q4_0 GGUF export.** `write_gguf(..., quantization="Q8_0")` and `"Q4_0"` quantize in Python with the `gguf` package instead of raising `ImportError`. Norms stay F32, a matrix whose rows are not whole 32-value blocks is written as F16 with a warning, and a Q4_0 file keeps its head at Q8_0, as llama.cpp's own tools do. K-quants still need `llama-quantize`.

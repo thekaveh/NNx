@@ -8,7 +8,7 @@ related_issues: [906, 1142, 525]
 status: READY
 ---
 
-**Category:** Model transforms · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Model transforms · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -521,7 +521,7 @@ The MLP result ([L15](https://github.com/thekaveh/NNx/blob/173f95b/research_note
 | [prune/magnitude.py L39-L45](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/prune/magnitude.py#L39-L45) | `magnitude_prune` signature: patterns, per-layer L1 |
 | [prune/magnitude.py L118-L141](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/prune/magnitude.py#L118-L141) | Two-phase selection and the parametrized-weight refusal `prune` mirrors |
 | [prune/_select.py L24-L36](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/prune/_select.py#L24-L36) | `_matched_linears` |
-| [_reparameterization.py L27-L55](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_reparameterization.py#L27-L55) | `legacy_reparameterizations`, `weight_reparameterization` |
+| [_reparameterization.py L34-L84](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_reparameterization.py#L34-L84) | `legacy_reparameterizations`, `weight_reparameterization` |
 | [_validation.py L50-L92](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_validation.py#L50-L92) | `require_finite_real`, the sparsity check |
 | [code/post_b/14_wanda.py L109-L137](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/post_b/14_wanda.py#L109-L137) | The study's Wanda core (`InputNormStat`, `wanda_prune_`) |
 | [code/post_b/14_wanda.py L177-L188](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/post_b/14_wanda.py#L177-L188) | The reference single-layer test the new test reproduces |

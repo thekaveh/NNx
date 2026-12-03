@@ -8,7 +8,7 @@ related_issues: [217, 218, 890, 1004]
 status: READY
 ---
 
-**Category:** Evaluation · **Priority:** P2 · **Size:** L · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Evaluation · **Priority:** P2 · **Size:** L · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -16,7 +16,7 @@ FEAT-201: NNx can calibrate probabilities (`nnx.calibration`) and abstain on low
 
 ## Context
 
-**What happens today.** NNx has no conformal code. The calibration guide puts it out of scope (`docs/concepts.md` §18, L2597-L2599):
+**What happens today.** NNx has no conformal code. The calibration guide puts it out of scope (`docs/concepts.md` §18, L2601-L2603):
 
 ```text
 - **Scope.** Categorical temperature scaling only. Conformal guarantees,
@@ -52,7 +52,7 @@ def conformal_quantile(scores, alpha):                     # ceil((n+1)(1-alpha)
 - #217 (FEAT-007, fitted calibration) left conformal out: "Out: conformal guarantees, provider-confidence calibration, online adaptation, and fitting on the final test set." This ticket adds it as its own module.
 - #218 (FEAT-008, abstention) put "guaranteed error rates" out and wrote "The ceiling is empirical." This ticket does not change abstention; FEAT-202 and FEAT-203 do.
 - #1004 made `test_split_id` required on `fit_temperature` and `select_threshold`. `fit_conformal_sets` follows it from the start: `test_split_id` is a required keyword and `None` is refused.
-- #890 (FIX-133, open) rewrites §18's **Split separation** bullet (L2526-L2535) and §19's **Threshold selection** bullet (L2693-L2697). This ticket edits neither: it changes only §18's **Scope** bullet (L2597-L2599) and adds a new section.
+- #890 (FIX-133): #1176 rewrote §18's **Split separation** bullet (now L2526-L2539, with a `test_split_id` paragraph) and §19's **Threshold selection** bullet (now L2697-L2704) on develop at `a237f15`. This ticket edits neither: it changes only §18's **Scope** bullet (L2601-L2603) and adds a new section.
 
 **Background for the worker.**
 - **Split conformal prediction** (Vovk, Gammerman & Shafer, *Algorithmic Learning in a Random World*, 2005; Lei et al., "Distribution-Free Predictive Inference for Regression", 2018, arXiv 1604.04173; tutorial: Angelopoulos & Bates, "A Gentle Introduction to Conformal Prediction", 2021, arXiv 2107.07511). A *score* `s(x, y)` says how badly label `y` fits row `x`. Compute the true label's score on `n` held-out calibration rows, take a threshold `qhat` from them, and predict the set `C(x) = {y : s(x, y) <= qhat}`. If the calibration rows and a new row are *exchangeable* (their joint distribution does not change when they are reordered, e.g. i.i.d. draws), then `P(y_true in C(x)) >= 1 - alpha`. The probability is *marginal*: over the new row and the calibration draw together, not per class and not for one fixed calibration split.
@@ -875,7 +875,7 @@ def conformal_quantile(scores, alpha):                     # ceil((n+1)(1-alpha)
 
 6. `docs/concepts.md`:
    - L8, the section list: replace `(§18–§29)` with `(§18–§30)`, and replace `and budgeted search.` at the end of that line with `budgeted search, and conformal prediction sets.`
-   - §18 **Scope** bullet (L2597-L2599). Old text:
+   - §18 **Scope** bullet (L2601-L2603). Old text:
 
      ```text
      - **Scope.** Categorical temperature scaling only. Conformal guarantees,
@@ -989,14 +989,14 @@ def conformal_quantile(scores, alpha):                     # ceil((n+1)(1-alpha)
 | [abstention.py L233-L243](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/abstention.py#L233-L243) | `_check_not_calibration_split`: the same refusal for threshold tuning |
 | [abstention.py L319-L417](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/abstention.py#L319-L417) | `_declared`: the shared reader of every probability source |
 | [abstention.py L466-L476](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/abstention.py#L466-L476) | `_read`: float64 probabilities, ids and decoded classes |
-| [concepts.md L2597-L2599](https://github.com/thekaveh/NNx/blob/747ac31/docs/concepts.md#L2597-L2599) | §18 puts "Conformal guarantees" out of scope |
+| [concepts.md L2601-L2603](https://github.com/thekaveh/NNx/blob/a237f15/docs/concepts.md#L2601-L2603) | §18 puts "Conformal guarantees" out of scope |
 | [test_public_api_exports.py L54-L95](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_public_api_exports.py#L54-L95) | the facade list to extend |
 | [api_reference_catalog.txt L669-L697](https://github.com/thekaveh/NNx/blob/747ac31/scripts/docs/api_reference_catalog.txt#L669-L697) | the end of §2, where the new catalog section goes |
 | [15_conformal.py L61-L70](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/gen_b/15_conformal.py) | the study's quantile (one rank high), LAC and APS scores |
 | [15_conformal.out](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/gen_b/15_conformal.out) | LAC 0.901 / 1.23, APS 0.893 / 1.58; validity 0.9013 above its own band; fit 0.47 ms |
 | [nnx_mapping_generative_b.md](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/nnx_mapping_generative_b.md) | §7 P-CONFORMAL change list, item 1 |
 | [libraries_specialized_infra.md](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/libraries_specialized_infra.md) | opportunity 4, native conformal prediction; TorchCP is LGPL |
-| #217, #218, #1004, #890 | conformal out of scope then; empirical ceiling; required `test_split_id`; open §18 / §19 docs fix |
+| #217, #218, #1004, #890 | conformal out of scope then; empirical ceiling; required `test_split_id`; §18 / §19 docs fix (#1176) |
 
 ## Scope
 

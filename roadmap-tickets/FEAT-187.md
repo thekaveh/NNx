@@ -15,7 +15,7 @@ FEAT-187: NNx cannot distill a language model on the student's own samples. `kd_
 
 ## Context
 
-**What happens today.** The only logit distillation objective, `KDObjective`, scores classification rows. It calls `require_row_logits` (`src/nnx/objectives.py` L416), which refuses a language model's output (`src/nnx/_step_helpers.py` L407-L415):
+**What happens today.** The only logit distillation objective, `KDObjective`, scores classification rows. It calls `require_row_logits` (`src/nnx/objectives.py` L421), which refuses a language model's output (`src/nnx/_step_helpers.py` L402-L410):
 
 ```python
 def require_row_logits(logits: torch.Tensor, paradigm: str) -> None:
@@ -57,7 +57,7 @@ But it took 78 lines of user code (L13), one-at-a-time `generate` calls (58.3 vs
 - **FEAT-186's helpers** (`nnx.paradigms.rl`): `_prompts_of(batch, *, owner)` reads a batch as a `(B, P)` `LongTensor` of prompt ids, or a tuple whose first item is one. `_completion_logits(forward, samples, output)` returns the `(N, C, V)` logits that predict each completion token of a `SampleBatch`, from one causal forward over each row's packed prompt and completion. FEAT-186's `GRPOObjective` is the pattern this objective follows: rollout seed, `check_run`, component state.
 - **FEAT-166's `GenerativeNNModel.sample(prompts_ids, *, num_generations, max_new_tokens, temperature, top_k, top_p, stop_token_ids, seed, pad_token_id) -> SampleBatch`**: given a 2-D tensor of prompt ids it returns, on the model's device and under `torch.no_grad()`, `prompt_ids` and bool `prompt_mask` `(N, P)`, `completion_ids` and bool `completion_mask` `(N, C)` (True up to and including the stop id), with `N = B · num_generations` rows in `repeat_interleave` order.
 - **FEAT-185's `FrozenModel(model, *, name, save="once")`**: a checkpointable component that writes a frozen model's weights once per run, to `runs/<run_id>/components/<name>.pt`, and puts only their digest in each checkpoint. The component registry registers the components an object lists in its `__nnx_components__` attribute (a tuple).
-- **NNx objectives** (`src/nnx/objectives.py`): an `Objective` returns `ObjectiveResult(terms, record)` per microbatch. A `LossTerm(name, numerator, denominator)` gives a sum and a count, and the shared update engine divides the window's summed numerators by its summed denominators. `KDObjective` (L348) runs its teacher with `pinned_eval` (`_step_helpers.py` L127), `torch.no_grad()` and `_own_precision` (`objectives.py` L464), and freezes it with `freeze_apart` (`_step_helpers.py` L173) in `check_run`. This objective does the same.
+- **NNx objectives** (`src/nnx/objectives.py`): an `Objective` returns `ObjectiveResult(terms, record)` per microbatch. A `LossTerm(name, numerator, denominator)` gives a sum and a count, and the shared update engine divides the window's summed numerators by its summed denominators. `KDObjective` (L348) runs its teacher with `pinned_eval` (`_step_helpers.py` L122), `torch.no_grad()` and `_own_precision` (`objectives.py` L469), and freezes it with `freeze_apart` (`_step_helpers.py` L168) in `check_run`. This objective does the same.
 
 **Proposal.**
 
@@ -655,11 +655,11 @@ But it took 78 lines of user code (L13), one-at-a-time `generate` calls (58.3 vs
 
 | Location | What it shows |
 |---|---|
-| [_step_helpers.py L407-L415](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_step_helpers.py#L407-L415) | `require_row_logits` refuses `(batch, time, vocab)` logits. |
-| [objectives.py L404-L420](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/objectives.py#L404-L420) | `KDObjective.__call__` calls it, then runs the teacher with `pinned_eval`, `no_grad` and `_own_precision`. |
-| [objectives.py L463-L478](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/objectives.py#L463-L478) | `_own_precision` for the frozen teacher. |
-| [_step_helpers.py L126-L137](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_step_helpers.py#L126-L137) | `pinned_eval`. |
-| [_step_helpers.py L173-L193](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_step_helpers.py#L173-L193) | `freeze_apart` and its refusal message. |
+| [_step_helpers.py L402-L410](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_step_helpers.py#L402-L410) | `require_row_logits` refuses `(batch, time, vocab)` logits. |
+| [objectives.py L405-L425](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/objectives.py#L405-L425) | `KDObjective.__call__` calls it, then runs the teacher with `pinned_eval`, `no_grad` and `_own_precision`. |
+| [objectives.py L468-L483](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/objectives.py#L468-L483) | `_own_precision` for the frozen teacher. |
+| [_step_helpers.py L121-L132](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_step_helpers.py#L121-L132) | `pinned_eval`. |
+| [_step_helpers.py L168-L188](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_step_helpers.py#L168-L188) | `freeze_apart` and its refusal message. |
 | [lm.md L475-L500](https://github.com/thekaveh/NNx/blob/747ac31/docs/lm.md#L475-L500) | §7: the integrations built on the LM path. |
 | [paradigms/__init__.py](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/paradigms/__init__.py) | The paradigm exports and docstring. |
 | [06_onpolicy_distill.out L5-L13](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/post_a/06_onpolicy_distill.out#L5-L13) | The `kd_objective` refusal, the three modes' learning curves, parity 0.0 and 1.5e-08, 58.3 vs 11.0 ms, 78 lines of user code. |

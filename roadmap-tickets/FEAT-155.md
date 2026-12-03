@@ -8,7 +8,7 @@ related_issues: [235, 502, 1136]
 status: READY
 ---
 
-**Category:** Training · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Training · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -204,7 +204,7 @@ FEAT-155: A registered optimizer factory receives parameter groups that hold onl
 
 5. Regenerate `docs/api.md` (docstrings of `NNParamGroupSpec` and the module change): `uv run python -m scripts.docs.build_api_reference`.
 
-6. `CHANGELOG.md`, `## [Unreleased]`, `### Added` (L63), as the last bullet of that list:
+6. `CHANGELOG.md`, `## [Unreleased]`, `### Added` (L65), as the last bullet of that list:
    ``- **Optimizer factories receive parameter names.** Every param group a registered factory gets carries `param_names` and `nnx_spec` (the owning spec's pattern), and `NNParamGroupSpec(options={...})` adds per-group settings for the factory, so a factory can route parameters by name (Muon for hidden matrices, AdamW for the rest). Built-in optimizers refuse `options`; configurations without options keep their run ids.``
 
 7. Tests, in `tests/test_optimizer_factories.py` (add `import inspect` and `import math` to its imports):

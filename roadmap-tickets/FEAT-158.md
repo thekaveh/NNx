@@ -8,7 +8,7 @@ related_issues: [251, 215]
 status: READY
 ---
 
-**Category:** Training · **Priority:** P3 · **Size:** S · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Training · **Priority:** P3 · **Size:** S · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -16,7 +16,7 @@ FEAT-158: `CausalLMTask` has no z-loss, so a language-model run that wants it ha
 
 ## Context
 
-**What happens today.** `CausalLMObjective.__call__` returns one term (`src/nnx/lm_tasks.py` L553–L566):
+**What happens today.** `CausalLMObjective.__call__` returns one term (`src/nnx/lm_tasks.py` L554–L567):
 
 ```python
         logits = self.task.logits(model, inputs, targets)
@@ -41,11 +41,12 @@ Its parity check against a raw PyTorch loop (CE + z-loss) was `max |loss_nnx - l
 **History.**
 - #251 (FEAT-034) added `CausalLMTask`, its objective (`"token_ce"` term, valid-token denominator) and its eval step (validation `loss` = unsmoothed NLL). This ticket keeps both definitions: the validation `loss` stays the NLL, and z-loss is reported as an extra metric.
 - #215 (FEAT-005) added component state. The task's `state()` is checkpointed as `"lm.causal_task"`, and `check_component_state` refuses a resume whose task state differs, naming the changed keys. Adding `z_loss` to `state()` therefore makes a changed z-loss weight a refused resume, with no new code.
+- #1160 (for #984, merged after `747ac31`) moved the "float16 and bfloat16 widen to float32" rule into `nnx._dtypes.full_precision`, which `_token_nll` now calls. `z_sum` calls it too instead of repeating the rule.
 
 **Background for the worker.**
 - *`LossTerm(name, numerator, denominator, reduction="mean", weight=1.0)`* (`src/nnx/objectives.py` L82–L150): one term of a microbatch's loss. The shared update engine divides the numerator by the window's total denominator, multiplies by `weight`, and sums the terms. `term.value` is this microbatch's own `numerator / denominator` (`None` when the denominator is 0).
 - *`ObjectiveResult(terms, record)`* (L178–L198): `loss()` is `Σ weight × value` over the terms with a nonzero weight and samples.
-- *`token_sums`* (`src/nnx/lm_tasks.py` L451–L506): returns the CE sum, the NLL sum, the correct count and `n`, the number of valid positions.
+- *`token_sums`* (`src/nnx/lm_tasks.py` L452–L507): returns the CE sum, the NLL sum, the correct count and `n`, the number of valid positions.
 - *Valid positions*: target positions not equal to `ignore_id` or `pad_id` and not masked by the batch's loss mask (`task.valid(targets, loss_mask)`).
 - *Z-loss*: PaLM (Chowdhery et al., 2022, "PaLM: Scaling Language Modeling with Pathways", arXiv:2204.02311, §5) adds `1e-4 × log²Z` per token, where `Z = Σ_v exp(logit_v)` is the softmax normalizer, "to encourage the softmax normalizer log(Z) to be close to 0", which they found increases training stability. `log Z` is `torch.logsumexp(logits, dim=-1)`.
 - *Run-id invariant*: a field at its default is left out of `state()`, so configurations that existed before keep their identity (see the module docstring of `src/nnx/nn/params/nn_transformer_params.py`). At `747ac31` the objective is not part of `NNRun.state()`, so z-loss cannot change a run id yet; omitting `z_loss` at 0 keeps task states, checkpoints and (once FIX-161 records the objective) run ids unchanged.
@@ -87,14 +88,12 @@ Its parity check against a raw PyTorch loop (CE + z-loss) was `max |loss_nnx - l
              positions (differentiable). Half-precision logits are widened to
              float32 first; float32 and float64 logits are used as they are.
              Cost: one ``(n, V)`` copy of the scored rows."""
-             rows = logits[valid.to(logits.device)]
-             if rows.dtype in (torch.float16, torch.bfloat16):
-                 rows = rows.float()
+             rows = full_precision(logits[valid.to(logits.device)])
              return torch.logsumexp(rows, dim=-1).pow(2).sum()
      ```
-     With no valid position, `rows` is `(0, V)` and the sum is a 0 that keeps the graph, like `token_sums`.
+     With no valid position, `rows` is `(0, V)` and the sum is a 0 that keeps the graph, like `token_sums`. `full_precision` is the shared widening rule (`nnx._dtypes`, [L11-L14](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_dtypes.py#L11-L14)) that `_token_nll` also uses; `lm_tasks.py` already imports it ([L56](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/lm_tasks.py#L56)).
 
-2. `_record` (L515): add a keyword `z_loss: Optional[float] = None` after `with_perplexity`, and before the `return`:
+2. `_record` (L516): add a keyword `z_loss: Optional[float] = None` after `with_perplexity`, and before the `return`:
    ```python
        if z_loss is not None:  # FEAT-158: the unweighted per-token z-loss, only when the task sets z_loss
            metrics["z_loss"] = z_loss
@@ -141,7 +140,7 @@ Its parity check against a raw PyTorch loop (CE + z-loss) was `max |loss_nnx - l
    - `docs/quickstart-recipes.md` L795: add `, z_loss=0.0` after `smoothing=0.0` in the signature.
    - Regenerate `docs/api.md`: `uv run python -m scripts.docs.build_api_reference`.
 
-6. `CHANGELOG.md`, `## [Unreleased]`, `### Added` (L63), as the last bullet of that list:
+6. `CHANGELOG.md`, `## [Unreleased]`, `### Added` (L65), as the last bullet of that list:
    ``- **Z-loss for the causal-LM task.** `CausalLMTask(z_loss=1e-4)` adds PaLM's `logsumexp(logits)²` term over the valid tokens, weighted by `z_loss`; training and validation records report the per-token value as `metrics["z_loss"]`. The default `0` changes nothing.``
 
 7. Tests, in `tests/test_causal_lm_task.py`, in a new section `# --- FEAT-158: z-loss ---` placed **before** the `lm_tasks_without_batched_probes` fixture (L926): that fixture reloads `nnx.lm_tasks`, and a test that runs after it in the same process sees a second `CausalLMTask` class.
@@ -171,10 +170,10 @@ Its parity check against a raw PyTorch loop (CE + z-loss) was `max |loss_nnx - l
 
 | Location | What it shows |
 |---|---|
-| [lm_tasks.py L159-L245](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/lm_tasks.py#L159-L245) | `CausalLMTask` fields, validation, `state()`, `from_state()` |
-| [lm_tasks.py L451-L506](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/lm_tasks.py#L451-L506) | `token_sums` |
-| [lm_tasks.py L515-L593](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/lm_tasks.py#L515-L593) | `_record`, `CausalLMObjective` and its component checks |
-| [lm_tasks.py L596-L631](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/lm_tasks.py#L596-L631) | `CausalLMEval` |
+| [lm_tasks.py L160-L246](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/lm_tasks.py#L160-L246) | `CausalLMTask` fields, validation, `state()`, `from_state()` |
+| [lm_tasks.py L452-L507](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/lm_tasks.py#L452-L507) | `token_sums` |
+| [lm_tasks.py L516-L594](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/lm_tasks.py#L516-L594) | `_record`, `CausalLMObjective` and its component checks |
+| [lm_tasks.py L597-L632](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/lm_tasks.py#L597-L632) | `CausalLMEval` |
 | [objectives.py L82-L198](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/objectives.py#L82-L198) | `LossTerm`, `ObjectiveResult.loss()` |
 | [test_causal_lm_task.py L926-L940](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_causal_lm_task.py#L926-L940) | The reload fixture the new tests must precede |
 | [docs/lm.md L328-L366](https://github.com/thekaveh/NNx/blob/747ac31/docs/lm.md#L328-L366) | The task's documented settings and records |

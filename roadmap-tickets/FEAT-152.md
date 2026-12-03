@@ -8,7 +8,7 @@ related_issues: [510, 264]
 status: READY
 ---
 
-**Category:** Training · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Training · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -139,7 +139,7 @@ FEAT-152: `train(compile=CompileSpec())` refuses every objective run and every b
    - `docs/feature-composition.yaml`, `MT-05`: `features: [torch.compile, custom train step or fp16 precision]`; `entry_point: NNModel.train(compile=CompileSpec(), train_step_fn=... | precision=fp16)`; `expected: Refused up front; compile covers the built-in train step and objectives in FP32 or BF16 on built-in non-graph nets.` Regenerate `docs/feature-composition.md` with `uv run python scripts/check_feature_composition.py --render` and verify with `--check`.
    - `uv run python -m scripts.docs.build_api_reference` (the `ObjectiveContext` docstring is in `docs/api.md`).
 
-8. `CHANGELOG.md`, `[Unreleased]` → `### Added` (L63): add these two bullets as the last bullets of that list. ``- **`compile=` covers objective runs and bf16.** `train(compile=CompileSpec(), objective=...)` compiles the objective's forward (through `ObjectiveContext.forward` and the causal-LM task) and its backward, and bf16 runs compile too. Custom `train_step_fn`, fp16, custom and graph nets and topology-changing callbacks stay refused.`` Then: ``- **`ObjectiveContext.forward(*args, **kwargs)`** calls the model's net the way NNx does (compiled under `compile=`).``
+8. `CHANGELOG.md`, `[Unreleased]` → `### Added` (L65): add these two bullets as the last bullets of that list. ``- **`compile=` covers objective runs and bf16.** `train(compile=CompileSpec(), objective=...)` compiles the objective's forward (through `ObjectiveContext.forward` and the causal-LM task) and its backward, and bf16 runs compile too. Custom `train_step_fn`, fp16, custom and graph nets and topology-changing callbacks stay refused.`` Then: ``- **`ObjectiveContext.forward(*args, **kwargs)`** calls the model's net the way NNx does (compiled under `compile=`).``
 
 **Worker setup.** Branch from `develop` after FEAT-151 merges. `uv sync --frozen --all-extras` installs torch and every extra the tests need.
 
@@ -164,16 +164,16 @@ FEAT-152: `train(compile=CompileSpec())` refuses every objective run and every b
 
 | Location | What it shows |
 |---|---|
-| [nn_model.py L2223-L2257](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L2223-L2257) | `_compile_session` and every refusal |
-| [nn_model.py L3087-L3145](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L3087-L3145) | `_objective_microbatch`: the engine's backward runs outside any session context |
-| [nn_model.py L3279-L3286](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L3279-L3286) | the default step's `session.backward()` pattern |
-| [nn_model.py L6525-L6530](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L6525-L6530) | `_net_forward`: compile session or DDP wrapper |
-| [lm_tasks.py L431-L433](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/lm_tasks.py#L431-L433) | `CausalLMTask.logits` calls `model.net` directly |
+| [nn_model.py L2225-L2259](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L2225-L2259) | `_compile_session` and every refusal |
+| [nn_model.py L3089-L3147](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L3089-L3147) | `_objective_microbatch`: the engine's backward runs outside any session context |
+| [nn_model.py L3281-L3288](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L3281-L3288) | the default step's `session.backward()` pattern |
+| [nn_model.py L6557-L6562](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L6557-L6562) | `_net_forward`: compile session or DDP wrapper |
+| [lm_tasks.py L432-L434](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/lm_tasks.py#L432-L434) | `CausalLMTask.logits` calls `model.net` directly |
 | [objectives.py L154-L175](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/objectives.py#L154-L175) | `ObjectiveContext`: no forward helper |
 | [compilation.py L14-L21](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/compilation.py#L14-L21) | documented scope |
 | [compilation.py L405-L420](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/compilation.py#L405-L420) | per-call snapshot and strict-recompile patch |
 | [test_compile_execution.py L448-L461](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_compile_execution.py#L448-L461) | refusal test with the bf16 line |
-| [docs/concepts.md L3655-L3659](https://github.com/thekaveh/NNx/blob/747ac31/docs/concepts.md#L3655-L3659) | §28 scope text |
+| [docs/concepts.md L3662-L3666](https://github.com/thekaveh/NNx/blob/a237f15/docs/concepts.md#L3662-L3666) | §28 scope text |
 | [docs/feature-composition.yaml L321-L330](https://github.com/thekaveh/NNx/blob/747ac31/docs/feature-composition.yaml#L321-L330) | MT-05 row |
 | [performance_avenues.md](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/performance_avenues.md) | §2: scope, per-call snapshot, +139 µs wrapper |
 | [nnx_mapping_generative_a.md](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/nnx_mapping_generative_a.md) | Q5 A4: compile refused for objectives |

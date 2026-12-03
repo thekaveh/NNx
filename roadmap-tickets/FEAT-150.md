@@ -8,7 +8,7 @@ related_issues: [190, 928]
 status: READY
 ---
 
-**Category:** Fluent API · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop)
+**Category:** Fluent API · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`
 
 ## Summary
 
@@ -263,7 +263,7 @@ def _training_bar(n_iter: Optional[int]) -> tqdm:
 
 8. `docs/concepts.md` L388: after "So notebook output that captures the line is identical wherever it executes." add "A run whose training parameters set `verbose=False` prints neither this line nor its run-details table nor the progress bar."
 
-9. `CHANGELOG.md`, under `## [Unreleased]` → `### Added` (L63), after the last bullet of that list:
+9. `CHANGELOG.md`, under `## [Unreleased]` → `### Added` (L65), after the last bullet of that list:
 
    ```markdown
    - **`train()` can run silently.** `NNTrainParams(verbose=False)` and `NNTrainerParams(verbose=False)` (or `NNTrainerParams.builder().verbose(False)`) stop `NNModel.train()` and `Trainer.train()` printing the run-details table, the progress bar and the "Run saved to" line. The default, `True`, keeps today's output; `verbose` is not part of the run id. `NNX_TQDM_DISABLE` still hides the progress bar on its own.
@@ -294,10 +294,10 @@ This change was applied to a copy of `747ac31` and run there: the new file passe
 
 | Link | What it shows |
 |---|---|
-| [nn_model.py L5631-L5632](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L5631-L5632) | `NNModel.train` prints the "Run Details..." table on every writing run |
-| [nn_model.py L5725](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L5725) | The progress bar is opened |
-| [nn_model.py L6071-L6072](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L6071-L6072) | The "Run saved to" line |
-| [nn_model.py L2720-L2726](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L2720-L2726) | `_training_bar`: the environment variable is the only switch |
+| [nn_model.py L5663-L5664](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5663-L5664) | `NNModel.train` prints the "Run Details..." table on every writing run |
+| [nn_model.py L5757](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5757) | The progress bar is opened |
+| [nn_model.py L6103-L6104](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L6103-L6104) | The "Run saved to" line |
+| [nn_model.py L2722-L2728](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L2722-L2728) | `_training_bar`: the environment variable is the only switch |
 | [trainer.py L747-L756](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/trainer/trainer.py#L747-L756) | `Trainer.train` prints its table and opens the bar |
 | [trainer.py L968-L969](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/trainer/trainer.py#L968-L969) | `Trainer.train` prints the "Run saved to" line |
 | [nn_run.py L166-L170](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_run.py#L166-L170) | `_print_run_saved`, shared since #190 |

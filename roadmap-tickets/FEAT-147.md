@@ -310,9 +310,9 @@ so a window with T terms over P trained parameters launches up to T × P multipl
 
 | Link | What it shows |
 |---|---|
-| [nn_model.py L1939-L1942](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L1939-L1942) | `_scale_gradients`: one `mul_` per parameter |
-| [nn_model.py L3320-L3339](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L3320-L3339) | Its four calls at a committed update (1 / W, short window, DDP) |
-| [nn_model.py L1715-L1730](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L1715-L1730) | `_loss_terms` back-propagates `loss × N`, so even a one-batch window rescales by 1 / N |
+| [nn_model.py L1941-L1944](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L1941-L1944) | `_scale_gradients`: one `mul_` per parameter |
+| [nn_model.py L3322-L3341](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L3322-L3341) | Its four calls at a committed update (1 / W, short window, DDP) |
+| [nn_model.py L1717-L1732](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L1717-L1732) | `_loss_terms` back-propagates `loss × N`, so even a one-batch window rescales by 1 / N |
 | [_update_engine.py L421-L451](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_update_engine.py#L421-L451) | `_assign_gradients`: `grad.mul_(scale)` per term and parameter |
 | [_update_engine.py L280-L298](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_update_engine.py#L280-L298) | When a window turns out of place (hooks or a refused buffer) |
 | [_update_engine.py L559-L565](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_update_engine.py#L559-L565) | `_term_scale` |

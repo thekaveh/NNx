@@ -280,8 +280,8 @@ The imperative paradigm steps (SimCLR, BYOL, ...) refuse accumulation through `_
 | [objectives.py L202-L232](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/objectives.py#L202-L232) | `Objective`, its `nonfinite` attribute and the `check_accumulation` hook. |
 | [objectives.py L269-L284](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/objectives.py#L269-L284) | `_check_objective_run`: `check_run`, then `check_accumulation`; no engine refusal. |
 | [ranking.py L583-L609](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/ranking.py#L583-L609) | `RankingObjective`'s hand-written refusal, the only built-in one. |
-| [_step_helpers.py L375-L389](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_step_helpers.py#L375-L389) | The imperative paradigm steps' accumulation refusal (not an objective). |
-| [nn_model.py L5342-L5348](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L5342-L5348) | `NNModel.train` calls the check with the run's window. |
+| [_step_helpers.py L370-L384](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_step_helpers.py#L370-L384) | The imperative paradigm steps' accumulation refusal (not an objective). |
+| [nn_model.py L5374-L5380](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5374-L5380) | `NNModel.train` calls the check with the run's window. |
 | [trainer.py L524-L529](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/trainer/trainer.py#L524-L529) | `Trainer.train` calls it too. |
 | [concepts.md L1226-L1241](https://github.com/thekaveh/NNx/blob/747ac31/docs/concepts.md#L1226-L1241) | The window rule and the documented hooks. |
 | [08_siglip.out](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/gen_a/08_siglip.out) | The 6.279 relative gradient difference between one 128-pair batch and two accumulated 64-pair halves. |

@@ -8,7 +8,7 @@ related_issues: [217, 218, 890, 1004]
 status: READY
 ---
 
-**Category:** Evaluation · **Priority:** P3 · **Size:** L · **Evidence:** read at `747ac31` (develop)
+**Category:** Evaluation · **Priority:** P3 · **Size:** L · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`
 
 ## Summary
 
@@ -54,7 +54,7 @@ The NumPy optimizer was also checked against `torch.optim.LBFGS` (strong Wolfe) 
 - #217 (FEAT-007) built `nnx.calibration` as temperature scaling only and put "vector / matrix scaling" out of scope in `docs/concepts.md` §18. FEAT-201 rewrites that scope line first; this ticket edits FEAT-201's text.
 - #218 (FEAT-008) made abstention read a `CalibratedPrediction`'s own `decoded`; this ticket keeps that for the raw view and the temperature view.
 - #1004 made `test_split_id` required on `fit_temperature`; the new fits require it the same way.
-- #890 (FIX-133, open) rewrites §18's **Split separation** bullet (L2526-L2535); this ticket does not touch it.
+- #890 (FIX-133): #1176 rewrote §18's **Split separation** bullet on develop (L2526-L2539 at `a237f15`, with a new `test_split_id` paragraph), so the §18 lines after it moved down 4; this ticket does not touch it.
 
 **Background for the worker.**
 - **Temperature, vector and matrix scaling** (Guo, Pleiss, Sun & Weinberger, "On Calibration of Modern Neural Networks", ICML 2017, arXiv 1706.04599, §4.2). For logits `z` of `C` classes: temperature scaling serves `softmax(z / T)` (1 parameter); vector scaling `softmax(z * w + b)` with a per-class scale `w` and bias `b` (`2C` parameters); matrix scaling `softmax(z @ W.T + b)` with a `C x C` matrix (`C^2 + C`). All three are fitted by minimizing the negative log-likelihood (NLL) of a held-out calibration split; the NLL is convex in the parameters of each. Vector scaling contains every temperature (`w = 1/T`, `b = 0`) and matrix scaling contains every vector map (diagonal `W`), so on the same split the fitted NLL can only go down from temperature to vector to matrix.
@@ -932,7 +932,7 @@ The NumPy optimizer was also checked against `torch.optim.LBFGS` (strong Wolfe) 
 
 12. `docs/concepts.md` §18:
     - intro (L2512-L2513): `split and serves `softmax(logits / T)`. The argmax never changes, only the` / `confidence.` becomes `split and serves `softmax(logits / T)`. The argmax never changes, only the` / `confidence. Vector and matrix scaling fit more parameters and can change it.` (the sentence that follows is unchanged);
-    - after the **Fit failure.** bullet (ends L2546) add:
+    - after the **Fit failure.** bullet (ends L2550) add:
 
       ```text
       - **Vector and matrix scaling.** `fit_vector_scaling` fits
@@ -950,8 +950,8 @@ The NumPy optimizer was also checked against `torch.optim.LBFGS` (strong Wolfe) 
         `calibrated_probabilities` with the metrics below.
       ```
 
-    - **Calibrated output** (L2568): `- `calibrated_probabilities` and `decoded` (the raw argmax);` becomes `- `calibrated_probabilities`, `decoded` (the raw argmax) and, for vector and` / `  matrix scaling, `calibrated_decoded` (the calibrated argmax);`;
-    - **Metrics** (L2574): `The module provides four metrics:` becomes `five metrics:`, and after the `expected_calibration_error` item add:
+    - **Calibrated output** (L2572): `- `calibrated_probabilities` and `decoded` (the raw argmax);` becomes `- `calibrated_probabilities`, `decoded` (the raw argmax) and, for vector and` / `  matrix scaling, `calibrated_decoded` (the calibrated argmax);`;
+    - **Metrics** (L2578): `The module provides four metrics:` becomes `five metrics:`, and after the `expected_calibration_error` item add:
 
       ```text
           - `adaptive_ece(probabilities, targets, n_bins=15)`: the ECE over
@@ -960,7 +960,7 @@ The NumPy optimizer was also checked against `torch.optim.LBFGS` (strong Wolfe) 
             nearly empty when confidences cluster near 1.
       ```
 
-    - **Serialization** (L2591-L2596): append `Vector and matrix calibrators are` / `  `"vector_scaling"` / `"matrix_scaling"` states of the same format; each` / `  class loads only its own kinds.`;
+    - **Serialization** (L2595-L2600): append `Vector and matrix calibrators are` / `  `"vector_scaling"` / `"matrix_scaling"` states of the same format; each` / `  class loads only its own kinds.`;
     - **Scope** — FEAT-201's text:
 
       ```text
@@ -1018,9 +1018,9 @@ The NumPy optimizer was also checked against `torch.optim.LBFGS` (strong Wolfe) 
 | [abstention.py L1111-L1138](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/abstention.py#L1111-L1138) | `_view` reads `source.decoded` (L1124) |
 | [test_calibration.py L571-L606](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_calibration.py#L571-L606) | import-isolation test the module must keep passing |
 | [test_public_api_exports.py L185-L208](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_public_api_exports.py#L185-L208) | calibration export list |
-| [concepts.md L2508-L2605](https://github.com/thekaveh/NNx/blob/747ac31/docs/concepts.md#L2508-L2605) | §18 |
+| [concepts.md L2508-L2609](https://github.com/thekaveh/NNx/blob/a237f15/docs/concepts.md#L2508-L2609) | §18 |
 | [libraries_specialized_infra.md](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/libraries_specialized_infra.md) | opportunity 7; netcal row "Replicate vector/matrix scaling, adaptive ECE" |
-| #217, #218, #890, #1004 | calibration scope; abstention's decoded rule; open §18 docs fix; required `test_split_id` |
+| #217, #218, #890, #1004 | calibration scope; abstention's decoded rule; §18 docs fix (#1176); required `test_split_id` |
 
 ## Scope
 

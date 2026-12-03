@@ -141,9 +141,9 @@ FEAT-154: A `Callback` sees training only at epoch and update boundaries; nothin
 | Location | What it shows |
 |---|---|
 | [callbacks.py L34-L71](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/callbacks.py#L34-L71) | `Callback` hooks and the `distributed` contract; no per-batch hook |
-| [nn_model.py L5824-L5862](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L5824-L5862) | batch loop: step, record, counters, DDP stop gather |
-| [nn_model.py L5775-L5788](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L5775-L5788) | per-epoch `ddp_listening` agreement (#768) |
-| [nn_model.py L6884-L6890](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L6884-L6890) | `_dispatch_update`, the pattern the new dispatcher follows |
+| [nn_model.py L5856-L5894](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5856-L5894) | batch loop: step, record, counters, DDP stop gather |
+| [nn_model.py L5807-L5820](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5807-L5820) | per-epoch `ddp_listening` agreement (#768) |
+| [nn_model.py L6916-L6922](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L6916-L6922) | `_dispatch_update`, the pattern the new dispatcher follows |
 | [trainer.py L831-L862](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/trainer/trainer.py#L831-L862) | `Trainer` batch loop |
 | [libraries_training_frameworks.md](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/libraries_training_frameworks.md) | top-10 item 1: per-step hooks, `on_train_batch_end(ctx, batch_idx, step)` sketch |
 | [nnx_mapping_architecture_b.md](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/nnx_mapping_architecture_b.md) | §14 P-STEP-HOOKS |

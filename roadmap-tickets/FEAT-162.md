@@ -8,7 +8,7 @@ related_issues: [1136, 885, 886, 999]
 status: READY
 ---
 
-**Category:** Training · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop)
+**Category:** Training · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`
 
 ## Summary
 
@@ -152,7 +152,7 @@ class MLflowLogger(Logger):
    - `docs/capabilities.md` Callbacks bullet: after FEAT-161's "with `CSVLogger`" add "and `MLflowLogger` (`mlflow` extra)".
    - `scripts/docs/api_reference_catalog.txt` §7.1: after `@api nnx.loggers.CSVLogger` add `@api nnx.loggers.MLflowLogger`; then `uv run python -m scripts.docs.build_api_reference`.
 
-7. `CHANGELOG.md`, `## [Unreleased]`, `### Added` (L63), as the last bullet of that list:
+7. `CHANGELOG.md`, `## [Unreleased]`, `### Added` (L65), as the last bullet of that list:
    ``- **MLflow logger.** `nnx.MLflowLogger(experiment, run_name=None, tracking_uri=None)` (`pip install "thekaveh-nnx[mlflow]"`) logs each fit as an MLflow run: the NNx configuration as params, every epoch's scalars as metrics, `nnx.run_id` and the provenance fingerprint and attempt id as tags, and the final status.``
 
 8. Tests:

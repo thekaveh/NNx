@@ -8,7 +8,7 @@ related_issues: [218, 890, 909, 1001]
 status: READY
 ---
 
-**Category:** Decisions · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Decisions · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -40,7 +40,7 @@ and a policy checks a row's score against a threshold in `[0, 1]` (`AbstentionPo
 - #218 (FEAT-008) defined the two kinds and the policy artifact (`nnx.abstention/1`).
 - #909 (FEAT-060, open) moves the body of `abstention.decide` into `nnx/decisions/selective.py`. This ticket does not touch `decide`'s body: `decide`, `decide_result` and `DecisionJob.ask` already call `policy._check(...)` before scoring, and the new check inside `_check` refuses a set-size policy there. Whichever of the two lands second keeps that call; no merge conflict on `decide`.
 - #1001 (DEC-025, open) decides the shared input-modality rule of `DecisionJob` and the benchmark. Unrelated to policy kinds; linked because this ticket adds one refusal to `benchmark.evaluate`'s policy checks, next to code DEC-025's outcome may move.
-- #890 (FIX-133, open) rewrites §19's **Threshold selection** bullet (`docs/concepts.md` L2693-L2697). This ticket adds a new bullet after **Policies** (L2621-L2625) and does not touch #890's lines.
+- #890 (FIX-133): #1176 rewrote §19's **Threshold selection** bullet on develop (`docs/concepts.md` L2697-L2704 at `a237f15`) and added a `test_split_id` paragraph to §18's **Split separation** bullet, so the §19 lines cited here moved down 4. This ticket adds a new bullet after **Policies** (L2625-L2629) and does not touch #890's lines.
 
 **Background for the worker.**
 - **Conformal prediction sets** (FEAT-201, `nnx.conformal`): `fit_conformal_sets` returns a `ConformalSets` artifact with an `id` (`"sha256:<hex>"`); `ConformalSets.predict(source, labels=..., model_id=..., sample_ids=...)` returns `PredictionSets` with `sets` (`(N, C)` bool), `sizes`, `probabilities` (float64), `decoded`, `sample_ids`, `labels`, `model_id`, `input_field`, `calibrator_id` and `conformal_id`. A set holds the true label with probability at least `1 - alpha` (Angelopoulos & Bates, "A Gentle Introduction to Conformal Prediction", 2021, arXiv 2107.07511). Sets can be empty (APS) or hold several labels.
@@ -320,7 +320,7 @@ and a policy checks a row's score against a threshold in `[0, 1]` (`AbstentionPo
      :meth:`AbstentionPolicy.from_conformal`.
    ```
 
-6. `src/nnx/decisions/benchmark.py`, `evaluate`, inside `if policy is not None:` directly after `_text(model_id, "model_id")` (L1282):
+6. `src/nnx/decisions/benchmark.py`, `evaluate`, inside `if policy is not None:` directly after `_text(model_id, "model_id")` (L1286):
 
    ```python
            if policy.kind == "set_size":
@@ -332,7 +332,7 @@ and a policy checks a row's score against a threshold in `[0, 1]` (`AbstentionPo
 
    `decide`, `decide_result` and `DecisionJob.ask` need no edit: they call `_check(..., "probabilities", None)` without a `conformal_id`, which now raises `AbstentionSchemaError` (wrapped as `InvalidJob` by `DecisionJob.ask`) before any provider call.
 
-7. `docs/concepts.md` §19: after the **Policies** bullet (ends L2625, "threshold, so 1.0 still accepts a score of exactly 1.") add:
+7. `docs/concepts.md` §19: after the **Policies** bullet (ends L2629, "threshold, so 1.0 still accepts a score of exactly 1.") add:
 
    ```text
    - **Set-size policies.** `AbstentionPolicy.from_conformal(sets,
@@ -589,8 +589,8 @@ and a policy checks a row's score against a threshold in `[0, 1]` (`AbstentionPo
 | [abstention.py L1451-L1496](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/abstention.py#L1451-L1496) | `decide` calls `_check` (L1476) before scoring |
 | [jobs.py L418-L441](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/decisions/jobs.py#L418-L441) | `DecisionJob.ask` checks the policy before any call |
 | [result.py L280-L294](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/result.py#L280-L294) | `decide_result` checks the policy before any call |
-| [benchmark.py L1272-L1282](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/decisions/benchmark.py#L1272-L1282) | `evaluate`'s policy checks |
-| [concepts.md L2621-L2625](https://github.com/thekaveh/NNx/blob/747ac31/docs/concepts.md#L2621-L2625) | §19 **Policies** bullet |
+| [benchmark.py L1276-L1286](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/decisions/benchmark.py#L1276-L1286) | `evaluate`'s policy checks |
+| [concepts.md L2625-L2629](https://github.com/thekaveh/NNx/blob/a237f15/docs/concepts.md#L2625-L2629) | §19 **Policies** bullet |
 | [15_conformal.out](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/gen_b/15_conformal.out) | 452 / 2000 rows differ between "non-empty" and "singleton"; singleton policy coverage 0.774, risk 0.103 |
 | [nnx_mapping_generative_b.md](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/nnx_mapping_generative_b.md) | §7 P-CONFORMAL change list, item 2 |
 | #218, #909, #1001, #890 | the policy artifact; `decide` move; modality rule; §19 docs fix |

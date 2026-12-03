@@ -8,7 +8,7 @@ related_issues: [242, 1144]
 status: READY
 ---
 
-**Category:** Training · **Priority:** P1 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Training · **Priority:** P1 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -133,7 +133,7 @@ Every per-batch classification record reaches this function:
 
 5. No other source file changes: `_metrics.py`, `nn_model.py`, `tasks.py`, `objectives.py`, `_step_helpers.py` and the paradigm steps all reach the new code through `of()`. `_classification_edp_for_loss`'s all-masked branch (L1862-L1870) stays as it is (see #1144 under History).
 
-6. Regenerate the API reference, because the class and `of()` docstrings changed: `uv run python -m scripts.docs.build_api_reference` (it rewrites `docs/api.md` around L12045 and L12111; commit the result).
+6. Regenerate the API reference, because the class and `of()` docstrings changed: `uv run python -m scripts.docs.build_api_reference` (it rewrites `docs/api.md` around L12085 and L12151; commit the result).
 
 7. `CHANGELOG.md`, under `## [Unreleased]` → `### Changed` (L9), add as the last bullet of that list:
 
@@ -332,10 +332,10 @@ Every per-batch classification record reaches this function:
 | [nn_evaluation_data_point.py L141-L176](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_evaluation_data_point.py#L141-L176) | `of()`: four scikit-learn calls per record |
 | [nn_evaluation_data_point.py L67-L78](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_evaluation_data_point.py#L67-L78) | The class docstring ("computed by `of()` via sklearn") |
 | [_metrics.py L151-L169](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_metrics.py#L151-L169) | `classification_edp` calls `of()` on `.cpu().numpy()` copies |
-| [nn_model.py L1761-L1775](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L1761-L1775) | `_classification_metric_tensors`: long BCE targets, ignored CE/NLL targets removed |
-| [nn_model.py L1849-L1877](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L1849-L1877) | `_classification_edp_for_loss`, with the all-masked branch #1144 changes |
-| [nn_model.py L3361-L3376](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L3361-L3376) | `default_train_step`'s record: task accumulator or `_classification_edp_for_loss`, every batch |
-| [nn_model.py L3445-L3481](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L3445-L3481) | `_evaluate`: bounded counts already, `of()` otherwise |
+| [nn_model.py L1763-L1777](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L1763-L1777) | `_classification_metric_tensors`: long BCE targets, ignored CE/NLL targets removed |
+| [nn_model.py L1851-L1879](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L1851-L1879) | `_classification_edp_for_loss`, with the all-masked branch #1144 changes |
+| [nn_model.py L3363-L3378](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L3363-L3378) | `default_train_step`'s record: task accumulator or `_classification_edp_for_loss`, every batch |
+| [nn_model.py L3447-L3483](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L3447-L3483) | `_evaluate`: bounded counts already, `of()` otherwise |
 | [tasks.py L625-L680](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/tasks.py#L625-L680) | `_CategoricalAdapter.accumulator`, `_CategoricalAccumulator` (calls `of()`), `_CategoricalCounts` |
 | [objectives.py L318-L336](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/objectives.py#L318-L336) | `SupervisedObjective` records through the same two paths |
 | [_confusion.py L1-L15](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_confusion.py#L1-L15) | The counts reproduce scikit-learn with `zero_division=0` |

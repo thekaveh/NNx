@@ -108,9 +108,9 @@ So one read per microbatch is the floor while records stay per microbatch. The N
 | [objectives.py L139-L151](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/objectives.py#L139-L151) | `_numerator_value`: one `float()` per term; `value` reads it |
 | [objectives.py L193-L199](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/objectives.py#L193-L199) | `ObjectiveResult.loss()` reads term by term |
 | [objectives.py L316-L339](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/objectives.py#L316-L339) | `SupervisedObjective` records each microbatch from `term.value` |
-| [objectives.py L440-L460](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/objectives.py#L440-L460) | `KDObjective` records each microbatch from `ObjectiveResult(terms).loss()` |
+| [objectives.py L445-L465](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/objectives.py#L445-L465) | `KDObjective` records each microbatch from `ObjectiveResult(terms).loss()` |
 | [_update_engine.py L205-L243](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_update_engine.py#L205-L243) | `accumulate`: per-term read and the non-finite check before any backward |
-| [nn_model.py L3120-L3145](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L3120-L3145) | `_objective_microbatch` fills each record's loss from `result.loss()` |
+| [nn_model.py L3122-L3147](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L3122-L3147) | `_objective_microbatch` fills each record's loss from `result.loss()` |
 | [monitors.py L1005-L1016](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/monitors.py#L1005-L1016) | the epoch summary reuses the cached `_numerator_value` |
 | [test_objective_engine.py L686-L702](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_objective_engine.py#L686-L702) | enshrining test: two `float()` reads for two terms |
 | [nnx_mapping_generative_a.md](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/nnx_mapping_generative_a.md) | Q5 A5: "a host-device sync per term"; proposes one read per window |

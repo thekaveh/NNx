@@ -8,7 +8,7 @@ related_issues: [888, 981]
 status: READY
 ---
 
-**Category:** Training · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Training · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -16,7 +16,7 @@ FEAT-180: Every preference or RL loss built on NNx needs the log-probability of 
 
 ## Context
 
-**What happens today.** `_response_logprobs` (`src/nnx/paradigms/dpo.py` L334-L355) is the single place that turns `(prompt_ids, response_ids)` into summed response log-probs, in the padded or the packed layout:
+**What happens today.** `_response_logprobs` (`src/nnx/paradigms/dpo.py` L338-L359) is the single place that turns `(prompt_ids, response_ids)` into summed response log-probs, in the padded or the packed layout:
 
 ```python
     if not prompt_packing:
@@ -26,7 +26,7 @@ FEAT-180: Every preference or RL loss built on NNx needs the log-probability of 
     return _packed_response_logprob(net, packed_ids, prompt_lens, pad_token_id=pad_token_id)
 ```
 
-It validates nothing (its arguments come from the DPO step), it only returns sums, and its two scorers take `log_softmax` of the raw forward output (`logits = net(full_ids)` at L316, `logits = net(packed_ids)` at L397). Under a bfloat16 autocast that `log_softmax` and the sum run in bfloat16.
+It validates nothing (its arguments come from the DPO step), it only returns sums, and its two scorers take `log_softmax` of the raw forward output (`logits = net(full_ids)` at L320, `logits = net(packed_ids)` at L401). Under a bfloat16 autocast that `log_softmax` and the sum run in bfloat16.
 
 The roadmap study imports it by its private name in every preference script, e.g. `code/post_a/03_dpo_family.py` line 23:
 
@@ -49,11 +49,11 @@ from nnx.paradigms.dpo import _response_logprobs   # private (dpo.py:334): summe
 **Background for the worker.**
 - **Teacher-forcing scoring.** A causal language model maps token ids `(B, T)` to logits `(B, T, vocab)`; the logit at position `t-1` predicts the token at `t`. The log-probability of a response given its prompt is the sum, over the response positions, of `log_softmax(logits)[t-1, token_t]`. DPO (Rafailov et al., "Direct Preference Optimization: Your Language Model is Secretly a Reward Model", 2023, arXiv 2305.18290) uses these sums for the chosen and the rejected response.
 - **Per-token log-probs and RL.** GRPO (Shao et al., "DeepSeekMath", 2024, arXiv 2402.03300) and on-policy distillation (Agarwal et al., "On-Policy Distillation of Language Models: Learning from Self-Generated Mistakes", 2023, arXiv 2306.13649) weight each response token separately, so they need the `(B, T_r)` per-token values and a mask of which positions count.
-- **Padded vs packed layout.** `NNPreferenceDataset` right-pads prompts and responses. The padded layout scores `[prompt incl. its pads | response]`, so the prompt's pads sit between prompt and response. The packed layout (`prompt_packing=True`, the DPO default since #1004) builds each row as `[valid prompt | valid response | pads]` with `_pack_prompt_first` (L358-L380), so the trailing pads cannot reach the response under causal attention. A pad id inside a response is dropped by packing, and the next valid token moves up one position.
+- **Padded vs packed layout.** `NNPreferenceDataset` right-pads prompts and responses. The padded layout scores `[prompt incl. its pads | response]`, so the prompt's pads sit between prompt and response. The packed layout (`prompt_packing=True`, the DPO default since #1004) builds each row as `[valid prompt | valid response | pads]` with `_pack_prompt_first` (L362-L384), so the trailing pads cannot reach the response under causal attention. A pad id inside a response is dropped by packing, and the next valid token moves up one position.
 - **`pad_token_id`.** Positions holding it are not scored. `None` means nothing is padded and every position is scored.
 - **`require_count`** (`src/nnx/_validation.py` L140): returns an integral value as a plain `int` or raises `ValueError` naming the owner and the field. `shown(value)` formats a value for an error message.
-- **`_require_prompt_tokens`** (L266-L282) raises `ValueError("DPO prompt of batch row {row} has no valid tokens (...)")`. A packed row needs at least one prompt token, because the first response token is scored by the logit before it.
-- **`full_precision(tensor)`** (`src/nnx/_step_helpers.py` L110-L113): a float16 / bfloat16 tensor as float32, anything else unchanged. For the float32 DPO factory it is the identity, so factory results do not change.
+- **`_require_prompt_tokens`** (L270-L286) raises `ValueError("DPO prompt of batch row {row} has no valid tokens (...)")`. A packed row needs at least one prompt token, because the first response token is scored by the logit before it.
+- **`full_precision(tensor)`** (`src/nnx/_dtypes.py` L11-L14, re-exported by `src/nnx/_step_helpers.py` L27 since #1160): a float16 / bfloat16 tensor as float32, anything else unchanged. For the float32 DPO factory it is the identity, so factory results do not change.
 - **Exports.** Public names are imported in `src/nnx/paradigms/__init__.py` and in the `from .paradigms import (...)` block of `src/nnx/__init__.py` (L207-L226), and listed in both `__all__`s. `tests/test_public_api_exports.py` checks facades by subset only, so it needs no change.
 - **API reference.** `scripts/docs/api_reference_catalog.txt` lists, by hand, the names `docs/api.md` documents. Regenerate `docs/api.md` with `uv run python -m scripts.docs.build_api_reference`; never edit it by hand.
 
@@ -65,9 +65,9 @@ from nnx.paradigms.dpo import _response_logprobs   # private (dpo.py:334): summe
       ```python
       from .._step_helpers import finalize_step, freeze_apart, full_precision, imperative_step, pinned_eval
       ```
-   3. In `_response_logprob`, replace `    logits = net(full_ids)` (L316) with `    logits = full_precision(net(full_ids))`.
-   4. In `_packed_response_logprob`, replace `    logits = net(packed_ids)` (L397) with `    logits = full_precision(net(packed_ids))`.
-   5. Insert the following three functions between `_require_prompt_tokens` (ends L282) and `_response_logprob` (L285). `_response_logprobs` (L334-L355) stays exactly as it is.
+   3. In `_response_logprob`, replace `    logits = net(full_ids)` (L320) with `    logits = full_precision(net(full_ids))`.
+   4. In `_packed_response_logprob`, replace `    logits = net(packed_ids)` (L401) with `    logits = full_precision(net(packed_ids))`.
+   5. Insert the following three functions between `_require_prompt_tokens` (ends L286) and `_response_logprob` (L289). `_response_logprobs` (L338-L359) stays exactly as it is.
 
       ```python
       def response_logprobs(
@@ -231,7 +231,7 @@ from nnx.paradigms.dpo import _response_logprobs   # private (dpo.py:334): summe
    - The net runs in its current mode and with gradients unless you wrap the call in `torch.no_grad()`. A float16 or bfloat16 forward is scored in float32.
    - Malformed ids (not 2-D `torch.long`, different row counts) raise `ValueError` before the forward.
    ````
-5. `CHANGELOG.md`, `## [Unreleased]` → `### Added` (L63): add at the end of the list:
+5. `CHANGELOG.md`, `## [Unreleased]` → `### Added` (L65): add at the end of the list:
 
    ```
    - **`nnx.response_logprobs` scores responses given their prompts.** `response_logprobs(net, prompt_ids, response_ids, pad_token_id, *, prompt_packing=True, per_token=False)` returns the summed log-probabilities the DPO step uses, or with `per_token=True` the `(B, T_r)` per-token values and their mask. It validates its arguments before the forward. The private `nnx.paradigms.dpo._response_logprobs` is unchanged. DPO response log-probs are now computed in float32 when the net returns float16 or bfloat16 logits.
@@ -369,12 +369,12 @@ from nnx.paradigms.dpo import _response_logprobs   # private (dpo.py:334): summe
 
 | Location | What it shows |
 |---|---|
-| [dpo.py L334-L355](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/paradigms/dpo.py#L334-L355) | `_response_logprobs`, the private core: no checks, sums only. |
-| [dpo.py L285-L331](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/paradigms/dpo.py#L285-L331) | `_response_logprob`: `logits = net(full_ids)` at L316, log-softmax of the raw output. |
-| [dpo.py L383-L405](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/paradigms/dpo.py#L383-L405) | `_packed_response_logprob`: `logits = net(packed_ids)` at L397. |
-| [dpo.py L358-L380](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/paradigms/dpo.py#L358-L380) | `_pack_prompt_first`: the packed layout the per-token path maps back to columns. |
-| [dpo.py L266-L282](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/paradigms/dpo.py#L266-L282) | `_require_prompt_tokens`, reused for the packed layout. |
-| [_step_helpers.py L110-L113](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_step_helpers.py#L110-L113) | `full_precision`: float16 / bfloat16 to float32, anything else unchanged. |
+| [dpo.py L338-L359](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/paradigms/dpo.py#L338-L359) | `_response_logprobs`, the private core: no checks, sums only. |
+| [dpo.py L289-L335](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/paradigms/dpo.py#L289-L335) | `_response_logprob`: `logits = net(full_ids)` at L320, log-softmax of the raw output. |
+| [dpo.py L387-L409](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/paradigms/dpo.py#L387-L409) | `_packed_response_logprob`: `logits = net(packed_ids)` at L401. |
+| [dpo.py L362-L384](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/paradigms/dpo.py#L362-L384) | `_pack_prompt_first`: the packed layout the per-token path maps back to columns. |
+| [dpo.py L270-L286](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/paradigms/dpo.py#L270-L286) | `_require_prompt_tokens`, reused for the packed layout. |
+| [_dtypes.py L11-L14](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_dtypes.py#L11-L14) | `full_precision`: float16 / bfloat16 to float32, anything else unchanged. `_step_helpers` re-exports it. |
 | [nnx/__init__.py L207-L226](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/__init__.py#L207-L226) | The paradigms import block the new name joins. |
 | [api_reference_catalog.txt L1031-L1035](https://github.com/thekaveh/NNx/blob/747ac31/scripts/docs/api_reference_catalog.txt#L1031-L1035) | §14.6 DPO, where the catalog entry goes. |
 | [03_dpo_family.py](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/post_a/03_dpo_family.py) | Line 23 imports the private `_response_logprobs`; so do `04_simpo_orpo.py` and `05_kto.py`. |

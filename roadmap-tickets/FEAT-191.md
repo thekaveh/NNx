@@ -606,9 +606,9 @@ def test_a_two_tower_model_learns_to_retrieve_its_pairs():
 | Location | What it shows |
 |---|---|
 | [contrastive.py L27-L99](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/paradigms/contrastive.py#L27-L99) | `nt_xent_loss` (softmax only) and the view unpacking. |
-| [_step_helpers.py L375-L389](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_step_helpers.py#L375-L389) | The imperative paradigm steps refuse reduced precision and accumulation. |
-| [_step_helpers.py L142-L145](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_step_helpers.py#L142-L145) | `submodule_path`, used by `check_run`. |
-| [_step_helpers.py L392-L404](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_step_helpers.py#L392-L404) | `require_real_or_scalar_tensor`, used for the scale and bias. |
+| [_step_helpers.py L370-L384](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_step_helpers.py#L370-L384) | The imperative paradigm steps refuse reduced precision and accumulation. |
+| [_step_helpers.py L137-L140](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_step_helpers.py#L137-L140) | `submodule_path`, used by `check_run`. |
+| [_step_helpers.py L387-L399](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_step_helpers.py#L387-L399) | `require_real_or_scalar_tensor`, used for the scale and bias. |
 | [jepa_objective.py L175-L237](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/paradigms/jepa_objective.py#L175-L237) | The JEPA objective's `check_run`, the pattern for refusing parameters the optimizer does not own. |
 | [contrastive_trainer.py L257-L330](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/embeddings/contrastive_trainer.py#L257-L330) | `text_contrastive_train_step_factory` and `train_contrastive` (#1003), not touched. |
 | [api_reference_catalog.txt L991-L995](https://github.com/thekaveh/NNx/blob/747ac31/scripts/docs/api_reference_catalog.txt#L991-L995) | Catalog §14.2. |

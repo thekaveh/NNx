@@ -8,7 +8,7 @@ related_issues: [85, 525, 889, 203]
 status: READY
 ---
 
-**Category:** Model Integration · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Model Integration · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -69,7 +69,7 @@ FEAT-168: `TransformerNN` always applies a causal mask, so it cannot serve as th
 - *`LMTaskError`*: the `ValueError` subclass every `CausalLMTask` refusal raises (`src/nnx/lm_tasks.py` L83).
 - *`Objective.check_run(model, *, optimizers, callbacks)`*: an objective hook that `NNModel.train` and `Trainer.train` call before any run is reserved (`src/nnx/objectives.py` L219–L225). The default accepts every run.
 - *`PrefixTuner`*: `nnx.peft.prefix.PrefixTuner` replaces each block's attention `forward` with `_prefix_patched_forward` (`src/nnx/peft/prefix.py` L306–L391). That function re-implements the default attention and always builds a causal mask (L369).
-- *GGUF export*: `write_gguf` (`src/nnx/interop/gguf/writer.py`) reads the net through `map_tensors` (`tensor_name_map.py` L202) before it creates any directory (L232, L243). GGUF has no key that records the attention direction.
+- *GGUF export*: `write_gguf` (`src/nnx/interop/gguf/writer.py`) reads the net through `map_tensors` (`tensor_name_map.py` L198) before it creates any directory (L232, L243). GGUF has no key that records the attention direction.
 
 **Proposal.**
 
@@ -222,7 +222,7 @@ FEAT-168: `TransformerNN` always applies a causal mask, so it cannot serve as th
                  "every NNTransformerParams option."
              )
      ```
-   - In `map_tensors`, call `_refuse_unexportable_options(net)` as the first statement, before `_refuse_adapters(net)` (L229). `write_gguf` and `export_ollama_modelfile` reach it before any directory is created.
+   - In `map_tensors`, call `_refuse_unexportable_options(net)` as the first statement, before `_refuse_adapters(net)` (L225). `write_gguf` and `export_ollama_modelfile` reach it before any directory is created.
    - In the `map_tensors` docstring `Raises:` entry, and in the `write_gguf` docstring `Raises:` `TypeError` list (`writer.py` L172–L209), add: "or the network was built with an `NNTransformerParams` option GGUF cannot express (`causal=False`)".
    - Exception type: `TypeError`, as every other `map_tensors` refusal.
 
@@ -339,18 +339,18 @@ FEAT-168: `TransformerNN` always applies a causal mask, so it cannot serve as th
 | [nn_transformer_params.py L175-L193](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_transformer_params.py#L175-L193) | `from_state` defaults. |
 | [_pickling.py L7-L38](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/_pickling.py#L7-L38) | `pickle_with_trailing_defaults`. |
 | [nn_model_params.py L154](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_model_params.py#L154) | Precedent: `NNModelParams` uses it. |
-| [nn_run.py L900-L937](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_run.py#L900-L937) | The run id hashes the `state()` dicts. |
+| [nn_run.py L937-L974](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/params/nn_run.py#L937-L974) | The run id hashes the `state()` dicts. |
 | [nn_transformer_params_builder.py L37-L55](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_transformer_params_builder.py#L37-L55) | `_PARAMS_FIELDS`. |
 | [nn_transformer_params_builder.py L205-L211](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_transformer_params_builder.py#L205-L211) | The bool setter pattern (`tied_embeddings`). |
 | [transformer_nn.py L54-L67](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/net/transformer_nn.py#L54-L67) | `TransformerNN` builds the blocks from params. |
 | [transformer_nn.py L103-L145](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/net/transformer_nn.py#L103-L145) | `forward_with_cache` and the start of its validation. |
 | [generative_nn_model.py L47-L59](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/generative_nn_model.py#L47-L59) | `GenerativeNNModel.__init__` and its existing refusal. |
-| [lm_tasks.py L83-L84](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/lm_tasks.py#L83-L84) | `LMTaskError`. |
-| [lm_tasks.py L431-L448](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/lm_tasks.py#L431-L448) | `CausalLMTask.logits`, shared by the objective and the eval step. |
-| [lm_tasks.py L533-L551](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/lm_tasks.py#L533-L551) | `CausalLMObjective` has no `check_run`. |
+| [lm_tasks.py L84-L85](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/lm_tasks.py#L84-L85) | `LMTaskError`. |
+| [lm_tasks.py L432-L449](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/lm_tasks.py#L432-L449) | `CausalLMTask.logits`, shared by the objective and the eval step. |
+| [lm_tasks.py L534-L552](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/lm_tasks.py#L534-L552) | `CausalLMObjective` has no `check_run`. |
 | [objectives.py L219-L225](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/objectives.py#L219-L225) | `Objective.check_run` runs before a run is reserved. |
 | [tensor_name_map.py L57-L86](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/interop/gguf/tensor_name_map.py#L57-L86) | GGUF refusals raise `TypeError`. |
-| [tensor_name_map.py L202-L233](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/interop/gguf/tensor_name_map.py#L202-L233) | `map_tensors` runs its refusals first. |
+| [tensor_name_map.py L198-L229](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/interop/gguf/tensor_name_map.py#L198-L229) | `map_tensors` runs its refusals first. |
 | [writer.py L232-L243](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/interop/gguf/writer.py#L232-L243) | `map_tensors` runs before the directory is created. |
 | [prefix.py L137-L146](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/peft/prefix.py#L137-L146) | `PrefixTuner.__init__` refusals. |
 | [prefix.py L364-L380](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/peft/prefix.py#L364-L380) | The patched attention always builds a causal mask. |

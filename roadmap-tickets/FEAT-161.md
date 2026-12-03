@@ -8,7 +8,7 @@ related_issues: [1136, 540, 526]
 status: READY
 ---
 
-**Category:** Training · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop)
+**Category:** Training · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`
 
 ## Summary
 
@@ -260,7 +260,7 @@ class CSVLogger(Logger):
    - `README.md` L318: in the listener list, insert ", `CSVLogger`" directly after "`WandbCallback`" (at `747ac31` it then ends "`TensorBoardCallback`, `WandbCallback`, `CSVLogger`)."). Then `uv run python -m scripts.docs.build_pypi_readme`: `PYPI_README.md` repeats that line, and `tests/test_pypi_publication.py` compares it with its render.
    - If FEAT-160 has landed first, these lists already name `EMACallback`; keep it.
 
-7. `CHANGELOG.md`, `## [Unreleased]`, `### Added` (L63), as the last bullet of that list:
+7. `CHANGELOG.md`, `## [Unreleased]`, `### Added` (L65), as the last bullet of that list:
    ``- **Logger base class and CSV logger.** `nnx.Logger` (`log_hparams`, `log_metrics`, `finalize`) is the base of NNx's experiment loggers: it passes the run's configuration, the `nnx.run_id` and provenance tags, each epoch's scalars and the fit's final status. `TensorBoardCallback` and `WandbCallback` now subclass it and write the same values; `nnx.CSVLogger(path)` writes `step,name,value` rows. Callbacks see the fit's outcome as `ctx.train_status`.``
 
 8. Tests, new file `tests/test_loggers.py` (`_model()`: a 3-in, 1-out `Nets.FEED_FWD` regression model built after `set_seed(0)`; `_params(n_epochs=2)` with 10 rows, `batch_size=4`, SGD `max_lr=0.01`, the same loader for training and validation; every test does `monkeypatch.chdir(tmp_path)` and sets `NNX_TQDM_DISABLE=1`). A `_Recording(Logger)` (`distributed = "writer"`) appends `("hparams", run_id, dict(hparams), dict(tags))`, `("metrics", step, dict(values))` and `("finalize", status)` to a list.
@@ -293,9 +293,9 @@ class CSVLogger(Logger):
 | [callbacks.py L34-L70](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/callbacks.py#L34-L70) | `Callback` and `distributed` |
 | [callbacks.py L600-L632](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/callbacks.py#L600-L632) | The scalar iterators both loggers use |
 | [callbacks.py L635-L726](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/callbacks.py#L635-L726) | `TensorBoardCallback` and `WandbCallback` |
-| [nn_model.py L1449-L1512](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L1449-L1512) | `_CallbackFinalizer` and where `failed_before_update` is set |
-| [nn_model.py L6893-L6937](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L6893-L6937) | `_CallbackContext` fields |
-| [nn_run.py L752-L765](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_run.py#L752-L765) | `_load_provenance_tolerantly` |
+| [nn_model.py L1451-L1514](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L1451-L1514) | `_CallbackFinalizer` and where `failed_before_update` is set |
+| [nn_model.py L6925-L6969](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L6925-L6969) | `_CallbackContext` fields |
+| [nn_run.py L789-L802](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/params/nn_run.py#L789-L802) | `_load_provenance_tolerantly` |
 | [provenance.py L544-L585](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/provenance.py#L544-L585) | `ProvenanceRecord`, `load_provenance` |
 | [comparison.md L128-L135](https://github.com/thekaveh/NNx/blob/747ac31/docs/comparison.md#L128-L135) | "Custom Logger API: Partial" |
 | [LT top 10](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/libraries_training_frameworks.md) | Logger protocol with MLflow / CSV ranked second |

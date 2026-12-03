@@ -539,7 +539,7 @@ def test_a_flow_matching_model_samples_a_2d_mixture():
 |---|---|
 | [sampling.py L1-L20](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/diffusion/sampling.py#L1-L20) | The module is DDPM ancestral sampling only. |
 | [sampling.py L22-L108](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/diffusion/sampling.py#L22-L108) | `sample`: no_grad, eval mode with restore, noise in the net's dtype; the pattern `ode_sample` follows. |
-| [nn_model.py L6525-L6531](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L6525-L6531) | `_net_forward`, the adapter-aware net call. |
+| [nn_model.py L6557-L6563](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L6557-L6563) | `_net_forward`, the adapter-aware net call. |
 | [precision.py L68](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/precision.py#L68) | `nnx.diffusion.sampling` is outside the precision policy. |
 | [api_reference_catalog.txt L953](https://github.com/thekaveh/NNx/blob/747ac31/scripts/docs/api_reference_catalog.txt#L953) | `sample` in catalog §13. |
 | [Generative A Q5, P-FLOW F2](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/nnx_mapping_generative_a.md#L676-L679) | The proposed sampler, its refusals and tests. |

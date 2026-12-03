@@ -137,8 +137,8 @@ and then to the callbacks and `_commit_epoch`, which writes LAST and BEST from t
 
 | Location | What it shows |
 |---|---|
-| [nn_model.py L5802-L5870](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L5802-L5870) | `NNModel` batch loop, then validation, with no optimizer mode call |
-| [nn_model.py L5955-L5990](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L5955-L5990) | `_commit_epoch` writes LAST/BEST from the live parameters |
+| [nn_model.py L5834-L5902](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5834-L5902) | `NNModel` batch loop, then validation, with no optimizer mode call |
+| [nn_model.py L5987-L6022](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5987-L6022) | `_commit_epoch` writes LAST/BEST from the live parameters |
 | [trainer.py L810-L875](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/trainer/trainer.py#L810-L875) | `Trainer` batch loop, then validation |
 | [trainer.py L915-L935](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/trainer/trainer.py#L915-L935) | `Trainer` epoch commit |
 | [optimizers.py L72-L82](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/optimizers.py#L72-L82) | module exports (the new helper stays private) |

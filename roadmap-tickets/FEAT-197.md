@@ -8,7 +8,7 @@ related_issues: [227, 906, 885, 968]
 status: READY
 ---
 
-**Category:** Model transforms · **Priority:** P3 · **Size:** L · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Model transforms · **Priority:** P3 · **Size:** L · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -62,7 +62,7 @@ The roadmap study ran GPTQ on an NNx-trained 2-block LM and on its own reference
 - *Sequential calibration*: the GPTQ reference quantizes block by block, calibrating each block on the outputs of the already-quantized blocks. Here `sequential=True` quantizes one Linear at a time in registration order; each Linear's Hessian comes from a fresh `capture` over the copy, whose earlier targets already hold their dequantized weights. That costs one pass over `data` per Linear. `sequential=False` captures every target once on the float net.
 - *`QuantizedLinear` and `quant_linear` (FEAT-195)*: a module holding `codes`, `scales` and `zeros` as plain tensors plus `bias`, whose forward is `F.linear(x, dequantized weight, bias)`. Its transform operation records the swap on an `NNModel`, so `save_pretrained`, `from_pretrained` and checkpoints rebuild the layers before the saved tensors load.
 - *Transform recipe*: `nnx.transforms.TransformRecipe(operations)`; `validate(model)` checks it without changing anything (raising one `RecipeError` that names every problem), and `materialize(model)` applies it in place and records the operations on the model ([`transforms.py` L312-L404](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/transforms.py#L312-L404)).
-- *Computed weight*: a weight recomputed from other tensors on each forward: a `torch.nn.utils.parametrize` parametrization, a legacy `weight_norm` / `spectral_norm` hook, or an unbaked `torch.nn.utils.prune` mask. `weight_reparameterization` and `legacy_reparameterizations` detect them ([`_reparameterization.py` L27-L55](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_reparameterization.py#L27-L55)). Quantizing the stored tensor would be wrong, so such targets are refused.
+- *Computed weight*: a weight recomputed from other tensors on each forward: a `torch.nn.utils.parametrize` parametrization, a legacy `weight_norm` / `spectral_norm` hook, or an unbaked `torch.nn.utils.prune` mask. `weight_reparameterization` and `legacy_reparameterizations` detect them ([`_reparameterization.py` L34-L84](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_reparameterization.py#L34-L84)). Quantizing the stored tensor would be wrong, so such targets are refused.
 - *Tied weights*: a `TransformerNN` built with `tie_embeddings=True` shares one Parameter between `tok_embed` and `lm_head`. Swapping `lm_head` for a quantized layer would untie them, so it is refused.
 - *Reference implementation*: the study's core ([`code/post_b/09_gptq.py` L113-L160](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/post_b/09_gptq.py#L113-L160)) follows IST-DASLab/gptq. Step 1's `_gptq` is that core with two changes: it returns the codes, scales and zero points instead of the dequantized weight, and it takes `H` from `capture`. `test_gptq_equals_the_studys_core_bit_for_bit` holds a verbatim copy of the core and checks that the dequantized results are identical.
 
@@ -740,7 +740,7 @@ The roadmap study ran GPTQ on an NNx-trained 2-block LM and on its own reference
 | [quantize/ptq.py L44-L121](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/quantize/ptq.py#L44-L121) | `quantize_int8`: the copy pattern `quantize` follows |
 | [prune/_select.py L24-L36](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/prune/_select.py#L24-L36) | `_matched_linears`, the shared selection |
 | [peft/_targets.py L48-L70](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/peft/_targets.py#L48-L70) | `_registrations`, every registration path |
-| [_reparameterization.py L27-L55](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_reparameterization.py#L27-L55) | Computed-weight detection |
+| [_reparameterization.py L34-L84](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_reparameterization.py#L34-L84) | Computed-weight detection |
 | [_validation.py L50-L92](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_validation.py#L50-L92) and [L140-L176](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_validation.py#L140-L176) | `require_finite_real` and `require_count`, the shared checks and messages |
 | [transforms.py L291](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/transforms.py#L291) and [L312-L404](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/transforms.py#L312-L404) | `TransformRecipe`: in-place default, `validate`, `materialize` |
 | [surgery/_utils.py L38-L50](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/surgery/_utils.py#L38-L50) | `set_module` |

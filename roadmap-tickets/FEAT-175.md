@@ -8,7 +8,7 @@ related_issues: [255, 885, 905, 1141, 972]
 status: READY
 ---
 
-**Category:** Interoperability · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop)
+**Category:** Interoperability · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`
 
 ## Summary
 
@@ -432,7 +432,7 @@ FEAT-175: `write_gguf` labels every file `nnx_transformer`, an architecture stoc
 7. `scripts/docs/api_reference_catalog.txt` L1063: `@api nnx.interop.gguf members=SUPPORTED_QUANTIZATIONS` → `@api nnx.interop.gguf members=SUPPORTED_QUANTIZATIONS,SUPPORTED_ARCHITECTURES`. Regenerate `docs/api.md`: `uv run python -m scripts.docs.build_api_reference`.
 
 8. `CHANGELOG.md`, `[Unreleased]`:
-   - `### Added` (L63):
+   - `### Added` (L65):
 
      ```markdown
      - **Stock llama-architecture GGUF.** `write_gguf(..., architecture="llama")` writes llama.cpp's `llama` architecture: the same tensors (llama.cpp's `llama` RoPE rotates consecutive pairs, as `TransformerNN` does), plus `llama.vocab_size` and a token list padded with `[PAD<id>]` entries. The default stays `nnx_transformer`.
@@ -471,7 +471,7 @@ FEAT-175: `write_gguf` labels every file `nnx_transformer`, an architecture stoc
 | [writer.py L211-L214](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/interop/gguf/writer.py#L211-L214) | Label validation runs before `gguf` is imported |
 | [writer.py L269-L287](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/interop/gguf/writer.py#L269-L287) | The llama.cpp keys and the `gpt2` / `default` tokenizer keys |
 | [writer.py L320-L396](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/interop/gguf/writer.py#L320-L396) | `_Vocab`, `_tokenizer_vocab`, `_add_tokenizer_vocab`, token-type codes |
-| [tensor_name_map.py L202-L300](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/interop/gguf/tensor_name_map.py#L202-L300) | The tensor names, already gguf-py's LLAMA names |
+| [tensor_name_map.py L198-L296](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/interop/gguf/tensor_name_map.py#L198-L296) | The tensor names, already gguf-py's LLAMA names |
 | [transformer_layers.py L116-L137](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/net/transformer_layers.py#L116-L137) | Consecutive-pair rotation = `LLAMA_ROPE_TYPE_NORM` |
 | [docs/gguf.md L154-L167](https://github.com/thekaveh/NNx/blob/747ac31/docs/gguf.md#L154-L167) | §5, the rule this ticket replaces |
 | [README.md L56](https://github.com/thekaveh/NNx/blob/747ac31/README.md#L56) | The runtime caveat (#905) |

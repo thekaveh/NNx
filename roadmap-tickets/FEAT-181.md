@@ -8,7 +8,7 @@ related_issues: [888, 981, 959, 1003]
 status: READY
 ---
 
-**Category:** Training · **Priority:** P2 · **Size:** L · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Training · **Priority:** P2 · **Size:** L · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -16,7 +16,7 @@ FEAT-181: `dpo_train_step_factory` trains one loss (sigmoid DPO), refuses mixed 
 
 ## Context
 
-**What happens today.** The factory's step (`src/nnx/paradigms/dpo.py` L142-L220) runs two policy forwards and two reference forwards, then the sigmoid loss only:
+**What happens today.** The factory's step (`src/nnx/paradigms/dpo.py` L146-L224) runs two policy forwards and two reference forwards, then the sigmoid loss only:
 
 ```python
         policy_chosen_logp = _response_logprobs(
@@ -31,7 +31,7 @@ FEAT-181: `dpo_train_step_factory` trains one loss (sigmoid DPO), refuses mixed 
         loss = -F.logsigmoid(beta * (pi_logratios - ref_logratios)).mean()
 ```
 
-It returns `full_precision_only(imperative_step(step, paradigm="dpo"))` (L222), and `finalize_step` refuses reduced precision and accumulation (`_refuse_unsupported_knobs`, `src/nnx/_step_helpers.py` L375-L389). The roadmap study recorded the refusals and the cost (`code/post_a/03_dpo_family.out` lines 17-20, `04_simpo_orpo.out` line 6):
+It returns `full_precision_only(imperative_step(step, paradigm="dpo"))` (L226), and `finalize_step` refuses reduced precision and accumulation (`_refuse_unsupported_knobs`, `src/nnx/_step_helpers.py` L370-L384). The roadmap study recorded the refusals and the cost (`code/post_a/03_dpo_family.out` lines 17-20, `04_simpo_orpo.out` line 6):
 
 ```
 [refused] factory + accumulate_grad(2): ValueError: dpo train_step_fn does not support gradient accumulation ...
@@ -40,7 +40,7 @@ per-step CPU ms (min of 5, B=16): NNx dpo_train_step_factory 9.85 | NNx Preferen
 [refused] dpo_train_step_factory(ref_model=None): TypeError: dpo_train_step_factory needs an NNModel reference (a model with a net), got NoneType
 ```
 
-`docs/dpo.md` §6 (L213-L223) says so: "There's no IPO / cDPO / RPO variant" and "Mixed precision and gradient accumulation are explicitly **not** supported by the DPO step".
+`docs/dpo.md` §6 (L222-L232) says so: "There's no IPO / cDPO / RPO variant" and "Mixed precision and gradient accumulation are explicitly **not** supported by the DPO step".
 
 **Why it matters.**
 - Practitioners pick the loss per dataset. cDPO and robust DPO are built for noisy labels, and IPO does not push the margin without bound. SimPO and ORPO need no reference model, so no second model is held in memory. None of these is reachable today without copying the factory.
@@ -60,7 +60,7 @@ per-step CPU ms (min of 5, B=16): NNx dpo_train_step_factory 9.85 | NNx Preferen
   - TRL 1.19 has no `rpo_alpha`; its closest loss, `"sft"`, takes the token mean of the chosen NLL over the batch. This ticket's RPO term averages each chosen response's NLL over its own tokens, as the RPO paper does.
   - TRL's CPO trainer adds `cpo_alpha=1.0` times a chosen NLL to `"simpo"` by default. TRL's ORPO averages its NLL over the prompt and the response tokens. This ticket's `"simpo"` is the pure SimPO loss, and its ORPO NLL averages over each chosen response's tokens.
 - FIX-164 makes `_unpack_preference_batch` refuse a batch that is not three 2-D `torch.long` tensors with equal rows; this objective calls it. FEAT-180 makes the response scorers compute in float32 under bfloat16; this objective relies on it.
-- #888 (FIX-131, open) documents the DPO refusals in `docs/dpo.md` §1 and the factory's `Raises:` section. This ticket does not edit those places. It adds §9 and rewrites three bullets of §6.
+- #888 (FIX-131) landed on develop in #1164 (`a237f15`): it documents the DPO refusals in `docs/dpo.md` §1 and §3 and the factory's `Raises:` section, and adds no section. This ticket does not edit those places. It adds §9 and rewrites three bullets of §6.
 - #981 (FEAT-132, open) moves `_require_response_tokens` and `_require_prompt_tokens` behind a shared `_first_empty_row`, keeping their signatures. This objective calls both by name, so #981 needs no change for it.
 - #959 (FEAT-110, open) moves `KDObjective` next to its paradigm and keeps `_own_precision` in `objectives.py`. This ticket follows that layout: the objective lives in `paradigms/` and imports `_own_precision` from `nnx.objectives`.
 - #1003 (DEC-027, open) is about `train_contrastive` and does not touch DPO; it is linked because it is the other open objective-engine decision in this area.
@@ -78,8 +78,8 @@ per-step CPU ms (min of 5, B=16): NNx dpo_train_step_factory 9.85 | NNx Preferen
   - **RPO** (Pang et al., "Iterative Reasoning Preference Optimization", 2024, arXiv 2404.19733): DPO plus `rpo_alpha` times the chosen response's mean-token NLL `-P_w/n_w`.
 - **TRL 1.19** (`huggingface/trl`, tag `v1.19.0`) is the naming reference. In `trl/trainer/dpo_trainer.py`: `delta_score = chosen_scores - rejected_scores` (L1489), with the log-ratios as scores for the default `f_divergence_type="reverse_kl"` (L1456-L1461); `"sigmoid"` L1493-L1494, `"hinge"` L1496-L1497, `"ipo"` L1499-L1510, `"robust"` L1534-L1537, `"sft"` L1601-L1608, `"sigmoid_norm"` L1610-L1615. SimPO: `trl/experimental/cpo/cpo_trainer.py` L711-L718. ORPO: `trl/experimental/orpo/orpo_trainer.py` L686-L690 (log-odds) and L842-L844 (`policy_nll_loss - losses.mean()`).
 - **Objectives** (`src/nnx/objectives.py`). An objective is a callable `(ObjectiveContext) -> ObjectiveResult`, usually a subclass of `Objective` (L202). `ctx.model` is the policy, `ctx.batch` one microbatch. It returns `LossTerm(name, numerator, denominator, reduction="mean", weight=1.0)` items (L82): `numerator` is the **sum** over the microbatch's rows, `denominator` the row count. The engine divides by the window's total denominator, so 2 microbatches of 4 pairs give the same update as 1 batch of 8. `check_run(model, *, optimizers, callbacks)` (L219) runs before any run is reserved; raising there refuses the run. A reduced-precision run calls the objective under autocast.
-- **`_own_precision(ctx, frozen)`** (`objectives.py` L463-L476): a context manager that runs a frozen model in its own inference precision, with the run's autocast suspended. `KDObjective` uses it for its teacher.
-- **`pinned_eval(module)`** (`src/nnx/_step_helpers.py` L126-L139): runs a frozen model's forward in eval mode and gives the submodules' modes back afterwards.
+- **`_own_precision(ctx, frozen)`** (`objectives.py` L468-L481): a context manager that runs a frozen model in its own inference precision, with the run's autocast suspended. `KDObjective` uses it for its teacher.
+- **`pinned_eval(module)`** (`src/nnx/_step_helpers.py` L121-L134): runs a frozen model's forward in eval mode and gives the submodules' modes back afterwards.
 - **Helpers in `dpo.py`** (after FIX-164 and FEAT-180): `_unpack_preference_batch(batch)` returns `(prompt_ids, chosen_ids, rejected_ids)` or raises `ValueError`; `_require_response_tokens(ids, pad, name)` and `_require_prompt_tokens(ids, pad)` refuse a row with no valid token; `_response_logprobs(net, prompt_ids, response_ids, *, pad_token_id, prompt_packing)` returns the `(B,)` summed log-probs, in float32 when the forward is bfloat16.
 - **Validators** (`src/nnx/_validation.py`): `require_finite_real(value, field, *, owner, minimum, maximum, exclusive_min, exclusive_max, domain_message)` (L50) returns a float or raises `ValueError`. A NaN or infinity gets its generic message, "`{owner} requires {field} to be finite >= 0, got nan`"; an out-of-range value gets `domain_message`. `require_count` (L140) does the same for integers. `shown(value, real=True)` formats a value for a message.
 - **FEAT-185** provides `freeze_reference(model, *, policy)` and `FrozenModel(model, *, name, save="once")`. An objective lists its `FrozenModel` in `__nnx_components__`, and `train` checkpoints it as the component `"dpo.reference"`.
@@ -494,7 +494,7 @@ per-step CPU ms (min of 5, B=16): NNx dpo_train_step_factory 9.85 | NNx Preferen
 
    The first entry renders the module docstring with the loss table. Then run `uv run python -m scripts.docs.build_api_reference`.
 4. `docs/dpo.md`:
-   1. In §6, replace the three bullets from `- The training step does two forward passes through the policy and` through `  contract raises rather than silently dropping these knobs).` (L213-L223) with:
+   1. In §6, replace the three bullets from `- The training step does two forward passes through the policy and` through `  contract raises rather than silently dropping these knobs).` (L222-L232) with:
 
       ```
       - `dpo_train_step_factory` does two forward passes through the policy and
@@ -514,7 +514,7 @@ per-step CPU ms (min of 5, B=16): NNx dpo_train_step_factory 9.85 | NNx Preferen
         `dpo_objective` (§9) supports both.
       ```
 
-      The bullet `- No multi-GPU / multi-node sharding.` (L224) stays.
+      The bullet `- No multi-GPU / multi-node sharding.` (L233) stays.
    2. Append this section at the end of the file, after FEAT-180's §8:
 
       ````
@@ -584,7 +584,7 @@ per-step CPU ms (min of 5, B=16): NNx dpo_train_step_factory 9.85 | NNx Preferen
       - `dpo_train_step_factory` is unchanged. The default `dpo_objective`
         (`"sigmoid"`, no smoothing) trains exactly as the factory does.
       ````
-5. `CHANGELOG.md`, `## [Unreleased]` → `### Added` (L63): add at the end of the list, after FEAT-180's bullet:
+5. `CHANGELOG.md`, `## [Unreleased]` → `### Added` (L65): add at the end of the list, after FEAT-180's bullet:
 
    ```
    - **`nnx.dpo_objective` trains the DPO loss family through the update engine.** `dpo_objective(ref_model=None, *, loss_type="sigmoid", beta=0.1, label_smoothing=0.0, rpo_alpha=0.0, simpo_gamma=0.5, pad_token_id=None, prompt_packing=True, nonfinite="fail")` is an objective with TRL's loss types `"sigmoid"` (cDPO with `label_smoothing`), `"hinge"`, `"ipo"`, `"robust"`, `"sigmoid_norm"`, `"simpo"` and `"orpo"`, plus an RPO term (`rpo_alpha`). Gradient accumulation and mixed precision work, chosen and rejected responses are scored in one forward per model, and the reference is checkpointed once per run as the component `"dpo.reference"`. The default trains exactly like `dpo_train_step_factory`, which is unchanged.
@@ -945,11 +945,11 @@ per-step CPU ms (min of 5, B=16): NNx dpo_train_step_factory 9.85 | NNx Preferen
 
 | Location | What it shows |
 |---|---|
-| [dpo.py L142-L222](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/paradigms/dpo.py#L142-L222) | The factory's step: four forwards, the sigmoid loss only, `full_precision_only`. |
-| [_step_helpers.py L375-L389](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_step_helpers.py#L375-L389) | `_refuse_unsupported_knobs`: reduced precision and accumulation refused. |
+| [dpo.py L146-L226](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/paradigms/dpo.py#L146-L226) | The factory's step: four forwards, the sigmoid loss only, `full_precision_only`. |
+| [_step_helpers.py L370-L384](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_step_helpers.py#L370-L384) | `_refuse_unsupported_knobs`: reduced precision and accumulation refused. |
 | [objectives.py L82-L236](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/objectives.py#L82-L236) | `LossTerm`, `ObjectiveContext`, `ObjectiveResult`, `Objective` and `check_run`. |
-| [objectives.py L463-L476](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/objectives.py#L463-L476) | `_own_precision`, used for the reference forward. |
-| [docs/dpo.md L205-L224](https://github.com/thekaveh/NNx/blob/747ac31/docs/dpo.md#L205-L224) | §6: "no IPO / cDPO / RPO variant", no mixed precision or accumulation. |
+| [objectives.py L468-L481](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/objectives.py#L468-L481) | `_own_precision`, used for the reference forward. |
+| [docs/dpo.md L214-L233](https://github.com/thekaveh/NNx/blob/a237f15/docs/dpo.md#L214-L233) | §6: "no IPO / cDPO / RPO variant", no mixed precision or accumulation. |
 | [api_reference_catalog.txt L1031-L1035](https://github.com/thekaveh/NNx/blob/747ac31/scripts/docs/api_reference_catalog.txt#L1031-L1035) | §14.6 DPO, where the entries go. |
 | [03_dpo_family.py](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/post_a/03_dpo_family.py) | The study's objective on NNx's engine: row losses, one concatenated forward. |
 | [03_dpo_family.out](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/post_a/03_dpo_family.out) | Lines 7-8: factory parity 1.19e-07, every loss 0.0; lines 10-16: val p_correct 0.755 (dpo) to 0.836 (rpo); lines 17-20: the refusals and 9.71 vs 6.19 ms. |
@@ -960,7 +960,7 @@ per-step CPU ms (min of 5, B=16): NNx dpo_train_step_factory 9.85 | NNx Preferen
 | [TRL dpo_config.py L289-L295](https://github.com/huggingface/trl/blob/v1.19.0/trl/trainer/dpo_config.py#L289-L295) | `label_smoothing`: "used in Robust DPO, UDPO and EXO". |
 | [TRL cpo_trainer.py L711-L718](https://github.com/huggingface/trl/blob/v1.19.0/trl/experimental/cpo/cpo_trainer.py#L711-L718) | SimPO's `logits - gamma/beta`. |
 | [TRL orpo_trainer.py L686-L690](https://github.com/huggingface/trl/blob/v1.19.0/trl/experimental/orpo/orpo_trainer.py#L686-L690) | ORPO's log-odds. |
-| #888 | FIX-131: documents the DPO refusals in §1 and the factory's `Raises:`; not edited here. |
+| #888 | FIX-131, landed in #1164: documents the DPO refusals in §1 and §3 and the factory's `Raises:`; not edited here. |
 | #981 | FEAT-132: refactors the two empty-row checks this objective calls; their signatures stay. |
 | #959 | FEAT-110: paradigm objectives live with their paradigm; `_own_precision` stays in `objectives.py`. |
 | #1003 | DEC-027: the other open objective-engine decision; no overlap. |

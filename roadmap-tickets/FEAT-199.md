@@ -36,7 +36,7 @@ FEAT-199: `QATLifecycleCallback` prepares and converts with torchao's legacy `In
         return Int8DynActInt4WeightQATQuantizer(groupsize=groupsize)
 ```
 
-The callback calls `self.quantizer.prepare(net)` on train begin ([L329](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/quantize/qat.py#L329)) and `self.quantizer.convert(ctx.model.net)` on train end ([L372](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/quantize/qat.py#L372)). A reload replays the conversion by running the same quantizer on a freshly built net ([`src/nnx/nn/nn_model.py` L1104-L1114](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L1104-L1114)):
+The callback calls `self.quantizer.prepare(net)` on train begin ([L329](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/quantize/qat.py#L329)) and `self.quantizer.convert(ctx.model.net)` on train end ([L372](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/quantize/qat.py#L372)). A reload replays the conversion by running the same quantizer on a freshly built net ([`src/nnx/nn/nn_model.py` L1107-L1117](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L1107-L1117)):
 
 ```python
     if _is_qat_conversion(transform):
@@ -56,7 +56,7 @@ The callback calls `self.quantizer.prepare(net)` on train begin ([L329](https://
 **Why it matters.**
 - torchao 0.18's recommended QAT entry point is `QATConfig`. The legacy quantizer subclasses `_LegacyQATQuantizer`, and its enable/disable helpers are marked "(deprecated)" (LS, torchao QAT). Every legacy `prepare` also emits `UserWarning: Deprecation: TorchAODType is deprecated` on torchao 0.18.0; the `QATConfig` path emits none.
 - When torchao removes the legacy quantizer, NNx's QAT stops working, and so does every QAT checkpoint and Hub artifact NNx ever wrote, because today's replay needs the quantizer to rebuild the layers. Today's replay also quantizes the fresh net's random weights, only to overwrite them with the saved ones.
-- A plain switch to `QATConfig` would break saving. Its convert step leaves each weight as an `IntxUnpackedToInt8Tensor`, a tensor subclass. `safetensors` cannot write one (`RuntimeError: Attempted to access the data pointer on an invalid python storage`), and `save_pretrained` refuses one ([`nn_model.py` L4781-L4792](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L4781-L4792): "hold quantized tensor subclasses, which a safetensors artifact cannot store"). Converted QAT models save and round-trip through the Hub today ([`tests/test_hub_mixin.py` L681-L708](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_hub_mixin.py#L681-L708)), so that would be a regression. This ticket therefore copies the converted codes, scales and zero points into the legacy plain-tensor layer.
+- A plain switch to `QATConfig` would break saving. Its convert step leaves each weight as an `IntxUnpackedToInt8Tensor`, a tensor subclass. `safetensors` cannot write one (`RuntimeError: Attempted to access the data pointer on an invalid python storage`), and `save_pretrained` refuses one ([`nn_model.py` L4813-L4824](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4813-L4824): "hold quantized tensor subclasses, which a safetensors artifact cannot store"). Converted QAT models save and round-trip through the Hub today ([`tests/test_hub_mixin.py` L681-L708](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_hub_mixin.py#L681-L708)), so that would be a regression. This ticket therefore copies the converted codes, scales and zero points into the legacy plain-tensor layer.
 
 **History.**
 - #113 made `from_checkpoint` rebuild a converted `LAST` checkpoint from a recorded transform, after #87 moved the `LAST` save after `on_train_end`. #940 (FEAT-091) named that transform once: `QAT_TRANSFORM = ("torchao_qat", 1)` ([`transforms.py` L78](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/transforms.py#L78)).
@@ -439,7 +439,7 @@ The callback calls `self.quantizer.prepare(net)` on train begin ([L329](https://
    ```diff
    --- a/src/nnx/nn/nn_model.py
    +++ b/src/nnx/nn/nn_model.py
-   @@ -1102,16 +1102,14 @@
+   @@ -1105,16 +1105,14 @@
             _replay(model, transform)
             return
         if _is_qat_conversion(transform):
@@ -715,8 +715,8 @@ The callback calls `self.quantizer.prepare(net)` on train begin ([L329](https://
 | [quantize/qat.py L293-L304](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/quantize/qat.py#L293-L304) | The callback stores `self.quantizer` |
 | [quantize/qat.py L306-L341](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/quantize/qat.py#L306-L341) | `on_train_begin`: refusals, `prepare`, the "prepared nothing" check |
 | [quantize/qat.py L343-L373](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/quantize/qat.py#L343-L373) | `on_train_end`: rollback and `convert` |
-| [nn/nn_model.py L1095-L1115](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L1095-L1115) | The checkpoint replay runs the quantizer on a fresh net |
-| [nn/nn_model.py L4776-L4792](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L4776-L4792) | `save_pretrained` refuses tensor-subclass weights |
+| [nn/nn_model.py L1098-L1118](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L1098-L1118) | The checkpoint replay runs the quantizer on a fresh net |
+| [nn/nn_model.py L4808-L4824](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4808-L4824) | `save_pretrained` refuses tensor-subclass weights |
 | [transforms.py L78](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/transforms.py#L78) and [L619-L621](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/transforms.py#L619-L621) | `QAT_TRANSFORM` and `_is_qat_conversion` |
 | [_optional.py L30](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_optional.py#L30) and [L44-L69](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_optional.py#L44-L69) | torchao's extra and `require`'s message |
 | [pyproject.toml L157](https://github.com/thekaveh/NNx/blob/747ac31/pyproject.toml#L157) | The `quantize` extra's torchao floor |

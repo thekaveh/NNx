@@ -206,11 +206,11 @@ and `default_train_step` builds the record from the concatenation (`torch.cat` i
 
 | Location | What it shows |
 |---|---|
-| [nn_model.py L2122-L2185](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L2122-L2185) | `_global_records`: gathers outputs, targets, predictions, validity and the scalars |
-| [nn_model.py L3285-L3295](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L3285-L3295) | `default_train_step` uses it under DDP and feeds the epoch summary |
-| [nn_model.py L3362-L3376](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L3362-L3376) | record built from the concatenated tensors |
-| [nn_model.py L1849-L1877](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L1849-L1877) | `_classification_edp_for_loss`: the task-free record, empty case included |
-| [nn_model.py L2706-L2717](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L2706-L2717) | `_observe_epoch_summary` |
+| [nn_model.py L2124-L2187](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L2124-L2187) | `_global_records`: gathers outputs, targets, predictions, validity and the scalars |
+| [nn_model.py L3287-L3297](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L3287-L3297) | `default_train_step` uses it under DDP and feeds the epoch summary |
+| [nn_model.py L3364-L3378](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L3364-L3378) | record built from the concatenated tensors |
+| [nn_model.py L1851-L1879](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L1851-L1879) | `_classification_edp_for_loss`: the task-free record, empty case included |
+| [nn_model.py L2708-L2719](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L2708-L2719) | `_observe_epoch_summary` |
 | [tasks.py L657-L680](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/tasks.py#L657-L680) | `_CategoricalCounts` |
 | [_confusion.py L44-L142](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_confusion.py#L44-L142) | `ConfusionCounts.update` / `merge` |
 | [_confusion.py L227-L234](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_confusion.py#L227-L234) | `record_scores` |

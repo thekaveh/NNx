@@ -8,7 +8,7 @@ related_issues: [238, 924, 957]
 status: READY
 ---
 
-**Category:** Model transforms · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Model transforms · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -16,7 +16,7 @@ FEAT-195: add `nnx.quantize.QuantizedLinear`, a linear layer whose weight is sto
 
 ## Context
 
-**What happens today.** NNx has no layer that stores low-bit codes as plain tensors. `quantize_int8` stores torchao tensor subclasses, which `save_pretrained` refuses ([`src/nnx/nn/nn_model.py` L4781-L4792](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L4781-L4792)):
+**What happens today.** NNx has no layer that stores low-bit codes as plain tensors. `quantize_int8` stores torchao tensor subclasses, which `save_pretrained` refuses ([`src/nnx/nn/nn_model.py` L4813-L4824](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4813-L4824)):
 
 ```python
         # A quantized tensor subclass (torchao int8 weights) has no plain
@@ -674,7 +674,7 @@ A recipe can record only two operations ([`src/nnx/transforms.py` L73-L75](https
    5. `scripts/docs/api_reference_catalog.txt`: after `@api nnx.transforms.low_rank` ([L565](https://github.com/thekaveh/NNx/blob/747ac31/scripts/docs/api_reference_catalog.txt#L563-L567)) add a blank line and `@api nnx.transforms.quant_linear`. After `@api nnx.quantize.qat.QATLifecycleCallback` ([L931](https://github.com/thekaveh/NNx/blob/747ac31/scripts/docs/api_reference_catalog.txt#L921-L931)) add a blank line and `@api nnx.quantize.qlinear.QuantizedLinear`. In that section's intro (L925), replace "PTQ INT8 weight-only + QAT 8da4w via" with "A plain-tensor `QuantizedLinear` (no extra needed), plus PTQ INT8 weight-only and QAT 8da4w via".
    6. Regenerate `docs/api.md`: `uv run python -m scripts.docs.build_api_reference`.
 
-7. **`CHANGELOG.md`**, under `## [Unreleased]` → `### Added` (L63), add:
+7. **`CHANGELOG.md`**, under `## [Unreleased]` → `### Added` (L65), add:
 
    ```
    - **`QuantizedLinear` stores low-bit weights that save and reload.** `nnx.quantize.QuantizedLinear` keeps a linear layer's weight as 2-, 3-, 4- or 8-bit integer codes (4-bit packed two per byte) with a float32 scale and zero point per group of input columns, as plain tensors that checkpoints, `save_pretrained`, safetensors and ONNX export handle. The recipe operation `nnx.transforms.quant_linear(*targets, bits=4, group_size=128)` quantizes `nn.Linear` targets by round-to-nearest and is recorded, so `from_checkpoint` and `from_pretrained` rebuild the quantized layers bit-exactly. `QuantizedLinear.from_codes` stores codes another method (GPTQ) computed. No `torchao` needed.
@@ -698,7 +698,7 @@ A recipe can record only two operations ([`src/nnx/transforms.py` L73-L75](https
 
 | Location | What it shows |
 |---|---|
-| [nn_model.py L4781-L4792](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L4781-L4792) | `save_pretrained` refuses torchao tensor subclasses |
+| [nn_model.py L4813-L4824](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4813-L4824) | `save_pretrained` refuses torchao tensor subclasses |
 | [transforms.py L73-L75](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/transforms.py#L73-L75) | The recipe replays `lora` and `low_rank` only |
 | [transforms.py L496-L612](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/transforms.py#L496-L612) | `_validate` and `_build`, where the new operation plugs in |
 | [transforms.py L680-L775](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/transforms.py#L680-L775) | `_expected_state` and `_topology_problems` |

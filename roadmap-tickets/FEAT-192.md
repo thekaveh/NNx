@@ -613,7 +613,7 @@ def test_training_spreads_the_embeddings_towards_a_gaussian():
 | [paradigms/__init__.py L1-L92](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/paradigms/__init__.py#L1-L92) | The paradigm exports; I-JEPA is the only joint-embedding method. |
 | [jepa_objective.py L175-L237](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/paradigms/jepa_objective.py#L175-L237) | The I-JEPA objective, unchanged. |
 | [objectives.py L81-L152](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/objectives.py#L81-L152) | `LossTerm` with a weight, used for `1 − lam` and `lam`. |
-| [_step_helpers.py L42-L71](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_step_helpers.py#L42-L71) | `first_input`, which reads the views from a batch. |
+| [_step_helpers.py L43-L72](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_step_helpers.py#L43-L72) | `first_input`, which reads the views from a batch. |
 | [api_reference_catalog.txt L1009-L1029](https://github.com/thekaveh/NNx/blob/747ac31/scripts/docs/api_reference_catalog.txt#L1009-L1029) | Catalog §14.5. |
 | [concepts.md L1584-L1590](https://github.com/thekaveh/NNx/blob/747ac31/docs/concepts.md#L1584-L1590) | The §10 paradigm list. |
 | [capabilities.md L141-L143](https://github.com/thekaveh/NNx/blob/747ac31/docs/capabilities.md#L141-L143) | The I-JEPA bullet. |

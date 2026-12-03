@@ -307,17 +307,17 @@ and its step-function `report_update(name)` only advances the scheduler clock.
 | Location | What it shows |
 |---|---|
 | [callbacks.py L60-L66](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/callbacks.py#L60-L66) | `on_optimizer_update` documented for objective runs only |
-| [nn_model.py L5655-L5668](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L5655-L5668) | `_announce_update`: counts the update, calls listeners, holds errors under DDP |
-| [nn_model.py L5670-L5696](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L5670-L5696) | `_ReportUpdate`: clock then listeners, never `on_optimizer_update` |
-| [nn_model.py L5698-L5707](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L5698-L5707) | `_dispatch_update` attached only when an engine exists |
-| [nn_model.py L5775-L5788](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L5775-L5788) | DDP agreement of `ddp_listening` at each epoch start (#768) |
-| [nn_model.py L5844-L5862](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L5844-L5862) | per-batch stop gather that agrees held errors (#540) |
-| [nn_model.py L3349-L3359](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L3349-L3359) | default step: `scaler_step(..., judge=listens(ctx.report_update))`, then `ctx.report_update()` |
-| [nn_model.py L6884-L6890](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L6884-L6890) | `_dispatch_update` sets `ctx.update_count` |
+| [nn_model.py L5687-L5700](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5687-L5700) | `_announce_update`: counts the update, calls listeners, holds errors under DDP |
+| [nn_model.py L5702-L5728](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5702-L5728) | `_ReportUpdate`: clock then listeners, never `on_optimizer_update` |
+| [nn_model.py L5730-L5739](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5730-L5739) | `_dispatch_update` attached only when an engine exists |
+| [nn_model.py L5807-L5820](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5807-L5820) | DDP agreement of `ddp_listening` at each epoch start (#768) |
+| [nn_model.py L5876-L5894](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5876-L5894) | per-batch stop gather that agrees held errors (#540) |
+| [nn_model.py L3351-L3361](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L3351-L3361) | default step: `scaler_step(..., judge=listens(ctx.report_update))`, then `ctx.report_update()` |
+| [nn_model.py L6916-L6922](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L6916-L6922) | `_dispatch_update` sets `ctx.update_count` |
 | [_update_engine.py L92-L113](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_update_engine.py#L92-L113) | `UpdateEvent` fields; `loss: float` |
 | [trainer.py L282-L296](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/trainer/trainer.py#L282-L296) | `_refuse_update_listeners` messages |
 | [trainer.py L709-L731](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/trainer/trainer.py#L709-L731) | Trainer dispatches only engine events; `report_update(name)` steps the clock only |
-| [_step_helpers.py L347-L351](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_step_helpers.py#L347-L351) | `finalize_step` reports each update, so paradigm steps get the hook too |
+| [_step_helpers.py L342-L346](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_step_helpers.py#L342-L346) | `finalize_step` reports each update, so paradigm steps get the hook too |
 | [test_trainer.py L1719-L1751](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_trainer.py#L1719-L1751) | enshrining refusal tests |
 | [test_trainer.py L1870-L1895](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_trainer.py#L1870-L1895) | resume test that uses the listener refusal as its trigger |
 | [docs/concepts.md L705-L717](https://github.com/thekaveh/NNx/blob/747ac31/docs/concepts.md#L705-L717) | documents the objective-only hook and the Trainer refusal |

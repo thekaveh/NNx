@@ -8,7 +8,7 @@ related_issues: [992, 995, 1138]
 status: READY
 ---
 
-**Category:** Interoperability · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop)
+**Category:** Interoperability · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`
 
 ## Summary
 
@@ -24,7 +24,7 @@ FEAT-179: Four kinds of NNx artifact are plain JSON meant to be read outside NNx
 | `<bundle>/g-<generation>/state.json` | the same | `export_bundle` | the same | `_check_state` L791-L891, `_component_entry` L894-L902, tagged values `_tensor_refs` L338-L387 |
 | calibrator file; `calibrator-<n>.json` in a bundle | `FORMAT = "nnx.calibration/1"`, `"kind": "temperature"` (`calibration.py` L91, L801-L811) | `TemperatureCalibrator.save` / `to_json` | `load` / `from_json` / `from_state` (L813-L867) | `__post_init__` L578-L601 |
 | policy file | `FORMAT = "nnx.abstention/1"`, `"artifact": "policy"` (`abstention.py` L116, L597-L608) | `AbstentionPolicy.save` / `to_json` | `load` / `from_json` / `from_state` (L611-L640) | `__post_init__` L509-L516, `_calibrator` L191-L208 |
-| one line of a records file | `RECORD_FORMAT = "nnx.decision-record/1"` (`decisions/benchmark.py` L118) | `write_records` (L567-L569) | `read_records` / `Record.from_state` (L542-L574) | `Record.__post_init__` L470-L524 |
+| one line of a records file | `RECORD_FORMAT = "nnx.decision-record/1"` (`decisions/benchmark.py` L119) | `write_records` (L571-L573) | `read_records` / `Record.from_state` (L546-L578) | `Record.__post_init__` L474-L528 |
 
 The same two modules also write other kinds under these format strings: a calibration report (`"kind": "report"`), a coverage report and a threshold selection (`"artifact": "coverage_report"` / `"threshold_selection"`). They are out of scope.
 
@@ -304,7 +304,7 @@ Calibrators and policies are `JsonArtifact`s (`_artifacts.py` L172-L204). Their 
    }
    ```
 
-   `schemas/decision-record.v1.schema.json`. `\S` is "one character that is not whitespace", matching `_text`'s `value.strip()` (`benchmark.py` L144-L149):
+   `schemas/decision-record.v1.schema.json`. `\S` is "one character that is not whitespace", matching `_text`'s `value.strip()` (`benchmark.py` L148-L153):
 
    ```json
    {
@@ -991,7 +991,7 @@ Calibrators and policies are `JsonArtifact`s (`_artifacts.py` L172-L204). Their 
 
 7. Docs, `docs/concepts.md`:
    - L8 as FEAT-201 leaves it: replace `(§18–§30)` with `(§18–§31)`, and replace `budgeted search, and conformal prediction sets.` at the end of that line with `budgeted search, conformal prediction sets, and the published artifact schemas.`
-   - §22 "Format v1" bullet, L3069-L3074: replace
+   - §22 "Format v1" bullet, L3076-L3081: replace
      ```markdown
        typed encodings: `$tuple`, integer-keyed `$intdict` (optimizer state),
        non-finite `$float` (a plateau scheduler's `inf`) and `$tensor`
@@ -1004,7 +1004,7 @@ Calibrators and policies are `JsonArtifact`s (`_artifacts.py` L172-L204). Their 
        scheduler's `inf`) and `$tensor` references. `schemas/` publishes both
        JSON files' schemas (§31).
      ```
-   - Append a new last section at the end of the file, after FEAT-201's §30 (`` ## 30. Conformal prediction sets (`nnx.conformal`) ``; at `747ac31` the file ends at L3879, after §29):
+   - Append a new last section at the end of the file, after FEAT-201's §30 (`` ## 30. Conformal prediction sets (`nnx.conformal`) ``; at `a237f15` the file ends at L3886, after §29):
      ```markdown
 
      ## 31. Artifact schemas and golden vectors
@@ -1054,7 +1054,7 @@ Calibrators and policies are `JsonArtifact`s (`_artifacts.py` L172-L204). Their 
        selections, benchmark reports and the other NNx JSON files have no schema.
      ```
 
-8. `CHANGELOG.md`, `[Unreleased]` → `### Added` (L63):
+8. `CHANGELOG.md`, `[Unreleased]` → `### Added` (L65):
 
    ```markdown
    - **Artifact schemas and golden vectors.** `schemas/` publishes JSON Schemas (Draft 2020-12) for run bundle manifests and state, temperature calibrators, abstention policies and decision records. `tests/golden/` holds vectors (ids, calibrated probabilities, abstention decisions, records and a bundle) that readers in other languages can test against. See Concepts §31.
@@ -1095,12 +1095,12 @@ Calibrators and policies are `JsonArtifact`s (`_artifacts.py` L172-L204). Their 
 | [nn_checkpoint.py L41](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_checkpoint.py#L41) | `_TRAINING_STATE_FORMAT_VERSION = 4` |
 | [calibration.py L91](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/calibration.py#L91), [L578-L601](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/calibration.py#L578-L601), [L801-L867](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/calibration.py#L801-L867) | Calibrator format, validation, `state` / `from_state` |
 | [abstention.py L116-L127](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/abstention.py#L116-L127), [L191-L208](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/abstention.py#L191-L208), [L483-L640](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/abstention.py#L483-L640) | Policy format, kinds, fields, the calibrator rule, `state` / `from_state` |
-| [decisions/benchmark.py L117-L119](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/decisions/benchmark.py#L117-L119), [L144-L149](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/decisions/benchmark.py#L144-L149), [L446-L574](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/decisions/benchmark.py#L446-L574) | Record format, statuses, `_text`, `Record`, `write_records` / `read_records` |
+| [decisions/benchmark.py L118-L123](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/decisions/benchmark.py#L118-L123), [L148-L153](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/decisions/benchmark.py#L148-L153), [L450-L578](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/decisions/benchmark.py#L450-L578) | Record format, statuses, `_text`, `Record`, `write_records` / `read_records` |
 | [_artifacts.py L88-L204](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_artifacts.py#L88-L204) | Strict JSON parsing, JSONL writing, `JsonArtifact` ids and `to_json` |
 | [_config.py L110-L115](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_config.py#L110-L115) | Canonical JSON |
 | [MANIFEST.in L1-L8](https://github.com/thekaveh/NNx/blob/747ac31/MANIFEST.in#L1-L8), [.gitattributes](https://github.com/thekaveh/NNx/blob/747ac31/.gitattributes) | Test data shipped in the sdist; no `-text` rule yet |
 | [pyproject.toml L112-L129](https://github.com/thekaveh/NNx/blob/747ac31/pyproject.toml#L112-L129) | The `dev` extra; `uv.lock` has no `jsonschema` |
-| [docs/concepts.md L8](https://github.com/thekaveh/NNx/blob/747ac31/docs/concepts.md#L8), [L3069-L3074](https://github.com/thekaveh/NNx/blob/747ac31/docs/concepts.md#L3069-L3074) | The section range and the "Format v1" bullet without `$dict` |
+| [docs/concepts.md L8](https://github.com/thekaveh/NNx/blob/747ac31/docs/concepts.md#L8), [L3076-L3081](https://github.com/thekaveh/NNx/blob/a237f15/docs/concepts.md#L3076-L3081) | The section range and the "Format v1" bullet without `$dict` |
 | [Roadmap report L625](https://github.com/thekaveh/NNx/blob/173f95b/reports/NNx%20research%20and%20ecosystem%20roadmap.md#L625), [L638](https://github.com/thekaveh/NNx/blob/173f95b/reports/NNx%20research%20and%20ecosystem%20roadmap.md#L638) | Schemas and golden vectors; phase 2 |
 | [multi_language_feasibility.md L283-L313](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/multi_language_feasibility.md#L283-L313) | The four artifacts; float-repr and Unicode cases; the tag list without `$dict` (L288) |
 | #992, #995, #1138 | Open changes to the record fields, the nesting bound and the run-id rule |

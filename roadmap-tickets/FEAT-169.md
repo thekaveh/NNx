@@ -8,7 +8,7 @@ related_issues: [261, 525, 889]
 status: READY
 ---
 
-**Category:** Model Integration · **Priority:** P2 · **Size:** S · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Model Integration · **Priority:** P2 · **Size:** S · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -165,7 +165,7 @@ FEAT-169: `TransformerNN` attention has no query/key normalization, a stability 
 | [transformer_layers.py L320-L350](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/net/transformer_layers.py#L320-L350) | `TransformerBlock.__init__` builds the attention module. |
 | [nn_transformer_params.py L132-L145](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_transformer_params.py#L132-L145) | The `state()` omit block. |
 | [nn_transformer_params_builder.py L37-L55](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_transformer_params_builder.py#L37-L55) | `_PARAMS_FIELDS`. |
-| [tensor_name_map.py L240-L298](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/interop/gguf/tensor_name_map.py#L240-L298) | The GGUF map has no QK-norm slot; unread state is refused generically. |
+| [tensor_name_map.py L236-L294](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/interop/gguf/tensor_name_map.py#L236-L294) | The GGUF map has no QK-norm slot; unread state is refused generically. |
 | [prefix.py L325-L338](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/peft/prefix.py#L325-L338) | `PrefixTuner`'s patched forward splits heads and applies RoPE without any norm. |
 | [test_builder_branching.py L98-L119](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_builder_branching.py#L98-L119) | `_full_transformer`. |
 | [arch_b/12_attention_stability.py](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/arch_b/12_attention_stability.py) | Research `StableAttention`: per-head `RMSNorm` on q and k. |

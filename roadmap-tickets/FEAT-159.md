@@ -8,7 +8,7 @@ related_issues: [548, 565]
 status: READY
 ---
 
-**Category:** Training · **Priority:** P2 · **Size:** S · **Evidence:** read at `747ac31` (develop)
+**Category:** Training · **Priority:** P2 · **Size:** S · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`
 
 ## Summary
 
@@ -111,7 +111,7 @@ and validation is always the default path:
 
 4. `docs/concepts.md`, §8 (Multi-optimizer training): append "`Trainer.train(..., eval_step_fn=fn)` validates through `fn` exactly as `NNModel.train(eval_step_fn=fn)` does (§6): once per epoch, with the whole validation loader, under no-grad in eval mode." Regenerate `docs/api.md` with `uv run python -m scripts.docs.build_api_reference` (the `Trainer.train` signature and docstring are there).
 
-5. `CHANGELOG.md`, `[Unreleased]` → `### Added` (L63), as the last bullet of that list: ``- **`Trainer.train(eval_step_fn=...)`.** Trainer validates through a custom eval step with the same contract as `NNModel.train`; the task-free scoring and link-task refusals name it as a remedy.``
+5. `CHANGELOG.md`, `[Unreleased]` → `### Added` (L65), as the last bullet of that list: ``- **`Trainer.train(eval_step_fn=...)`.** Trainer validates through a custom eval step with the same contract as `NNModel.train`; the task-free scoring and link-task refusals name it as a remedy.``
 
 **Worker setup.** Branch from `develop`. `uv sync --frozen --all-extras` installs torch and every extra the tests need.
 
@@ -136,9 +136,9 @@ and validation is always the default path:
 | [trainer.py L500-L516](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/trainer/trainer.py#L500-L516) | `default_eval_step=True`; link preflight with `None, trainer=True` |
 | [trainer.py L648-L650](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/trainer/trainer.py#L648-L650) | component discovery without an eval step |
 | [trainer.py L871-L876](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/trainer/trainer.py#L871-L876) | validation always `_default_validation` |
-| [nn_model.py L1793-L1794](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L1793-L1794) | `_TRAIN_VALIDATION_SCORING` vs `_TRAINER_VALIDATION_SCORING` ("Trainer: no eval_step_fn") |
-| [nn_model.py L5878-L5899](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L5878-L5899) | `NNModel`'s eval-step validation block (the contract to share) |
-| [nn_model.py L1598-L1620](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L1598-L1620) | `EvalStepContext` and `EvalStepFn` |
+| [nn_model.py L1795-L1796](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L1795-L1796) | `_TRAIN_VALIDATION_SCORING` vs `_TRAINER_VALIDATION_SCORING` ("Trainer: no eval_step_fn") |
+| [nn_model.py L5910-L5931](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5910-L5931) | `NNModel`'s eval-step validation block (the contract to share) |
+| [nn_model.py L1600-L1622](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L1600-L1622) | `EvalStepContext` and `EvalStepFn` |
 | [link_tasks.py L1393-L1402](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/link_tasks.py#L1393-L1402) | Trainer link refusal naming `NNModel.train` |
 | [test_trainer.py L1248-L1260](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_trainer.py#L1248-L1260) | enshrining Trainer scoring message |
 | [test_trainer.py L2700-L2706](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_trainer.py#L2700-L2706) | enshrining `"eval_step_fn" not in` assertion |

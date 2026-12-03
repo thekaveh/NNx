@@ -393,7 +393,7 @@ The cached loop is the only place that looks inside the cache. It reads the cach
 | [generative_nn_model.py L253-L257](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/generative_nn_model.py#L253-L257) | The loop duck-types `forward_with_cache`. |
 | [generative_nn_model.py L259-L295](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/generative_nn_model.py#L259-L295) | Mode snapshot, the two loop calls and the text decode. |
 | [generative_nn_model.py L338-L415](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/generative_nn_model.py#L338-L415) | `_generate_with_cache`; L392 reads the cache's internal layout. |
-| [nn_model.py L4655-L4656](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L4655-L4656) | `from_checkpoint` builds a `ModelSpec` model as `cls(params=..., **model_kwargs)`, without `net_params`. |
+| [nn_model.py L4675-L4676](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4675-L4676) | `from_checkpoint` builds a `ModelSpec` model as `cls(params=..., **model_kwargs)`, without `net_params`. |
 | [transformer_nn.py L43](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/net/transformer_nn.py#L43) | `TransformerNN` keeps the window in the private `_max_seq_len`; there is no public attribute. |
 | [transformer_nn.py L103-L110](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/net/transformer_nn.py#L103-L110) | The `forward_with_cache(tokens, past_kvs=None)` seam. |
 | [test_model_factories.py L178-L179](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_model_factories.py#L178-L179) | The enshrining test of the old refusal. |

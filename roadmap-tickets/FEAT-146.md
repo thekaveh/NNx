@@ -377,11 +377,11 @@ When neither `fused` nor `foreach` is given, torch's `adam()` calls `_default_to
 |---|---|
 | [optims.py L120-L164](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/enum/optims.py#L120-L164) | The five optimizer constructors; none passes `fused=` |
 | [optimizers.py L372-L407](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/optimizers.py#L372-L407) | `build_optimizer` dispatches built-ins through `Optims` for `NNModel` and `Trainer` |
-| [nn_model.py L1040-L1050](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L1040-L1050) | Resume restores each optimizer with `load_state_dict`, which brings the saved `fused` flag back |
-| [nn_model.py L5748-L5752](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L5748-L5752) | Where `NNModel.train` records resume status, precision and compile on the run |
+| [nn_model.py L1043-L1053](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L1043-L1053) | Resume restores each optimizer with `load_state_dict`, which brings the saved `fused` flag back |
+| [nn_model.py L5780-L5784](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5780-L5784) | Where `NNModel.train` records resume status, precision and compile on the run |
 | [trainer.py L773](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/trainer/trainer.py#L773) | Where `Trainer.train` records resume status and precision |
-| [nn_run.py L875-L878](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_run.py#L875-L878) | The `compile` record field this ticket copies (runtime only, not in the run id) |
-| [nn_run.py L1244-L1252](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_run.py#L1244-L1252) | `metadata.yaml` write of `resume`, `precision`, `compile` |
+| [nn_run.py L912-L915](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/params/nn_run.py#L912-L915) | The `compile` record field this ticket copies (runtime only, not in the run id) |
+| [nn_run.py L1281-L1289](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/params/nn_run.py#L1281-L1289) | `metadata.yaml` write of `resume`, `precision`, `compile` |
 | [_update_engine.py L483-L495](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_update_engine.py#L483-L495) | `scaler_step` already handles a fused optimizer's skipped step |
 | [test_optims_adamw.py L38-L78](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_optims_adamw.py#L38-L78) | The bit-equality test against a native AdamW that must use the same kernel |
 | [test_optimizer_factories.py L508-L513](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_optimizer_factories.py#L508-L513) | Pinned built-in run ids |

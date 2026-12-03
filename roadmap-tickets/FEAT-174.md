@@ -8,7 +8,7 @@ related_issues: [885, 925, 261]
 status: READY
 ---
 
-**Category:** Interoperability · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop)
+**Category:** Interoperability · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`
 
 ## Summary
 
@@ -16,7 +16,7 @@ FEAT-174: NNx cannot hand a trained `TransformerNN` to the Hugging Face stack: i
 
 ## Context
 
-**What happens today.** NNx's only transformer export besides the Hub mixin is the GGUF writer. It reads the fused Q/K/V projection as three row blocks, unchanged (`src/nnx/interop/gguf/tensor_name_map.py` L255-L263):
+**What happens today.** NNx's only transformer export besides the Hub mixin is the GGUF writer. It reads the fused Q/K/V projection as three row blocks, unchanged (`src/nnx/interop/gguf/tensor_name_map.py` L251-L259):
 
 ```python
         # Split the fused QKV projection. Layout in NNx:
@@ -412,7 +412,7 @@ NNx rotates consecutive channel pairs of each head (`src/nnx/nn/net/transformer_
 
 8. `tests/test_imports.py::test_interop_subpackage_imports` (L306-L319): add `assert hasattr(interop, "write_hf_llama")`.
 
-9. `CHANGELOG.md`, `[Unreleased]` → `### Added` (L63):
+9. `CHANGELOG.md`, `[Unreleased]` → `### Added` (L65):
 
    ```
    - **Hugging Face Llama export.** `nnx.interop.write_hf_llama(net, tokenizer, directory)` and `GenerativeNNModel.to_hf_llama(directory)` write a `TransformerNN` as a `LlamaForCausalLM` checkpoint that `transformers` loads with the same logits. Each head's query and key rows are reordered for Hugging Face's rotate-half RoPE. Needs the `hub` extra.
@@ -444,13 +444,13 @@ The reference implementation was run against `transformers` 5.25.0 and `torch` 2
 
 | Location | What it shows |
 |---|---|
-| [tensor_name_map.py L202-L300](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/interop/gguf/tensor_name_map.py#L202-L300) | `map_tensors`: GGUF names, refusals, unpermuted Q/K/V split (L255-L263) |
+| [tensor_name_map.py L198-L296](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/interop/gguf/tensor_name_map.py#L198-L296) | `map_tensors`: GGUF names, refusals, unpermuted Q/K/V split (L251-L259) |
 | [transformer_layers.py L116-L137](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/net/transformer_layers.py#L116-L137) | `apply_rotary`: consecutive-pair rotation |
 | [transformer_layers.py L283-L297](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/net/transformer_layers.py#L283-L297) | Fused QKV `chunk(3)`, RoPE applied to q and k only |
 | [nn_transformer_params.py L39-L57](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_transformer_params.py#L39-L57) | The fields the export maps |
 | [writer.py L269-L279](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/interop/gguf/writer.py#L269-L279) | The GGUF writer's shape keys (rms eps 1e-6, kv heads = heads) |
 | [generative_nn_model.py L47-L59](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/generative_nn_model.py#L47-L59) | `GenerativeNNModel` holds an optional tokenizer |
-| [nn_model.py L4737-L4764](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L4737-L4764) | `save_pretrained`'s staging pattern, `config.json` moved last |
+| [nn_model.py L4769-L4796](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4769-L4796) | `save_pretrained`'s staging pattern, `config.json` moved last |
 | [_optional.py L25-L41](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_optional.py#L25-L41) | `safetensors` registered under `hub` |
 | [interop/__init__.py L16-L25](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/interop/__init__.py#L16-L25) | The subpackage exports |
 | [pyproject.toml L112-L129](https://github.com/thekaveh/NNx/blob/747ac31/pyproject.toml#L112-L129) | The `dev` extra |

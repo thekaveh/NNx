@@ -8,7 +8,7 @@ related_issues: [257, 531, 560, 782, 215, 87]
 status: READY
 ---
 
-**Category:** Training · **Priority:** P2 · **Size:** L · **Evidence:** read at `747ac31` (develop)
+**Category:** Training · **Priority:** P2 · **Size:** L · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`
 
 ## Summary
 
@@ -497,7 +497,7 @@ class EMACallback(Callback):
    - `docs/jepa.md` L20 (`nnx.update_ema` row): append "The same step backs `nnx.EMATeacher` and `nnx.EMACallback` ([Concepts §5](concepts.md#5-callbacks))."
    - If FEAT-161 has landed first, these lists already name its loggers; keep them.
 
-6. `CHANGELOG.md`, `## [Unreleased]`, `### Added` (L63), as the last bullet of that list:
+6. `CHANGELOG.md`, `## [Unreleased]`, `### Added` (L65), as the last bullet of that list:
    ``- **EMA weight averaging and a shared EMA teacher.** `nnx.EMACallback(decay=0.999, every=1, eval_with_ema=True)` averages `model.net`'s weights once per committed update and is checkpointed, so a resume continues the average; `nnx.EMATeacher` with `MomentumSchedule.constant/linear/cosine` is a frozen EMA teacher with the JEPA target's safety checks, which JEPA now shares. JEPA results are unchanged.``
 
 7. Tests, new file `tests/test_ema.py` (autouse fixture: `monkeypatch.chdir(tmp_path)` and `NNX_TQDM_DISABLE=1`; a 3-in, 1-out `Nets.FEED_FWD` regression model with `set_seed(0)`, `hidden_dims=[4]`, `dropout_prob=0.0`; `_params(n_epochs)` = 12 rows, `batch_size=4`, SGD `max_lr=0.05`, so 3 updates per epoch):
@@ -537,14 +537,14 @@ class EMACallback(Callback):
 | [jepa.py L410-L423](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/paradigms/jepa.py#L410-L423) | The imperative step imports `_check_target_placement` |
 | [jepa_objective.py L26-L93](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/paradigms/jepa_objective.py#L26-L93) | Imports; `_check_target_placement` |
 | [jepa_objective.py L172-L237](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/paradigms/jepa_objective.py#L172-L237) | `check_run`: the target checks this ticket moves |
-| [_step_helpers.py L148-L170](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_step_helpers.py#L148-L170) | `placement_in`, `freeze_module` |
+| [_step_helpers.py L143-L165](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_step_helpers.py#L143-L165) | `placement_in`, `freeze_module` |
 | [callbacks.py L34-L70](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/callbacks.py#L34-L70) | `Callback`, `distributed`, `on_optimizer_update` |
 | [components.py L1-L40](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/components.py#L1-L40) | Callbacks are collected as components; validate → `on_train_begin` → load |
 | [components.py L81-L104](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/components.py#L81-L104) | `ComponentSpec(required=True)` |
 | [__init__.py L132-L139](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/__init__.py#L132-L139) | The built-in callbacks exported today |
 | [GA Q5](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/nnx_mapping_generative_a.md) | P-EMA E1–E3: `MomentumSchedule`, `EMATeacher`, `EMACallback` |
 | [LT](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/libraries_training_frameworks.md) | EMA / SWA in Lightning, Keras, Ignite; NNx's is JEPA-internal (top-10 item 3) |
-| [nn_model.py L6010-L6030](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L6010-L6030) | LAST is re-saved from the live net after `on_train_end` (#87) |
+| [nn_model.py L6042-L6062](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L6042-L6062) | LAST is re-saved from the live net after `on_train_end` (#87) |
 | #257, #531, #560, #782, #215, #87 | JEPA objective; placement refusals; checkpointed momentum; shared placement check; component registry; LAST after `on_train_end` |
 
 ## Scope

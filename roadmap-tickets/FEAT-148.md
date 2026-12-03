@@ -8,7 +8,7 @@ related_issues: [222]
 status: READY
 ---
 
-**Category:** Data · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop)
+**Category:** Data · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`
 
 ## Summary
 
@@ -191,7 +191,7 @@ The supervised forward moves each batch with `_to_device` (`nn_model.py` L2670-L
      option only when it differs from its default; loaders never enter a run id.
      ```
 
-   - `CHANGELOG.md`, under `## [Unreleased]` → `### Added` (L63), add as the last bullet of that list:
+   - `CHANGELOG.md`, under `## [Unreleased]` → `### Added` (L65), add as the last bullet of that list:
 
      ```markdown
      - **Dataset loaders can use workers and pinned memory.** `NNDataset`, `NNTabularDataset` and `NNPreferenceDataset` take `n_workers`, `pin_memory` and `persistent_workers` (defaults `0`, `False`, `False`: the loaders they built before) and pass them to their train, validation and test `DataLoader`s, seeding workers with `dataloader_worker_init_fn`. Training copies a pinned batch to an accelerator with `non_blocking=True`. Run ids do not change.
@@ -404,9 +404,9 @@ The supervised forward moves each batch with `_to_device` (`nn_model.py` L2670-L
 | [nn_graph_dataset.py L122-L135](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/dataset/nn_graph_dataset.py#L122-L135) | The existing `n_workers` field and its seeding note |
 | [nn_graph_dataset.py L226-L263](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/dataset/nn_graph_dataset.py#L226-L263) | `worker_init_fn=dataloader_worker_init_fn`; `n_workers` in `state()` only for the neighbor sampler |
 | [nn_train_params.py L257-L262](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_train_params.py#L257-L262) | `train_loader` accepts any re-iterable and is runtime-only |
-| [nn_model.py L2670-L2674](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L2670-L2674) | `_to_device`: blocking `to(device)` |
-| [nn_model.py L6548-L6559](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L6548-L6559) | `_fwd_outputs` moves inputs and `Y` |
-| [nn_model.py L1026-L1066](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L1026-L1066) | The resume warning for loaders with workers (#222) |
+| [nn_model.py L2672-L2676](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L2672-L2676) | `_to_device`: blocking `to(device)` |
+| [nn_model.py L6580-L6591](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L6580-L6591) | `_fwd_outputs` moves inputs and `Y` |
+| [nn_model.py L1029-L1069](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L1029-L1069) | The resume warning for loaders with workers (#222) |
 | [seeding.py L314-L324](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/seeding.py#L314-L324) | `dataloader_worker_init_fn` |
 | [performance_avenues.md](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/performance_avenues.md) | §1 (loaders with `num_workers=0`, blocking `.to()`), §3 rank 8 |
 
