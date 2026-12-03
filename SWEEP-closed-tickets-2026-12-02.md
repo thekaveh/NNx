@@ -162,7 +162,7 @@ Global checks at head:
 ### D8. Low: #892 FIX-135, `_from_pretrained` docstring contradicts FIX-112
 
 - `src/nnx/nn/nn_model.py:4892` says that shapes are checked on the meta device "(when the net can be built there)". After FIX-112 (#869), a registered `ModelSpec` factory is never built on meta; only a built-in net is.
-- **Fix:** change the parenthesis to "(for a built-in net, whose constructor runs there)".
+- **Fix:** change the parenthesis to "(for a built-in net whose constructor runs there)".
 
 ### D9. Low: #892 FIX-135, `docs/hub.md` says "before anything is written", but a directory is created
 
