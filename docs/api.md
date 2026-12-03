@@ -4466,6 +4466,13 @@ class nnx.decisions.benchmark.MetricValue(name: 'str', value: 'Optional[float]',
 
 A metric's ``value`` over ``denominator`` rows, or ``None`` with the ``reason`` it is unavailable. ``note`` qualifies an available value (rows it does not count, say).
 
+**Details**
+
+```text
+Not :class:`nnx.link_tasks.MetricValue` (value and reason only) nor
+:class:`nnx.paradigms.offline_distillation.Measure` (no name or note).
+```
+
 ##### `nnx.decisions.benchmark.MetricValue.unit`
 
 ```python
@@ -10345,6 +10352,15 @@ class nnx.link_tasks.MetricValue(value: 'Optional[float]', reason: 'Optional[str
 ```
 
 A metric's value, or ``None`` with the reason it is unavailable.
+
+**Details**
+
+```text
+Not :class:`nnx.decisions.benchmark.MetricValue` (which also carries the
+metric's name, denominator and a note) nor
+:class:`nnx.paradigms.offline_distillation.Measure` (value, denominator,
+reason): three separate public types.
+```
 
 
 #### `nnx.link_tasks.is_link_batch`
@@ -16298,6 +16314,13 @@ class nnx.paradigms.offline_distillation.Measure(value: 'Optional[float]', denom
 ```
 
 One reported quantity with its denominator, or ``value=None`` and the ``reason`` it is unavailable.
+
+**Details**
+
+```text
+:class:`nnx.decisions.benchmark.MetricValue` adds a name and a note;
+:class:`nnx.link_tasks.MetricValue` has no denominator.
+```
 
 ##### `nnx.paradigms.offline_distillation.Measure.state`
 

@@ -4,6 +4,13 @@ atomic files, all derived from ``state()``. Internal; standard library only
 
 Shared by the calibration and abstention artifacts, so their digests,
 equality and file handling cannot drift apart.
+
+A new artifact type subclasses :class:`JsonArtifact`: its digest is
+``sha256:`` plus the SHA-256 of ``_config._canonical_json(state())``
+(sorted keys, compact separators, Unicode kept). Older digests use other
+canonical forms (``LinkSplit``, ``SearchSpace``, ``Question`` and the
+benchmark's provider identity) and are saved in checkpoints and records,
+so they keep their forms.
 """
 
 from __future__ import annotations

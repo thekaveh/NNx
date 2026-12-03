@@ -433,6 +433,9 @@ class LinkSplit:
         return 0
 
     def digest(self) -> str:
+        # Saved (a LinkTask's checkpointed state names the split by it): compact separators,
+        # ASCII-escaped, "sha256:" prefix. Never change the form; new artifacts use
+        # nnx._config._canonical_json (see nnx._artifacts).
         text = json.dumps(self.state(), sort_keys=True, separators=(",", ":"))
         return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -594,7 +597,12 @@ def split_links(
 
 @dataclass(frozen=True)
 class MetricValue:
-    """A metric's value, or ``None`` with the reason it is unavailable."""
+    """A metric's value, or ``None`` with the reason it is unavailable.
+
+    Not :class:`nnx.decisions.benchmark.MetricValue` (which also carries the
+    metric's name, denominator and a note) nor
+    :class:`nnx.paradigms.offline_distillation.Measure` (value, denominator,
+    reason): three separate public types."""
 
     value: Optional[float]
     reason: Optional[str] = None
