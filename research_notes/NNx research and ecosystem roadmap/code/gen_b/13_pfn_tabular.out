@@ -1,0 +1,6 @@
+[PFN/NNx] 600 steps; in-context acc on 32 fresh prior datasets (200 ctx rows) epoch1=0.652 last=0.916; last train loss=0.235
+[out-of-prior, 20 make_classification tasks] pfn   : acc=0.834  NLL=0.407  ECE=0.037
+[out-of-prior, 20 make_classification tasks] logreg: acc=0.820  NLL=0.427  ECE=0.034
+[PFN/raw ref] in-context acc on the same 32 prior datasets=0.919
+[bench PFN b16 x 128 rows] NNx objective: 107.62 ms/step marginal, 114 ms fixed per train() | raw loop: 109.59 ms/step | ratio 0.98x | amortized over 24 steps: NNx 112.38 vs raw 109.18 ms/step
+[exit=0 wall=187s]

@@ -11,5 +11,5 @@ accumulate_grad(2): REFUSED by check_accumulation: SIGReg is a whole-batch stati
 SIGReg statistic: reference 1.083138  clean-room 1.083138  |diff|=0.0e+00
 LeJEPA total: reference 1.602935  NNx objective 1.602935  |diff|=3.7e-08 (inv 0.077835 vs 0.077835; sigreg 76.332855 vs 76.332855)
 == efficiency (CPU process time, 1 thread, min of 5)
-train step (250 images x 4 views, 32-d proj, 256 slices): NNx objective 83.19 ms/step (+0.11 s fixed per train()) | raw reference loop 87.20 ms/step | ratio 0.95x
-[exit=0 wall=151s]
+train step (250 images x 4 views, 32-d proj, 256 slices): NNx objective 81.43 ms/step (+0.11 s fixed per train()) | raw reference loop 81.16 ms/step | ratio 1.00x
+[exit=0 wall=145s]

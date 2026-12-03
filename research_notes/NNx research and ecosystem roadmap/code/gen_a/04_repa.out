@@ -8,3 +8,5 @@ pixel-FD of the 1,500 train images vs the 297 test images (floor): 1.96
 total: reference 0.085494 NNx 0.085494 | denoise 0.537446 vs 0.537447 | proj -0.903906 vs -0.903906 | max |diff| 6.0e-08
 == efficiency (CPU process time, 1 thread, min of 5)
 train step (B=64, 16 tokens, d=64, depth 4 + frozen encoder): NNx objective 27.29 ms/step (+0.14 s fixed per train()) | raw reference loop 25.66 ms/step | ratio 1.06x
+sampling 297 images, 50 Euler steps: 1461.7 ms
+[exit=0 wall=151s]

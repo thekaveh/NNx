@@ -7,5 +7,5 @@ linear probe on CLS: student 0.680, EMA teacher 0.630
 DINO CE (ref's all-pairs layout): ref 91.316696 NNx 91.316696 |diff|=0.0e+00; KoLeo ref -0.005759 NNx -0.005759; Gram ref 0.084230 NNx 0.084230
 center EMA update: max |diff| 1.9e-09
 == efficiency (CPU process time, 1 thread, min of 5)
-train step (125 x 2 views, ViTNN d=32, DINO+KoLeo+EMA, no Gram): NNx objective 29.77 ms/step (+0.07 s fixed per train()) | raw reference loop 29.03 ms/step | ratio 1.03x
-[exit=0 wall=54s]
+train step (125 x 2 views, ViTNN d=32, DINO+KoLeo+EMA, no Gram): NNx objective 31.94 ms/step (+0.08 s fixed per train()) | raw reference loop 30.30 ms/step | ratio 1.05x
+[exit=0 wall=56s]
