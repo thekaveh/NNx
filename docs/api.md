@@ -366,6 +366,18 @@ train-end transform (the error names its index and id), as
 tensors attached to the net beside an unchanged base (a JEPA
 predictor, a ``logit_scale``) are saved; ``from_pretrained`` leaves
 them out through ``exclude_submodules``.
+
+The save is staged in a hidden ``.nnx-hub-*`` directory beside
+``save_directory`` and its files move in only once it has succeeded:
+the weights (with ``tokenizer.json`` and a new ``README.md``) first,
+then ``config.json``, then ``nnx_hub_manifest.json``; a
+``tokenizer.json`` an earlier NNx save wrote and this save does not
+produce is removed last, and only if it is unchanged. A refused save,
+or one that fails before files move, leaves the previous artifact
+intact. One interrupted while moving leaves files of both saves
+beside the previous manifest, which ``from_pretrained`` refuses to
+load; save again to repair the directory. The moves are not one
+atomic step.
 ```
 
 ##### `nnx.nn.nn_model.NNModel.push_to_hub`
