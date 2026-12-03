@@ -253,23 +253,24 @@ def _atomic_write_text(path: str, content: str, *, plain_mode: bool = False) -> 
     flushed: a caller that needs it durable flushes the directory. The temporary
     file is ``mkstemp``'s, mode 0600, which the rename keeps: run and provenance
     files stay private. ``plain_mode=True`` (a file the user exports) creates it
-    with ``0o666`` masked by the umask in force at the write, the mode a plain
+    as a plain write creates a file (masked by the umask in force at the write), the mode a plain
     ``open(path, "w")`` gives, and gives it an existing destination's permission
     bits before the rename, so a re-export never widens them.
     """
     directory = os.path.dirname(os.path.abspath(path))
     prefix = f".{os.path.basename(path)}."
-    if plain_mode:
-        fd, tmp = _create_exclusive(directory, prefix, "", 0o666)
-    else:
-        fd, tmp = tempfile.mkstemp(prefix=prefix, dir=directory)
     committed = False
+    tmp = ""
     try:
-        try:
-            raw = io.FileIO(fd, "w", closefd=True)
-        except BaseException:
-            _quietly(os.close, fd)  # FileIO never took ownership of the descriptor
-            raise
+        if plain_mode:
+            raw, tmp = _create_exclusive(directory, prefix, "")
+        else:
+            fd, tmp = tempfile.mkstemp(prefix=prefix, dir=directory)
+            try:
+                raw = io.FileIO(fd, "w", closefd=True)
+            except BaseException:
+                _quietly(os.close, fd)  # FileIO never took ownership of the descriptor
+                raise
         try:
             # Explicit utf-8 — the default text encoding varies by platform
             # locale (cp1252 on Windows pre-3.15 / PEP 686). yaml.safe_dump
@@ -309,19 +310,18 @@ def _atomic_write_text(path: str, content: str, *, plain_mode: bool = False) -> 
         raise
 
 
-def _create_exclusive(directory: str, prefix: str, suffix: str, mode: int) -> tuple[int, str]:
+def _create_exclusive(directory: str, prefix: str, suffix: str) -> tuple[io.FileIO, str]:
     """Create a new file ``<directory>/<prefix><16 hex digits><suffix>`` and
-    return its descriptor (open for writing) and path. The kernel masks
-    ``mode`` with the umask in force now, as a plain ``open(path, "w")``
-    does, so nothing reads or changes the process umask. ``O_EXCL`` (and
-    ``O_NOFOLLOW`` where the platform has it) makes the name this call's
-    own: an existing file or symlink of that name is never opened. Raises
-    ``FileExistsError`` when 100 names in a row are taken."""
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    return it, open for writing, with its path. It is created as a plain
+    ``open(path, "w")`` creates a file, so the kernel masks it with the umask
+    in force now and nothing reads or changes the process umask. ``O_EXCL``
+    makes the name this call's own: an existing file or symlink of that name
+    is never opened, symlinks included. Raises ``FileExistsError`` when 100
+    names in a row are taken."""
     for _ in range(100):
         name = os.path.join(directory, f"{prefix}{secrets.token_hex(8)}{suffix}")
         try:
-            return os.open(name, flags, mode), name
+            return io.FileIO(name, "x"), name
         except FileExistsError:
             continue
     raise FileExistsError(errno.EEXIST, "no unused temporary name", os.path.join(directory, f"{prefix}*{suffix}"))
@@ -343,9 +343,9 @@ def _reserve_partial(path: str) -> str:
     before :func:`_commit_partial` renames it onto ``path`` (the same
     filesystem, so the rename is atomic)."""
     directory = os.path.dirname(os.path.abspath(path))
-    # 0o666 under the umask in force now: the mode a plain write of ``path`` would give.
-    fd, partial = _create_exclusive(directory, f".{os.path.basename(path)}.", ".partial", 0o666)
-    os.close(fd)
+    # Created as a plain write of ``path`` creates a file: the umask in force now applies.
+    raw, partial = _create_exclusive(directory, f".{os.path.basename(path)}.", ".partial")
+    raw.close()
     return partial
 
 
