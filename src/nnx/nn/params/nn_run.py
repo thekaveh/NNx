@@ -347,6 +347,43 @@ def _discard_partial(partial: str) -> None:
         os.unlink(partial)
 
 
+def _reserve_export_dir(path: str) -> tuple[str, str]:
+    """A new, empty hidden directory beside ``path`` (``.<name>.<random>.partial``,
+    on the same filesystem, so each later rename is atomic) and the path a
+    writer fills inside it, ``<staging>/<name>``: a writer that names side
+    files after its target (an ONNX exporter's ``<name>.data``) then names
+    them after the final file. :func:`_commit_export_dir` moves the result
+    into place; :func:`_discard_export_dir` removes it."""
+    directory = os.path.dirname(os.path.abspath(path))
+    name = os.path.basename(path)
+    staging = tempfile.mkdtemp(prefix=f".{name}.", suffix=".partial", dir=directory)
+    return staging, os.path.join(staging, name)
+
+
+def _commit_export_dir(staging: str, path: str) -> None:
+    """Move what a writer left in ``staging`` beside ``path``: every side file
+    first, under the name the writer gave it, then the file at ``path``
+    itself, last, each flushed and renamed by :func:`_commit_partial`, so a
+    reader never finds the new file before the data it references. The moves
+    are not one atomic step: a failure between two renames leaves the side
+    files that already moved. Removes the emptied ``staging``."""
+    name = os.path.basename(path)
+    directory = os.path.dirname(os.path.abspath(path))
+    entries = sorted(os.listdir(staging))
+    if name not in entries:
+        raise FileNotFoundError(errno.ENOENT, "the writer left no file to commit", os.path.join(staging, name))
+    for entry in entries:
+        if entry != name:
+            _commit_partial(os.path.join(staging, entry), os.path.join(directory, entry))
+    _commit_partial(os.path.join(staging, name), path)
+    os.rmdir(staging)
+
+
+def _discard_export_dir(staging: str) -> None:
+    """Remove a staging directory a failed write left behind, with whatever it holds."""
+    shutil.rmtree(staging, ignore_errors=True)
+
+
 def _quietly(fn, *args) -> None:
     """Run a cleanup step without letting its failure replace the exception
     that is already propagating."""
