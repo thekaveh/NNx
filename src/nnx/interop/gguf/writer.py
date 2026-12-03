@@ -24,10 +24,17 @@ encoder-decoders or vision models would warrant a separate writer.
 
 from __future__ import annotations
 
+import json
 import os
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, cast
+
+import torch
+from torch import nn
+
+from .tensor_name_map import map_tensors
 
 if TYPE_CHECKING:
     # Type-only imports so callers see meaningful annotations without
@@ -41,9 +48,16 @@ if TYPE_CHECKING:
 # ImportError if the dep is missing.
 
 
-# Quantizations we can emit directly without shelling out. Everything
-# else requires the C++ llama-quantize binary.
-SUPPORTED_QUANTIZATIONS: tuple[str, ...] = ("F32", "F16", "BF16")
+# Quantizations we can emit directly without shelling out, each with the
+# torch dtype its tensors are cast to (GGUFWriter picks the on-disk type from
+# the NumPy dtype) and the gguf.LlamaFileType member recorded as
+# general.file_type. Everything else requires the C++ llama-quantize binary.
+_QUANTIZATIONS: dict[str, tuple[torch.dtype, str]] = {
+    "F32": (torch.float32, "ALL_F32"),
+    "F16": (torch.float16, "MOSTLY_F16"),
+    "BF16": (torch.bfloat16, "MOSTLY_BF16"),
+}
+SUPPORTED_QUANTIZATIONS: tuple[str, ...] = tuple(_QUANTIZATIONS)
 
 # Quantizations that exist in the GGUF format but require the C++
 # ``llama-quantize`` post-pass. We list them so the error message can
@@ -89,25 +103,6 @@ def _require_gguf() -> Any:
             "`pip install 'gguf>=0.19.0'` directly."
         ) from e
     return gguf
-
-
-def _quantization_torch_dtype(quantization: str):
-    """Map a quantization label to the torch dtype the tensor needs to
-    be cast to before handing to ``GGUFWriter.add_tensor``.
-
-    GGUFWriter picks the on-disk GGMLQuantizationType from the numpy
-    array's dtype, so the right way to control the output precision
-    is to cast the source tensor before converting to numpy.
-    """
-    import torch  # local import — torch is a hard dep, this is just to avoid top-level cycles in tests
-
-    if quantization == "F32":
-        return torch.float32
-    if quantization == "F16":
-        return torch.float16
-    if quantization == "BF16":
-        return torch.bfloat16
-    raise ValueError(f"Unhandled quantization {quantization!r}")  # pragma: no cover — gated above
 
 
 def _validate_quantization(quantization: str) -> None:
@@ -213,16 +208,10 @@ def write_gguf(
             A write that fails part-way leaves an existing file at
             ``out_path`` untouched (the file is renamed onto it only once complete).
     """
-    import torch
-
     # The label first: a misspelled or sub-F16 quantization gets its own
     # message (ValueError / the llama-quantize guidance) even without gguf.
     _validate_quantization(quantization)
     gguf = _require_gguf()
-
-    # Local import — avoids importing torch / numpy at module top so
-    # ``import nnx.interop`` is cheap even when the writer isn't used.
-    from .tensor_name_map import map_tensors
 
     out_path = str(Path(out_path).expanduser().resolve())
 
@@ -235,16 +224,16 @@ def write_gguf(
     if model_name is None:
         model_name = f"nnx_transformer_L{params.n_layers}_D{params.d_model}"
 
-    # Compute the SwiGLU hidden dim. The convention matches
-    # ``SwiGLU.__init__`` exactly so a reader reconstructing the
-    # architecture from metadata picks the same shape we shipped.
-    feed_forward_length = int(2 * params.ffn_mult * params.d_model / 3)
     head_dim = params.d_model // n_heads
     # Read the network (which refuses a PEFT adapter, a factorized
     # projection, an unbaked prune mask, a legacy weight_norm /
     # spectral_norm hook, or a tied lm_head that no longer reads the
     # embedding's weight) and the tokenizer before anything touches the disk.
     tensors = map_tensors(transformer_nn)
+    # The SwiGLU hidden width, read from the network whose tensors are
+    # written (``SwiGLU`` builds it as ``int(2 * ffn_mult * d_model / 3)``),
+    # so a reader rebuilding shapes from the metadata gets the stored ones.
+    feed_forward_length = cast(nn.Linear, transformer_nn.get_submodule("blocks.0.ffn.w1")).out_features
     vocab = _tokenizer_vocab(tokenizer)
 
     # Create the parent directory only now that the arguments are valid —
@@ -271,7 +260,7 @@ def write_gguf(
             # don't call ``add_architecture()`` again (it overwrites with the
             # same value and emits a duplicate-key warning).
             writer.add_name(model_name)
-            writer.add_file_type(_gguf_file_type_for(gguf, quantization))
+            writer.add_file_type(int(getattr(gguf.LlamaFileType, _QUANTIZATIONS[quantization][1])))
 
             # ---------- architecture metadata (llama.cpp keys) ----------
             # These are the keys llama.cpp reads when reconstructing a model;
@@ -298,7 +287,7 @@ def write_gguf(
             _add_tokenizer_vocab(writer, vocab)
 
             # ---------- tensors ----------
-            target_dtype = _quantization_torch_dtype(quantization)
+            target_dtype = _QUANTIZATIONS[quantization][0]
             for name, arr in tensors.items():
                 # The map returns numpy arrays already in F32. Cast via torch
                 # so we get a single code path for F16 / BF16 / F32 (numpy
@@ -326,23 +315,6 @@ def write_gguf(
         raise
 
     return out_path
-
-
-def _gguf_file_type_for(gguf_mod, quantization: str) -> int:
-    """Translate the user-facing quantization label to the integer
-    ``general.file_type`` value GGUF uses for the same thing.
-
-    The integer codes are stable in the GGUF spec — F32=0, F16=1,
-    BF16=32 — but we read them off the upstream enum to avoid hard-coding."""
-    # LlamaFileType (gguf >= 0.10) enumerates the canonical labels.
-    ft = gguf_mod.LlamaFileType
-    if quantization == "F32":
-        return int(ft.ALL_F32)
-    if quantization == "F16":
-        return int(ft.MOSTLY_F16)
-    if quantization == "BF16":
-        return int(ft.MOSTLY_BF16)
-    raise ValueError(f"Unhandled quantization {quantization!r}")  # pragma: no cover — gated above
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -386,8 +358,6 @@ def _tokenizer_vocab(tokenizer) -> _Vocab:
     # BPE merges live in tokenizers.Tokenizer's serialized JSON.
     # Extract them via to_str() rather than reaching into internals so
     # we stay forward-compatible across tokenizers versions.
-    import json
-
     tk_json = json.loads(tk.to_str())
     merges = (tk_json.get("model") or {}).get("merges") or []
     # tokenizers stores merges as either ["a b", ...] or [["a","b"], ...]
@@ -431,8 +401,6 @@ def _collect_special_tokens(tk) -> list[str]:
 
     The serialized JSON has an ``added_tokens`` array — entries with
     ``special=True`` are the ones we want to mark CONTROL in GGUF."""
-    import json
-
     try:
         tk_json = json.loads(tk.to_str())
     except Exception:  # pragma: no cover — paranoia; to_str shouldn't fail
@@ -440,8 +408,6 @@ def _collect_special_tokens(tk) -> list[str]:
         # don't degrade the artifact silently either — a GGUF with no
         # CONTROL-marked tokens changes downstream chat-template
         # behavior in llama.cpp consumers.
-        import warnings
-
         warnings.warn(
             "could not parse the tokenizer's added_tokens; the GGUF will mark no special tokens as CONTROL.",
             RuntimeWarning,

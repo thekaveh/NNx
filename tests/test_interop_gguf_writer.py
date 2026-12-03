@@ -312,6 +312,25 @@ def test_write_gguf_bf16_round_trip(tmp_path):
 # -------------------- export_ollama_modelfile --------------------
 
 
+def test_the_feed_forward_length_is_read_from_the_network(tmp_path):
+    """FEAT-123: the metadata width is the network's own, a hand-resized
+    feed-forward layer included (today's formula would give 85)."""
+    import gguf
+    from torch import nn
+
+    from nnx.interop.gguf import write_gguf
+
+    net = _tiny_transformer()  # d_model 32, ffn_mult 4: SwiGLU width int(2 * 4 * 32 / 3) == 85
+    for block in net.blocks:
+        block.ffn.w1 = nn.Linear(32, 64, bias=False)
+        block.ffn.w3 = nn.Linear(32, 64, bias=False)
+        block.ffn.w2 = nn.Linear(64, 32, bias=False)
+    out_path = tmp_path / "resized.gguf"
+    write_gguf(net, _tiny_tokenizer(tmp_path), out_path, quantization="F32")
+    field = gguf.GGUFReader(str(out_path)).get_field("nnx_transformer.feed_forward_length")
+    assert field.contents() == 64
+
+
 def test_export_ollama_modelfile_emits_gguf_and_modelfile(tmp_path):
     from nnx.interop import export_ollama_modelfile
 
