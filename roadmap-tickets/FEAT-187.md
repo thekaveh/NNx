@@ -655,7 +655,7 @@ But it took 78 lines of user code (L13), one-at-a-time `generate` calls (58.3 vs
 
 **Size.** About 240 lines of module code, 195 of tests and 60 of docs, catalog and exports: M, one PR.
 
-**Worker setup.** Branch from `develop` after FEAT-186 has merged (it needs FEAT-166 and FEAT-185 first). `uv sync --frozen --all-extras` installs torch and every extra the tests need.
+**Worker setup.** Branch from `develop` after FEAT-186 has merged (it needs FEAT-166 and FEAT-185 first). If FEAT-110 (#959) has merged, `KDObjective` lives in `src/nnx/paradigms/kd_objective.py` instead of `objectives.py` (the Evidence row for `objectives.py` L405-L425); nothing in this ticket's steps changes. `uv sync --frozen --all-extras` installs torch and every extra the tests need.
 
 ## Acceptance criteria
 

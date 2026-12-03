@@ -396,6 +396,6 @@ from nnx.paradigms.dpo import _response_logprobs   # private (dpo.py:334): summe
 
 **Blocked by:** FIX-164.
 
-**Blocks:** FEAT-181.
+**Blocks:** FEAT-181, FEAT-132 (#981) (it lands later and shares DPO's empty-row lookup).
 
 **Related:** #888, #981.

@@ -58,7 +58,7 @@ and its checkpointed component state (L196–L207):
 
 **History.**
 - #257 (FEAT-040) added `DiffusionObjective` with its own generator: "the timesteps and noise come from the objective's **own** generator", checkpointed as component `"diffusion.objective"`. This ticket keeps that contract and that component name, so checkpoints written before it resume after it.
-- #960 (FEAT-111, open) adds `NoiseSchedule.q_sample` and moves `_extract` from `diffusion/training.py` to `diffusion/schedules.py`; it rewrites `objective.py`'s noising lines (L178–L180 at `747ac31`) and deletes its `_extract` import (L53). This ticket does not touch those lines (its nearest change, the `..objectives` import on L51, is one unchanged line away), so the two merge without conflict in either order.
+- #960 (FEAT-111, open) adds `NoiseSchedule.q_sample` and moves `_extract` from `diffusion/training.py` to `diffusion/schedules.py`; it rewrites `objective.py`'s noising lines (L178–L180 at `747ac31`) and deletes its `_extract` import (L53). This ticket lands first: its diff to `objective.py` keeps `from .training import _extract` as a context line, and FEAT-111 (#960), which comes later in the worker's order, rebases onto it.
 
 **Background for the worker.**
 - *Objective* (`nnx.objectives.Objective`): a callable `(ObjectiveContext) -> ObjectiveResult` passed as `NNModel.train(..., objective=...)`. The shared update engine owns backward, accumulation, clipping and the optimizer step. `check_run(model, *, optimizers, callbacks)` is called once before any run is reserved (`_check_objective_run`, `src/nnx/objectives.py` L269–L284).
@@ -645,6 +645,6 @@ and its checkpointed component state (L196–L207):
 
 **Blocked by:** FIX-161 (adds the public `spec()` this ticket's base class builds on; on `DiffusionObjective` it feeds the run id while `resume_spec()` keeps the saved resume identity).
 
-**Blocks:** FEAT-189, FEAT-192.
+**Blocks:** FEAT-189, FEAT-192, FEAT-110 (#959) (it moves the KD code next to this ticket's `objectives.py` changes), FEAT-111 (#960) (see History).
 
 **Related:** #960 (FEAT-111: touches the same file, disjoint lines), #257 (FEAT-040: the generator contract kept here). FIX-161 (makes the objective part of the run id) reads the same `spec()` method this base declares. New stochastic objectives (FEAT-189, FEAT-192) define only `spec()`, which then serves both the run id and the resume check; `DiffusionObjective` overrides `resume_spec()` so checkpoints written before this ticket still resume.

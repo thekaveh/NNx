@@ -489,7 +489,7 @@ Wrapping freezes only each wrapped layer's base. On the study's toy transformer,
 
 **Torch floor (2.4).** `torch.linalg.svd(..., full_matrices=False)` (since 1.8), `Tensor.is_meta`, `torch.isfinite` and `Tensor.requires_grad_` all exist at torch 2.4.
 
-**Worker setup.** Branch from `develop`. `uv sync --frozen --all-extras` installs torch and every extra the tests need.
+**Worker setup.** Branch from `develop` after FEAT-183 and FEAT-125 (#974) have merged. `uv sync --frozen --all-extras` installs torch and every extra the tests need.
 
 ## Acceptance criteria
 
@@ -541,7 +541,7 @@ Wrapping freezes only each wrapped layer's base. On the study's toy transformer,
 
 ## Dependencies
 
-**Blocked by:** FEAT-183 (it provides `_weight_rewrite_problem`, `_lora_layers`, `_lora_delta`, `merge_lora` and the inline owner loop step 5 replaces).
+**Blocked by:** FEAT-183 (it provides `_weight_rewrite_problem`, `_lora_layers`, `_lora_delta`, `merge_lora` and the inline owner loop step 5 replaces), FEAT-125 (#974) (it moves the end of `save_lora_weights` into a shared `_save_owned`; step 6's PiSSA refusal still goes first in `save_lora_weights`, before anything it calls).
 
 **Blocks:** none.
 

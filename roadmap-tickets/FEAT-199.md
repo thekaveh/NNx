@@ -64,7 +64,7 @@ The callback calls `self.quantizer.prepare(net)` on train begin ([L329](https://
 - #526 (FIX-059) refuses, before `prepare`, a Linear whose parent reads its weight. Its selection (an `nn.Linear` whose `in_features` `groupsize` divides) is the one this ticket keeps.
 - #885 (FIX-128, open) replaces `_build_quantizer`'s `try`/`except ImportError` with `nnx._optional.require("torchao.quantization.qat", "QAT")` and adds `test_qat_without_torchao_names_the_extra`, which expects `QAT needs torchao: pip install "thekaveh-nnx[quantize]"`. This ticket deletes `_build_quantizer` and imports torchao through `require(..., "QAT")` everywhere, so that test passes unchanged. If #885 lands first, its `qat.py` hunk is replaced by this ticket's; if this ticket lands first, #885 skips its `qat.py` step.
 - #957 (FEAT-108, open) turns the QAT branch above into `_replay_on(net, transform)` acting on `net`; #924 (FEAT-075, open) moves that code into `nnx.transforms`; #944 (FEAT-095, open) keeps the `qat` import there function-local (import cycle). Whichever of them land first, make step 2's change where the QAT branch then lives: the three lines `_build_quantizer(...)`, `.prepare(...)`, `.convert(...)` become one `_replay_conversion(<the module>, qat_config, groupsize)` call, still imported inside the function. #957's check `grep -n "model.net" src/nnx/nn/nn_model.py | grep -n "quantizer\."` keeps returning 0 lines.
-- #968 (FEAT-119, open) moves `_registrations` from `nnx.peft._targets` to `nnx._module_paths` and leaves an alias. `_to_plain_buffers` uses `_registrations` from whichever module `qat.py` imports it from when this ticket lands.
+- #968 (FEAT-119, open) comes earlier in the worker's order and rewrites `qat.py`'s path helpers: it replaces the import `from ..peft._targets import _MAX_LISTED_PATHS, _listed, _registrations` with `from .._module_paths import joined_paths, listed_paths, registrations`, renames `_registrations(` to `registrations(` and `_listed(` to `listed_paths(`, and replaces the two `extra = …` / `listed = …` lines with `listed = joined_paths(read)`. Where this ticket's patches show the old names as context or in new lines, use the new names (`registrations(net)`, and ``nnx._module_paths.MAX_LISTED_PATHS`` in the docstring).
 - #1136 (FIX-151, open) lists `quantize/qat.py` L95 as a torchao import site; after this ticket the sites are `_torchao_quantization` and `_quantize`.
 
 **Background for the worker.**
@@ -690,7 +690,7 @@ The callback calls `self.quantizer.prepare(net)` on train begin ([L329](https://
    - **QAT runs on torchao's `QATConfig`.** `QATLifecycleCallback` prepares and converts with `QATConfig` around `Int8DynamicActivationIntxWeightConfig(weight_dtype=torch.int4, weight_granularity=PerGroup(groupsize))` instead of the legacy `Int8DynActInt4WeightQATQuantizer`, and no longer triggers torchao's `TorchAODType` deprecation warning. Between prepare and convert the swapped layers are `FakeQuantizedLinear`. The converted layers are still `Int8DynActInt4WeightLinear` with the same tensors, bit for bit, and the checkpoint transform stays `torchao_qat` version 1, so QAT checkpoints and Hub artifacts written by earlier releases load unchanged; the reload no longer runs a quantizer. The callback's `quantizer` attribute is replaced by `base_config`. QAT refuses a torchao older than 0.17 with `ImportError` naming the found version.
    ```
 
-**Worker setup.** Branch from `develop`. `uv sync --frozen --all-extras` installs torch and every extra the tests need.
+**Worker setup.** Branch from `develop` after FEAT-119 (#968) has merged. `uv sync --frozen --all-extras` installs torch and every extra the tests need.
 
 ## Acceptance criteria
 
@@ -741,6 +741,6 @@ The callback calls `self.quantizer.prepare(net)` on train begin ([L329](https://
 
 ## Dependencies
 
-**Blocked by:** none.
+**Blocked by:** FEAT-119 (#968) (see History: it renames the `qat.py` helpers this ticket's patches use).
 **Blocks:** none.
 **Related:** #885 (FIX-128, open; same import guard, compatible), #957 (FEAT-108, open), #924 (FEAT-075, open), #944 (FEAT-095, open), #968 (FEAT-119, open), #1136 (FIX-151, open), #113, #87, #509, #940, #526.

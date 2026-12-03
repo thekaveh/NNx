@@ -600,6 +600,6 @@ No function in `src/nnx/peft/` merges, unmerges or disables an adapter (the road
 
 **Blocked by:** FIX-166.
 
-**Blocks:** FEAT-184.
+**Blocks:** FEAT-184, FEAT-125 (#974) (it shares the adapter save and load bodies; it lands after this ticket).
 
 **Related:** #996 (DEC-020), #974 (FEAT-125), #201 (FIX-002).

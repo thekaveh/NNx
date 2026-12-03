@@ -50,7 +50,7 @@ The roadmap study ran GPTQ on an NNx-trained 2-block LM and on its own reference
 - #227 (FIX-017) made `quantize_int8` return a shallow copy of the model's own class with only `net` replaced, so a `GenerativeNNModel` keeps its tokenizer. `quantize` returns its copy the same way ([`quantize/ptq.py` L98-L121](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/quantize/ptq.py#L98-L121)).
 - #906 (FIX-149) made the pruning selection match a Linear on every registration path. `quantize` selects with the same `_matched_linears`, directly and through `nnx.capture`, and refuses a Linear registered under two paths, since one swap cannot cover both.
 - #885 (FIX-128, open) routes the torchao imports of `nnx.quantize` through `nnx._optional.require`. `quantize` imports no third-party package, so there is nothing to route.
-- #968 (FEAT-119, open) moves `_registrations` from `nnx.peft._targets` to `nnx._module_paths` and leaves an alias, so the import in step 1 works before and after it.
+- #968 (FEAT-119, open) moves `_registrations` from `nnx.peft._targets` to `nnx._module_paths` as `registrations`. It comes earlier in the worker's order, so this ticket imports it from its new home (step 1).
 - FEAT-194 (lands first) adds `nnx.capture.capture`; FEAT-195 (lands first) adds `QuantizedLinear` and its recorded transform operation.
 
 **Background for the worker.**
@@ -99,7 +99,7 @@ The roadmap study ran GPTQ on an NNx-trained 2-block LM and on its own reference
 
    from .._reparameterization import legacy_reparameterizations, weight_reparameterization
    from .._validation import require_count, require_finite_real, shown
-   from ..peft._targets import _registrations
+   from .._module_paths import registrations as _registrations
    from ..prune._select import _matched_linears
 
    if TYPE_CHECKING:
@@ -714,7 +714,7 @@ The roadmap study ran GPTQ on an NNx-trained 2-block LM and on its own reference
    - **GPTQ weight quantization.** `nnx.quantize.quantize(model, targets, method="gptq", data=..., bits=4, group_size=128)` returns a copy of a model whose matched Linears hold 2-, 3-, 4- or 8-bit codes (`QuantizedLinear`), chosen by GPTQ on calibration data from `nnx.capture` (`method="rtn"` rounds to nearest without data). The swap is recorded, so `save_pretrained`, `from_pretrained` and checkpoints rebuild it. On the roadmap study's reference layer the output error is 69.92 against 132.46 for round-to-nearest.
    ```
 
-**Worker setup.** Branch from `develop` after FEAT-194 and FEAT-195 have merged. `uv sync --frozen --all-extras` installs torch and every extra the tests need.
+**Worker setup.** Branch from `develop` after FEAT-194, FEAT-195 and FEAT-119 (#968) have merged. `uv sync --frozen --all-extras` installs torch and every extra the tests need.
 
 ## Acceptance criteria
 
@@ -765,7 +765,7 @@ The roadmap study ran GPTQ on an NNx-trained 2-block LM and on its own reference
 
 ## Dependencies
 
-**Blocked by:** FEAT-194, FEAT-195.
+**Blocked by:** FEAT-194, FEAT-195, FEAT-119 (#968) (it adds `nnx._module_paths`, which step 1 imports).
 **Blocks:** none.
 **Related:** #227, #906, #885 (FIX-128, open; no torchao import here), #968 (FEAT-119, open; `_registrations` alias).
 
