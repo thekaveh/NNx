@@ -14,6 +14,12 @@ feeds the plateau schedulers with context for their warnings.
 (distillation, feature-KD, MoE) — previously the same five-line tail
 was copy-pasted at four sites.
 
+A module that reports "a value, or unavailable with a reason" uses one of
+the existing types (``nnx.link_tasks.MetricValue``,
+``nnx.decisions.benchmark.MetricValue``,
+``nnx.paradigms.offline_distillation.Measure``) rather than a fourth; the
+three stay separate because each is public.
+
 Internal; not part of the public API.
 """
 

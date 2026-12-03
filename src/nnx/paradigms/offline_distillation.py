@@ -631,7 +631,10 @@ class OfflineDistillationObjective(Objective):
 @dataclass(frozen=True)
 class Measure:
     """One reported quantity with its denominator, or ``value=None`` and the
-    ``reason`` it is unavailable."""
+    ``reason`` it is unavailable.
+
+    :class:`nnx.decisions.benchmark.MetricValue` adds a name and a note;
+    :class:`nnx.link_tasks.MetricValue` has no denominator."""
 
     value: Optional[float]
     denominator: int

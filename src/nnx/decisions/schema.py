@@ -149,6 +149,9 @@ class Question:
         are immutable)."""
         cached = self.__dict__.get("_digest")
         if cached is None:
+            # Saved (records carry it as question_digest): compact separators, Unicode kept,
+            # bare hex. Never change the form; new artifacts use nnx._config._canonical_json
+            # and a "sha256:" prefix (see nnx._artifacts).
             canonical = json.dumps(self.state(), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
             cached = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
             object.__setattr__(self, "_digest", cached)
