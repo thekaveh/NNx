@@ -2534,6 +2534,10 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
     calibrator therefore records `split["disjointness"] == "unverified"` with
     that note.
 
+    `test_split_id` is required on `fit_temperature` and
+    `select_threshold`: omitting it raises `TypeError`, and passing `None`
+    raises `CalibrationError` (`AbstentionError` from `select_threshold`).
+
 - **Fitting.** The fit takes categorical `(N, C)` logits, `C >= 2`, integer
   targets in range, and one label per class. Non-finite logits are rejected,
   never masked. The NLL of `softmax(logits / T)` is minimized in float64 on
@@ -2691,10 +2695,13 @@ test probabilities ──► policy.apply(...) ──► AbstentionResult (accep
   `0..n-1` repeats from chunk to chunk. For a split whose ids legitimately
   repeat, pass `CoverageAccumulator(allow_repeated_ids=True)`.
 - **Threshold selection.** `select_threshold` runs on a **named validation
-  split**, never the test split. A `split_id` equal to `test_split_id` is
-  refused, and a `CalibratedPrediction` needs `input_field=` to say which
-  view to tune on. It evaluates every candidate threshold and reports each
-  one's counts, coverage and risk.
+  split**, never the test split. `test_split_id` is required, and a
+  `split_id` equal to it is refused. So is a `CalibratedPrediction`'s own
+  calibration split (`calibration_split_id`, where its temperature was
+  fitted), and a source with no rows raises `AbstentionError`. A
+  `CalibratedPrediction` needs `input_field=` to say which view to tune on.
+  It evaluates every candidate threshold and reports each one's counts,
+  coverage and risk.
 - **Candidates.** The default candidates are every distinct score. Beyond
   `MAX_DEFAULT_CANDIDATES` (1001) distinct scores, they are that many evenly
   spaced order statistics of the scores (coverage steps of about 0.1%). Pass
