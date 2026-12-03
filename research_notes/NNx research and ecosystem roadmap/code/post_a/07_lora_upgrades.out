@@ -1,0 +1,22 @@
+# 07_lora_upgrades.py — cwd /tmp/claude-0/-home-user-NNx/11f05a29-8365-5138-9342-787fd28b7c18/scratchpad/research/map/post_a, PYTHONPATH=<scratch>/nnx-develop/src (develop 5235014f), torch 2.15.0 CPU, torch.set_num_threads(1); stdout only
+
+
+
+base (noisy SFT) p_correct 0.315; total params 25184
+apply_lora_to alone leaves 672 non-adapter params trainable (['norm1', 'norm2', 'norm_out', 'tok_embed']: tied embedding + RMSNorm gains); below, freeze(net, '*') runs first for PEFT parity
+LoRA fine-tune on clean labels, r=4, alpha=8.0, 2 epochs x 8 steps, AdamW lr 3e-3:
+lora (alpha/r)         wrapped 10, trainable  4344, scaling 2.00, init output drift 0.0e+00 | val NLL 0.322, p_correct 0.533
+rsLoRA (alpha/sqrt r)  wrapped 10, trainable  4344, scaling 4.00, init output drift 0.0e+00 | val NLL 0.256, p_correct 0.606
+PiSSA init             wrapped 10, trainable  4344, scaling 2.00, init output drift 4.3e-06 | val NLL 0.229, p_correct 0.642
+LoRA+ (lr_B = 16 lr)   wrapped 10, trainable  4344, scaling 2.00, init output drift 0.0e+00 | val NLL 0.183, p_correct 0.703
+DoRA (apply_dora_to)   wrapped 10, trainable  5004, scaling 2.00, init output drift 0.0e+00 | val NLL 0.304, p_correct 0.550
+LoRA+ groups NNx (n_tensors, lr): [(10, 0.048), (10, 0.003)] | core: [(10, 0.003), (10, 0.048)]
+merge: |merged - adapter| 3.3e-06; unmerge: |unmerged - adapter| 1.5e-06; disable: |disabled - base| 1.9e-06
+PiSSA adapter-only round trip: loaded 20 tensors; |reloaded - trained| = 4.86 (the mutated base residual is not in the adapter file)
+plain (rs)LoRA adapter-only round trip: |reloaded - trained| = 0.0e+00 (only if the caller re-passes alpha*sqrt(r); the adapter file stores no r/alpha/scaling)
+LoRA-DPO (reference = adapters disabled): loss 0.6931 -> 0.5909, p_correct 0.411; reference copy avoided: 100736 bytes (dpo_train_step_factory refuses a reference sharing parameters with the policy, dpo.py:156)
+raw c04 LoRA loop (2 epochs): p_correct 0.525
+per-step CPU ms (min of 5, batch 64): NNx LoRA + CausalLMTask objective 7.59 | raw loop 6.61
+LOC (non-blank, non-comment): research loop 20 + core 33 | NNx today helpers 56 (rsLoRA and LoRA+ need 0 extra lines; the rest is PiSSA, merge/unmerge, disable and LoRA-DPO)
+total CPU s 6.1
+# exit status 0

@@ -1,0 +1,15 @@
+== (b) NNx today: 1,500 steps (batch 256); 1- and 2-NFE sampling
+true samples (noise floor) median-dist=0.114 MMD2=0.0008 std/axis=1.418 mode counts=[476, 517, 502, 505]
+weighted loss 0.992->0.854; unweighted mse 6.508->12.455
+MeanFlow 1-NFE             median-dist=0.084 MMD2=0.0061 std/axis=1.395 mode counts=[432, 553, 464, 551]
+MeanFlow 2-NFE             median-dist=0.052 MMD2=0.0051 std/axis=1.434 mode counts=[442, 534, 481, 543]
+MeanFlow 4-NFE             median-dist=0.055 MMD2=0.0047 std/axis=1.437 mode counts=[458, 526, 483, 533]
+== precision: torch.func.jvp inside NNx's bf16 autocast (objective runs under the engine's autocast)
+bf16 policy, accumulate_grad(2), JVP under bf16 autocast: ran, last loss 0.991
+bf16 policy, accumulate_grad(2), JVP in fp32 (autocast disabled): ran, last loss 0.992
+== numeric match vs the round-1 reference core (same net, same global-RNG draws)
+loss: reference 0.994816  NNx objective 0.994816  |diff|=0.0e+00; max |grad diff|=0.0e+00
+== efficiency (CPU process time, 1 thread, min of 5)
+train step (batch 256): NNx objective 7.08 ms/step (+0.09 s fixed per train()) | raw reference loop 6.36 ms/step | ratio 1.11x
+1-NFE sampling of 2,000 points: NNx-today 4.85 ms | reference 4.79 ms
+[exit=0 wall=28s]

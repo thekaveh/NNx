@@ -1,0 +1,13 @@
+torch 2.15.0+cu132; V=16 T=24 B=32 N=256 d=32 heads=4 layers=2; MoE {'n_routed': 8, 'n_shared': 1, 'top_k': 2, 'd_expert': 16, 'bias_rate': 0.01}; 6 epochs x 8 steps
+[parity] identical init True; 48 steps; max |loss_raw - loss_nnx|: CausalLMTask objective 3.97e-07; engine with the research loss formula 0.00e+00; selection biases identical (engine-exact): True
+[learns] train 2.785 -> 0.085 (ln V = 2.773); val nll 0.0763 tok_acc 0.973
+[hook] objective run: on_optimizer_update fired 48 times for 48 committed updates; layer-0 bias now [-0.01, -0.08, -0.08, -0.08, 0.09, 0.15, -0.04, 0.0]
+[time] per-step CPU (min over 6 epochs): raw 13.35 ms | NNx 15.49 ms (x1.16); NNx whole train() 28.26 ms/step
+[balance] val max/mean expert load per layer: research u=0 (no balancing) [1.61, 1.55] | research u=0.01 [1.15, 1.19] | NNx u=0.01 [1.15, 1.19]
+[reload] from_checkpoint(LAST) rebuilt MoELM | same logits: True | bias buffer restored: True
+[generate] research greedy == NNx greedy (engine-exact model): True; rule acc research 1.000 NNx 1.000
+[hook] DEFAULT step (no objective): on_optimizer_update fired 0 times over 8 updates; bias moved: False
+[hook] DEFAULT step with ctx.update_listeners: fired 8 times; bias moved: True
+[hook] objective + accumulate_grad(2): on_optimizer_update fired 4 times for 8 microbatches (load accumulates over the window)
+[native] TransformerNN+DeepSeekMoE FFN: train 2.791 -> 0.071; val nll 0.0791 tok_acc 0.971; step 17.68 ms; bias updates 48; load [1.14, 1.11]; KV-cached == uncached: True; rule acc 1.000
+[loc] research (CORE+MODEL+RLOOP) 93 | NNx today, research module (CORE+MODEL+NNX) 100 | NNx today, native block (CORE+NATIVE+NNX) 76 | PROPOSED 10

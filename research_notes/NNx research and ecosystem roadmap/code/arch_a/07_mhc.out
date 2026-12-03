@@ -1,0 +1,10 @@
+torch 2.15.0+cu132; V=16 T=24 B=32 N=256 d=32 heads=4 layers=2; mHC streams=4; 6 epochs x 8 steps
+[parity] identical init True; 48 steps; max |loss_raw - loss_nnx|: CausalLMTask objective 8.16e-06 (step 0: 7.9e-08); engine with the research loss formula 0.00e+00
+[learns] train 2.773 -> 0.110 (ln V = 2.773); val nll 0.0884 tok_acc 0.975; max |row/col sum - 1| of comb on val 5.0e-02
+[time] per-step CPU (min over 6 epochs): raw 56.44 ms | NNx 59.87 ms (x1.06); NNx whole train() 73.68 ms/step
+[reload] from_checkpoint(LAST) rebuilt MHCLM | same logits: True
+[generate] research greedy == NNx greedy (engine-exact model): True; rule acc research 1.000 NNx 1.000
+[native] mHC over NNx MultiHeadCausalAttention/SwiGLU: train 2.780 -> 0.084; val nll 0.0732 tok_acc 0.977; step 59.14 ms; KV-cached == uncached: True; rule acc 1.000
+[routing] registered optimizer factory + param_groups=[NNParamGroupSpec('*.mix.*')]: 2 groups, keys ['lr', 'params', 'weight_decay'], sizes [12, 14]; with a typo '*.mixx.*': 1 group(s), sizes [26], no error -> groups carry no names/spec tag, so 'mHC params -> AdamW, matrices -> Muon' is routable only by group position (P-NAMED-PARAMS)
+[routing] NNParamGroupSpec(name_pattern='*.mix.*', weight_decay=0.0, lr_multiplier=0.5) works today for AdamW-only training: loss 1.977 after 1 epoch
+[loc] research (CORE+MODEL+RLOOP) 85 | NNx today, research module (CORE+MODEL+NNX) 87 | NNx today, native blocks (CORE+NATIVE+NNX) 80 | PROPOSED 8

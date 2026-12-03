@@ -1,0 +1,8 @@
+[Forecaster/NNx] 400 steps; val WQL epoch1=0.0322 last=0.0316; test WQL=0.0313 coverage[q10,q90]=0.766 (nominal 0.80) median MAE=0.256; last train loss=0.258
+[Forecaster/NNx predict()] logits shape=(3, 3, 16); 'classes'=(3, 16) (argmax over the quantile axis: meaningless for a quantile head)
+[seasonal-naive baseline] test WQL=0.0419 coverage=0.757 median MAE=0.358
+[nnx.comparison] WQL delta (NNx - baseline) mean=-0.0106 over n=8 shards, 95% bootstrap interval=(-0.0107, -0.0104)
+[CQR on NNx quantiles] test coverage 0.766 -> 0.806 (target 0.80)
+[Forecaster/raw ref] test WQL=0.0313 coverage=0.766 median MAE=0.256
+[bench forecaster b128] NNx objective: 3.15 ms/step marginal, 71 ms fixed per train() | raw loop: 2.31 ms/step | ratio 1.36x | amortized over 60 steps: NNx 4.34 vs raw 2.32 ms/step
+[exit=0 wall=12s]

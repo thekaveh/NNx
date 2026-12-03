@@ -1,0 +1,12 @@
+torch 2.15.0+cu132; V=16 T=24 B=32 N=256 d=32 heads=4 layers=2; MLA {'q_rank': 24, 'kv_rank': 16, 'd_nope': 4, 'd_rope': 4, 'd_v': 8}; 6 epochs x 8 steps
+[MLA] identical init True; 48 steps; max |loss_raw - loss_nnx|: CausalLMTask objective 3.18e-07 (step 0: 7.9e-08); engine with the research loss formula 0.00e+00
+[MLA] learns: train 2.783 -> 0.088 (ln V = 2.773); val nll 0.0894 tok_acc 0.973
+[MLA] per-step CPU (min over 6 epochs): raw 8.68 ms | NNx 9.97 ms (x1.15); NNx whole train() 15.30 ms/step
+[reload] from_checkpoint(LAST) rebuilt TinyLM | same logits: True
+[generate] research greedy == NNx greedy (engine-exact model): True; rule acc research 0.875 NNx(CausalLMTask) 0.875; sample [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4]
+[latent-cache] user-written latent decode == full recompute: True; cache per layer {'c_kv': (1, 15, 16), 'k_rot': (1, 1, 15, 4)}
+[native] TransformerNN+MLA: train 2.774 -> 0.085; val nll 0.0843 tok_acc 0.973; step 10.18 ms; KV-cached == uncached greedy: True; rule acc 1.000
+[cache] NNx past_kvs entry per layer: k (1, 4, 16, 8) v (1, 4, 16, 8) -> 64 floats/token/layer; MLA latent: 20 floats/token/layer (3.2x smaller here; DeepSeek-V3 dims 128 heads x (192+128) vs 512+64: 71x)
+[native] reload rebuilt TransformerNN with MLAForTransformerNN | same logits: True
+[cache] NNx refuses a latent cache entry: ValueError: past_kvs layer 0 key/value tensors must be rank 4
+[loc] research (CORE+MODEL+RLOOP) 77 | NNx today, research module (CORE+MODEL+NNX) 79 | NNx today, native block (NATIVE+NNX) 61 | latent decode (STATE) 25 | PROPOSED 8

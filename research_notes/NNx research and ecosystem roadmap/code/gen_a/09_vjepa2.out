@@ -1,0 +1,7 @@
+linear probe (mean tokens) direction/digit, random-init VideoViT: 0.913 / 0.300
+== (b) NNx today: VideoViT + tube masks through NNx's jepa_objective (L2) and an L1 subclass, 600 updates
+jepa_objective (L2, as shipped)  loss 0.8833->0.1110; EMA updates 600; probe direction/digit (EMA target): 0.800 / 0.233
+L1JEPAObjective (V-JEPA loss)    loss 0.7686->0.2844; EMA updates 600; probe direction/digit (EMA target): 0.967 / 0.287
+== efficiency (CPU process time, 1 thread, min of 5): NNx jepa_objective vs an equivalent raw loop
+train step (B=64, 32 tubelets, d=32): NNx jepa_objective 18.20 ms/step (+0.09 s fixed per train()) | raw loop 17.15 ms/step | ratio 1.06x
+[exit=0 wall=47s]

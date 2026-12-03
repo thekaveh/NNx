@@ -1,0 +1,16 @@
+[reference test, 3 outlier channels, 50%] out-MSE Wanda 0.049 vs per-row magnitude 0.814 (SparseGPT 0.046)
+[LM] fp32 val ppl 2.3906
+[LM 50% NNx magnitude_prune (per layer)] ppl 2.4244 KL 1.08e-02  zeros 0.500  2:4-valid False
+[LM 50% magnitude per row              ] ppl 2.4145 KL 8.49e-03  zeros 0.500  2:4-valid False
+[LM 50% Wanda                          ] ppl 2.4042 KL 7.14e-03  zeros 0.500  2:4-valid False
+[LM 50% SparseGPT                      ] ppl 2.3966 KL 1.57e-03  zeros 0.500  2:4-valid False
+[LM 50% magnitude 2:4                  ] ppl 2.4265 KL 1.43e-02  zeros 0.500  2:4-valid True
+[LM 50% Wanda 2:4                      ] ppl 2.4246 KL 1.70e-02  zeros 0.500  2:4-valid True
+[LM 50% SparseGPT 2:4                  ] ppl 2.3962 KL 2.15e-03  zeros 0.500  2:4-valid True
+[LM 50% torchao WandaSparsifier (one pass, per-layer compare)] ppl 2.4389 KL 2.20e-02  zeros 0.500
+[NNx semi_structured_24 on CPU] RuntimeError: Error original_tensor.device= cpu is not supported! Only CUDA tensors are currently supported.
+[NNx save_pretrained -> from_pretrained, Wanda 2:4] ppl 2.4246; zeros/2:4 kept (0.5, True)
+[NNx fine-tune 1 epoch after Wanda] ppl 2.3740; zeros 0.000 (masks not kept)
+[NNx train() with the Wanda masks kept as a reparameterization] refused: blocks.0.attn.w_o.weight, blocks.0.attn.w_qkv.weight, blocks.0.ffn.w1.weight, blocks.0.ffn.w2.weight, blocks.0.ffn.w3.weight carry...
+[MLP 32-128-128-4] fp32 acc 0.928  NNx-magnitude-50% 0.873  Wanda-50% 0.910  NNx-magnitude-70% 0.838  Wanda-70% 0.873
+[CPU] NNx-today Wanda 0.026s (raw reference on a deepcopy 0.024s; NNx from_checkpoint alone 0.004s) | SparseGPT 0.062s | NNx magnitude_prune 0.011s

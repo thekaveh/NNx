@@ -1,0 +1,23 @@
+# 03_dpo_family.py — cwd /tmp/claude-0/-home-user-NNx/11f05a29-8365-5138-9342-787fd28b7c18/scratchpad/research/map/post_a, PYTHONPATH=<scratch>/nnx-develop/src (develop 5235014f), torch 2.15.0 CPU, torch.set_num_threads(1); stdout only
+
+
+
+SFT start p_correct(val) = 0.315
+NNPreferenceDataset batch: prompt (16, 4) chosen (16, 3) rejected (16, 3); rejected lengths [2, 3]
+dpo_train_step_factory vs PreferenceObjective('dpo'): 54 steps, max |loss diff| 1.19e-07; final val p_correct 0.755 / 0.755; reward_accuracy 1.00 / 1.00
+objective vs c02 core |diff| per loss_type: {'dpo': '0.0e+00', 'cdpo': '0.0e+00', 'robust': '0.0e+00', 'ipo': '0.0e+00', 'hinge': '0.0e+00', 'dpo_norm': '0.0e+00', 'rpo': '0.0e+00'}
+loss_type | NNx val p_correct, reward_acc, margin | raw val p_correct
+dpo       | 0.755, 1.00, +0.413 | 0.755
+cdpo      | 0.755, 1.00, +0.410 | 0.755
+robust    | 0.756, 1.00, +0.415 | 0.756
+ipo       | 0.786, 1.00, +0.404 | 0.786
+hinge     | 0.757, 1.00, +0.423 | 0.757
+dpo_norm  | 0.793, 1.00, +0.418 | 0.793
+rpo       | 0.836, 1.00, +0.361 | 0.836
+[refused] factory + accumulate_grad(2): ValueError: dpo train_step_fn does not support gradient accumulation (NNOptimParams.accumulate_grad_batches=2). Set accumu
+[refused] factory + bf16: PrecisionUnsupportedError: dpo_train_step_factory.<locals>.step runs in full precision only (an imperative paradigm step built on finaliz
+[ok]      Objective + accumulate_grad(2) + bf16: 18 microbatches, val p_correct 0.502
+per-step CPU ms (min of 5, B=16): NNx dpo_train_step_factory 9.85 | NNx PreferenceObjective 10.54 | raw 4-forward 9.71 | raw concatenated 2-forward (TRL layout) 6.19
+LOC (non-blank, non-comment): research loop 25 + core 32 | NNx today 75 (of which FrozenModelState 9, row_losses 22, objective 26)
+total CPU s 17.8
+# exit status 0

@@ -1,0 +1,11 @@
+[reference test, 4 outlier channels, 3-bit] AWQ out-MSE 0.1436 vs RTN 0.4732; search CPU 0.009s
+[LM] fp32 val ppl 2.4118
+[input channel spread, block 0: max/median of mean|x_j|] w_qkv 1.7  w_o 2.4  w1 1.8  w3 1.8  w2 9.7
+[AWQ scaling only, no quantization] max|logits - fp32| = 3.34e-06
+[LM 4-bit g32] ppl RTN 2.4088 AWQ+RTN 2.4120 | KL(fp||q) RTN 1.91e-04 AWQ+RTN 1.23e-04
+[LM 3-bit g32] ppl RTN 2.4171 AWQ+RTN 2.4177 | KL(fp||q) RTN 7.43e-04 AWQ+RTN 6.93e-04
+[LM 2-bit g32] ppl RTN 2.4261 AWQ+RTN 2.4284 | KL(fp||q) RTN 4.96e-03 AWQ+RTN 7.17e-03
+[LM 2-bit g64] ppl RTN 2.4372 AWQ+RTN 2.4242 | KL(fp||q) RTN 8.99e-03 AWQ+RTN 6.78e-03
+[NNx save_pretrained -> from_pretrained] ppl 2.4284 == 2.4284
+[MLP] fp32 acc 0.918  RTN-3b 0.910  AWQ-3b 0.904  RTN-2b 0.895  AWQ-2b 0.895
+[CPU AWQ search+fold, LM 2 blocks, 2048 calib rows] raw reference 0.144s | NNx-today 0.148s

@@ -1,0 +1,9 @@
+[reference test] bigram toy, first-token TV vs target 0.0121
+[target] 681088 params, ppl 2.611 | [draft] 16480 params, ppl 2.969
+[greedy] speculative == NNx generate(temperature=0) for 3 prompts x 40 tokens: [True, True, True]
+[sampling, N=2000] TV to exact target marginal: token1 spec 0.0343 / plain 0.0326 | token2 spec 0.0322 / plain 0.0364  (plain = sampling noise floor)
+[CPU tok/s] NNx target.generate   769.1 | raw target-only cached loop   797.9 | draft alone  2942.2
+[CPU tok/s] speculative k=2:  1050.4 (1.37x NNx generate, 1.32x raw loop) | acceptance 0.70, tokens per target forward 2.37
+[CPU tok/s] speculative k=4:   893.0 (1.16x NNx generate, 1.12x raw loop) | acceptance 0.45, tokens per target forward 2.78
+[CPU tok/s] speculative k=6:   812.4 (1.06x NNx generate, 1.02x raw loop) | acceptance 0.41, tokens per target forward 3.37
+[CPU target forward with a 16-token cache] 1 new token 3.08 ms | 5 new tokens 2.79 ms (verification is nearly free per token on CPU at this size)

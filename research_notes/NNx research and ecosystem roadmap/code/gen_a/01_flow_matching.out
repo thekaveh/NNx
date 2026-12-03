@@ -1,0 +1,25 @@
+== (b) NNx today: train 1,500 steps each (batch 256), sample with 20 Heun steps (39 NFE)
+true samples (noise floor)   median-dist=0.114 MMD2=0.0008 |mean err|=0.075 max|cov err|=0.047
+CFM v-pred                   median-dist=0.132 MMD2=0.0043 |mean err|=0.046 max|cov err|=0.266  loss 2.752->1.613
+OT-CFM v-pred                median-dist=0.124 MMD2=0.0010 |mean err|=0.033 max|cov err|=0.121  loss 0.503->0.026
+x-pred logit-normal          median-dist=0.083 MMD2=0.0086 |mean err|=0.099 max|cov err|=0.230  loss 11.310->1.701
+CFM v-pred, reference VNet   median-dist=0.120 MMD2=0.0044 |mean err|=0.021 max|cov err|=0.283
+NNx DDPM (shipped) 50 NFE    median-dist=0.112 MMD2=0.0152 |mean err|=0.372 max|cov err|=0.132
+== class-conditional FM + classifier-free guidance (label dropout 0.1, 1,050 steps)
+guidance w=0: fraction of samples in the requested mode = 0.251
+guidance w=1: fraction of samples in the requested mode = 1.000
+guidance w=3: fraction of samples in the requested mode = 1.000
+== numeric match vs the reference core (same net, same draws from the global RNG)
+pred=v t=uniform      ot=False: reference 2.948272  NNx objective 2.948272  |diff|=0.0e+00
+pred=x t=logit_normal ot=False: reference 22.765135  NNx objective 22.765135  |diff|=0.0e+00
+pred=v t=uniform      ot=True : reference 0.696751  NNx objective 0.696751  |diff|=0.0e+00
+== GPU-efficiency evidence: objective form vs NNx's imperative diffusion step
+FlowMatchingObjective + bf16 autocast + accumulate_grad(2): ran, 16 microbatches, last loss 2.738
+  precision record: effective=bf16 autocast_dtype=bfloat16 not_covered=['Trainer.train(objective=...)', 'nnx.lr_finder', 'nnx.diffusion.sampling', 'generation']
+FlowMatchingObjective + compile=CompileSpec(): REFUSED ValueError: compile= covers the built-in train step only; drop train_step_fn / objective, or compile inside your own step
+diffusion_train_step_factory + bf16: REFUSED PrecisionUnsupportedError: diffusion_train_step_factory.<locals>.step runs in full precision only (an imperative paradigm step built on finalize_step does not apply the bf16 pol
+diffusion_train_step_factory + accumulate_grad(2): REFUSED ValueError: diffusion train_step_fn does not support gradient accumulation (NNOptimParams.accumulate_grad_batches=2). Set accumulate_grad_batches=1, or write a cu
+== efficiency (CPU process time, 1 thread, min of 5)
+train step (batch 256, same net): NNx objective 2.43 ms/step (+0.07 s fixed per train() call) | raw reference loop 2.23 ms/step | ratio 1.09x
+sampling 2,000 points: NNx-today ode_sample 20 Heun 47.1 ms | reference fm_sample 45.4 ms | shipped DDPM sample() T=50 64.8 ms
+[exit=0 wall=50s]

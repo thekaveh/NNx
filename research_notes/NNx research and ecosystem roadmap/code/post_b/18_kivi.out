@@ -1,0 +1,23 @@
+[reference test KIVI-2              ] shapes (1, 2, 20, 16), 2 quantized groups, residual 4 | rel. error k 0.247 v 0.289
+[reference test KIVI-4              ] shapes (1, 2, 20, 16), 2 quantized groups, residual 4 | rel. error k 0.047 v 0.057
+[reference test per-token keys 2-bit] shapes (1, 2, 20, 16), 2 quantized groups, residual 4 | rel. error k 0.402 v 0.289
+[LM] 94528 params; NNx CausalLMEval val ppl 2.5984; eval slice (29 x 64 tokens) full-forward ppl 2.5984
+[fp32 cache via forward_with_cache] ppl 2.5984 (matches full forward: True)
+[layer 0 cache stats] key channel amax max/median 1.90 | value channel amax max/median 1.65
+[layer 1 cache stats] key channel amax max/median 2.51 | value channel amax max/median 2.35
+[KIVI-4 g16              ] ppl 2.5981  KL 5.41e-05  top-1 agreement 0.9874 | cache at T=63: 478.5 KiB vs fp16 913.5 KiB (1.91x)
+[KIVI-2 g32              ] ppl 2.6154  KL 2.81e-03  top-1 agreement 0.9475 | cache at T=63: 551.0 KiB vs fp16 913.5 KiB (1.66x)
+[KIVI-2 g16              ] ppl 2.6149  KL 2.79e-03  top-1 agreement 0.9239 | cache at T=63: 391.5 KiB vs fp16 913.5 KiB (2.33x)
+[KIVI-2 g8               ] ppl 2.6076  KL 1.58e-03  top-1 agreement 0.9102 | cache at T=63: 355.2 KiB vs fp16 913.5 KiB (2.57x)
+[per-token keys 2-bit g16] ppl 2.6178  KL 4.15e-03  top-1 agreement 0.9223 | cache at T=63: 391.5 KiB vs fp16 913.5 KiB (2.33x)
+[per-token keys 4-bit g16] ppl 2.5979  KL 7.78e-05  top-1 agreement 0.9863 | cache at T=63: 478.5 KiB vs fp16 913.5 KiB (1.91x)
+[greedy, fp32 cache loop == NNx generate(temperature=0), 5 prompts x 96 tokens] [True, True, True, True, True]
+[greedy KIVI-2 g16              ] identical [False, False, False, False, False], new tokens before first divergence [44, 23, 15, 12, 11]
+[greedy KIVI-2 g8               ] identical [False, False, False, False, False], new tokens before first divergence [44, 9, 15, 10, 5]
+[greedy per-token keys 2-bit g16] identical [False, False, False, False, False], new tokens before first divergence [40, 55, 15, 12, 11]
+[forward_with_cache(a KIVICache object per layer)] ValueError: past_kvs layer 0 must be a key/value pair
+[forward_with_cache(uint8 codes as (k, v))] ValueError: past_kvs layer 0 dtype must be torch.float32, got torch.uint8
+[forward_with_cache(float16 (k, v))] ValueError: past_kvs layer 0 dtype must be torch.float32, got torch.float16
+[CPU tok/s, batch  1, 96 new tokens, min of 9 interleaved] fp32 NNx cache     1984 | KIVI-2 g16 (dequantize-on-read every step)     1460 (1.36x the time)
+[CPU tok/s, batch 16, 96 new tokens, min of 9 interleaved] fp32 NNx cache    18654 | KIVI-2 g16 (dequantize-on-read every step)    12523 (1.49x the time)
+[CPU tok/s, batch 1] NNx generate(temperature=0)     1610

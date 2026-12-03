@@ -1,0 +1,13 @@
+torch 2.15.0+cu132; V=16 T=24 B=32 N=256 d=32; pattern ['gdn', 'gdn', 'attn']; 6 epochs x 8 steps
+[GDN hybrid] identical init True; 48 steps; max |loss_raw - loss_nnx|: CausalLMTask objective 2.59e-01 (step 0: 7.9e-08); engine with the research loss formula 0.00e+00
+[GDN hybrid] learns: train 2.779 -> 0.243 (ln V = 2.773); val nll 0.2821 tok_acc 0.957
+[GDN hybrid] per-step CPU (min over 6 epochs): raw 34.58 ms | NNx 37.27 ms (x1.08); NNx whole train() 48.69 ms/step
+[reload] from_checkpoint(LAST) rebuilt HybridLM | same logits: True
+[generate] research greedy == NNx greedy (engine-exact model): True; rule acc research 1.000 NNx(CausalLMTask) 0.854; sample [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 2, 7, 9, 11]
+[state-decode] recurrent-state decode == full recompute: True; CPU per sequence (16 tokens): full recompute 28.0 ms vs state 14.0 ms
+[state-decode] per-layer cache contents: [{'conv': (1, 96, 3), 'S': (1, 2, 16, 16)}, {'conv': (1, 96, 3), 'S': (1, 2, 16, 16)}, {'k': (1, 2, 15, 8), 'v': (1, 2, 15, 8)}]
+[KDA hybrid (channelwise decay)] identical init True; 24 steps; max |loss_raw - loss_nnx|: CausalLMTask objective 1.22e-01 (step 0: 4.0e-07); engine with the research loss formula 0.00e+00
+[KDA hybrid (channelwise decay)] learns: train 2.775 -> 0.656 (ln V = 2.773); val nll 0.6095 tok_acc 0.945
+[KDA hybrid (channelwise decay)] per-step CPU (min over 3 epochs): raw 37.20 ms | NNx 37.07 ms (x1.00); NNx whole train() 58.37 ms/step
+[KDA] state decode == full recompute: True; rule acc 1.000
+[loc] research (CORE+MODEL+RLOOP) 122 | NNx today (CORE+MODEL+NNX) 124 | user-written state decode (STATE) 41 | PROPOSED 10

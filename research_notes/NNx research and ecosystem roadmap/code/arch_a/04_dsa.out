@@ -1,0 +1,13 @@
+torch 2.15.0+cu132; V=16 T=24 B=32 N=256 d=32 heads=4 layers=2 top-k=6; phases (('dense', 3), ('warmup', 2), ('sparse', 3))
+[parity] identical init True; 64 steps over 3 runs; max |loss_raw - loss_nnx|: DSAObjective 3.18e-07; engine with the research loss formula 0.00e+00
+[learns] dense : run 627874d6 parent -; train loss 2.772 -> 0.348; val nll 0.3239 tok_acc 0.966; trainable params 24352
+[learns] warmup: run 0ce6a324 parent 627874d6; train loss 0.783 -> 0.345; val nll 0.3239 tok_acc 0.966; trainable params indexer only
+[learns] sparse: run 82143788 parent 0ce6a324; train loss 0.804 -> 0.550; val nll 0.1197 tok_acc 0.971; trainable params 24352
+[freeze] nnx.finetune.freeze/unfreeze left frozen after warm-up phase: 0 params (sparse phase unfreezes all)
+[time] dense  per-step CPU (min over epochs): raw 10.27 ms | NNx 11.02 ms (x1.07)
+[time] warmup per-step CPU (min over epochs): raw 7.31 ms | NNx 11.58 ms (x1.58)
+[time] sparse per-step CPU (min over epochs): raw 12.23 ms | NNx 14.23 ms (x1.16)
+[time] NNx whole recipe (3 train() calls incl. setup/val/checkpoints) 21.99 ms/step
+[reload] from_checkpoint(LAST of sparse run) rebuilt DSALM | same logits: True | note: the sparse flag is plain module state, not in the checkpoint config
+[generate] sparse top-6 decode; research greedy == NNx greedy (engine-exact model): True; rule acc research 1.000 NNx 1.000; sample [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4]
+[loc] research (CORE+MODEL+RLOOP) 116 | NNx today (CORE+MODEL+NNX) 133 | PROPOSED 8

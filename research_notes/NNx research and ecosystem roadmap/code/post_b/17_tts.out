@@ -1,0 +1,16 @@
+[reference test] self_consistency '7' | best_of_n 'xxx' | budget_forcing 'Q: think. step0 Wait step0 Wait step0 </think>\nFinal Answer: 42'
+[LM] 89664 params, val ppl 1.828
+[accuracy on 60 problems] greedy 0.333 | one sample (T=1, mean of 8 seeds) 0.190
+[self-consistency N= 4] accuracy 0.217
+[self-consistency N= 8] accuracy 0.317
+[self-consistency N=16] accuracy 0.317
+[best-of-8] LM-likelihood verifier 0.367 | oracle verifier (pass@8) 0.667
+[budget forcing max_think= 1 extend=0] accuracy 0.050, mean think tokens 1.0
+[budget forcing max_think= 3 extend=0] accuracy 0.067, mean think tokens 3.0
+[budget forcing max_think= 6 extend=0] accuracy 0.333, mean think tokens 5.0
+[budget forcing max_think=12 extend=0] accuracy 0.333, mean think tokens 5.0
+[budget forcing max_think=12 extend=1] accuracy 0.067, mean think tokens 7.0
+[batched sampler, n=1] identical to NNx generate(seed=s) for 30/30 (problem, seed) pairs
+[self-consistency N=8, 5 seed sets] sequential NNx generate 0.200-0.317 (mean 0.257) | batched sampler 0.183-0.383 (mean 0.277) (same estimator, different random streams)
+[CPU, one problem, 8 samples x 16 tokens] NNx generate x8 with stop 46.5 ms | without stop 81.3 ms (1574 tok/s) | batched sampler 12.7 ms (10079 tok/s, 6.4x)
+[CPU batched sampler, 32 samples x 16 tokens] 19.3 ms (26585 tok/s)

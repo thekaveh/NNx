@@ -1,0 +1,15 @@
+torch 2.15.0+cu132; shapes V=16 T=24 B=32 N=256 d=32 heads=4 layers=2; 6 epochs x 8 steps
+[parity] identical init (ModelSpec seed=0 vs torch.manual_seed(0)): True
+[parity] 48 steps; max |loss_raw - loss_nnx|: CausalLMTask objective 2.50e-06; engine with the research loss formula 0.00e+00; first 2.7777/2.7777 last 0.0624/0.0624
+[learns] train loss 2.778 -> 0.062 (ln V = 2.773); val nll 0.0721 ppl 1.075 tok_acc 0.973
+[reload] from_checkpoint(LAST) rebuilt TinyLM | same logits: True
+[generate] research greedy == NNx greedy: True; rule accuracy research 1.000 NNx 1.000; sample [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4]
+[time] per-step CPU s (min over 6 epochs of mean in-epoch step): raw 8.27 ms | NNx 10.19 ms (x1.23); NNx whole train() incl. setup/val/checkpoints 17.51 ms/step
+[native] TransformerNN+GatedMHCA: train 2.772 -> 0.065; val nll 0.0678 tok_acc 0.975; step 9.29 ms; KV-cached == uncached greedy: True; rule acc 1.000
+[native] reload rebuilt TransformerNN with GatedMHCA | same logits: True
+[support] refused GenerativeNNModel over a registered ModelSpec: TypeError: GenerativeNNModel builds a built-in Nets.TRANSFORMER, got arch.gated_attn_lm@v1
+[support] refused compile= with a ModelSpec net + objective: ValueError: compile= covers the built-in train step only; drop train_step_fn / objective, or compile inside your own step
+   [warning] UserWarning: Mismatch dtype between input and weight: input dtype = c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at /_
+[support] ok      bf16 autocast (PrecisionPolicy) with a ModelSpec net + CausalLMTask objective on CPU: bf16
+[support] ok      accumulate_grad(2) + grad_clip(1.0) with the objective: 4
+[loc] research (CORE+MODEL+RLOOP) 80 | NNx today, research module (CORE+MODEL+NNX) 82 | NNx today, native block (NATIVE+NNX) 51 | PROPOSED 11

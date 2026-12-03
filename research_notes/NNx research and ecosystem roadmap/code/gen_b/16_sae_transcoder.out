@@ -1,0 +1,9 @@
+[LM/NNx] val NLL=0.919 (Markov entropy floor 0.898) ppl=2.51
+[capture] blocks.0: (64000, 48), blocks.1.norm2: (64000, 48), blocks.1.ffn: (64000, 48) in 0.34s CPU
+[SAE  @blocks.0/NNx] val FVU epoch1=0.044 last=0.006; L0=8.00; dead latents=0/384; LM CE clean=0.919 spliced=0.917 ablated=4.480 -> CE recovered=1.000
+[TC   @blocks.1.mlp/NNx] val FVU epoch1=0.048 last=0.004; L0=7.98; dead latents=0/384; LM CE clean=0.919 spliced=0.920 ablated=0.962 -> CE recovered=0.974
+[SAE interpretability] 316 alive latents; mean token purity=0.757; latents with purity > 0.9: 139; distinct top tokens covered=32/32
+[SAE/raw ref] val FVU=0.006; dead=0
+[bench SAE 48->384 k8 b512] NNx objective: 4.23 ms/step marginal, 59 ms fixed per train() | raw loop: 4.26 ms/step | ratio 0.99x | amortized over 60 steps: NNx 5.20 vs raw 4.23 ms/step
+[bench capture] 3 hooked sites over 64000 tokens: 0.232s CPU (3.6 us/token)
+[exit=0 wall=41s]

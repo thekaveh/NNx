@@ -1,0 +1,11 @@
+torch 2.15.0+cu132; V=16 T=24 B=32 N=256 d=32 heads=4 layers=2; MTP depth 2 lambda 0.3; 6 epochs x 8 steps
+[parity] identical init True; 48 steps; max |loss_raw - loss_nnx| (total CE + MTP): MTPObjective 2.53e-05; engine with the research loss formula 0.00e+00
+[learns] total 3.601 -> 0.101; per-term record first {'mtp_1': 2.768, 'mtp_2': 2.764, 'nll': 2.771, 'token_accuracy': 0.069} last {'mtp_1': 0.03, 'mtp_2': 0.006, 'nll': 0.095, 'token_accuracy': 0.973}
+[learns] val (CausalLMTask.eval_step reads .logits of the richer output): nll 0.1005 tok_acc 0.973
+[mtp] depth-1 head on val: accuracy for token i+2 0.987; agreement with main model's next prediction (speculative acceptance proxy) 0.987
+[time] per-step CPU (min over 6 epochs): raw 16.66 ms | NNx 19.16 ms (x1.15); NNx whole train() 28.68 ms/step
+[accumulate] MTPObjective + accumulate_grad(2): 4 committed updates for 8 microbatches; terms normalized per window by token count
+[reload] from_checkpoint(LAST) rebuilt MTPLM | same logits: True | MTP heads restored: True
+[generate] research greedy == NNx greedy (engine-exact model): True; rule acc research 1.000 NNx 1.000
+[native] TransformerNN trunk + MTP modules: total 3.621 -> 0.094; val nll 0.0775 tok_acc 0.974; step 20.37 ms; KV-cached == uncached: True; rule acc 1.000
+[loc] research (CORE+MODEL+RLOOP) 88 | NNx today, research module (CORE+MODEL+NNX) 109 | NNx today, native trunk (CORE+NATIVE+NNX) 89 | PROPOSED 8

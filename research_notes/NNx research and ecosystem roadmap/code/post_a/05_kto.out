@@ -1,0 +1,15 @@
+# 05_kto.py — cwd /tmp/claude-0/-home-user-NNx/11f05a29-8365-5138-9342-787fd28b7c18/scratchpad/research/map/post_a, PYTHONPATH=<scratch>/nnx-develop/src (develop 5235014f), torch 2.15.0 CPU, torch.set_num_threads(1); stdout only
+
+
+
+SFT start p_correct(val) = 0.315
+unpaired rows: 94 desirable / 226 undesirable; w_d*n_d/(w_u*n_u) = 1.04
+[refused] dpo_train_step_factory on (prompt, completion, label) rows: RuntimeError: Tensors must have same number of dimensions: got 2 and 1
+objective formula vs c02 kto_loss |diff| = 0.0e+00
+NNx KTO: 60 steps; val p_correct per epoch [0.544, 0.652, 0.724]; last step z0 0.000, reward desirable +0.76 / undesirable -2.32
+raw KTO: val p_correct 0.724
+[ok] KTO Objective + accumulate_grad(2) + bf16: 20 microbatches (z0 is per microbatch, as TRL per device batch)
+per-step CPU ms (min of 5, B=16, 4 forwards each): NNx KTOObjective 8.01 | raw loop 6.82
+LOC (non-blank, non-comment): research loop 15 + core 7 | NNx today 48
+total CPU s 7.2
+# exit status 0

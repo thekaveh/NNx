@@ -1,0 +1,15 @@
+[reference test] TIES of 3 identical fine-tunes, density 1, w=0.333 returns the fine-tune: False
+[reference test] TIES of 3 identical fine-tunes, density 1, w=1.000 returns the fine-tune: True
+[base (mix, 3 epochs)        ] animals  20.280  sums  19.215  things  12.980  | mean  17.491
+[expert animals              ] animals   2.391  sums 291.281  things  97.786  | mean 130.486
+[expert sums                 ] animals 181.909  sums   3.619  things  71.592  | mean  85.707
+[expert things               ] animals  73.431  sums  94.810  things   2.285  | mean  56.842
+[uniform average (soup)      ] animals  10.563  sums  11.003  things   5.293  | mean   8.953
+[task arithmetic w=0.7       ] animals   8.634  sums  15.121  things   5.308  | mean   9.688
+[TIES d=0.5 w=1              ] animals   4.576  sums  20.873  things   5.667  | mean  10.372
+[TIES d=0.2 w=1              ] animals   7.428  sums  13.977  things   6.022  | mean   9.142
+[DARE-linear d=0.5 w=1/3     ] animals  11.063  sums  11.617  things   5.358  | mean   9.346
+[DARE-TIES d=0.5 w=1         ] animals   8.062  sums  26.688  things   7.942  | mean  14.230
+[NNx save_pretrained -> from_pretrained, TIES] max|state diff| 0.0e+00
+[lineage NNx records] experts: NNTrainParams(parent_run_id=base) on their runs; merged model: no run, no parents, no merge recipe; Hub config.json keys ['net_params', 'params', 'tokenizer', 'transforms'], transforms []
+[CPU merge task arithmetic] 0.6 ms  [CPU merge TIES           ] 15.8 ms  [CPU merge DARE-TIES      ] 7.6 ms  | NNx NNCheckpoint.load x4 3.4 ms

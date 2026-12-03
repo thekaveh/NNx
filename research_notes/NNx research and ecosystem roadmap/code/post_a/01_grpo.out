@@ -1,0 +1,16 @@
+# 01_grpo.py — cwd /tmp/claude-0/-home-user-NNx/11f05a29-8365-5138-9342-787fd28b7c18/scratchpad/research/map/post_a, PYTHONPATH=<scratch>/nnx-develop/src (develop 5235014f), torch 2.15.0 CPU, torch.set_num_threads(1); stdout only
+
+
+
+SFT (30% correct labels) p_correct(val) = 0.315
+NNx GRPO: steps=60 train reward first5=0.287 last5=0.906; val p_correct per epoch [0.626, 0.827, 0.892]
+NNx GRPO objective vs c01 core |diff| on first 3 steps: ['0.0e+00', '0.0e+00', '0.0e+00']
+reference weights checkpointed as component 'grpo.reference' in 8 sidecar file(s), e.g. checkpoints/q3.pt.opt.pt
+reference unchanged after training: True; ref requires_grad: False
+NNx GRPO objective with bf16 + accumulate_grad(2): ran 8 microbatches, val p_correct 0.327
+raw GRPO: steps=60 train reward first5=0.306 last5=0.912; val p_correct 0.891
+per-step CPU ms (min of 5): NNx objective 61.7 | raw loop 11.7 | ratio 5.3x
+  of which rollout of 32 samples: NNx generate() x32 51.0 ms vs raw batched 3.8 ms
+LOC (non-blank, non-comment): research loop 33 + core 33 | NNx today 108
+total CPU s 12.3
+# exit status 0

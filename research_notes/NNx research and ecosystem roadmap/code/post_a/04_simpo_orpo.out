@@ -1,0 +1,16 @@
+# 04_simpo_orpo.py — cwd /tmp/claude-0/-home-user-NNx/11f05a29-8365-5138-9342-787fd28b7c18/scratchpad/research/map/post_a, PYTHONPATH=<scratch>/nnx-develop/src (develop 5235014f), torch 2.15.0 CPU, torch.set_num_threads(1); stdout only
+
+
+
+SFT start p_correct(val) = 0.315
+[refused] dpo_train_step_factory(ref_model=None): TypeError: dpo_train_step_factory needs an NNModel reference (a model with a net), got NoneType
+simpo: objective vs c02 core |diff| = 0.0e+00
+orpo: objective vs c02 core |diff| = 0.0e+00
+method | NNx val p_correct (start 0.315), reward_acc, margin | raw val p_correct
+simpo  | 0.610, 1.00, +5.670 | 0.610
+orpo   | 0.826, 1.00, +0.313 | 0.826
+[ok] SimPO Objective + accumulate_grad(2) + bf16: 18 microbatches, val p_correct 0.429
+per-step CPU ms (min of 5, B=16): NNx DPO objective (with ref) 9.97 | NNx SimPO 7.93 | NNx ORPO 7.54 | raw SimPO concatenated 6.12
+LOC (non-blank, non-comment): research SimPO/ORPO loop 9 + seq_logps 4 + core 32 | NNx today: the 03 objective (75 lines incl. reference handling) with ref=None
+total CPU s 9.5
+# exit status 0

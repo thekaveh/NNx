@@ -1,0 +1,11 @@
+linear probe on CLS, random-init ViTNN: 0.306
+== (b) NNx today: DINO + KoLeo, Gram anchoring from update 360; 720 updates, batch 125 x 2 views
+dino 5.090->min 0.046 (update 98)->7.615  koleo 3.440->0.280  gram (after start) 0.0058->0.0066; final EMA momentum 0.9950
+teacher output: mean row entropy 3.39 nats (log K = 4.16); prototypes used by argmax 33/64 (near-uniform teacher at the end: DINO's uniform-collapse mode at toy scale)
+linear probe on CLS: student 0.680, EMA teacher 0.630
+== numeric match vs the reference core (same inputs)
+DINO CE (ref's all-pairs layout): ref 91.316696 NNx 91.316696 |diff|=0.0e+00; KoLeo ref -0.005759 NNx -0.005759; Gram ref 0.084230 NNx 0.084230
+center EMA update: max |diff| 1.9e-09
+== efficiency (CPU process time, 1 thread, min of 5)
+train step (125 x 2 views, ViTNN d=32, DINO+KoLeo+EMA, no Gram): NNx objective 29.77 ms/step (+0.07 s fixed per train()) | raw reference loop 29.03 ms/step | ratio 1.03x
+[exit=0 wall=54s]

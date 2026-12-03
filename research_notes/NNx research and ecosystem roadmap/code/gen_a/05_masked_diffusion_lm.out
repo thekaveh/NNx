@@ -1,0 +1,16 @@
+== (b) NNx today, workaround A: bidirectional net from nnx.ViTBlock via a registered ModelSpec
+ 300 steps: correct successor pairs in 64 samples (4-token prompt + 12 generated) = 1.000; suffix-conditioned infilling token accuracy = 1.000
+2000 steps: correct successor pairs in 64 samples (4-token prompt + 12 generated) = 1.000; suffix-conditioned infilling token accuracy = 1.000
+masked NELBO 2.111->0.136; masked-token acc (last 50) 0.899
+sample: [5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
+rebuilt from the LAST checkpoint through the registered factory: BidirectionalTokenNet, identical samples=True
+== TransformerNN (Nets.TRANSFORMER) as the denoiser
+as shipped: refused by the objective's check_run: TransformerNN is causal-only: a masked diffusion LM needs a bidirectional net
+workaround B (mask patched, RoPE kept), 2,000 steps: successor pairs 1.000, infilling acc 1.000; after the patch is lifted (e.g. a reloaded checkpoint) the same weights give successor pairs 1.000, infilling acc 0.300 (silently causal)
+== numeric match vs the reference core (same net, same global-RNG draws)
+reference 0.153860  NNx objective 0.153860  |diff|=0.0e+00
+sampler: NNx-today vs reference generate() identical tokens = True
+== efficiency (CPU process time, 1 thread, min of 5)
+train step (B=64, L=16, d=64, 2 layers): NNx objective 14.30 ms/step (+0.09 s fixed per train(), phase checkpoints on) | raw reference loop 14.58 ms/step | ratio 0.98x
+sampling 64 x 12 tokens (12 denoising steps): NNx-today 50.7 ms | reference 53.3 ms
+[exit=0 wall=87s]

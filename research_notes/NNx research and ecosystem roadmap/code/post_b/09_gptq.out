@@ -1,0 +1,22 @@
+[reference test 256x128, 3-bit g128] GPTQ out-MSE 69.92 vs RTN 132.46; GPTQ CPU 0.013s (min of 5)
+[LM] 94528 params, fp32 val ppl 2.3956
+[LM asym 4-bit g32, blocks.* quantized, lm_head fp32] ppl RTN 2.3983 GPTQ 2.3959 | KL(fp||q) RTN 1.25e-04 GPTQ 3.09e-05
+[LM asym 3-bit g32, blocks.* quantized, lm_head fp32] ppl RTN 2.3952 GPTQ 2.3963 | KL(fp||q) RTN 8.18e-04 GPTQ 1.21e-04
+[LM asym 3-bit g64, blocks.* quantized, lm_head fp32] ppl RTN 2.3975 GPTQ 2.3948 | KL(fp||q) RTN 1.29e-03 GPTQ 1.39e-04
+[LM asym 2-bit g32, blocks.* quantized, lm_head fp32] ppl RTN 2.4328 GPTQ 2.4026 | KL(fp||q) RTN 1.21e-02 GPTQ 1.50e-03
+[LM asym 2-bit g64, blocks.* quantized, lm_head fp32] ppl RTN 2.4343 GPTQ 2.3999 | KL(fp||q) RTN 1.33e-02 GPTQ 1.59e-03
+  blocks.0.attn.w_qkv    GPTQ/RTN output-error ratio 0.194
+  blocks.0.attn.w_o      GPTQ/RTN output-error ratio 0.167
+  blocks.0.ffn.w1        GPTQ/RTN output-error ratio 0.130
+  blocks.0.ffn.w2        GPTQ/RTN output-error ratio 0.068
+  blocks.0.ffn.w3        GPTQ/RTN output-error ratio 0.118
+[NNx quantize_int8] ppl 2.3957 KL 5.31e-06  CPU 0.005s  (torchao Int8Tensor)
+[torchao IntxWeightOnly int4 g32 (RTN, sym) via raw quantize_] ppl 2.3982 KL 2.33e-04
+[GPTQ on Q4_0 grid] ppl 2.3958 KL 2.82e-05 vs Q4_0-RTN ppl 2.3954 KL 1.62e-04; packed Q4_0 46080 B vs fp32 327680 B (7.11x); max|gguf.dequantize(packed) - GPTQ weight| = 0.00e+00
+[re-quantizing the GPTQ fp weights with gguf.quants Q4_0 instead] ppl 2.3960 KL 4.55e-05
+[NNx save_pretrained -> from_pretrained] ppl 2.3958 (fp32 container: 386510 B on disk; no recipe needed, codes not kept)
+[NNx write_gguf F16] 193536 B
+[NNx write_gguf Q4_0] refused: ImportError: Quantization 'Q4_0' requires the C++ `llama-quantize` binary (NNx's GGUF writer is pure-Python and only suppor
+[NNx save_pretrained of quantize_int8 model] refused: save_pretrained refused before writing anything: ['blocks.0.attn.w_o.weight', 'blocks.0.attn.w_qkv.weight', 'blocks.0.ff...
+[MLP 32-128-128-4] fp32 acc 0.916  RTN-3b 0.912  GPTQ-3b 0.918  RTN-2b 0.898  GPTQ-2b 0.922
+[CPU, LM 10 Linears, 2048 calib tokens] raw reference 0.061s | NNx-today 0.056s (of which NNx from_checkpoint copy 0.003s)

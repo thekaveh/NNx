@@ -1,0 +1,10 @@
+[GPS/NNx] val acc epoch1=0.594 last=0.922 test acc=0.938 loss=0.237; predict_proba ids=[13000, 13001, 13002, 13003] decoded=[0, 1, 0, 1]
+[GraphCollection] keys kept from a Data with edge_attr+rwse: ['edge_index', 'graph_id', 'x', 'y']
+[GCN/NNx registry] x only: test acc=0.625
+[GCN/NNx registry] x+RWSE: test acc=0.797
+[EGNN/NNx] val mse epoch1=2.4222 last=0.0096; test mae=0.0756 (predict-mean baseline 1.5990); E(3) invariance |dy|max=1.9e-06
+[GPS/raw ref] test acc=0.922
+[bench GPS] NNx default step: 13.34 ms/step marginal, 68 ms fixed per train() | raw loop: 5.78 ms/step | ratio 2.31x | amortized over 40 steps: NNx 15.04 vs raw 5.83 ms/step
+[bench GPS] NNx custom objective: 6.25 ms/step marginal, 88 ms fixed per train() | raw loop: 5.78 ms/step | ratio 1.08x | amortized over 40 steps: NNx 8.46 vs raw 5.83 ms/step
+[bench EGNN] NNx default step: 5.07 ms/step marginal, 74 ms fixed per train() | raw loop: 4.48 ms/step | ratio 1.13x | amortized over 16 steps: NNx 9.67 vs raw 4.64 ms/step
+[exit=0 wall=37s]

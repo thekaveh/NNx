@@ -1,0 +1,15 @@
+SIGReg sanity: gaussian embeddings 1.124, collapsed 87.658
+linear probe on raw pixels: 0.912
+linear probe, random-init backbone: 0.869
+== (b) NNx today: LeJEPA, V=4 views, batch 250 images, 600 steps (100 epochs)
+invariance 0.0787->0.0503  sigreg 75.35->5.11  min per-dim std of embeddings 0.569 (no collapse)
+linear probe, LeJEPA backbone: 0.923
+== NNx's shipped SSL baseline, same data/net/steps: SimCLR (simclr_train_step_factory, 2 views, T=0.5)
+NT-Xent 6.123->4.578; linear probe, SimCLR backbone: 0.909
+accumulate_grad(2): REFUSED by check_accumulation: SIGReg is a whole-batch statistic: microbatch accumulation changes it; raise the batch size
+== numeric match vs the round-1 reference core (loaded, not copied)
+SIGReg statistic: reference 1.083138  clean-room 1.083138  |diff|=0.0e+00
+LeJEPA total: reference 1.602935  NNx objective 1.602935  |diff|=3.7e-08 (inv 0.077835 vs 0.077835; sigreg 76.332855 vs 76.332855)
+== efficiency (CPU process time, 1 thread, min of 5)
+train step (250 images x 4 views, 32-d proj, 256 slices): NNx objective 83.19 ms/step (+0.11 s fixed per train()) | raw reference loop 87.20 ms/step | ratio 0.95x
+[exit=0 wall=151s]

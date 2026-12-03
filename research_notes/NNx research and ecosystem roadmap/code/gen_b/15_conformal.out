@@ -1,0 +1,20 @@
+[splits] {'train': 4000, 'temp_calib': 800, 'conformal': 1200, 'test': 2000} ids: {'train': 'train@4c6fd9fbad40', 'temp_calib': 'temp_calib@0e023c3a3155', 'conformal': 'conformal@0e023c3a3155', 'test': 'test@4c6fd9fbad40'}
+[NNx classifier] test acc=0.832
+[nnx.calibration] T=1.286 calibrator sha256:ecb794457a67... fitted on temp_calib@0e023c3a3155
+[LAC ] qhat=0.7787 test coverage=0.901 (target 0.9) avg size=1.23 empty=0 worst-class coverage=0.689
+[APS ] qhat=0.8650 test coverage=0.893 (target 0.9) avg size=1.58 empty=65 worst-class coverage=0.731
+[RAPS] qhat=0.8672 test coverage=0.893 (target 0.9) avg size=1.53 empty=63 worst-class coverage=0.714
+[Mondrian LAC] per-class qhat=[0.551, 0.41, 0.837, 0.975, 0.98, 0.965] test coverage=0.899 avg size=1.94 worst-class coverage=0.824
+[LAC validity, 300 re-splits] mean coverage=0.9013 sd=0.0106; theory [0.9000, 0.9008]
+[artifact today] 570 bytes of hand-rolled JSON; keys=['alpha', 'calibrator_id', 'format', 'input_field', 'kind', 'labels', 'model_id', 'n_calibration', 'qhat', 'score', 'split']
+[abstention (a)] LAC qhat=0.779: max_probability >= 1-qhat accepts exactly the NON-EMPTY sets (identical on all test rows: True), coverage=1.000. Abstaining unless the set is a singleton would need p1 >= 1-qhat > p2, which no POLICY_KINDS member expresses once qhat >= 0.5 (452 rows differ); computed by hand it gives coverage=0.774 selective risk=0.103
+[CRC] lambda_hat=0.755 (official get_lhat on the reversed grid: 0.755)
+[abstention (b)] CRC policy: test P(accepted & wrong)=0.057 (guarantee <= 0.05) coverage=0.626 selective risk=0.090
+                 select_threshold(empirical, selective-risk ceiling 0.1): threshold=0.623 coverage=0.780 selective risk=0.106 P(accepted & wrong)=0.083
+[CRC validity, 300 re-splits] mean test P(accepted & wrong)=0.0493 (<= 0.05); sd=0.0084
+[CRC FNR (core recipe)] lambda_hat=0.779 (crc_lambda: 0.779; LAC qhat 0.779) test FNR=0.099 (target <= 0.1)
+[decisions] raw qhat=0.816; conformal option sets for 3 test rows: [['opt-c2'], ['opt-c0'], ['opt-c0']]; decide() accepted: [True, True, True]; set coverage over 2000 ChoiceResults=0.906; accepted == non-empty set on all rows: True; set sizes histogram=[0, 1532, 437, 31]
+[CQR] NNx QR (0.05, 0.95) raw test coverage=0.909 -> conformalized=0.910 (target 0.9); qhat=+0.001; mean width 2.072; width x<1: 0.698 vs x>4: 3.316
+[bench classifier b64] NNx default step: 5.32 ms/step marginal, 63 ms fixed | raw loop: 0.40 ms/step | ratio 13.4x
+[bench post-hoc, n=1200 cal / 2000 test rows] conformal fit LAC+APS+RAPS 0.50 ms, set prediction 0.62 ms; nnx fit_temperature 1.80 ms; AbstentionPolicy.apply 0.21 ms
+[exit=0 wall=20s]

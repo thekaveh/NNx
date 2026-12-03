@@ -1,0 +1,14 @@
+[reference test] invariant True; per-token int4 error of residual 0.190 -> 0.070
+[LM] fp32 val ppl 2.3953
+[rotation, no quantization] max|logits - fp32| = 4.77e-06
+[block 1 Linear inputs: kurtosis plain -> rotated] w_qkv 2.5->2.8  w_o 5.8->5.8  w1 2.5->2.9  w3 2.5->2.9
+[per-token int4 error] w_qkv input plain 0.100 -> rotated 0.108 | w2 input plain 0.194 -> online Hadamard 0.099 (w2 input kurtosis 45.5 -> 3.8)
+[LM W4                        ] plain ppl 2.3959 KL 2.13e-04 | rotated ppl 2.3950 KL 2.98e-04
+[LM W3                        ] plain ppl 2.3928 KL 1.12e-03 | rotated ppl 2.4064 KL 1.47e-03
+[LM A4                        ] plain ppl 2.3950 KL 8.69e-04 | rotated ppl 2.3963 KL 6.45e-04
+[LM A3                        ] plain ppl 2.4025 KL 4.71e-03 | rotated ppl 2.4084 KL 3.94e-03
+[LM W4A4                      ] plain ppl 2.3965 KL 8.50e-04 | rotated ppl 2.3962 KL 8.35e-04
+[LM W4A4 + online Hadamard(w2)] plain ppl 2.3969 KL 5.93e-04 | rotated ppl 2.3960 KL 7.30e-04
+[NNx save_pretrained -> from_pretrained, rotated] ppl 2.3953 (fp32 2.3953); norm weights all 1: True
+[same, with online Hadamard before w2] live ppl 2.3953 -> reloaded ppl 7.02  (pre-hook silently dropped)
+[CPU fold+rotate, LM d=64 2 blocks] raw reference 0.0029s | NNx-today 0.0045s

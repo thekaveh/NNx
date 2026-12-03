@@ -1,0 +1,7 @@
+torch 2.15.0+cu132; 1 thread; 3 interleaved runs x 6 epochs x 8 steps per variant
+[tiny] V=16 T=24 B=32 d=32 layers=2: per-step CPU ms (min over 3 runs x 6 epochs of the in-epoch mean)
+   raw loop + F.cross_entropy 6.39 | raw loop + CausalLMTask loss 6.66 | NNx engine + F.cross_entropy objective 6.67 | NNx engine + CausalLMTask objective 7.19 (x1.13); NNx whole train() 11.86 ms/step
+   decomposition: engine 0.29 ms (+4%), CausalLMTask loss 0.28 ms (+4%)
+[medium] V=256 T=128 B=16 d=128 layers=2: per-step CPU ms (min over 3 runs x 6 epochs of the in-epoch mean)
+   raw loop + F.cross_entropy 74.41 | raw loop + CausalLMTask loss 77.35 | NNx engine + F.cross_entropy objective 79.36 | NNx engine + CausalLMTask objective 84.85 (x1.14); NNx whole train() 101.93 ms/step
+   decomposition: engine 4.95 ms (+7%), CausalLMTask loss 2.93 ms (+4%)

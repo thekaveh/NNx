@@ -1,0 +1,15 @@
+# 06_onpolicy_distill.py — cwd /tmp/claude-0/-home-user-NNx/11f05a29-8365-5138-9342-787fd28b7c18/scratchpad/research/map/post_a, PYTHONPATH=<scratch>/nnx-develop/src (develop 5235014f), torch 2.15.0 CPU, torch.set_num_threads(1); stdout only
+
+
+
+teacher (d=64, clean SFT) p_correct 0.992 | student (d=32, noisy SFT) p_correct 0.315, answer-slot KL(s||t) 3.388
+[refused] kd_objective(teacher) on (B, T) token batches: ValueError: the kd_objective step scores (rows, classes) logits, got shape (16, 5, 16): train a sequence model with nnx.lm_tasks.CausalLMTask
+NNx OPD mode=rkl     : 36 steps; per epoch (p_correct, answer KL(s||t)) [(0.466, 2.523), (0.632, 1.468), (0.742, 0.906)]; |obj-core| 0.0e+00
+   raw loop mode=rkl: p_correct 0.715, answer KL 1.064
+NNx OPD mode=rkl_togo: 36 steps; per epoch (p_correct, answer KL(s||t)) [(0.473, 2.483), (0.641, 1.437), (0.764, 0.788)]; |obj-core| n/a (no core)
+NNx OPD mode=gkd     : 36 steps; per epoch (p_correct, answer KL(s||t)) [(0.671, 1.201), (0.838, 0.439), (0.909, 0.19)]; |obj-core| 1.5e-08
+   raw loop mode=gkd: p_correct 0.905, answer KL 0.204
+per-step CPU ms (min of 5; 8 prompts x 4 samples): NNx objective 58.3 | raw loop 11.0
+LOC (non-blank, non-comment): research loop 23 + core 25 | NNx today 78
+total CPU s 19.6
+# exit status 0

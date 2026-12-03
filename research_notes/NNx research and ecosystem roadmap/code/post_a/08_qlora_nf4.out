@@ -1,0 +1,18 @@
+# 08_qlora_nf4.py — cwd /tmp/claude-0/-home-user-NNx/11f05a29-8365-5138-9342-787fd28b7c18/scratchpad/research/map/post_a, PYTHONPATH=<scratch>/nnx-develop/src (develop 5235014f), torch 2.15.0 CPU, torch.set_num_threads(1); stdout only
+
+
+
+[refused] to_nf4 on the default FFN width (85 x 32): AssertionError: Input tensor must be divisible by block size, got 2720 and 64
+[refused] NNx.train() on a d_model-32 NF4 base (scaler block 16): AssertionError in the state_dict snapshot's NF4Tensor.clone: Number of scalers must be divisible by scaler block size, got 48 scaler_block_size 256 
+base (d_model 128, ffn hidden 256, noisy SFT) p_correct 0.340
+NF4 relative weight error: torchao (double-quant scalers) 0.0899 | core (fp32 absmax) 0.0899; max |torchao - core| / max|w| 0.0033
+frozen block weights: fp32 1310720 bytes -> NF4 169720 bytes (7.7x smaller)
+NNx QLoRA: wrapped 10 NF4 Linears, trainable 15360, weight type NF4Tensor; output drift from fp32 base 1.246; p_correct before fine-tune 0.340
+NNx QLoRA fine-tune (2 epochs): train token CE 0.899 -> 0.243; p_correct 0.661
+NNx fp32-base LoRA, same recipe: p_correct 0.658
+raw c05 NF4LoRALinear loop: p_correct 0.695
+[refused] from_checkpoint of the QLoRA run: ValueError: the weights come from a transformed topology (LoRA wrappers or low-rank factors) but record no transformation recipe: a raw state dict or an
+per-step CPU ms (min of 5, batch 64): NNx QLoRA (torchao NF4) 21.48 | NNx fp32 LoRA 13.52 | raw core NF4 LoRA 13.66
+LOC (non-blank, non-comment): research loop 17 + core 30 | NNx today 21
+total CPU s 8.5
+# exit status 0

@@ -1,0 +1,13 @@
+[reference test] ternary levels [-1.0, -0.0, 1.0]; toy regression MSE 10.338 -> 1.966; swapped ['BitLinear', 'ReLU', 'BitLinear']
+[fp32 LM from scratch, 8 epochs] val ppl 2.3949
+[NNx train() with the faithful BitLinear (adds *.norm.weight keys)] accepted; val ppl 2.4088
+[NNx from_checkpoint of that run] RuntimeError: Unexpected key(s) in state_dict: "blocks.0.attn.w_qkv.norm.weight", "blocks.0.attn.w_o.norm.weight", "blocks.0.ffn.w1.no...
+[workaround: fresh model + swap + load_state_dict(checkpoint.net_state)] ppl 2.4088
+[BitNet LM, 8 epochs, val ppl] with inner norm 2.4088 | parameter-free lr 3e-3 2.4014 | parameter-free lr 6e-3 2.3972  (fp32 2.3949)
+[BitNet] ternary levels of blocks.0.ffn.w1 (x absmean): [-1.0, -0.0, 1.0]
+[NNx from_checkpoint, parameter-free BitLinear run] Linear types ['Linear']; ppl 2.4696 vs live 2.4014  <- silently a different model
+[manual re-swap after reload] ppl 2.4014
+[ternary block weights] fp32 327680 B | 2-bit packed 20520 B (16.0x) | GGUF TQ2_0 21120 B | TQ1_0 17280 B; TQ2_0 round-trip max error 3.7e-04 x scale (rows reshaped to 256: llama.cpp TQ types need row length % 256 == 0, NNx d_model=64 rows do not)
+[NNx write_gguf TQ2_0] refused: ValueError: Unknown quantization 'TQ2_0'. Supported pure-Python: ('F32', 'F16', 'BF16'). Sub-F16 quant
+[NNx QAT 8da4w fine-tune 2 epochs] ppl live 2.3892 | from_checkpoint (torchao_qat replayed) 2.3892; transforms ['torchao_qat']
+[CPU] fwd+bwd step fp32 13.7 ms vs BitNet (fake-quant STE) 20.0 ms | one NNx training epoch fp32 0.29s vs BitNet 0.36s (min of 5)

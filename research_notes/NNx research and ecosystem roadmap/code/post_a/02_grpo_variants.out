@@ -1,0 +1,17 @@
+# 02_grpo_variants.py — cwd /tmp/claude-0/-home-user-NNx/11f05a29-8365-5138-9342-787fd28b7c18/scratchpad/research/map/post_a, PYTHONPATH=<scratch>/nnx-develop/src (develop 5235014f), torch 2.15.0 CPU, torch.set_num_threads(1); stdout only
+
+
+
+SFT start p_correct(val) = 0.315
+variant  | NNx: reward first5 -> last5, val p_correct | |obj-core| max (3 steps, incl. mu-reuse) | raw: val p_correct | NNx/raw ms per update
+grpo     | 0.394 -> 0.875, 0.861 | 0.0e+00 | 0.878 | 39.1 / 8.4
+dapo     | 0.394 -> 0.812, 0.849 | 6.5e-10 | 0.844 | 34.4 / 7.9
+dr_grpo  | 0.394 -> 0.844, 0.866 | 0.0e+00 | 0.854 | 34.0 / 7.8
+gspo     | 0.381 -> 0.838, 0.814 | 0.0e+00 | 0.814 | 36.5 / 8.0
+cispo    | 0.381 -> 0.863, 0.886 | 1.0e-08 | 0.840 | 35.8 / 7.6
+dynamic-sampling keep mask: [0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0]
+overlong penalty (max_len=4, cache=2) for lengths 1..4: [0.0, 0.0, -0.5, -1.0]
+advantages of group 2 under scale group/none/batch: [[-0.5, 1.5, -0.5, -0.5], [-0.25, 0.75, -0.25, -0.25], [-0.485, 1.456, -0.485, -0.485]]
+LOC (non-blank, non-comment): research loop 33 + core 33 | NNx today 108 (all five variants are one class; the switch is 5 keyword arguments)
+total CPU s 17.4
+# exit status 0

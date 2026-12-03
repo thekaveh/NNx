@@ -1,0 +1,22 @@
+[reference test, Gaussian 64x128] rel. error FP8-E4M3/row 0.0259  MXFP4/32 0.1156  NVFP4/16 0.0960
+[cross-check] gguf-py MXFP4 vs reference MXFP4 core: max|diff| 0.00e+00, identical elements 1.0000
+[LM] fp32 val ppl 2.4006
+[NNx PrecisionPolicy('fp8')] refused: PrecisionPolicy.mode must be one of ['fp32', 'fp16', 'bf16'], got 'fp8'
+[LM FP8-E4M3/row] W-only ppl 2.4004 KL 2.64e-05 | W+A ppl 2.4006 KL 5.27e-05
+[LM MXFP4/32    ] W-only ppl 2.3979 KL 5.68e-04 | W+A ppl 2.4040 KL 1.26e-03
+[LM NVFP4/16    ] W-only ppl 2.4004 KL 4.26e-04 | W+A ppl 2.4041 KL 6.57e-04
+[LM NVFP4 W + stochastic-rounded A] ppl 2.4078 KL 1.54e-03 (NVIDIA uses stochastic rounding for gradients only)
+[torchao Float8WeightOnly on CPU] ppl 2.4004 KL 2.64e-05 weight type Float8Tensor
+  NNx save_pretrained of the torchao model refused: save_pretrained refused before writing anything: ['blocks.0.attn.w_o.weight', 'blocks.0.attn.w_qkv.w...
+[torchao NVFP4WeightOnly on CPU] ppl 2.4004 KL 4.26e-04 weight type NVFP4Tensor
+  cross-check torchao NVFP4 vs reference core on blocks.0.ffn.w1: identical elements 0.9352, max|diff| 1.49e-08
+[torchao Float8DynamicActivationFloat8Weight on CPU] AssertionError: Float8 dynamic quantization requires CUDA compute capability ≥8.9 or MI300+ or XPU.
+[torchao NVFP4DynamicActivationNVFP4Weight on CPU] AssertionError: NVFP4 DYNAMIC mode is only supported on sm100+ machines
+[torchao MXDynamicActivationMXWeight(fp4) on CPU] ValueError: CPU does not support swizzle.
+[NNx save_pretrained -> from_pretrained, NVFP4-simulated] ppl 2.4004 == 2.4004 (fp32 container; the 4-bit codes are not stored)
+[bytes, block weights] fp32 327680 | GGUF MXFP4 (gguf-py, pure Python) 43520 (7.53x); NNx write_gguf supports ('F32', 'F16', 'BF16') only
+[CPU FP8-E4M3/row] reference fake-quant (incl. deepcopy) 3.0 ms | torchao Float8WeightOnly quantize_ (incl. deepcopy) 6.4 ms
+[CPU MXFP4/32    ] reference fake-quant (incl. deepcopy) 6.4 ms
+[CPU NVFP4/16    ] reference fake-quant (incl. deepcopy) 8.9 ms | torchao NVFP4WeightOnly quantize_ (incl. deepcopy) 7.1 ms
+[CPU forward, 64x32 tokens, interleaved min of 9] fp32: 11.4 ms | NVFP4 fake-quant W (fp32 storage, identical arithmetic): 10.8 ms
+[CPU forward, 64x32 tokens, interleaved min of 9] fp32: 9.3 ms | torchao NVFP4WeightOnly (dequantize per call): 13.5 ms
