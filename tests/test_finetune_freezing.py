@@ -151,3 +151,15 @@ def test_frozen_params_dont_get_gradients(monkeypatch):
     # Trainable layer does.
     assert net[2].weight.grad is not None
     assert net[2].bias.grad is not None
+
+
+def test_unfreeze_requires_at_least_one_pattern():
+    import pytest
+    from torch import nn
+
+    from nnx.finetune.freezing import unfreeze
+
+    with pytest.raises(
+        ValueError, match=r"unfreeze\(\) requires at least one pattern; pass '\*' to unfreeze every parameter"
+    ):
+        unfreeze(nn.Linear(2, 2))
