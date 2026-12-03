@@ -123,3 +123,40 @@ def test_a_dynamo_export_names_an_unread_buffer_shaped_like_a_weight(tmp_path, s
         except Exception as error:
             skip_on_dynamo_dispatch_error(error)
             raise
+
+
+@pytest.mark.parametrize("compile_with", ["script", "trace"])
+def test_a_torchscript_export_names_no_tensor(tmp_path, compile_with):
+    """TorchScript runs a scripted or traced net's forward in its own interpreter, which the read check's
+    function mode does not see: the weights the file carries were named as never read."""
+    from torch import nn
+
+    eager = nn.Sequential(nn.Linear(4, 2))
+    example = torch.randn(2, 4)
+    net = torch.jit.script(eager) if compile_with == "script" else torch.jit.trace(eager, example)
+    assert isinstance(net, torch.jit.ScriptModule)  # a TracedModule is one too
+    model = NNModel(module=net, params=NNModelParams(device=Devices.CPU, loss=Losses.CROSS_ENTROPY))
+    path = tmp_path / "scripted.onnx"
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=r"to_onnx\(\)", category=UserWarning)
+        model.to_onnx(str(path), example, dynamic_batch=False)
+    assert path.exists()
+
+
+def test_an_eager_net_around_a_scripted_submodule_still_names_its_own_unread_state():
+    """Only the state a TorchScript module holds counts as read: the eager part is still checked."""
+    from torch import nn
+
+    from nnx.nn.nn_model import _unread_state_keys
+
+    class _Wrapper(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.inner = torch.jit.script(nn.Linear(4, 2))
+            self.head = nn.Linear(2, 2)
+            self.unused = nn.Parameter(torch.ones(3))
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.head(self.inner(x))
+
+    assert _unread_state_keys(_Wrapper().eval(), (torch.randn(2, 4),)) == ["unused"]
