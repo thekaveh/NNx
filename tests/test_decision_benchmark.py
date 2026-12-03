@@ -15,6 +15,7 @@ import io
 import json
 import math
 import random
+import warnings
 from dataclasses import replace
 
 import numpy as np
@@ -26,6 +27,7 @@ from nnx.abstention import AbstentionPolicy
 from nnx.calibration import brier_score, negative_log_likelihood
 from nnx.decisions import Boolean, Capabilities, Choice, FixedHeadProvider, UnsupportedCapability, validate_response
 from nnx.decisions.benchmark import (
+    REPORT_VERSION,
     BenchmarkError,
     BenchmarkReport,
     Budget,
@@ -1441,3 +1443,46 @@ def test_job_provider_and_nli_counts_use_the_shared_count_message():
         Capabilities(primitives={"choice"}, modalities={"text"}, max_batch=0)
     with pytest.raises(InvalidDecisionRequest, match=r"nnx\.decisions\.nli requires max_length to be an integer"):
         _positive(2.5, "max_length")
+
+
+def _saved_by_0_5_0(report):
+    """The state NNx 0.5.0 saved for these samples: no report_version, a sample set that digested no input,
+    no revisions and no prompt identities."""
+    state = report.state()
+    del state["report_version"]
+    state["sample_set"] = "sha256:" + "0" * 64
+    state.pop("revisions", None)
+    state.pop("prompt_identities", None)
+    return state
+
+
+def test_a_report_saved_before_input_digests_compares_with_a_warning():
+    samples, records = fixture()
+    report = evaluate(samples, [replace(record, prompt_identity="sha256:feed") for record in records], split="x")
+    assert report.state()["report_version"] == REPORT_VERSION == 2
+    with pytest.warns(UserWarning, match="saved before NNx recorded sample inputs and revisions") as caught:
+        deltas = compare_reports(_saved_by_0_5_0(report), report)
+    assert [w.filename for w in caught if "saved before" in str(w.message)] == [__file__]
+    assert all(delta in (0.0, None) for row in deltas.values() for delta in row.values())
+    with pytest.raises(BenchmarkError, match="different splits"):
+        compare_reports(_saved_by_0_5_0(report), evaluate(samples, records, split="y"))
+
+
+def test_two_reports_saved_before_report_versions_compare_as_0_5_0_did():
+    samples, records = fixture()
+    old = _saved_by_0_5_0(evaluate(samples, records, split="x"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        deltas = compare_reports(old, dict(old))
+    assert all(delta in (0.0, None) for row in deltas.values() for delta in row.values())
+    other = {**old, "sample_set": "sha256:" + "1" * 64}
+    with pytest.raises(BenchmarkError, match="different samples"):
+        compare_reports(old, other)
+
+
+@pytest.mark.parametrize("version", [3, True, "2", None])
+def test_an_unknown_report_version_is_refused(version):
+    samples, records = fixture()
+    state = {**evaluate(samples, records, split="x").state(), "report_version": version}
+    with pytest.raises(BenchmarkError, match=r"report_version 1 \(absent\) or 2"):
+        compare_reports(state, state)
