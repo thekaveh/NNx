@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 import torch
 import torch.nn.functional as F
@@ -222,7 +224,7 @@ def _nll_twin(model: NNModel) -> NNModel:
     return twin
 
 
-def _step_once(model: NNModel, step_fn, batch, seed: int = 0):
+def _step_once(model: NNModel, step_fn, batch, seed: int = 0, extra_metrics=None):
     from nnx import Optims, TrainStepContext
 
     torch.manual_seed(seed)
@@ -233,7 +235,7 @@ def _step_once(model: NNModel, step_fn, batch, seed: int = 0):
         optimizer=optimizer,
         scaler=None,
         grad_clip_norm=None,
-        extra_metrics=None,
+        extra_metrics=extra_metrics,
         accumulate_grad_batches=1,
         batch_idx=0,
         epoch_idx=0,
@@ -557,21 +559,23 @@ def _expected_distillation_loss(student: NNModel, teacher: NNModel, X: torch.Ten
     return float(loss)
 
 
-def _distill_once(kind: str, student: NNModel, teacher: NNModel, X: torch.Tensor, Y: torch.Tensor, alpha: float):
+def _distill_once(
+    kind: str, student: NNModel, teacher: NNModel, X: torch.Tensor, Y: torch.Tensor, alpha: float, extra_metrics=None
+):
     """One distillation batch through the step (or the objective), returning
     its record."""
     from nnx.objectives import ObjectiveContext
 
     if kind == "kd_objective":
         result = kd_objective(teacher, alpha=alpha, temperature=4.0)(
-            ObjectiveContext(model=student, batch=(X, Y), epoch_idx=0, batch_idx=0)
+            ObjectiveContext(model=student, batch=(X, Y), epoch_idx=0, batch_idx=0, extra_metrics=extra_metrics)
         )
         return result.record
     if kind == "kd":
         step = kd_train_step_factory(teacher, alpha=alpha, temperature=4.0)
     else:
         step = feature_kd_train_step_factory(teacher, auxiliary_layers={"layers.0": "layers.0"}, alpha=alpha)
-    return _step_once(student, step, (X, Y))
+    return _step_once(student, step, (X, Y), extra_metrics=extra_metrics)
 
 
 @pytest.mark.parametrize(
@@ -631,3 +635,61 @@ def test_pinned_eval_gives_the_modes_back_even_when_the_forward_raises():
         assert not any(m.training for m in net.modules())  # eval around the forward
         raise RuntimeError("boom")
     assert [m.training for m in net.modules()] == modes
+
+
+_PLACEHOLDER_OWNERS = {
+    "kd": "kd_train_step_factory(alpha=1)",
+    "feature_kd": "feature_kd_train_step_factory(alpha=1)",
+    "kd_objective": "kd_objective(alpha=1)",
+}
+
+
+@pytest.mark.parametrize("kind", sorted(_PLACEHOLDER_OWNERS))
+def test_alpha_1_refuses_extra_metrics_without_a_task(kind):
+    """The labels are placeholders, so a user metric would score them; it was silently never called."""
+    set_seed(0)
+    teacher, student = _make_classifier(32), _make_classifier(32)
+    before = {key: value.clone() for key, value in student.net.state_dict().items()}
+    torch.manual_seed(1)
+    X, placeholders = torch.randn(16, 8), torch.zeros(16, dtype=torch.long)
+    message = re.escape(f"{_PLACEHOLDER_OWNERS[kind]} does not score labels without a TaskSpec")
+    with pytest.raises(ValueError, match=message):
+        _distill_once(kind, student, teacher, X, placeholders, alpha=1.0, extra_metrics={"x": lambda y, p: 0.0})
+    assert all(torch.equal(value, before[key]) for key, value in student.net.state_dict().items())
+
+
+@pytest.mark.parametrize("kind", sorted(_PLACEHOLDER_OWNERS))
+def test_a_train_call_with_extra_metrics_at_alpha_1_is_refused_before_any_update(kind, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
+    set_seed(0)
+    teacher, student = _make_classifier(32), _make_classifier(32)
+    before = {key: value.clone() for key, value in student.net.state_dict().items()}
+    if kind == "kd":
+        step = {"train_step_fn": kd_train_step_factory(teacher, alpha=1.0)}
+    elif kind == "feature_kd":
+        step = {
+            "train_step_fn": feature_kd_train_step_factory(
+                teacher, auxiliary_layers={"layers.0": "layers.0"}, alpha=1.0
+            )
+        }
+    else:
+        step = {"objective": kd_objective(teacher, alpha=1.0)}
+    params = NNTrainParams(
+        n_epochs=1,
+        train_loader=_classification_loader(n=32, batch_size=16),
+        optim=NNOptimParams(name=Optims.SGD, max_lr=0.05, momentum=0.0, weight_decay=0.0),
+        extra_metrics={"x": lambda y, p: 0.0},
+    )
+    with pytest.raises(ValueError, match="extra_metrics would run on placeholder labels"):
+        student.train(params=params, **step)
+    assert all(torch.equal(value, before[key]) for key, value in student.net.state_dict().items())
+
+
+def test_alpha_1_with_a_declared_task_keeps_its_extra_metrics():
+    """With a task the labels are real: the task's record computes extra_metrics, and nothing is refused."""
+    student, teacher = tasks.categorical(), tasks.categorical(seed=1)
+    record = _distill_once(
+        "kd", student, teacher, tasks.X, tasks.MIXED, alpha=1.0, extra_metrics={"x": lambda y, p: 0.5}
+    )
+    assert "x" in record.extra
