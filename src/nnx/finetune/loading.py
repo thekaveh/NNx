@@ -20,7 +20,7 @@ from typing import Optional, Union
 import torch
 from torch import nn
 
-from ..models import _shape
+from ..models import reshaped_keys, state_shape
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,9 +151,7 @@ def load_pretrained(
     ]
     mismatched = [
         f"{key} {source_shape} -> {target_shape}"
-        for key in tensor_keys
-        for source_shape, target_shape in ((_shape(remapped[key]), _shape(target_state[key])),)
-        if source_shape is not None and target_shape is not None and source_shape != target_shape
+        for key, source_shape, target_shape in reshaped_keys(remapped, target_state, tensor_keys)
     ]
     if mismatched:
         raise RuntimeError(
@@ -164,7 +162,7 @@ def load_pretrained(
     # uninitialized source tensor into a materialized one, and would raise
     # only after copying the keys before it.
     unmaterialized = [
-        key for key in tensor_keys if _shape(remapped[key]) is None and _shape(target_state[key]) is not None
+        key for key in tensor_keys if state_shape(remapped[key]) is None and state_shape(target_state[key]) is not None
     ]
     if unmaterialized:
         raise RuntimeError(
@@ -176,7 +174,7 @@ def load_pretrained(
     # of its tensors (`0.weight` but not `0.bias`) would leave it half
     # materialized, and its first forward would fail. Refuse that as well.
     materializing = {
-        key for key in tensor_keys if _shape(target_state[key]) is None and _shape(remapped[key]) is not None
+        key for key in tensor_keys if state_shape(target_state[key]) is None and state_shape(remapped[key]) is not None
     }
     lazy_by_owner: dict[str, list[str]] = {}
     for key, value in target_state.items():

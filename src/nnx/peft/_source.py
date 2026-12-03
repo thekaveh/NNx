@@ -23,6 +23,8 @@ from typing import Any, Union
 
 import torch
 
+from ..models import reshaped_keys
+
 PeftStateDictSource = Union[str, Path, dict]
 
 
@@ -67,10 +69,7 @@ def _refuse_shape_mismatch(module: Any, sd: dict, fn_name: str) -> None:
     matching tensor first and raises at the end, leaving a half-loaded
     module."""
     current = module.state_dict()
-    mismatched = [
-        f"{key}: {tuple(value.shape)} vs {tuple(current[key].shape)}"
-        for key, value in sd.items()
-        if key in current and hasattr(value, "shape") and tuple(value.shape) != tuple(current[key].shape)
-    ]
+    keys = [key for key, value in sd.items() if key in current and hasattr(value, "shape")]
+    mismatched = [f"{key}: {source} vs {target}" for key, source, target in reshaped_keys(sd, current, keys)]
     if mismatched:
         raise RuntimeError(f"{fn_name}: size mismatch, nothing was loaded: {'; '.join(mismatched[:5])}")
