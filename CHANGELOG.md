@@ -28,6 +28,8 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **Generation, diffusion and plan counts use the shared count validator.** `TopKFilter(top_k=)`, a `top_k` `LogitsStage`, `diffusion_objective(seed=)` and an `ExperimentPlan` seed refuse a non-integer or out-of-range value with the shared message (`TopKFilter requires top_k >= 1, got 0`). The error type stays `ValueError`.
 - **`lr_finder` and `nnx.viz.summary` restore the random streams through NNx's shared snapshot.** A CUDA `lr_finder` sweep now restores every CUDA device's stream (it restored only the swept device's), both restore the MPS stream wherever MPS is available, and `summary(input_size=...)` also restores the Python and NumPy streams. Streams the call never drew from come back unchanged, so a seeded pipeline still sees the same draws whether or not the call ran.
 - **Benchmark and teacher record files name every unknown and missing key in one message.** `Record.from_state` / `read_records` and `TeacherRecord.from_state` / `read_teacher_records` now refuse through the shared key check (`the decision record has unknown keys [...] (expected [...])`, `the teacher record lacks [...]`), and a benchmark record without `sample_id`, `question_digest`, `provider` or `status` is refused by that name. The file formats are unchanged.
+- **DPO packs prompts by default.** `dpo_train_step_factory` places each response directly after its valid prompt, so response log-probabilities no longer depend on prompt padding. This changes DPO results for padded prompts. A prompt row with no valid token is now refused at the first step that holds it. Pass `prompt_packing=False` to keep the previous layout, which trains on such rows.
+- **DPO refuses a response with no valid tokens.** `dpo_train_step_factory` raises `ValueError` at the step whose batch holds a chosen or rejected response that is empty or every position `pad_token_id`: its log-prob would be 0 with no gradient yet still count as a pair. Drop such rows before building `NNPreferenceDataset`.
 
 ### Fixed
 
@@ -62,7 +64,6 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **GGUF export reads the feed-forward width from the network.** `write_gguf` records `feed_forward_length` from the first block's `ffn.w1` instead of recomputing it from `ffn_mult`, so a network whose feed-forward layers were resized by hand gets metadata that matches its tensors. Networks NNx builds get the same value as before.
 ### Added
 
-- **DPO packs prompts by default.** `dpo_train_step_factory` places each response directly after its valid prompt, so response log-probabilities no longer depend on prompt padding. This changes DPO results for padded prompts. Pass `prompt_packing=False` to keep the previous layout.
 - **Pruning takes several layer patterns.** `magnitude_prune(net, sparsity, *layer_patterns)` and `semi_structured_24(net, *layer_patterns)` accept fnmatch globs positionally, as `apply_lora_to` does; the `layer_pattern` keyword still works and joins them.
 
 ## [0.5.0](https://github.com/thekaveh/NNx/compare/v0.4.4...v0.5.0) (2026-11-26)
