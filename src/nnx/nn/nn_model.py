@@ -2637,7 +2637,12 @@ def _unread_state_keys(net: torch.nn.Module, example_input: tuple[torch.Tensor, 
     into its convolution) or renames is never reported, and the check is the
     same for every exporter. ``num_batches_tracked`` is left out: an
     eval-mode forward never reads it. The caller puts ``net`` in eval mode;
-    the pass runs without gradients."""
+    the pass runs without gradients. A TorchScript module (the output of
+    ``torch.jit.script`` or ``torch.jit.trace``: ``TracedModule`` subclasses
+    ``ScriptModule``) runs its forward in the TorchScript interpreter, where
+    no Python function mode sees a read, so the tensors it holds count as
+    read: a scripted or traced net reports nothing, and an eager net around
+    a scripted submodule still reports its own unread state."""
     from torch.overrides import TorchFunctionMode
 
     seen: set[int] = set()
@@ -2660,6 +2665,9 @@ def _unread_state_keys(net: torch.nn.Module, example_input: tuple[torch.Tensor, 
             return func(*args, **kwargs)
 
     state = net.state_dict(keep_vars=True)
+    for module in net.modules():
+        if isinstance(module, torch.jit.ScriptModule):
+            visit(module.state_dict(keep_vars=True))
     with torch.no_grad(), _Reads():
         net(*example_input)
     return [
