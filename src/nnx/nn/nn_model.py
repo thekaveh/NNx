@@ -32,7 +32,7 @@ from .._confusion import LabelCounts, label_counts, label_kind, record_scores
 from .._json_depth import MAX_JSON_DEPTH
 from .._metrics import _resolve_metric_with_provenance, _resolve_scheduler_metric, classification_edp
 from .._optional import require_onnx
-from .._reparameterization import UNNAMED, legacy_reparameterizations
+from .._reparameterization import UNNAMED, legacy_reparameterized_paths, qualified_name
 from .._scheduler_clock import (
     HORIZON_KINDS,
     NO_UPDATE_REPORTER,
@@ -1158,15 +1158,14 @@ def _reparameterizing_hooks(net: torch.nn.Module, base_keys: set[str]) -> tuple[
     the descriptor's own net carries that reparameterization."""
     masked: set[str] = set()
     normed: set[str] = set()
-    for path, module in net.named_modules():
-        masks, norms = legacy_reparameterizations(module)
-        for names, found, own in ((masks, masked, ("_mask",)), (norms, normed, ("_g", "_orig"))):
-            for name in names:
-                if name == UNNAMED:
-                    continue
-                key = f"{path}.{name}" if path else name
-                if not any(f"{key}{suffix}" in base_keys for suffix in own):
-                    found.add(key)
+    masked_at, normed_at = legacy_reparameterized_paths(net)
+    for pairs, found, own in ((masked_at, masked, ("_mask",)), (normed_at, normed, ("_g", "_orig"))):
+        for path, name in pairs:
+            if name == UNNAMED:
+                continue
+            key = qualified_name(path, name)
+            if not any(f"{key}{suffix}" in base_keys for suffix in own):
+                found.add(key)
     return masked, normed
 
 
