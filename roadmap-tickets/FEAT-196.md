@@ -63,7 +63,7 @@ So a module-swapping method that NNx does not ship cannot be saved and reloaded.
       built-in ones.
       ```
 
-   2. Imports ([L52](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/transforms.py#L52)): `from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence`.
+   2. Imports ([L52](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/transforms.py#L52)): `from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence`. At module top, add `from ._validation import require_count` and add `_require_id` to FEAT-139's `from .models import ModelSpec, RuntimeModule, _UnpackBatch`; `uv run ruff check --fix src/nnx/transforms.py` sorts them (neither `nnx._validation` nor `nnx.models` imports `nnx.transforms`). FEAT-139 (#988) has moved `refuse_hooked`, `refuse_parametrized` and `_global_rng_kept` to module top, so the code below uses them without a local import.
    3. `__all__`: after `"quant_linear",` add `"register_transform_op",`, `"registered_transform_ops",` and `"unregister_transform_op",`.
    4. After `_GLOB_CHARACTERS = set("*?[]")` ([L79](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/transforms.py#L78-L80)), add:
 
@@ -162,9 +162,6 @@ So a module-swapping method that NNx does not ship cannot be saved and reloaded.
           ``apply_fn`` builds changes, so saved weights are never loaded into a
           different topology. A checkpoint or Hub artifact that records the
           operation reloads only in a process that registered it."""
-          from ._validation import require_count
-          from .models import _require_id
-
           owner = "register_transform_op"
           op_id = _require_id(id, owner=owner)  # the rule model factory ids follow
           if op_id in _VERSIONS or op_id == QAT_TRANSFORM[0]:
@@ -264,8 +261,6 @@ So a module-swapping method that NNx does not ship cannot be saved and reloaded.
 
       ```python
                   if op.id in (LOW_RANK, QUANT_LINEAR) and not replay:  # a LoRA wrapper calls its base: its hooks still run
-                      from .surgery._utils import refuse_hooked, refuse_parametrized
-
                       replacement = "the materialized factors" if op.id == LOW_RANK else "the QuantizedLinear"
       ```
 
@@ -273,8 +268,6 @@ So a module-swapping method that NNx does not ship cannot be saved and reloaded.
 
       ```python
                   if op.id != LORA and not replay:  # a LoRA wrapper calls its base: its hooks still run
-                      from .surgery._utils import refuse_hooked, refuse_parametrized
-
                       replacement = {LOW_RANK: "the materialized factors", QUANT_LINEAR: "the QuantizedLinear"}.get(
                           op.id, "the module the registered operation builds"
                       )
@@ -298,8 +291,6 @@ So a module-swapping method that NNx does not ship cannot be saved and reloaded.
           if op.id not in _VERSIONS:
               registered = _registration(op)
               if allocate_only:
-                  from .seeding import _global_rng_kept
-
                   # The values are overwritten by the saved ones, so a rebuild leaves the global random streams alone.
                   with _global_rng_kept():
                       built = registered.apply_fn(linear, op.config, allocate_only=True)
@@ -342,8 +333,6 @@ So a module-swapping method that NNx does not ship cannot be saved and reloaded.
               return None
           out_features, in_features = weight
           assert out_features is not None and in_features is not None
-          from .seeding import _global_rng_kept
-
           with _global_rng_kept():
               linear = nn.Linear(in_features, out_features, bias=has_bias, device="meta")
           return _build(op, linear, allocate_only=True)
@@ -724,7 +713,7 @@ So a module-swapping method that NNx does not ship cannot be saved and reloaded.
    - **Recipes accept operations you register.** `nnx.transforms.register_transform_op(id, version, apply_fn)` adds a recipe operation that replaces `nn.Linear` targets with a module of your own (an online Hadamard rotation, say). It validates, materializes, trains and is recorded like `lora` and `low_rank`, and `from_checkpoint`, `from_pretrained` and run bundles rebuild it bit-exactly in any process that registers the same id and version. A process that has not registered it refuses the artifact before loading any tensor and names `register_transform_op`. `unregister_transform_op` and `registered_transform_ops` manage the registry.
    ```
 
-**Worker setup.** Branch from `develop` after FIX-159, FEAT-195, #957 (FEAT-108) and #924 (FEAT-075) have merged. `uv sync --frozen --all-extras` installs torch and every test dependency.
+**Worker setup.** Branch from `develop` after FIX-159, FEAT-195, #957 (FEAT-108), #924 (FEAT-075), FEAT-097 (#946) and FEAT-139 (#988) have merged. `uv sync --frozen --all-extras` installs torch and every test dependency.
 
 ## Acceptance criteria
 
@@ -775,11 +764,13 @@ So a module-swapping method that NNx does not ship cannot be saved and reloaded.
 **Blocked by:**
 - FIX-159 (adds `_replacement_types`, `_expected_types` and `NNModel._module_type_drift`, which steps 1.18, 1.19 and 2 extend).
 - FEAT-195 (adds `QUANT_LINEAR`, `_CONFIG_KEYS`, the `quant_linear` factory and the `(LOW_RANK, QUANT_LINEAR)` hook refusal that steps 1.3, 1.9 and 1.12 edit).
-- #957 (FEAT-108, open) and #924 (FEAT-075, open). Assumes #957 provides `_recorded_operations_in` (holding the `foreign = [...]` line of step 1.11) and `_replay_checkpoint_transform`, and #924 moves that function, with its `unsupported checkpoint transform` raise, into `src/nnx/transforms.py` (step 1.21). If they have not merged, make step 1.11 in `_recorded_operations` and step 1.21 in `nn_model._apply_checkpoint_transform`; the code is the same.
+- #957 (FEAT-108, open) and #924 (FEAT-075, open). #957 provides `_recorded_operations_in` (holding the `foreign = [...]` line of step 1.11) and `_replay_checkpoint_transform`, and #924 moves that function, with its `unsupported checkpoint transform` raise, into `src/nnx/transforms.py` (step 1.21).
+- FEAT-097 (#946) (open): turns `transforms._plain`, directly below `_frozen`, into `_plain = thaw_json`; step 1.5 still inserts `_python_numbers` directly after `_frozen`, above that line.
+- FEAT-139 (#988) (open): moves `transforms.py`'s needless function-local imports to module top (`refuse_hooked`, `refuse_parametrized`, `_global_rng_kept` among them) and marks each kept one `# cycle: <module>`; steps 1.2, 1.8, 1.12, 1.13 and 1.16 follow that layout.
 
 **Blocks:** none.
 
 **Related:**
 - FIX-160 refuses to save a net with live forward hooks, such as the study's online-Hadamard pre-hook; this ticket gives that method a recorded alternative.
-- FIX-163 adds the built-in `prune_mask` operation to the same functions. Assumes FIX-163 adds `PRUNE_MASK` to `_VERSIONS` and to the hook refusal. Whichever lands second keeps `if op.id != LORA and not replay:` from step 1.12 and adds `PRUNE_MASK` to the `replacement` mapping with FIX-163's wording.
+- FIX-163 adds the built-in `prune_mask` operation to the same functions, including `PRUNE_MASK` in `_VERSIONS` and in the hook refusal. It lands first (it blocks FEAT-139 (#988), which blocks FEAT-195 and so this ticket). Keep `if op.id != LORA and not replay:` from step 1.12 and add `PRUNE_MASK` to the `replacement` mapping with FIX-163's wording.
 - #238, #509, #767, #940 (see **History**).

@@ -61,13 +61,14 @@ This ticket follows those rules. One difference: gguf-py cannot write Q6_K, so a
 - **Row:** for a weight of shape `(out_features, in_features)`, a row is one output's `in_features` values. Blocks never span two rows.
 - **Head:** the matrix that turns the final hidden state into vocabulary logits. In NNx it is `output.weight` (untied) or `token_embd.weight` when `tie_embeddings=True` (the embedding is reused as the head). llama.cpp keeps the head more precise because errors there reach every logit directly.
 - **`map_tensors(net)`** (`tensor_name_map.py`) returns every GGUF tensor as a float32 NumPy array; the writer then casts or quantizes it.
+- **`_warn_at_user_frame(message, category)`** (`src/nnx/_warnings.py` once FEAT-082 (#931) has moved it out of `nn/callbacks.py`): NNx's warning helper. It attributes the warning to the first caller frame outside `nnx` and uses a fresh warning registry per call, so the warning points at the user's `write_gguf` call and shows on every export; NNx code uses it instead of `warnings.warn(..., stacklevel=...)`.
 - **FEAT-175** adds `architecture="llama"`, `_llama_cpp_reference_logits`, `_nontrivial` and `_llama_tokens` to the test module; this ticket reuses them.
 
 **Proposal.**
 
 All edits are in `src/nnx/interop/gguf/writer.py` unless named otherwise. Line numbers are `develop` at `747ac31`; FEAT-175 shifts them by a few lines, so locate each anchor by its text.
 
-1. Add `import numpy as np` on its own line directly above `import torch` (L34), in the same import group.
+1. Add `import numpy as np` on its own line directly above `import torch` (L34), in the same import group, and `from ..._warnings import _warn_at_user_frame` on its own line directly above `from .tensor_name_map import map_tensors` (L37). FEAT-082 (#931) creates `src/nnx/_warnings.py`; it imports only the standard library, so this module-top import adds no cycle.
 
 2. Replace `SUPPORTED_QUANTIZATIONS: tuple[str, ...] = tuple(_QUANTIZATIONS)` (L60) with:
 
@@ -121,13 +122,12 @@ All edits are in `src/nnx/interop/gguf/writer.py` unless named otherwise. Line n
 
       ```python
           if fallback:
-              warnings.warn(
+              _warn_at_user_frame(
                   f"write_gguf(quantization={quantization!r}) wrote {', '.join(fallback)} as F16: "
                   f"{'its rows are' if len(fallback) == 1 else 'their rows are'} not a multiple of the "
                   f"{_BLOCK_SIZE}-value {quantization} block. Choose d_model and ffn_mult so every "
                   f"weight row length is a multiple of {_BLOCK_SIZE} to quantize every matrix.",
                   UserWarning,
-                  stacklevel=2,
               )
           return out_path
       ```
@@ -360,7 +360,7 @@ All edits are in `src/nnx/interop/gguf/writer.py` unless named otherwise. Line n
    - **Q8_0 and Q4_0 GGUF export.** `write_gguf(..., quantization="Q8_0")` and `"Q4_0"` quantize in Python with the `gguf` package instead of raising `ImportError`. Norms stay F32, a matrix whose rows are not whole 32-value blocks is written as F16 with a warning, and a Q4_0 file keeps its head at Q8_0, as llama.cpp's own tools do. K-quants still need `llama-quantize`.
    ```
 
-**Worker setup.** Branch from `develop` after FEAT-175 has merged. `uv sync --frozen --all-extras` installs `gguf` 0.19.0 and `tokenizers`.
+**Worker setup.** Branch from `develop` after FEAT-175, FEAT-073 (#922) and FEAT-082 (#931) have merged. `uv sync --frozen --all-extras` installs `gguf` 0.19.0 and `tokenizers`.
 
 ## Acceptance criteria
 
@@ -407,6 +407,6 @@ All edits are in `src/nnx/interop/gguf/writer.py` unless named otherwise. Line n
 
 ## Dependencies
 
-**Blocked by:** FEAT-175 (`architecture="llama"` and its test helpers `_llama_cpp_reference_logits`, `_nontrivial`, `_llama_tokens`), FEAT-073 (#922) (it rewrites `write_gguf`'s partial-file block, step 5.1's anchor).
+**Blocked by:** FEAT-175 (`architecture="llama"` and its test helpers `_llama_cpp_reference_logits`, `_nontrivial`, `_llama_tokens`), FEAT-073 (#922) (it rewrites `write_gguf`'s partial-file block, step 5.1's anchor), FEAT-082 (#931) (it moves `_warn_at_user_frame`, which step 5.4 calls, to `nnx._warnings`).
 **Blocks:** none.
 **Related:** #972, #885; FEAT-195 (QuantizedLinear), FEAT-197 (GPTQ).

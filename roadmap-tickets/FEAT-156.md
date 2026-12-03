@@ -81,7 +81,7 @@ and then to the callbacks and `_commit_epoch`, which writes LAST and BEST from t
    ```
    The first switch of a fit always calls the optimizer (mode `None`), so a resumed optimizer saved in eval mode is put back into train mode.
 
-2. `src/nnx/nn/nn_model.py`, `NNModel._train_impl` (the import is local because `nnx.optimizers` imports from `nnx.nn`):
+2. `src/nnx/nn/nn_model.py`, `NNModel._train_impl` (the import is function-local only to match the method's other imports; it breaks no cycle, since `nnx.optimizers` does not import `nnx.nn.nn_model`, and FEAT-095 (#944), which lands after this ticket, hoists it to module top):
    - Directly after `ctx.scheduler = scheduler  # read-only view for callbacks (#394)`:
 
      ```python
@@ -155,5 +155,5 @@ and then to the callbacks and `_commit_epoch`, which writes LAST and BEST from t
 ## Dependencies
 
 **Blocked by:** none.
-**Blocks:** none.
+**Blocks:** FEAT-095 (#944) (it hoists the `_OptimizerModes` import this ticket adds to `NNModel._train_impl`).
 **Related:** none on the board.

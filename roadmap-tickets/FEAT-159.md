@@ -155,5 +155,5 @@ and validation is always the default path:
 ## Dependencies
 
 **Blocked by:** none.
-**Blocks:** none.
+**Blocks:** FEAT-079 (#928) (it extracts helpers from `_train_impl` as this ticket leaves it).
 **Related:** #548, #565.

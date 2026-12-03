@@ -330,7 +330,7 @@ A recipe can record only two operations ([`src/nnx/transforms.py` L73-L75](https
 
       ```python
           elif op.id == QUANT_LINEAR:
-              from .quantize.qlinear import _BITS
+              from .quantize.qlinear import _BITS  # cycle: nnx.quantize
 
               bits, group_size = op.config["bits"], op.config["group_size"]
               if isinstance(bits, bool) or not isinstance(bits, int) or bits not in _BITS:
@@ -351,8 +351,6 @@ A recipe can record only two operations ([`src/nnx/transforms.py` L73-L75](https
 
       ```python
                   if op.id in (LOW_RANK, QUANT_LINEAR) and not replay:  # a LoRA wrapper calls its base: its hooks still run
-                      from .surgery._utils import refuse_hooked, refuse_parametrized
-
                       replacement = "the materialized factors" if op.id == LOW_RANK else "the QuantizedLinear"
                       try:
                           refuse_parametrized(module, "the nn.Linear")
@@ -360,7 +358,7 @@ A recipe can record only two operations ([`src/nnx/transforms.py` L73-L75](https
                       except ValueError as refused:
                           problems.append((index, op.id, path, str(refused)))
                   if op.id == QUANT_LINEAR and not _config_problems(index, op):
-                      from .quantize.qlinear import _check_layout
+                      from .quantize.qlinear import _check_layout  # cycle: nnx.quantize
 
                       try:
                           _check_layout(module.in_features, op.config["bits"], op.config["group_size"])
@@ -375,7 +373,7 @@ A recipe can record only two operations ([`src/nnx/transforms.py` L73-L75](https
 
        ```python
            if op.id == QUANT_LINEAR:
-               from .quantize.qlinear import QuantizedLinear
+               from .quantize.qlinear import QuantizedLinear  # cycle: nnx.quantize
 
                bits, group_size = op.config["bits"], op.config["group_size"]
                if not allocate_only:
@@ -395,7 +393,7 @@ A recipe can record only two operations ([`src/nnx/transforms.py` L73-L75](https
 
        ```python
                    if op.id == QUANT_LINEAR:
-                       from .quantize.qlinear import _per_byte
+                       from .quantize.qlinear import _per_byte  # cycle: nnx.quantize
 
                        bits, group_size = op.config["bits"], op.config["group_size"]
                        groups = None if in_features is None else in_features // group_size
@@ -411,7 +409,7 @@ A recipe can record only two operations ([`src/nnx/transforms.py` L73-L75](https
 
        ```python
            if op.id == QUANT_LINEAR:
-               from .quantize.qlinear import QuantizedLinear
+               from .quantize.qlinear import QuantizedLinear  # cycle: nnx.quantize
 
                return {"": QuantizedLinear}
        ```
@@ -420,7 +418,7 @@ A recipe can record only two operations ([`src/nnx/transforms.py` L73-L75](https
 
        ```python
                    elif op.id == QUANT_LINEAR:
-                       from .quantize.qlinear import QuantizedLinear
+                       from .quantize.qlinear import QuantizedLinear  # cycle: nnx.quantize
 
                        if type(module) is not QuantizedLinear or (module.bits, module.group_size) != (
                            op.config["bits"],
@@ -429,7 +427,7 @@ A recipe can record only two operations ([`src/nnx/transforms.py` L73-L75](https
                            problems.append(f"{path} is not the QuantizedLinear its recipe records ({dict(op.config)})")
        ```
 
-   Keep every new import function-local, as the existing `LoRALinear` imports are. `nnx.quantize` imports `nnx.nn.nn_model`, which imports `nnx.transforms`, so a module-level import would be circular.
+   FEAT-139 (#988) lands before this ticket: it moves `transforms.py`'s needless function-local imports to module top (`refuse_hooked`, `refuse_parametrized` and `LoRALinear` among them, which step 9 therefore uses without a local import) and marks each import it keeps inside a function with `# cycle: <module>`. Keep the `nnx.quantize.qlinear` imports above function-local, each with the marker `# cycle: nnx.quantize` as written: `nnx/quantize/__init__.py` imports `nnx.quantize.qat`, which imports `nnx.nn.nn_model`, which imports `nnx.transforms` at module top, so a module-level import would be circular.
 
 4. **`tests/test_public_api_exports.py` [L179](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_public_api_exports.py#L179)**: the expected set becomes `{"RecipeError", "TransformOp", "TransformRecipe", "check_optimizer", "lora", "low_rank", "quant_linear"}`.
 
@@ -680,7 +678,7 @@ A recipe can record only two operations ([`src/nnx/transforms.py` L73-L75](https
    - **`QuantizedLinear` stores low-bit weights that save and reload.** `nnx.quantize.QuantizedLinear` keeps a linear layer's weight as 2-, 3-, 4- or 8-bit integer codes (4-bit packed two per byte) with a float32 scale and zero point per group of input columns, as plain tensors that checkpoints, `save_pretrained`, safetensors and ONNX export handle. The recipe operation `nnx.transforms.quant_linear(*targets, bits=4, group_size=128)` quantizes `nn.Linear` targets by round-to-nearest and is recorded, so `from_checkpoint` and `from_pretrained` rebuild the quantized layers bit-exactly. `QuantizedLinear.from_codes` stores codes another method (GPTQ) computed. No `torchao` needed.
    ```
 
-**Worker setup.** Branch from `develop` after FIX-159 has merged. `uv sync --frozen --all-extras` installs torch, `onnx` and `onnxruntime` (the ONNX test skips without them).
+**Worker setup.** Branch from `develop` after FIX-159 and FEAT-139 (#988) have merged. `uv sync --frozen --all-extras` installs torch, `onnx` and `onnxruntime` (the ONNX test skips without them).
 
 ## Acceptance criteria
 
@@ -722,15 +720,15 @@ A recipe can record only two operations ([`src/nnx/transforms.py` L73-L75](https
 
 ## Dependencies
 
-**Blocked by:** FIX-159 (adds `_replacement_types`, which step 3.12 extends; without it an unrecorded `QuantizedLinear` swap is caught only by its tensor names).
+**Blocked by:** FIX-159 (adds `_replacement_types`, which step 3.12 extends; without it an unrecorded `QuantizedLinear` swap is caught only by its tensor names), FEAT-139 (#988) (it hoists `transforms.py`'s function-local imports and sets the `# cycle:` marker rule that step 3 follows).
 
 **Blocks:** FEAT-196 (registers operations beside `quant_linear` and edits the same branches), FEAT-197 (stores GPTQ results with `QuantizedLinear.from_codes(codes, scales, zeros, *, bits, group_size, bias=None)`).
 
 **Related:**
-- FIX-163 adds `prune_mask` to the same functions with the same pattern, including a `_CONFIG_KEYS` dict and `elif op.id == LOW_RANK:`. Whichever lands second merges both:
+- FIX-163 adds `prune_mask` to the same functions with the same pattern, including a `_CONFIG_KEYS` dict and `elif op.id == LOW_RANK:`. FIX-163 lands first (it blocks FEAT-139 (#988), which blocks this ticket), so this ticket adds `quant_linear` beside `prune_mask` and the result holds:
   - one `_VERSIONS` and one `_CONFIG_KEYS` holding all four operations (`PRUNE_MASK: set()`, `QUANT_LINEAR: {"bits", "group_size"}`);
   - the hook refusal for `op.id in (LOW_RANK, PRUNE_MASK, QUANT_LINEAR)`, with `replacement = {LOW_RANK: "the materialized factors", PRUNE_MASK: "the MaskedLinear", QUANT_LINEAR: "the QuantizedLinear"}[op.id]`;
   - one branch each in `_config_problems` (`prune_mask` has none), `_build`, `_expected_state`, `_replacement_types` and `_topology_problems`;
   - `__all__` and the expected set in `tests/test_public_api_exports.py` with both `"prune_mask"` and `"quant_linear"`; the `TransformRecipe` message `build one with lora/low_rank/prune_mask/quant_linear`;
   - `docs/surgery.md` L245 becomes "NNx can replay four topology changes: LoRA on explicit `nn.Linear` targets, SVD low-rank replacement, a kept prune mask (`prune_mask`, which `nnx.prune.keep_masks` and `magnitude_prune(model, ..., keep_mask=True)` build), and round-to-nearest weight quantization into `nnx.quantize.QuantizedLinear` (`quant_linear`). For these, use a **recipe** (`nnx.transforms`):"; L261 lists `` (`"lora"` / `"low_rank"` / `"prune_mask"` / `"quant_linear"`) ``; L272 and the `transforms.py` module docstring (L16-L17) say "a `low_rank`, `prune_mask` or `quant_linear` target".
-- #924 (FEAT-075, open) and #957 (FEAT-108, open) move replay helpers into `nnx.transforms` and add `_replay_on`; whichever lands second rebases.
+- #924 (FEAT-075, open) and #957 (FEAT-108, open) move replay helpers into `nnx.transforms` and add `_replay_on`. Both land before this ticket (each blocks FEAT-139 (#988), which blocks this one), so find each function this ticket edits by its name: the replay helpers are in `transforms.py` by then.

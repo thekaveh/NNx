@@ -879,7 +879,7 @@ FEAT-182: NNx can only train on paired preferences `(prompt, chosen, rejected)`.
            dpo_objective(ref_model, pad_token_id=1)(ObjectiveContext(model=policy, batch=batch, epoch_idx=0, batch_idx=0))
    ```
 
-**Worker setup.** Branch from `develop` after FEAT-181 and FEAT-185 have merged. `uv sync --frozen --all-extras` installs torch and `tokenizers`, which the tests need.
+**Worker setup.** Branch from `develop` after FEAT-181, FEAT-185 and FEAT-068 (#917) have merged. `uv sync --frozen --all-extras` installs torch and `tokenizers`, which the tests need.
 
 ## Acceptance criteria
 
@@ -894,7 +894,7 @@ FEAT-182: NNx can only train on paired preferences `(prompt, chosen, rejected)`.
 - [ ] `spec()` names `beta`, and the other hyperparameters only when they differ from their defaults, so the run id FIX-161 derives from it stays stable when a field is added later. Check: `uv run pytest tests/test_paradigms_kto.py -k test_kto_objective_spec_omits_defaults -q`
 - [ ] `dpo_objective` given a KTO batch names `kto_objective` in its refusal. Check: `uv run pytest tests/test_paradigms_kto.py -k test_dpo_objective_points_an_unpaired_batch_to_kto -q`
 - [ ] The new tests fail on `develop` before the change (`ImportError: cannot import name 'NNUnpairedPreferenceDataset' from 'nnx'`). Check: `uv run pytest tests/test_paradigms_kto.py -q`
-- [ ] Every DPO, preference-dataset and export test still passes. Check: `uv run pytest tests/test_paradigms_dpo.py tests/test_dataset_batch_sizes.py tests/test_params_boundary_validation.py tests/test_pass2_f_series.py tests/test_public_api_exports.py -q`
+- [ ] Every DPO, preference-dataset and export test still passes. Check: `uv run pytest tests/test_paradigms_dpo.py tests/test_dataset_batch_sizes.py tests/test_params_boundary_validation.py tests/test_training_features.py tests/test_public_api_exports.py -q` (FEAT-068 (#917) renamed `tests/test_pass2_f_series.py` to `tests/test_training_features.py`)
 - [ ] The catalog lists the dataset, the module, the function and the class, and `docs/api.md` is regenerated. Check: `grep -c "@api nnx.paradigms.kto_objective\|@api nnx.nn.dataset.nn_preference_dataset.NNUnpairedPreferenceDataset" scripts/docs/api_reference_catalog.txt` prints `4` and `uv run python -m scripts.docs.build_api_reference --check` passes
 - [ ] `docs/dpo.md` has §10. Check: ``grep -c "^## 10. Unpaired feedback: \`kto_objective\`" docs/dpo.md`` prints `1`
 - [ ] The CHANGELOG has the `### Added` bullet. Check: `grep -c "KTO trains on unpaired feedback" CHANGELOG.md` prints `1`
@@ -934,7 +934,7 @@ FEAT-182: NNx can only train on paired preferences `(prompt, chosen, rejected)`.
 
 ## Dependencies
 
-**Blocked by:** FEAT-181 (`dpo_objective`, whose layout and helpers this objective follows, and FIX-164's batch hint through FEAT-180), FEAT-185 (`freeze_reference`, `FrozenModel`, `__nnx_components__`). The plan lists FEAT-181 only; the reference component makes FEAT-185 a dependency too.
+**Blocked by:** FEAT-181 (`dpo_objective`, whose layout and helpers this objective follows, and FIX-164's batch hint through FEAT-180), FEAT-185 (`freeze_reference`, `FrozenModel`, `__nnx_components__`). The plan lists FEAT-181 only; the reference component makes FEAT-185 a dependency too. FEAT-068 (#917) (it renames `tests/test_pass2_f_series.py` to `tests/test_training_features.py`, which the criteria run).
 
 **Blocks:** none.
 

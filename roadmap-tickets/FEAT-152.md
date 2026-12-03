@@ -188,5 +188,5 @@ FEAT-152: `train(compile=CompileSpec())` refuses every objective run and every b
 ## Dependencies
 
 **Blocked by:** FEAT-151.
-**Blocks:** none.
+**Blocks:** FEAT-082 (#931) (it converts this ticket's function-local `_warn_at_user_frame` import in `_warn_uncompiled`).
 **Related:** #510, #264.

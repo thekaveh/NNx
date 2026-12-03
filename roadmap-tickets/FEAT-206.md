@@ -171,12 +171,12 @@ and `default_train_step` builds the record from the concatenation (`torch.cat` i
            accumulator._counts, accumulator.count = counts, counts.count
            return accumulator.result(loss=loss if loss_weight != 0 else None)
        if not counts.count:
-           return NNEvaluationDataPoint(f1=0.0, recall=0.0, accuracy=0.0, precision=0.0, loss=loss, error=None)
+           return NNEvaluationDataPoint(loss=loss)
        accuracy, precision, recall, f1 = record_scores(counts)
        edp = NNEvaluationDataPoint(accuracy=accuracy, f1=f1, recall=recall, precision=precision, extra={})
        return edp.with_loss(value=cast(float, loss)).with_error(value=float(1 - accuracy))
    ```
-   (Read the loss weight from `record_terms`, not from `total`: `total` is assigned only in the counted branch, and pyright reports it as possibly unbound.) The empty and non-empty branches mirror `_classification_edp_for_loss` and `classification_edp`; if #1144 (FEAT-142) has landed first, the empty branch mirrors its all-masked record instead; the task branch mirrors the existing `accumulator.result(loss=... if normalization_weight != 0 else None)`. `_agreed_step_checks` already refused an unscorable target on every rank before the backward, so no scoring check is repeated.
+   (Read the loss weight from `record_terms`, not from `total`: `total` is assigned only in the counted branch, and pyright reports it as possibly unbound.) The empty branch mirrors the all-masked record that FEAT-142 (#1144) gives `_classification_edp_for_loss`, the non-empty branch mirrors `classification_edp`, and the task branch mirrors the existing `accumulator.result(loss=... if normalization_weight != 0 else None)`. `_agreed_step_checks` already refused an unscorable target on every rank before the backward, so no scoring check is repeated.
 
 5. Docs:
    - `src/nnx/distributed.py` module docstring: replace "Global records cost one gather of every batch's outputs and targets per step, and validation gathers every scored output once — sized for supervised models, not for huge vocabularies." with "Global records cost one gather per step: of each rank's confusion counts for a categorical task or a task-free CrossEntropyLoss / NLLLoss model without ``extra_metrics`` or output-based training metrics, and of every batch's outputs and targets otherwise. Validation gathers every scored output once. The outputs gathers suit supervised models, not huge vocabularies."
@@ -185,7 +185,7 @@ and `default_train_step` builds the record from the concatenation (`torch.cat` i
 
 6. `CHANGELOG.md`, `[Unreleased]` → `### Changed`: ``- **DDP gathers confusion counts instead of outputs.** For a categorical task or a task-free cross-entropy model without `extra_metrics` or output-based training metrics, each default step gathers every rank's confusion counts, not its outputs and targets. Records are unchanged.``
 
-**Worker setup.** Branch from `develop` after FEAT-144 merges. `uv sync --frozen --all-extras` installs torch and every extra the tests need. The DDP tests launch 2 CPU ranks with `torchrun` over gloo (`tests/test_ddp_adapter.py`, scenarios in `tests/ddp_scenarios.py`); they run in the `torchrun` xdist group.
+**Worker setup.** Branch from `develop` after FEAT-144 and FEAT-142 (#1144) have merged. `uv sync --frozen --all-extras` installs torch and every extra the tests need. The DDP tests launch 2 CPU ranks with `torchrun` over gloo (`tests/test_ddp_adapter.py`, scenarios in `tests/ddp_scenarios.py`); they run in the `torchrun` xdist group.
 
 ## Acceptance criteria
 
@@ -193,7 +193,7 @@ and `default_train_step` builds the record from the concatenation (`torch.cat` i
   - `test_merged_rank_counts_equal_the_concatenated_record`: 3000 random cases (NumPy generator seed 0; 2–4 ranks; 2–40 classes; 0–20 rows per rank), skipping an all-empty case: `_counted_record(merged, None, 0.5, 1.0)` equals `classification_edp(Y=cat targets, Y_hat=cat predictions, loss=0.5)` field for field (`==` on the dataclass).
   - `test_merged_task_counts_equal_the_task_accumulator`: for `TaskSpec.categorical(5, ignore_index=-100)`, per-rank `_rank_counts` merged and passed to `_counted_record` equal `adapter.accumulator().update(cat output, cat target, cat valid)` then `.result(loss=0.5)`, including an all-masked global batch (`loss=None`, `status="empty"`).
   - `test_counted_records_are_off_with_extra_metrics_or_output_metrics`: `_counted_records` is false with `extra_metrics={"x": fn}`, with an epoch summary built from an output-based training metric, for a regression task, for a task-free `BCEWithLogitsLoss` model, and for an adapter of a `TaskAdapter` subclass (not `_CategoricalAdapter`) that declares `kind = "categorical"`; true for the `ddp_scenarios.model()` model and the categorical task model with neither.
-- [ ] DDP parity: in `tests/ddp_scenarios.py` add a scenario `counted_records` that runs `collective_fit(task, accumulate)` for the four `COLLECTIVE_FITS` cases twice, once as shipped and once with `nnx.nn.nn_model._counted_records` monkeypatched to return `False` (the outputs gather), and stores both runs' `train_edp` loss, accuracy, f1, recall, precision and error lists. Register it as an `elif name == "counted_records":` branch next to `elif name == "collectives":` (`ddp_scenarios.py` L1285), and launch it from a module-scoped fixture `counted_records` in `test_ddp_adapter.py` built like `collectives` (L466-L470). `tests/test_ddp_adapter.py::test_counted_records_equal_the_gathered_output_records` asserts the two lists are equal with `==` (bit for bit) on both ranks. Check: `uv run pytest tests/test_ddp_adapter.py -q -k counted_records`
+- [ ] DDP parity: in `tests/ddp_scenarios.py` add a scenario `counted_records` that runs `collective_fit(task, accumulate)` for the four `COLLECTIVE_FITS` cases twice, once as shipped and once with `nnx.nn.nn_model._counted_records` monkeypatched to return `False` (the outputs gather), and stores both runs' `train_edp` loss, accuracy, f1, recall, precision and error lists. Each `except` the scenario adds ends with the comment `# recorded for the test`, never `# noqa: BLE001`: FEAT-143 (#1145)'s guard rejects that marker in `tests/`. Register it as an `elif name == "counted_records":` branch next to `elif name == "collectives":` (`ddp_scenarios.py` L1285), and launch it from a module-scoped fixture `counted_records` in `test_ddp_adapter.py` built like `collectives` (L466-L470). `tests/test_ddp_adapter.py::test_counted_records_equal_the_gathered_output_records` asserts the two lists are equal with `==` (bit for bit) on both ranks. Check: `uv run pytest tests/test_ddp_adapter.py -q -k counted_records`
 - [ ] Payload: the same scenario wraps `torch.distributed.all_gather_object` inside `default_train_step` (as `CountedCollectives` does) and records whether any gathered object contains a `torch.Tensor`; the test asserts none does on the counted run and some do on the forced-outputs run. Check: `uv run pytest tests/test_ddp_adapter.py -q -k counted_records`
 - [ ] Written first: on `develop` plus FEAT-144, `test_ddp_counts.py` fails to import `_counted_record`. Check: `uv run pytest tests/test_ddp_counts.py -q` on that base with only the tests added
 - [ ] Existing DDP tests pass unchanged, including `test_two_ranks_match_the_global_batch_reference`, `test_every_rank_returns_the_same_run_and_records` and `test_each_default_step_takes_one_verdict_gather_and_one_records_gather` (still 2 `all_gather_object`, 0 `all_reduce` per step). Check: `uv run pytest tests/test_ddp_adapter.py -q`
@@ -230,8 +230,8 @@ and `default_train_step` builds the record from the concatenation (`torch.cat` i
 
 ## Dependencies
 
-**Blocked by:** FEAT-144.
+**Blocked by:** FEAT-144, FEAT-142 (#1144) (it makes `_classification_edp_for_loss`'s all-masked record `NNEvaluationDataPoint(loss=loss)`, which `_counted_record`'s empty branch copies).
 **Blocks:** none.
-**Related:** #576, #503, DEC-031.
+**Related:** #576, #503, DEC-031, FEAT-143 (#1145).
 
 Assumes FEAT-144 provides: the default classification step's records equal to `record_scores` of confusion counts over the same labels (bit for bit with today's scikit-learn values), so the counted global record equals the single-process record; and `_CategoricalCounts` with its `_counts` and `count` attributes as at `747ac31`.

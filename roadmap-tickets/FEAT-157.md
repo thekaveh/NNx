@@ -351,5 +351,5 @@ with `shape(p) = 1 − p` (`"linear"`), `(1 + cos(π p)) / 2` (`"cosine"`) or `1
 ## Dependencies
 
 **Blocked by:** —
-**Blocks:** —
+**Blocks:** FEAT-074 (#923) (it moves `_check_resume_horizon`, which this ticket edits, out of `nn_model.py`)
 **Related:** #236, #506, #546, #547

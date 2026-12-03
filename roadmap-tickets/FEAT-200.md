@@ -48,7 +48,8 @@ FEAT-200: Add `nnx.merge.merge(base, finetuned, *, method="task_arithmetic", wei
 - #241 (FEAT-019, closed) added `ExperimentManifest`. `for_model` already folds the recorded transformation recipe into `model` ([`provenance.py` L439-L444](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/provenance.py#L439-L444)); this ticket adds the merge record the same way.
 - #227 (FIX-017, closed) made `quantize_int8` return `copy.copy(model)` with only `net` replaced, so a `GenerativeNNModel` keeps its tokenizer and a subclass keeps its overrides ([`quantize/ptq.py` L98-L121](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/quantize/ptq.py#L98-L121)). `merge` builds its result the same way.
 - #509 (FIX-042, closed) settled which recorded transforms `save_pretrained` can replay. `merge` refuses every model with recorded transforms, so a merged model never carries one.
-- #923 (FEAT-074, open) moves the resume machinery out of `nn_model.py`. It does not touch the four places step 2 edits; if it lands first, find them by the quoted text, not the line numbers.
+- #923 (FEAT-074, open) moves the resume machinery out of `nn_model.py`. It does not touch the four places step 2 edits; it lands first, so find them by the quoted text, not the line numbers.
+- FEAT-095 (#944, open, P3) and FEAT-076 (#925, open, P3) land before this ticket: FEAT-095 deletes `nn_model.py`'s `if TYPE_CHECKING:` block, and FEAT-076 moves the Hub save and load bodies into `src/nnx/nn/_hub.py`. Step 2 is written against the code they leave.
 - Training runs already record lineage through `NNTrainParams.parent_run_id` ([`nn_train_params.py` L61-L82](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/params/nn_train_params.py#L61-L82)); the study's experts used it. A merge has several parents and no run, so it needs its own record.
 
 **Background for the worker.**
@@ -369,14 +370,17 @@ FEAT-200: Add `nnx.merge.merge(base, finetuned, *, method="task_arithmetic", wei
 
    `MergeRecord.from_state` raises `ValueError` with `a merge record is a mapping with exactly the keys [...]`, `a merge record's parents are a list of digests, got ...`, `a merge record's seed is an int or null, got ...`, `a merge record names weights by 'sha256:' and 64 hex digits, got ...`, or one of the `method`, `weights` and `density` messages above.
 
-2. **`src/nnx/nn/nn_model.py`**, four edits.
-   1. In the `if TYPE_CHECKING:` block ([L151-L154](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L151-L154)), add as its first line:
+2. **`src/nnx/nn/nn_model.py` and `src/nnx/nn/_hub.py`**, four edits, against the code FEAT-095 (#944) and FEAT-076 (#925) leave. FEAT-095 deletes `nn_model.py`'s `if TYPE_CHECKING:` block and removes `TYPE_CHECKING` from its `from typing import ...` line; FEAT-076 moves the bodies of `NNModel._save_pretrained` and `NNModel._from_pretrained` into `_hub.write_pretrained(model, save_directory)` and `_hub.from_pretrained(cls, ...)`, with `self` renamed to `model`, and leaves one-statement delegations in `nn_model.py` (its test checks that they stay one statement).
+   1. In `nn_model.py`, add `TYPE_CHECKING` as the first name of the `from typing import ...` line ([L21](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L21) at `a237f15`), and directly above the comment line `# HuggingFace Hub integration — the mixin is OPTIONAL. We only import it` (where FEAT-095 deleted the old block, [L151-L154](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L151-L154) at `a237f15`) add this block, followed by two blank lines:
 
       ```python
+      if TYPE_CHECKING:
           from ..merge import MergeRecord
       ```
 
-   2. In the `NNModel` class body, after `_ddp_session: Optional[Any] = None` ([L4006](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4006)), add:
+      The import must stay under `TYPE_CHECKING`: `nnx.merge` imports `nnx.nn.nn_model` at module top, so a runtime import here would be circular. `nn_model.py` starts with `from __future__ import annotations`, so the annotation in edit 2 is never evaluated at runtime.
+
+   2. In the `NNModel` class body, after `_ddp_session: Optional[Any] = None` ([L4006](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4006) at `a237f15`), add:
 
       ```python
           # FEAT-200: how nnx.merge.merge built this model's weights; None for a
@@ -384,31 +388,31 @@ FEAT-200: Add `nnx.merge.merge(base, finetuned, *, method="task_arithmetic", wei
           merge_record: Optional[MergeRecord] = None
       ```
 
-   3. In `_save_pretrained`, right after the `config` dict literal closes ([L4927](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4927), before `if self.net_params is not None:`), add:
+   3. In `_hub.write_pretrained` (`src/nnx/nn/_hub.py`), right after the `config` dict literal closes (the `}` after `"transforms": [transform.state() for transform in model._topology_transforms],`; [L4927](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4927) of `NNModel._save_pretrained` at `a237f15`), before `if model.net_params is not None:`, add:
 
       ```python
-              if self.merge_record is not None:
-                  config["merge"] = self.merge_record.state()
+          if model.merge_record is not None:
+              config["merge"] = model.merge_record.state()
       ```
 
-   4. In `_from_pretrained`, after `transforms = tuple(NNCheckpointTransform.from_state(item) for item in config.get("transforms", []))` ([L5119](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5119)), add:
+   4. In `_hub.from_pretrained` (`src/nnx/nn/_hub.py`), after `transforms = tuple(NNCheckpointTransform.from_state(item) for item in config.get("transforms", []))` ([L5119](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5119) of `NNModel._from_pretrained` at `a237f15`), add:
 
       ```python
-              # FEAT-200: a merged model's record, checked before anything is built.
-              merge_record = None
-              if config.get("merge") is not None:
-                  from ..merge import MergeRecord
+          # FEAT-200: a merged model's record, checked before anything is built.
+          merge_record = None
+          if config.get("merge") is not None:
+              from ..merge import MergeRecord
 
-                  merge_record = MergeRecord.from_state(config["merge"])
+              merge_record = MergeRecord.from_state(config["merge"])
       ```
 
-      and after `model._topology_transforms = _canonical_transforms(transforms)` ([L5129](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5129)) add:
+      and after `model._topology_transforms = _canonical_transforms(transforms)` ([L5129](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5129) at `a237f15`) add:
 
       ```python
-              model.merge_record = merge_record
+          model.merge_record = merge_record
       ```
 
-      The import stays function-local: `nnx.merge` imports `nnx.nn.nn_model`, so a module-level import would be circular.
+      The import stays function-local: `nnx.merge` imports `nnx.nn.nn_model`, which imports `_hub` at module top, so a module-level import in `_hub.py` would be circular. Do not edit the `_save_pretrained` / `_from_pretrained` delegations left in `nn_model.py`.
 
 3. **`src/nnx/provenance.py`**, `ExperimentManifest.for_model`.
    1. In the docstring, replace `recorded transformation recipe when it has one, and — when given — the training configuration` ([L425](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/provenance.py#L425)) with these two lines:
@@ -838,7 +842,7 @@ FEAT-200: Add `nnx.merge.merge(base, finetuned, *, method="task_arithmetic", wei
 
 Every torch call in step 1 (`topk`, `bernoulli(generator=)`, `where` with scalar branches, `Generator.manual_seed`) exists at NNx's floor, `torch>=2.4` ([`pyproject.toml` L88](https://github.com/thekaveh/NNx/blob/747ac31/pyproject.toml#L88)). No optional dependency is involved.
 
-**Worker setup.** Branch from `develop`. `uv sync --frozen --all-extras` installs torch, `huggingface_hub`, `safetensors` and `tokenizers`, which the round-trip and tokenizer tests need.
+**Worker setup.** Branch from `develop` after FEAT-095 (#944) and FEAT-076 (#925) have merged. `uv sync --frozen --all-extras` installs torch, `huggingface_hub`, `safetensors` and `tokenizers`, which the round-trip and tokenizer tests need.
 
 ## Acceptance criteria
 
@@ -887,6 +891,6 @@ Every torch call in step 1 (`topk`, `bernoulli(generator=)`, `where` with scalar
 
 ## Dependencies
 
-**Blocked by:** none.
+**Blocked by:** FEAT-095 (#944) (it deletes the `if TYPE_CHECKING:` block step 2.1 recreates), FEAT-076 (#925) (it moves the Hub save and load bodies steps 2.3 and 2.4 edit into `src/nnx/nn/_hub.py`).
 **Blocks:** none.
 **Related:** #241 (FEAT-019, provenance manifests), #227 (FIX-017, the copy pattern), #509 (FIX-042, which transforms a Hub save replays), #923 (FEAT-074, open; moves code out of `nn_model.py`, not the lines edited here).

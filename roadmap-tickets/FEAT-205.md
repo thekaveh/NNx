@@ -393,7 +393,7 @@ A regression task needs targets shaped like the output, so `(N, Q, H)` quantile 
    `PredictionResult` has no `model_id` or `state()`, so neither does this type.
 
 5. `src/nnx/nn/nn_model.py`:
-   - L152: `from ..prediction import PredictionResult, ProbabilitySpec, QuantilePrediction` (inside `if TYPE_CHECKING:`).
+   - The module-top `from ..prediction import PredictionResult, ProbabilitySpec, _check_spec_fits, prediction_from_logits` (FEAT-095 (#944) hoists it there and deletes the `if TYPE_CHECKING:` block that held `PredictionResult` and `ProbabilitySpec` at L152): add `QuantilePrediction` after `ProbabilitySpec`, giving `from ..prediction import PredictionResult, ProbabilitySpec, QuantilePrediction, _check_spec_fits, prediction_from_logits`. A runtime import is safe: `nnx.prediction` does not reach `nnx.nn.nn_model`.
    - `predict` docstring (L6188-L6190): "(argmax classes; continuous values for a regression task; 0/1\n        indicators for a bernoulli / BCE output)." becomes "(argmax classes; continuous values for a regression or quantile task;\n        0/1 indicators for a bernoulli / BCE output).".
    - `iter_predict`, directly after the `rich and adapter is None` refusal (L6282-L6286):
 
@@ -417,8 +417,6 @@ A regression task needs targets shaped like the output, so `(N, Q, H)` quantile 
              :meth:`predict_proba`'s rules. A model without a quantile task raises
              ``TypeError`` before any batch is read.
              """
-             from ..prediction import QuantilePrediction
-
              adapter = getattr(self, "task_adapter", None)
              if adapter is None or adapter.spec.kind != "quantile":
                  raise TypeError(
@@ -707,7 +705,7 @@ A regression task needs targets shaped like the output, so `(N, Q, H)` quantile 
     - **Quantile tasks and the pinball loss.** `TaskSpec.quantile(levels)` with `Losses.PINBALL` trains a quantile regressor through the default step: targets are the output without its quantile axis (NaN masked), the loss is the pinball loss averaged over valid cells (`nnx.losses.pinball_loss`), and records carry `pinball`, `wql`, `coverage`, `crossing_rate` and `mae_median`. `NNModel.predict_quantiles(X)` returns a `QuantilePrediction`; `predict().classes` holds the quantile values instead of an argmax. Existing task specs and run ids are unchanged.
     ```
 
-**Worker setup.** Branch from `develop`. `uv sync --frozen --all-extras` installs torch and the test toolchain; no new dependency.
+**Worker setup.** Branch from `develop` after FEAT-095 (#944) has merged. `uv sync --frozen --all-extras` installs torch and the test toolchain; no new dependency.
 
 ## Acceptance criteria
 
@@ -760,6 +758,6 @@ A regression task needs targets shaped like the output, so `(N, Q, H)` quantile 
 
 ## Dependencies
 
-**Blocked by:** none.
+**Blocked by:** FEAT-095 (#944) (it deletes the `if TYPE_CHECKING:` block of `nn_model.py` and hoists the `from ..prediction import ...` line step 5 extends).
 **Blocks:** none.
-**Related:** #212. FEAT-201 lists conformalized quantile regression as future work that would build on this ticket's `QuantilePrediction`. FEAT-201 also adds `conformal` to the `from . import (...)` list and `"conformal"` to `__all__` in `src/nnx/__init__.py`; this ticket's anchors there (`lm_tasks,` and `"task_adapter",`) are different lines, so the two merge cleanly in either order.
+**Related:** #212. DEC-017 (#993) (undecided; its option B moves `nnx.decisions`, including `providers.py`, which step 7 edits, to its own distribution). FEAT-201 lists conformalized quantile regression as future work that would build on this ticket's `QuantilePrediction`. FEAT-201 also adds `conformal` to the `from . import (...)` list and `"conformal"` to `__all__` in `src/nnx/__init__.py`; this ticket's anchors there (`lm_tasks,` and `"task_adapter",`) are different lines, so the two merge cleanly in either order.

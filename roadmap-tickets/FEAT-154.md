@@ -128,7 +128,7 @@ FEAT-154: A `Callback` sees training only at epoch and update boundaries; nothin
   - `test_step_functions_and_objectives_report_every_batch`: a `train_step_fn` and `supervised_objective()` each give 8 calls per epoch.
   - `test_trainer_reports_every_batch`: `Trainer` with a step function, 8 calls per epoch; a callback setting `ctx.stop_at_update` in `on_batch_end` raises `ValueError` matching `stop_at_update`.
   - `test_a_mid_epoch_stop_from_on_batch_end`: `NNModel.train`, a callback setting `ctx.stop_at_update = True` at `batch_idx == 3` of epoch 1 stops after that batch, and epoch 1 is discarded (`len(run.idps) == 8`).
-- [ ] DDP: `tests/ddp_scenarios.py` scenario `batch_end` (2 ranks, gloo, `parity` model): an `"all"` callback records `record.loss` per batch on both ranks, identical to each other; a `"writer"` callback raising in `on_batch_end` at batch 2 makes both ranks raise the agreed error. `tests/test_ddp_adapter.py::test_on_batch_end_is_global_and_agreed`. Check: `uv run pytest tests/test_ddp_adapter.py -q -k batch_end`
+- [ ] DDP: `tests/ddp_scenarios.py` scenario `batch_end` (2 ranks, gloo, `parity` model): an `"all"` callback records `record.loss` per batch on both ranks, identical to each other; a `"writer"` callback raising in `on_batch_end` at batch 2 makes both ranks raise the agreed error. Each `except` the scenario adds ends with the comment `# recorded for the test`, never `# noqa: BLE001` (ruff does not select the BLE rules, and FEAT-143 (#1145) removes those markers). `tests/test_ddp_adapter.py::test_on_batch_end_is_global_and_agreed`. Check: `uv run pytest tests/test_ddp_adapter.py -q -k batch_end`
 - [ ] Written first: the new tests fail on `develop` plus FEAT-153 (the hook is never called). Check: `uv run pytest tests/test_batch_end_hook.py -q` on that base with only the tests added
 - [ ] Existing callback, trainer and DDP collective-count tests pass; `test_each_default_step_takes_one_verdict_gather_and_one_records_gather` is unchanged because its scenario registers no hooked callback. Check: `uv run pytest tests/test_callbacks.py tests/test_trainer.py tests/test_ddp_adapter.py -q`
 - [ ] Docs regenerated and consistent. Check: `uv run python -m scripts.docs.build_api_reference && uv run python -m scripts.docs.build_docs --check`
@@ -158,5 +158,5 @@ FEAT-154: A `Callback` sees training only at epoch and update boundaries; nothin
 ## Dependencies
 
 **Blocked by:** FEAT-153.
-**Blocks:** none.
-**Related:** #540, #768.
+**Blocks:** FEAT-079 (#928) (it extracts helpers from `_train_impl` as this ticket leaves it), FEAT-095 (#944) (it hoists the `_hooks_batches` import this ticket adds to `_train_impl`).
+**Related:** #540, #768, FEAT-143 (#1145) (it removes the inert `# noqa: BLE001` markers from `tests/ddp_scenarios.py` after this ticket lands).

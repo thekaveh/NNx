@@ -1036,4 +1036,4 @@ The NumPy optimizer was also checked against `torch.optim.LBFGS` (strong Wolfe) 
 
 **Blocked by:** FEAT-201 (this ticket edits the §18 scope line FEAT-201 rewrites; no code dependency).
 **Blocks:** none.
-**Related:** #217, #218, #890, #1004.
+**Related:** #217, #218, #890, #1004, FEAT-060 (#909) (edits other functions of `src/nnx/abstention.py`; no order between the two).
