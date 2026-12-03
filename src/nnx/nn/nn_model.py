@@ -132,12 +132,15 @@ from .params.nn_run import (
     NNRun,
     _atomic_write_text,
     _best_err,
+    _commit_export_dir,
     _commit_partial,
+    _discard_export_dir,
     _discard_partial,
     _fsync_file,
     _may_name_best_pointer,
     _print_run_saved,
     _recorded_attempt_token,
+    _reserve_export_dir,
     _reserve_partial,
     _resolve_run_id,
     _runs_root,
@@ -4375,11 +4378,28 @@ class NNModel(_HubMixinBase):
         graph does not carry. The warning is raised after the file is in
         place, so a warnings-as-errors filter does not discard the export.
 
+        The export is staged in a new hidden directory beside ``path`` and
+        moved in only once complete, so an export that fails while torch
+        writes it leaves an existing file and its external data untouched
+        and nothing behind. External data the exporter writes beside the
+        file (``dynamo=True`` writes ``<name>.data``, for example
+        ``model.onnx.data``) then moves first, under the name the exporter
+        gave it, and the file itself last. These moves are not one atomic
+        step: an interruption between them can leave the previous file next
+        to the new external data, so export again after an interrupted
+        move. External data an earlier export wrote under another name is
+        not removed.
+
         Raises:
             ImportError: ``dynamo=False`` without the ``onnx`` package, or
                 ``dynamo=True`` without ``onnxscript``; the message names
                 the extra (``thekaveh-nnx[onnx]`` / ``[onnx-dynamo]``) and
                 nothing is written.
+            NotImplementedError: the network declares
+                ``onnx_export_unsupported`` (a graph classifier); nothing is
+                written.
+            TypeError: ``example_input`` is a mapping or holds one; nothing
+                is written.
         """
         unsupported = getattr(self.net, "onnx_export_unsupported", None)
         if unsupported:
@@ -4458,10 +4478,11 @@ class NNModel(_HubMixinBase):
         # embed_texts / lr_finder / viz.activation_map / viz.attribute /
         # viz.netron_export). The bare `self.net.eval()` here was the lone
         # exception.
-        # The export is written beside ``path`` and renamed onto it only once
-        # complete: torch's legacy writer opens its target with "wb", so a
-        # failed export would otherwise truncate an existing model.onnx.
-        partial = _reserve_partial(path)
+        # The export is staged in a new hidden directory beside ``path`` and moved onto it only once complete:
+        # torch's legacy writer opens its target with "wb", so a failed export would otherwise truncate an
+        # existing model.onnx, and the exporter names external data after the file it writes (``<name>.data``),
+        # so it must write under the final name.
+        staging, staged = _reserve_export_dir(path)
         training_modes = _capture_training_modes(self.net)
         self.net.eval()
         unread: list[str] = []
@@ -4482,7 +4503,7 @@ class NNModel(_HubMixinBase):
                     torch.onnx.export(
                         self.net,
                         example_input,
-                        partial,
+                        staged,
                         input_names=in_names,
                         output_names=out_names,
                         dynamic_shapes=dynamic_shapes,
@@ -4493,7 +4514,7 @@ class NNModel(_HubMixinBase):
                     torch.onnx.export(
                         self.net,
                         example_input,
-                        partial,
+                        staged,
                         input_names=in_names,
                         output_names=out_names,
                         dynamic_axes=dynamic_axes,
@@ -4504,7 +4525,7 @@ class NNModel(_HubMixinBase):
                     torch.onnx.export(
                         self.net,
                         example_input,
-                        partial,
+                        staged,
                         input_names=in_names,
                         output_names=out_names,
                         dynamic_axes=dynamic_axes,
@@ -4514,9 +4535,9 @@ class NNModel(_HubMixinBase):
                 unread = _unread_state_keys(self.net, example_input)
             finally:
                 _restore_training_modes(training_modes)
-            _commit_partial(partial, path)
+            _commit_export_dir(staging, path)
         except BaseException:
-            _discard_partial(partial)
+            _discard_export_dir(staging)
             raise
         if unread:
             # After the commit: a warnings-as-errors filter raises here, but the correct export is already in place.

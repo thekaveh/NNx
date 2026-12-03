@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import types
 from pathlib import Path
 
 import numpy as np
@@ -202,6 +203,39 @@ def test_to_onnx_without_onnx_raises_an_import_error_naming_the_extra(tmp_path, 
     with pytest.raises(ImportError, match=re.escape("pip install thekaveh-nnx[onnx]")):
         model.to_onnx(str(out), example_input=torch.randn(2, 4))
     assert not out.exists() and model.net.training
+
+
+def _fake_dynamo_export(fail: bool):
+    def export(net, args, f, *, dynamo=False, **kwargs):
+        with open(f, "wb") as handle:
+            handle.write(b"graph")
+        with open(f"{f}.data", "wb") as handle:  # torch names external data after the file it writes
+            handle.write(b"weights")
+        if fail:
+            raise RuntimeError("export failed")
+
+    return export
+
+
+def test_external_data_moves_beside_the_target_under_the_exporters_name(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "onnxscript", types.ModuleType("onnxscript"))
+    monkeypatch.setattr(torch.onnx, "export", _fake_dynamo_export(fail=False))
+    path = tmp_path / "model.onnx"
+    out = _model().to_onnx(str(path), example_input=torch.randn(2, 4), dynamic_batch=False, dynamo=True)
+    assert out == str(path)
+    assert sorted(os.listdir(tmp_path)) == ["model.onnx", "model.onnx.data"]
+    assert (tmp_path / "model.onnx.data").read_bytes() == b"weights"
+
+
+def test_a_failed_export_leaves_no_external_data_behind(tmp_path, monkeypatch):
+    path = tmp_path / "model.onnx"
+    path.write_bytes(b"previous export")
+    monkeypatch.setitem(sys.modules, "onnxscript", types.ModuleType("onnxscript"))
+    monkeypatch.setattr(torch.onnx, "export", _fake_dynamo_export(fail=True))
+    with pytest.raises(RuntimeError, match="export failed"):
+        _model().to_onnx(str(path), example_input=torch.randn(2, 4), dynamic_batch=False, dynamo=True)
+    assert path.read_bytes() == b"previous export"
+    assert sorted(os.listdir(tmp_path)) == ["model.onnx"]
 
 
 def test_a_failed_export_leaves_the_previous_onnx_file_intact(tmp_path, monkeypatch):
