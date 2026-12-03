@@ -390,7 +390,7 @@ def test_float64_decoder_cache_parity_and_checkpoint_round_trip(tmp_path, rmsnor
         out_cached = model.generate(prompt="the", max_new_tokens=20, temperature=0.0, use_cache=True)
         out_full = model.generate(prompt="the", max_new_tokens=20, temperature=0.0, use_cache=False)
     assert out_cached == out_full
-    # The GGUF writer exports layer_norm_rms_eps=1e-6; the norms must still match it.
+    # The GGUF writer exports layer_norm_rms_eps=1e-6 (a constant); the norms must still match it.
     assert all(norm.eps == 1e-6 for norm in norms)
 
     path = str(tmp_path / "double_decoder.ckpt")
