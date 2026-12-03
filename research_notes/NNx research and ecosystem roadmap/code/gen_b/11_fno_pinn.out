@@ -4,3 +4,4 @@
 [PINN/NNx] 1500 steps; max|u - sin(pi x)| epoch1=0.006 last=0.0044; residual rms last=0.016
 [PINN/NNx components] LAST checkpoint holds component state for: ['gen_b.pinn_collocation_rng', 'nnx.update_engine']
 [PINN/raw ref] max error vs sin(pi x) = 0.0101
+[FNO/raw ref] test rel-L2 @32=0.0049 @64=0.0050
