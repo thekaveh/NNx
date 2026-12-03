@@ -7,7 +7,9 @@ import html
 import io
 import json
 import os
+import secrets
 import shutil
+import stat
 import tempfile
 import warnings
 from collections import defaultdict
@@ -229,7 +231,7 @@ def _validate_new_run_id(run_id: str) -> str:
     return run_id
 
 
-def _atomic_write_text(path: str, content: str, *, mode: Optional[int] = None) -> None:
+def _atomic_write_text(path: str, content: str, *, plain_mode: bool = False) -> None:
     """Write `content` to `path` atomically — fsync, rename. A
     KeyboardInterrupt during the rename either leaves the prior file
     intact OR the new file fully written; never a half-written file.
@@ -248,12 +250,19 @@ def _atomic_write_text(path: str, content: str, *, mode: Optional[int] = None) -
     previous content (#552). Once the rename has returned, the temp name is
     never touched again. (FIX-025; ordinary exceptions only — SIGKILL or
     power loss can still leave a stale temp.) The rename itself is not
-    flushed: a caller that needs it durable flushes the directory. ``mode``,
-    when given, replaces the temporary file's 0600 permission bits before the
-    rename.
+    flushed: a caller that needs it durable flushes the directory. The temporary
+    file is ``mkstemp``'s, mode 0600, which the rename keeps: run and provenance
+    files stay private. ``plain_mode=True`` (a file the user exports) creates it
+    with ``0o666`` masked by the umask in force at the write, the mode a plain
+    ``open(path, "w")`` gives, and gives it an existing destination's permission
+    bits before the rename, so a re-export never widens them.
     """
     directory = os.path.dirname(os.path.abspath(path))
-    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", dir=directory)
+    prefix = f".{os.path.basename(path)}."
+    if plain_mode:
+        fd, tmp = _create_exclusive(directory, prefix, "", 0o666)
+    else:
+        fd, tmp = tempfile.mkstemp(prefix=prefix, dir=directory)
     committed = False
     try:
         try:
@@ -287,8 +296,10 @@ def _atomic_write_text(path: str, content: str, *, mode: Optional[int] = None) -
             # Idempotent: FileIO releases the descriptor at most once, even
             # when the text wrapper's close raised part-way.
             _quietly(raw.close)
-        if mode is not None:
-            os.chmod(tmp, mode)
+        if plain_mode:
+            existing = _destination_mode(path)
+            if existing is not None:
+                os.chmod(tmp, existing)
         os.replace(tmp, path)
         committed = True
     except BaseException:
@@ -298,15 +309,33 @@ def _atomic_write_text(path: str, content: str, *, mode: Optional[int] = None) -
         raise
 
 
-def _created_file_mode() -> int:
-    """The mode ``open(path, "w")`` creates a file with under the current umask."""
-    umask = os.umask(0)
-    os.umask(umask)
-    return 0o666 & ~umask
+def _create_exclusive(directory: str, prefix: str, suffix: str, mode: int) -> tuple[int, str]:
+    """Create a new file ``<directory>/<prefix><16 hex digits><suffix>`` and
+    return its descriptor (open for writing) and path. The kernel masks
+    ``mode`` with the umask in force now, as a plain ``open(path, "w")``
+    does, so nothing reads or changes the process umask. ``O_EXCL`` (and
+    ``O_NOFOLLOW`` where the platform has it) makes the name this call's
+    own: an existing file or symlink of that name is never opened. Raises
+    ``FileExistsError`` when 100 names in a row are taken."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    for _ in range(100):
+        name = os.path.join(directory, f"{prefix}{secrets.token_hex(8)}{suffix}")
+        try:
+            return os.open(name, flags, mode), name
+        except FileExistsError:
+            continue
+    raise FileExistsError(errno.EEXIST, "no unused temporary name", os.path.join(directory, f"{prefix}*{suffix}"))
 
 
-# Read once at import: os.umask is process-wide, so it is not re-read per write.
-_CREATED_FILE_MODE = _created_file_mode()
+def _destination_mode(path: str) -> Optional[int]:
+    """The permission bits of the regular file at ``path`` (followed through a
+    symlink), or ``None`` when there is none: a writer replacing it gives its
+    new file these bits, so a re-export never widens what the user set."""
+    try:
+        status = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return stat.S_IMODE(status.st_mode) if stat.S_ISREG(status.st_mode) else None
 
 
 def _reserve_partial(path: str) -> str:
@@ -314,7 +343,8 @@ def _reserve_partial(path: str) -> str:
     before :func:`_commit_partial` renames it onto ``path`` (the same
     filesystem, so the rename is atomic)."""
     directory = os.path.dirname(os.path.abspath(path))
-    fd, partial = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", suffix=".partial", dir=directory)
+    # 0o666 under the umask in force now: the mode a plain write of ``path`` would give.
+    fd, partial = _create_exclusive(directory, f".{os.path.basename(path)}.", ".partial", 0o666)
     os.close(fd)
     return partial
 
@@ -332,12 +362,16 @@ def _fsync_file(path: str) -> None:
 
 
 def _commit_partial(partial: str, path: str) -> None:
-    """Flush the finished ``partial`` to stable storage, give it the mode a
-    plain write creates (``mkstemp`` makes it 0600), and rename it onto
-    ``path``. A failure before the rename leaves ``path`` untouched; the
-    caller discards ``partial`` (:func:`_discard_partial`)."""
+    """Rename the finished ``partial`` onto ``path``, after flushing it to stable
+    storage. It keeps the mode it was created with (:func:`_reserve_partial`:
+    the umask in force at creation), unless ``path`` is an existing file: then
+    it takes that file's permission bits, so a re-export never widens them. A
+    failure before the rename leaves ``path`` untouched; the caller discards
+    ``partial`` (:func:`_discard_partial`)."""
+    existing = _destination_mode(path)
+    if existing is not None:
+        os.chmod(partial, existing)
     _fsync_file(partial)
-    os.chmod(partial, _CREATED_FILE_MODE)
     os.replace(partial, path)
 
 

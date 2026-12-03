@@ -30,7 +30,7 @@ from ..utils import _capture_training_modes, _restore_training_modes
 from .nn_model import NNModel
 from .params.nn_model_params import NNModelParams
 from .params.nn_params import NNParams
-from .params.nn_run import _CREATED_FILE_MODE, _atomic_write_text
+from .params.nn_run import _atomic_write_text
 from .params.nn_tokenizer_params import NNTokenizerParams
 
 
@@ -68,7 +68,7 @@ class GenerativeNNModel(NNModel):
         _atomic_write_text(
             str(Path(save_directory) / filename),
             self.tokenizer.tokenizer.to_str(pretty=True),  # type: ignore[union-attr]
-            mode=_CREATED_FILE_MODE,  # the mode a plain write gave before this path was atomic
+            plain_mode=True,  # the mode a plain write gives
         )
         return {"tokenizer": {"filename": filename}}
 
