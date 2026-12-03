@@ -626,6 +626,9 @@ def _identity(provider: Any) -> Optional[str]:
     record = getattr(provider, "record", None)
     if not callable(record):
         return None
+    # Saved as a record's prompt_identity: compact separators, ASCII-escaped, "sha256:"
+    # prefix. Never change the form; new artifacts use nnx._config._canonical_json
+    # (see nnx._artifacts).
     try:
         text = json.dumps(record(), sort_keys=True, separators=(",", ":"))
     except (TypeError, ValueError):  # not plain JSON: no stable identity
@@ -829,7 +832,10 @@ def _refusal(provider: Any, question: Question, inputs: Any, rows: int) -> Optio
 class MetricValue:
     """A metric's ``value`` over ``denominator`` rows, or ``None`` with the
     ``reason`` it is unavailable. ``note`` qualifies an available value
-    (rows it does not count, say)."""
+    (rows it does not count, say).
+
+    Not :class:`nnx.link_tasks.MetricValue` (value and reason only) nor
+    :class:`nnx.paradigms.offline_distillation.Measure` (no name or note)."""
 
     name: str
     value: Optional[float]
