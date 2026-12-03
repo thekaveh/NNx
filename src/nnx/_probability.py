@@ -42,7 +42,10 @@ import numpy as np
 
 NLL_EPSILON = 1e-12
 SUM_TOLERANCE = 1e-6
-"""Smallest row-sum tolerance of :func:`categorical_probabilities`."""
+"""How far a probability row's sum may be from 1: the smallest row-sum
+tolerance of :func:`categorical_probabilities`, and the fixed tolerance of a
+decision distribution (``nnx.decisions.PROBABILITY_TOLERANCE``) and a
+teacher record (``nnx.paradigms.offline_distillation.PROBABILITY_TOLERANCE``)."""
 FULL_PRECISION_FACTOR = 4
 """``K`` of the row-sum bound ``K * eps * (1 + log2 C)`` for float32 and float64 rows (and integers)."""
 LOW_PRECISION_FACTOR = 2

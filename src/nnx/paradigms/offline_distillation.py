@@ -73,6 +73,7 @@ from torch.utils.data import DataLoader
 
 from .._artifacts import check_keys, read_jsonl, write_jsonl
 from .._frozen import FrozenMapping
+from .._probability import SUM_TOLERANCE
 from .._step_helpers import full_precision
 from .._validation import checked, require_count, shown
 from ..components import ComponentSpec
@@ -105,7 +106,7 @@ __all__ = [
 RECORD_FORMAT = "nnx.teacher-record/1"
 OBJECTIVE_ID = "offline_distillation"
 OBJECTIVE_VERSION = 1
-PROBABILITY_TOLERANCE = 1e-6
+PROBABILITY_TOLERANCE = SUM_TOLERANCE
 # What a record's probabilities are: the teacher's own predictive
 # distribution, a calibrated one, or empirical frequencies (votes, samples).
 SEMANTICS = ("predictive", "calibrated", "empirical")

@@ -341,3 +341,13 @@ def test_boolean_result_refuses_a_given_false_probability_that_does_not_complete
     question = Boolean("Is it raining?")
     with pytest.raises(InvalidDecisionResponse, match="never renormalized"):
         BooleanResult(question.digest(), 0.7, given_p_false=0.31)
+
+
+def test_the_probability_tolerances_are_one_constant():
+    from nnx import _probability
+    from nnx.paradigms import offline_distillation
+
+    # Identity, not equality: three equal literals would pass an == check.
+    assert PROBABILITY_TOLERANCE is _probability.SUM_TOLERANCE
+    assert offline_distillation.PROBABILITY_TOLERANCE is _probability.SUM_TOLERANCE
+    assert _probability.SUM_TOLERANCE == 1e-6
