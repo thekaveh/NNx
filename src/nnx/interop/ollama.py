@@ -163,12 +163,12 @@ def export_ollama_modelfile(
 
     modelfile_path = out_dir / "Modelfile"
     # written atomically, UTF-8, through _atomic_write_text
-    from ..nn.params.nn_run import _CREATED_FILE_MODE, _atomic_write_text  # lazy: the run module is heavy
+    from ..nn.params.nn_run import _atomic_write_text  # lazy: the run module is heavy
 
     _atomic_write_text(
         str(modelfile_path),
         _render_modelfile(system=system, parameters=parameters, template=template),
-        mode=_CREATED_FILE_MODE,
+        plain_mode=True,
     )
     return str(modelfile_path)
 

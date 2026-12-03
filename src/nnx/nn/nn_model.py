@@ -128,12 +128,12 @@ from .params.nn_model_params import NNModelParams
 from .params.nn_optim_params import NNOptimParams, _validate_step_knobs
 from .params.nn_params import NNParams
 from .params.nn_run import (
-    _CREATED_FILE_MODE,
     NNRun,
     _atomic_write_text,
     _best_err,
     _commit_export_dir,
     _commit_partial,
+    _destination_mode,
     _discard_export_dir,
     _discard_partial,
     _fsync_file,
@@ -1402,7 +1402,7 @@ def _write_hub_manifest(save_dir: Path) -> None:
     _atomic_write_text(
         str(save_dir / _HUB_MANIFEST_FILENAME),
         json.dumps(manifest, sort_keys=True, indent=2),
-        mode=_CREATED_FILE_MODE,
+        plain_mode=True,
     )
 
 
@@ -4796,7 +4796,11 @@ class NNModel(_HubMixinBase):
             for name in sorted(produced, key=lambda produced_name: _HUB_MOVE_ORDER.get(produced_name, 0)):
                 if name == "README.md" and (target / name).exists():
                     continue  # huggingface_hub does not overwrite an existing model card
-                os.replace(os.path.join(staging, name), target / name)
+                staged_file = os.path.join(staging, name)
+                existing = _destination_mode(str(target / name))
+                if existing is not None:  # the save replaces this file: it keeps the bits the user gave it
+                    os.chmod(staged_file, existing)
+                os.replace(staged_file, target / name)
             if stale_tokenizer is not None:
                 _remove_if_unchanged(target / _HUB_TOKENIZER_FILENAME, stale_tokenizer)
             return result
@@ -4945,7 +4949,7 @@ class NNModel(_HubMixinBase):
         _atomic_write_text(
             str(save_dir / _HUB_CONFIG_FILENAME),
             json.dumps(config, sort_keys=True, indent=2),
-            mode=_CREATED_FILE_MODE,  # the mode a plain write gave before this path was atomic
+            plain_mode=True,  # the mode a plain write gives
         )
         # Last: the files it lists (weights, config, tokenizer) are all written.
         _write_hub_manifest(save_dir)
