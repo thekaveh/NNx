@@ -757,6 +757,12 @@ def test_malformed_records_and_numbers_raise_benchmark_errors(tmp_path):
         compare_reports(report, {"format": report.state()["format"]})
 
 
+def test_a_record_missing_a_core_field_is_refused_by_name():
+    state = {"format": "nnx.decision-record/1", "question_digest": "d", "provider": "p", "status": "answered"}
+    with pytest.raises(BenchmarkError, match=r"the decision record lacks \['sample_id'\]"):
+        Record.from_state(state)
+
+
 def test_the_default_prompt_identity_is_stable_or_absent():
     class Opaque(KeywordProvider):
         def record(self):

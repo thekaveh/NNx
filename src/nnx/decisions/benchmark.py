@@ -66,6 +66,7 @@ from typing import Any, Optional, Union
 import numpy as np
 import torch
 
+from .._artifacts import check_keys, read_jsonl, write_jsonl
 from .._confusion import ConfusionCounts
 from .._frozen import FrozenMapping
 from .._json_depth import MAX_JSON_DEPTH, too_deep
@@ -541,17 +542,19 @@ class Record:
     def from_state(state: Mapping[str, Any]) -> Record:
         if not isinstance(state, Mapping) or state.get("format") != RECORD_FORMAT:
             raise BenchmarkError(f"not a {RECORD_FORMAT} record: {state!r}")
-        known = {"format", "sample_id", "question_digest", "provider", "status", "distribution", "p_true"}
-        known |= {"reason", "revision", "prompt_identity", "execution"}
-        unknown = sorted(set(state) - known)
-        if unknown:
-            raise BenchmarkError(f"a record has unknown keys {unknown}")
+        check_keys(
+            state,
+            required=("format", "sample_id", "question_digest", "provider", "status"),
+            optional=("distribution", "p_true", "reason", "revision", "prompt_identity", "execution"),
+            what="decision record",
+            error=BenchmarkError,
+        )
         distribution = state.get("distribution")
         return Record(
-            sample_id=state.get("sample_id"),  # type: ignore[arg-type]
-            question_digest=state.get("question_digest"),  # type: ignore[arg-type]
-            provider=state.get("provider"),  # type: ignore[arg-type]
-            status=state.get("status"),  # type: ignore[arg-type]
+            sample_id=state["sample_id"],
+            question_digest=state["question_digest"],
+            provider=state["provider"],
+            status=state["status"],
             distribution=distribution,
             p_true=state.get("p_true"),
             reason=state.get("reason"),
@@ -563,26 +566,12 @@ class Record:
 
 def write_records(path: Union[str, os.PathLike[str]], records: Iterable[Record]) -> None:
     """One JSON object per line (strict JSON, sorted keys)."""
-    from .._artifacts import atomic_write
-
-    lines = [json.dumps(record.state(), sort_keys=True, allow_nan=False) for record in records]
-    atomic_write(path, "".join(line + "\n" for line in lines))  # an interrupted write never leaves half a file
+    write_jsonl(path, (record.state() for record in records))  # an interrupted write never leaves half a file
 
 
 def read_records(path: Union[str, os.PathLike[str]]) -> list[Record]:
     """The records of a JSONL file written by :func:`write_records`."""
-
-    from .._artifacts import parse_json, read_text
-
-    records = []
-    for number, line in enumerate(read_text(path, "records", BenchmarkError).split("\n"), start=1):
-        if not line.strip():
-            continue
-        try:
-            records.append(Record.from_state(parse_json(line, "records", BenchmarkError)))
-        except BenchmarkError as error:
-            raise BenchmarkError(f"{os.fspath(path)}:{number}: {error}") from error
-    return records
+    return read_jsonl(path, "records", BenchmarkError, Record.from_state)
 
 
 # --- the live collector -----------------------------------------------------------------------------

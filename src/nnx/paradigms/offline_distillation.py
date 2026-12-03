@@ -71,6 +71,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
+from .._artifacts import check_keys, read_jsonl, write_jsonl
 from .._frozen import FrozenMapping
 from .._step_helpers import full_precision
 from .._validation import checked, require_count, shown
@@ -251,40 +252,26 @@ class TeacherRecord:
     def from_state(state: Mapping[str, Any]) -> TeacherRecord:
         if not isinstance(state, Mapping) or state.get("format") != RECORD_FORMAT:
             raise TeacherRecordError(f"not a {RECORD_FORMAT} record: {state!r}")
-        unknown = sorted(set(state) - {"format", "label", *_FIELDS})
-        if unknown:
-            raise TeacherRecordError(f"a teacher record has unknown keys {unknown}")
-        missing = [name for name in _FIELDS if name not in state]
-        if missing:
-            raise TeacherRecordError(f"a teacher record lacks {missing}")
+        check_keys(
+            state,
+            required=("format", *_FIELDS),
+            optional=("label",),
+            what="teacher record",
+            error=TeacherRecordError,
+        )
         return TeacherRecord(**{name: state[name] for name in _FIELDS}, label=state.get("label"))
 
 
 def write_teacher_records(path: Union[str, os.PathLike[str]], records: Iterable[TeacherRecord]) -> None:
     """One record per line (strict JSON, sorted keys), written atomically."""
-    import json
-
-    from .._artifacts import atomic_write
-
-    lines = [json.dumps(record.state(), sort_keys=True, allow_nan=False) for record in records]
-    atomic_write(path, "".join(line + "\n" for line in lines))
+    write_jsonl(path, (record.state() for record in records))
 
 
 def read_teacher_records(path: Union[str, os.PathLike[str]]) -> list[TeacherRecord]:
     """The records of a JSONL file written by :func:`write_teacher_records`;
     a malformed line — a number too large for a float included — raises
     :class:`TeacherRecordError` naming ``path:line``."""
-    from .._artifacts import parse_json, read_text
-
-    records = []
-    for number, line in enumerate(read_text(path, "teacher records", TeacherRecordError).split("\n"), start=1):
-        if not line.strip():
-            continue
-        try:
-            records.append(TeacherRecord.from_state(parse_json(line, "teacher records", TeacherRecordError)))
-        except TeacherRecordError as error:
-            raise TeacherRecordError(f"{os.fspath(path)}:{number}: {error}") from error
-    return records
+    return read_jsonl(path, "teacher records", TeacherRecordError, TeacherRecord.from_state)
 
 
 @dataclass(frozen=True)
