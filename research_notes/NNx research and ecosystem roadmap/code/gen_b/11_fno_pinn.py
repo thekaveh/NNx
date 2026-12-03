@@ -12,7 +12,7 @@ import torch, torch.nn as nn, torch.nn.functional as F
 torch.set_num_threads(1)
 from torch.utils.data import DataLoader, TensorDataset
 from nnx import (NNModel, NNModelParams, NNTrainParams, NNOptimParams, NNSchedulerParams, NNEvaluationDataPoint, Losses,
-                 TaskSpec, Objective, ObjectiveResult, LossTerm, PrecisionPolicy, set_seed)
+                 TaskSpec, Objective, ObjectiveResult, LossTerm, PrecisionPolicy, ComponentSpec, NNCheckpoint, Checkpoints, set_seed)
 
 def quiet(fn, *a, **k):
     with contextlib.redirect_stdout(io.StringIO()):
@@ -160,6 +160,8 @@ run_p = quiet(pinn.train, params=NNTrainParams(n_epochs=15, seed=0, overwrite_ex
               objective=PINNObjective(), eval_step_fn=pinn_eval)
 pe = [i.val_edp.metrics for i in run_p.idps if i.val_edp is not None]
 print(f"[PINN/NNx] 1500 steps; max|u - sin(pi x)| epoch1={pe[0]['max_err']:.3f} last={pe[-1]['max_err']:.4f}; residual rms last={pe[-1]['residual_rms']:.3f}")
+saved = (NNCheckpoint.load_training_state(run=run_p.id, type=Checkpoints.LAST) or {}).get("components") or {}
+print(f"[PINN/NNx components] LAST checkpoint holds component state for: {sorted(saved)}")
 
 # ============================ raw reference loops (core code + plain PyTorch) ============================
 def pinn_loss(u_net, f, n_col=128, bc_weight=10.0):
