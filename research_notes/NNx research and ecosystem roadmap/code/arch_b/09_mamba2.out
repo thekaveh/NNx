@@ -1,0 +1,16 @@
+== (a) research reference: ResearchLM(Mamba2Mixer + MHA) + raw AdamW loop
+raw loss first 3.6758 -> last 0.9366 (36 steps)
+== (b) NNx today: Mamba-2 mixer inside TransformerNN blocks via a registered factory + CausalLMTask
+nnx loss first 3.4769 -> last 1.3382 (36 steps); val nll 1.3305 ppl 3.783 tok_acc 0.936
+block types: ['MixerAsAttention', 'MultiHeadCausalAttention'] | params: 25526
+== parity: same factory + seed, raw PyTorch loop vs NNx loop
+identical init: True; max |loss_nnx - loss_raw| over 36 steps = 7.15e-07; max |param diff| after training = 3.58e-07
+== portability: rebuild from LAST checkpoint (registered factory, no pickled code)
+rebuilt: TransformerNN same logits: True
+GenerativeNNModel refuses it: GenerativeNNModel builds a built-in Nets.TRANSFORMER, got arch_b.hybrid_mamba2_lm@v1
+forward_with_cache: no recurrent-state cache for Mamba-2 layers in NNx
+== efficiency (CPU time, 1 thread, min of 5 repeats)
+per step amortized (whole loop / 36 steps): raw 8.39 ms | NNx train() 17.52 ms (2.09x)
+per step steady-state (median within-epoch update interval): raw 8.53 ms | NNx 10.03 ms (1.18x)
+LOC (non-blank, non-comment): core 32 | research model+loop 30 | NNx glue 39
+exit=0

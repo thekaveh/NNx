@@ -1,0 +1,15 @@
+== (a) research reference: ResearchLM(DiffAttention) + raw AdamW loop
+raw loss first 3.6243 -> last 0.9477 (36 steps)
+== (b) NNx today: DiffAttention in TransformerNN blocks via a registered factory + CausalLMTask
+  mha  train loss 3.4782 -> 1.6062 | val nll 1.6300 tok_acc 0.785 | params 25696
+  diff train loss 3.4789 -> 1.6439 | val nll 1.6688 tok_acc 0.729 | params 25760
+  learned lambda per layer: [0.4061, 0.4187] | lambda_init: [0.2, 0.3555]
+== parity: same factory + seed, raw PyTorch loop vs NNx loop
+  max |loss_nnx - loss_raw| over 36 steps = 4.77e-07; max |param diff| = 1.57e-06
+  rebuilt from LAST: TransformerNN same logits: True
+  forward_with_cache: DiffAttention has no KV-cache path in NNx
+== efficiency (CPU time, 1 thread, min of 5 repeats)
+  mha  amortized/step raw 4.38 ms | NNx 11.86 ms (2.71x); steady-state raw 4.30 ms | NNx 5.57 ms (1.30x)
+  diff amortized/step raw 4.68 ms | NNx 12.54 ms (2.68x); steady-state raw 4.61 ms | NNx 5.98 ms (1.30x)
+LOC (non-blank, non-comment): core 23 | research model+loop 27 | NNx glue 38
+exit=0

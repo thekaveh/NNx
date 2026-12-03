@@ -1,0 +1,15 @@
+== (a) research reference: SOAP on NNx's TransformerNN LM, raw PyTorch loop
+raw SOAP loss 3.4782 -> 2.0598 | raw AdamW(lr 0.003) loss 3.4782 -> 1.6062 (36 steps)
+== (b) NNx today: registered optimizer factory + NNModel.train (CausalLMTask objective + eval step)
+nnx loss 3.4782 -> 2.0577 | val nll 2.1087 tok_acc 0.709 | run.yaml optim: arch_b.soap@v1
+parity vs raw loop (same init/data/optimizer): max |delta loss| 4.59e-03, max |param diff| 3.97e-02
+parity vs raw loop using NNx's token-NLL kernel (lm_tasks.py token_sums) instead of F.cross_entropy: max |delta loss| 0.00e+00, max |param diff| 0.00e+00
+SOAP state: 11 preconditioned matrices, basis refreshed every 10 steps (t=35); QL orthogonal: True
+== (c) NNx today: Trainer, factory optimizer on blocks.* + built-in AdamW on tok_embed/norm_out
+trainer loss 3.4782 -> 1.7356
+== (d) warm resume: 4 epochs straight vs 2 epochs + stateful resume for 2 more
+max |param diff| straight vs resumed: 0.00e+00
+== efficiency (CPU time, 1 thread, min of 5 repeats)
+per step amortized: raw 5.47 ms | NNx 13.44 ms (2.46x); steady-state: raw 4.96 ms | NNx 6.27 ms (1.26x)
+LOC (non-blank, non-comment): core 40 | research loop 14 | NNx glue 35
+exit=0

@@ -1,0 +1,17 @@
+== (a) research reference: ResearchLM(NeuralMemory layer + MHA layer) + raw AdamW loop
+raw loss first 3.6603 -> last 0.9286 (36 steps)
+== (b) NNx today: NeuralMemory as block 0's mixer in TransformerNN (registered factory) + CausalLMTask
+nnx loss first 3.4613 -> last 1.5505 (36 steps); val nll 1.5485 tok_acc 0.924
+outer loop trained the memory's projections/gates (|delta W_gates| = 0.2146) | gate bias eta/theta/alpha: [0.059, -0.127, 0.028]
+== parity: same factory + seed, raw PyTorch loop vs NNx loop
+max |loss_nnx - loss_raw| over 36 steps = 4.77e-07; max |param diff| = 7.58e-06
+rebuilt from LAST: TransformerNN same logits: True
+== test-time learning under NNx inference (predict/evaluate run under torch.no_grad, nn_model.py:6401,6437)
+closed-form memory: predict() works; two calls identical (memory resets every forward): True
+autograd-inner-loop memory trains under NNx (loss 3.4613 -> 2.8969)
+autograd-inner-loop memory under predict(): RuntimeError element 0 of tensors does not require grad and does not have a grad_fn
+  fix: wrap the inner loop in torch.enable_grad() -> predict() works: (4, 16, 32)
+== efficiency (CPU time, 1 thread, min of 5 repeats)
+per step amortized: raw 12.83 ms | NNx 21.28 ms (1.66x); steady-state: raw 12.82 ms | NNx 13.76 ms (1.07x)
+LOC (non-blank, non-comment): core 25 | research model+loop 29 | NNx glue 34
+exit=0

@@ -1,0 +1,24 @@
+== (a) research reference: raw loop, name-routed groups; core Muon+AdamW vs torch.optim.Muon + torch AdamW
+core hybrid  loss 3.4782 -> 1.4446 | torch pair loss 3.4782 -> 1.4441 | max |delta loss| core vs torch over 36 steps 9.07e-04
+one step, 96x32: core vs torch.optim.Muon max |dW| 6.09e-04 (step size 3.04e-02 x lr)
+torch.optim.Muon over every parameter: Muon only supports 2D parameters whereas we found a parameter with size: torch.Size([32])
+== (b-A) NNx today, NNModel.train + factory splitting by tensor rank (no names available)
+  routed to Muon: ['blocks.0.attn.w_o.weight', 'blocks.0.attn.w_qkv.weight', 'blocks.0.ffn.w1.weight', 'blocks.0.ffn.w2.weight', 'blocks.0.ffn.w3.weight', 'blocks.1.attn.w_o.weight', 'blocks.1.attn.w_qkv.weight', 'blocks.1.ffn.w1.weight', 'blocks.1.ffn.w2.weight', 'blocks.1.ffn.w3.weight', 'tok_embed.weight']
+  -> tok_embed.weight (tied LM head) is orthogonalised by Muon | loss 3.4782 -> 0.7895
+== (b-B) NNx today, NNModel.train + factory routing by NNParamGroupSpec order (default bucket last)
+  routing: adamw = ['blocks.0.norm1.weight', 'blocks.0.norm2.weight', 'blocks.1.norm1.weight', 'blocks.1.norm2.weight', 'norm_out.weight', 'tok_embed.weight'] | loss 3.4782 -> 1.4448
+  parity vs raw core hybrid (same init, same routing): max |delta loss| 4.27e-04
+  a spec that matches nothing breaks the convention -> routing convention broken: a spec matched nothing or a non-2-D param reached Muon
+== (b-C) NNx today, Trainer: Muon (torch.optim.Muon factory) on hidden matrices + built-in AdamW on embed/norms
+  loss 3.4782 -> 1.4441 | val nll 1.4514 tok_acc 0.902
+  parity vs raw torch.optim.Muon + AdamW loop (bf16 Newton-Schulz): max |delta loss| 2.26e-04, max |param diff| 2.77e-03
+  parity with fp32 Newton-Schulz: max |delta loss| 4.77e-07, max |param diff| 5.81e-07
+  RMS-matched Muon (adjust_lr_fn='match_rms_adamw', AdamW lr 0.003 for both): loss 3.4782 -> 2.0838
+  baseline AdamW only (NNModel.train): loss 3.4782 -> 1.6062
+== MuonClip: QK-clip callback after each committed Muon update (Trainer objective run), tau=1.0 to force clipping
+  head-updates clipped: 166 | max logit per head after training: [1.079, 1.087, 1.097, 1.046, 0.998, 0.942, 0.914, 0.916] | loss 3.4782 -> 1.5013
+== efficiency (CPU time, 1 thread, min of 5 repeats)
+  NNModel.train (B)  amortized/step raw 9.01 ms | NNx 15.44 ms (1.71x); steady-state raw 8.75 ms | NNx 9.73 ms (1.11x)
+  Trainer (C)        amortized/step raw 8.32 ms | NNx 15.03 ms (1.81x); steady-state raw 8.12 ms | NNx 9.60 ms (1.18x)
+LOC (non-blank, non-comment): core 47 | research routing+loop 23 | NNx glue 80
+exit=0

@@ -1,0 +1,15 @@
+== (a) research reference: AdEMAMix on NNx's TransformerNN LM, raw PyTorch loop
+raw AdEMAMix loss 3.4782 -> 1.5637 | raw AdamW(lr 0.003) loss 3.4782 -> 1.6062 (36 steps)
+== (b) NNx today: registered optimizer factory + NNModel.train (CausalLMTask objective + eval step)
+nnx loss 3.4782 -> 1.5637 | val nll 1.5876 tok_acc 0.787 | run.yaml optim: arch_b.ademamix@v1
+parity vs raw loop (same init/data/optimizer): max |delta loss| 4.77e-07, max |param diff| 6.71e-07
+parity vs raw loop using NNx's token-NLL kernel (lm_tasks.py token_sums) instead of F.cross_entropy: max |delta loss| 0.00e+00, max |param diff| 0.00e+00
+alpha/beta3 warm-up inside the optimizer: t=18 -> alpha 4.00, beta3 0.99980; t=36 -> alpha 8.00, beta3 0.99990
+== (c) NNx today: Trainer, factory optimizer on blocks.* + built-in AdamW on tok_embed/norm_out
+trainer loss 3.4782 -> 1.6042
+== (d) warm resume: 4 epochs straight vs 2 epochs + stateful resume for 2 more
+max |param diff| straight vs resumed: 0.00e+00
+== efficiency (CPU time, 1 thread, min of 5 repeats)
+per step amortized: raw 4.45 ms | NNx 10.68 ms (2.40x); steady-state: raw 4.44 ms | NNx 5.46 ms (1.23x)
+LOC (non-blank, non-comment): core 31 | research loop 14 | NNx glue 35
+exit=0

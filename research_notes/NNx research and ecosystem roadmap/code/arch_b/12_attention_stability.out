@@ -1,0 +1,15 @@
+== (a) research reference: ResearchLM(StableAttention, value residual, final soft-cap) + CE + z-loss, raw AdamW loop
+raw loss first 3.6471 -> last 1.0518 (36 steps)
+== (b) NNx today: StableLM(TransformerNN subclass) via registered factory, z-loss as an extra LossTerm
+nnx loss first 3.4767 -> last 1.5718 (36 steps); val nll 1.6286 tok_acc 0.857
+learned: sinks L1 [0.039, 0.086, 0.082, 0.056] | value-residual lambda L1 0.4356
+== parity: same factory + seed, raw PyTorch loop (CE + z-loss) vs NNx objective (two LossTerms)
+max |loss_nnx - loss_raw| over 36 steps = 5.78e-07; max |param diff| = 2.38e-07
+rebuilt from LAST: StableLM same logits: True
+== efficiency (CPU time, 1 thread, min of 5 repeats)
+per step amortized: raw 5.20 ms | NNx 12.17 ms (2.34x); steady-state: raw 5.26 ms | NNx 6.43 ms (1.22x)
+attention fwd+bwd B4 H4 T256 d32: SDPA float mask (NNx today)  5.13 ms
+attention fwd+bwd B4 H4 T256 d32: SDPA is_causal=True          4.78 ms
+attention fwd+bwd B4 H4 T256 d32: manual softcap+mask (core)   19.92 ms
+LOC (non-blank, non-comment): core 29 | research model+loop 28 | NNx glue 52
+exit=0

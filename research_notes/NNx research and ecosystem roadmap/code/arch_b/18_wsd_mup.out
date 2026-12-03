@@ -1,0 +1,20 @@
+== (a) research reference: AdamW + muP groups (base width 32, width 64) + LambdaLR(WSD), raw loop
+raw loss 3.5257 -> 0.8400 | hidden-group lr per update: [0.00075, 0.003, 0.003, 0.003, 0.003, 0.003, 0.001268, 0.000172]
+== (b1) NNx today: WSD baked into a registered optimizer factory + muP NNParamGroupSpecs, NNModel.train
+nnx loss 3.5257 -> 0.8400 | recorded lr (group 0 = hidden, x0.5) every 5 updates: [0.000375, 0.0015, 0.0015, 0.0015, 0.0015, 0.0015, 0.000634, 8.6e-05]
+resolved groups (lr, n params): [(0.0015, 32768), (0.0015, 65280), (0.003, 4416)]
+parity vs raw loop: max |delta loss| 4.77e-07
+== (b2) NNx today: WSD via a callback's update listener (ctx.update_listeners), built-in-equivalent AdamW factory
+listener loss 3.5257 -> 0.8400 | parity vs raw loop: max |delta loss| 4.77e-07
+== (c) Trainer: WSD factory on blocks.* + WSD factory (no muP) on embed/head/norm_out
+trainer loss 3.5257 -> 0.8467
+== (d) resume and WSD branching
+4 epochs straight vs 2 + stateful resume 2 (schedule step restored from optimizer state): max |param diff| 0.00e+00
+branch a new cooldown from the stable-phase checkpoint (stateful): resume optimizer factory mismatch: checkpoint has {'id': 'arch_b.adamw_wsd', 'version': 1, 'config': {'betas': [0.9, 0.999], 'wsd': {'decay_frac': 0.2
+== (e) muP vs SP learning-rate transfer, WSD, 6 epochs (final train loss)
+  width  32 | SP  lr 0.001: 1.969 | muP lr 0.001: 1.969 | SP  lr 0.003: 0.860 | muP lr 0.003: 0.860 | SP  lr 0.01: 0.147 | muP lr 0.01: 0.147 | SP  lr 0.03: 0.109 | muP lr 0.03: 0.109
+  width 128 | SP  lr 0.001: 0.161 | muP lr 0.001: 2.305 | SP  lr 0.003: 0.081 | muP lr 0.003: 0.960 | SP  lr 0.01: 0.109 | muP lr 0.01: 0.135 | SP  lr 0.03: 0.625 | muP lr 0.03: 0.162
+== efficiency (CPU time, 1 thread, min of 5 repeats)
+per step amortized: raw 5.88 ms | NNx 13.77 ms (2.34x); steady-state: raw 5.86 ms | NNx 7.38 ms (1.26x)
+LOC (non-blank, non-comment): core 21 | research loop 15 | NNx glue 46
+exit=0

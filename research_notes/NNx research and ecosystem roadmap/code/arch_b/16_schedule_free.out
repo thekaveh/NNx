@@ -1,0 +1,17 @@
+== (a) research reference: Schedule-Free AdamW on NNx's TransformerNN LM, raw PyTorch loop
+raw Schedule-Free AdamW loss 3.4782 -> 1.5198 | raw AdamW(lr 0.003) loss 3.4782 -> 1.6062 (36 steps)
+== (b) NNx today: registered optimizer factory + NNModel.train (CausalLMTask objective + eval step)
+nnx loss 3.4782 -> 1.5198 | val nll 1.6614 tok_acc 0.812 | run.yaml optim: arch_b.sf_adamw@v1
+parity vs raw loop (same init/data/optimizer): max |delta loss| 4.77e-07, max |param diff| 3.58e-07
+parity vs raw loop using NNx's token-NLL kernel (lm_tasks.py token_sums) instead of F.cross_entropy: max |delta loss| 0.00e+00, max |param diff| 0.00e+00
+final weights: NNx (callback) vs raw loop after opt.eval() -> max |diff| 3.58e-07
+LAST checkpoint holds the averaged iterate x: True
+without the mode callback NNx validates/saves/predicts at y: val nll recorded 1.5341; same run evaluated at x 1.6614
+== (c) NNx today: Trainer, factory optimizer on blocks.* + built-in AdamW on tok_embed/norm_out
+trainer loss 3.4782 -> 1.5330
+== (d) warm resume: 4 epochs straight vs 2 epochs + stateful resume for 2 more
+max |param diff| straight vs resumed: 0.00e+00
+== efficiency (CPU time, 1 thread, min of 5 repeats)
+per step amortized: raw 4.49 ms | NNx 11.81 ms (2.63x); steady-state: raw 4.42 ms | NNx 5.59 ms (1.26x)
+LOC (non-blank, non-comment): core 39 | research loop 17 | NNx glue 55
+exit=0

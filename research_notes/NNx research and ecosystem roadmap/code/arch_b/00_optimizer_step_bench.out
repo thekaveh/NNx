@@ -1,0 +1,10 @@
+parameters: 263,168
+AdamW (torch, foreach=False)       step   0.654 ms ( 1.00x AdamW)  state 2.00 floats/param
+AdamW (torch, foreach=True)        step   0.750 ms ( 1.15x AdamW)  state 2.00 floats/param
+AdamW + WSD step pre-hook (18)     step   0.673 ms ( 1.03x AdamW)  state 2.00 floats/param
+torch.optim.Muon + AdamW (14 C)    step   4.960 ms ( 7.58x AdamW)  state 1.00 floats/param
+core MuonWithAuxAdamW (14 A/B)     step   8.157 ms (12.47x AdamW)  state 1.00 floats/param
+core SOAP (15)                     step  10.631 ms (16.25x AdamW)  state 5.98 floats/param
+core Schedule-Free AdamW (16)      step   0.819 ms ( 1.25x AdamW)  state 4.00 floats/param
+core AdEMAMix (17)                 step   1.062 ms ( 1.62x AdamW)  state 3.00 floats/param
+exit=0

@@ -1,0 +1,29 @@
+== (a) research reference: replace_norms(ResearchLM) + raw AdamW loop
+  layernorm raw loss 3.6378 -> 1.0297
+  dyt       raw loss 3.5053 -> 1.7138
+  derf      raw loss 3.5134 -> 1.6384
+== the research helper on NNx's own TransformerNN:
+  norms replaced by replace_norms(): 0 | NNx RMSNorm modules left: 5
+== (b) NNx today: DyT/Derf inside TransformerNN via a registered factory + CausalLMTask
+  rmsnorm a0=0.5: train loss 3.4782 -> 1.6062 | val nll 1.6300 tok_acc 0.785 | norm modules: ['RMSNorm']
+  dyt   a0=0.5: train loss 3.4659 -> 2.8025 | val nll 2.7603 tok_acc 0.098 | norm modules: ['DyT']
+  derf  a0=0.5: train loss 3.4659 -> 2.6319 | val nll 2.5880 tok_acc 0.129 | norm modules: ['Derf']
+  dyt   a0=2.0: train loss 3.4664 -> 1.9885 | val nll 1.9818 tok_acc 0.283 | norm modules: ['DyT']
+  derf  a0=2.0: train loss 3.4666 -> 1.9122 | val nll 1.9165 tok_acc 0.299 | norm modules: ['Derf']
+  learned DyT alphas (init 0.5): [0.5772, 0.5977, 0.5745, 0.5961, 0.6048]
+== DyT in NNx's ViT (factory over ViTNN), default supervised step, 8x8 toy images
+  ViT rmsnorm  held-out acc 0.992 loss 0.0431
+  ViT dyt      held-out acc 0.992 loss 0.0538
+  ViT derf     held-out acc 0.992 loss 0.0536
+== parity (DyT LM): same factory + seed, raw PyTorch loop vs NNx loop
+  max |loss_nnx - loss_raw| over 36 steps = 7.15e-07; max |param diff| = 5.29e-07
+  rebuilt from LAST: TransformerNN same logits: True
+== efficiency (CPU time, 1 thread, min of 5 repeats)
+  rmsnorm  amortized/step raw 4.48 ms | NNx 11.55 ms (2.58x); steady-state raw 4.47 ms | NNx 5.52 ms (1.24x)
+  dyt      amortized/step raw 4.88 ms | NNx 12.19 ms (2.50x); steady-state raw 4.38 ms | NNx 5.77 ms (1.32x)
+  norm fwd+bwd (64x16x256): nn.RMSNorm  0.416 ms
+  norm fwd+bwd (64x16x256): NNx RMSNorm 0.420 ms
+  norm fwd+bwd (64x16x256): DyT         0.998 ms
+  norm fwd+bwd (64x16x256): Derf        3.794 ms
+LOC (non-blank, non-comment): core 26 | research model+loop 26 | NNx glue 46
+exit=0
