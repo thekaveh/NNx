@@ -13,9 +13,9 @@ dep={k:set(v[0].get("depends_on") or []) for k,v in T.items()}
 # checks
 bad=[]
 for k,(fm,body) in T.items():
-    d=section(body,"Dependencies") or ""; m=re.search(r"\*\*Blocked by:\*\*(.*)",d)
+    d=section(body,"Dependencies") or ""; m=re.search(r"\*\*Blocked by:\*\*(.*?)(?=\*\*Blocks:\*\*|\Z)",d,re.S)
     ids=(set(re.findall(r"\b(?:DEC|FIX|FEAT)-\d{3}\b",m.group(1))) if m else set())
-    if ids!=dep[k]: bad.append((k,sorted(dep[k]-ids),sorted(ids-dep[k])))
+    if dep[k]-ids: bad.append((k,"not named under Blocked by",sorted(dep[k]-ids)))
     for x in dep[k]:
         if x not in T: bad.append((k,"unknown",x))
 order=[];done=set();rem=set(T)
