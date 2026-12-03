@@ -89,6 +89,7 @@ from .schema import (
 __all__ = [
     "FORMAT",
     "RECORD_FORMAT",
+    "REPORT_VERSION",
     "BenchmarkError",
     "BenchmarkReport",
     "Budget",
@@ -116,6 +117,9 @@ __all__ = [
 
 FORMAT = "nnx.decision-benchmark/1"
 RECORD_FORMAT = "nnx.decision-record/1"
+# 2: the sample set digests the samples' inputs, and the scored records' revisions and prompt identities are
+# recorded. A report without the key (NNx 0.5.0 and earlier) is version 1.
+REPORT_VERSION = 2
 STATUSES = ("answered", "unsupported", "failed")
 METRICS = ("accuracy", "macro_f1", "nll", "brier", "ece", "selective_coverage", "selective_risk")
 UNITS = {
@@ -1501,6 +1505,7 @@ class BenchmarkReport:
     def state(self) -> dict[str, Any]:
         state = {
             "format": FORMAT,
+            "report_version": REPORT_VERSION,
             "split": self.split,
             "provider": self.provider,
             "metric_identity": _plain(self.metric_identity),
@@ -1618,7 +1623,10 @@ def _report_state(report: Any) -> dict[str, Any]:
     missing = sorted({"split", "metric_identity", "slices"} - set(state))
     if missing or not isinstance(state["slices"], Mapping):
         raise BenchmarkError(f"a {FORMAT} report needs split, metric_identity and slices; missing {missing}")
-    return dict(state)
+    version = state.get("report_version", 1)
+    if isinstance(version, bool) or version not in (1, REPORT_VERSION):
+        raise BenchmarkError(f"a {FORMAT} report has report_version 1 (absent) or {REPORT_VERSION}, got {version!r}")
+    return {**state, "report_version": version}
 
 
 def compare_reports(
@@ -1628,7 +1636,13 @@ def compare_reports(
     metric identity, the same model revisions and prompt identities, and —
     when both record it — the same sample set (a :class:`BenchmarkReport` or
     a saved report's state); anything else raises :class:`BenchmarkError`. A
-    metric unavailable on either side has no delta."""
+    metric unavailable on either side has no delta.
+
+    A report saved before ``report_version`` 2 (NNx 0.5.0 or earlier) did not
+    digest sample inputs or record revisions and prompt identities: compared
+    with a newer report, only the split and metric identity are checked,
+    with a ``UserWarning``. Two such reports are checked as NNx 0.5.0
+    checked them."""
     left, right = _report_state(a), _report_state(b)
     if left["split"] != right["split"]:
         raise BenchmarkError(f"the reports cover different splits: {left['split']!r} and {right['split']!r}")
@@ -1636,16 +1650,26 @@ def compare_reports(
         raise BenchmarkError(
             f"the reports use different metric identities: {left['metric_identity']} and {right['metric_identity']}"
         )
-    sets = (left.get("sample_set"), right.get("sample_set"))
-    if None not in sets and sets[0] != sets[1]:
-        raise BenchmarkError(
-            f"the reports scored different samples of split {left['split']!r}: {sets[0]} and {sets[1]}"
+    if left["report_version"] != right["report_version"]:
+        # A report saved before report_version 2 (NNx 0.5.0) digested no sample inputs and recorded no revisions or
+        # prompt identities: neither is comparable with a newer report's, so only the checks above apply.
+        warnings.warn(
+            "compare_reports: one report was saved before NNx recorded sample inputs and revisions; "
+            "only its split and metric identity are compared",
+            UserWarning,
+            stacklevel=2,
         )
-    # A report without the key recorded no revision or prompt, which is the same as none.
-    for key, what in (("revisions", "model revisions"), ("prompt_identities", "prompt identities")):
-        recorded = (list(left.get(key) or []), list(right.get(key) or []))
-        if recorded[0] != recorded[1]:
-            raise BenchmarkError(f"the reports scored with different {what}: {recorded[0]} and {recorded[1]}")
+    else:
+        sets = (left.get("sample_set"), right.get("sample_set"))
+        if None not in sets and sets[0] != sets[1]:
+            raise BenchmarkError(
+                f"the reports scored different samples of split {left['split']!r}: {sets[0]} and {sets[1]}"
+            )
+        # A report without the key recorded no revision or prompt, which is the same as none.
+        for key, what in (("revisions", "model revisions"), ("prompt_identities", "prompt identities")):
+            recorded = (list(left.get(key) or []), list(right.get(key) or []))
+            if recorded[0] != recorded[1]:
+                raise BenchmarkError(f"the reports scored with different {what}: {recorded[0]} and {recorded[1]}")
     deltas: dict[str, dict[str, Optional[float]]] = {}
     for name in sorted(set(left["slices"]) & set(right["slices"])):
         row = {}

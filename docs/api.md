@@ -4549,6 +4549,16 @@ nnx.decisions.benchmark.compare_reports(a: 'Union[BenchmarkReport, Mapping[str, 
 
 ``b - a`` per slice and metric, for two reports of the same split and metric identity, the same model revisions and prompt identities, and — when both record it — the same sample set (a `BenchmarkReport` or a saved report's state); anything else raises `BenchmarkError`. A metric unavailable on either side has no delta.
 
+**Details**
+
+```text
+A report saved before ``report_version`` 2 (NNx 0.5.0 or earlier) did not
+digest sample inputs or record revisions and prompt identities: compared
+with a newer report, only the split and metric identity are checked,
+with a ``UserWarning``. Two such reports are checked as NNx 0.5.0
+checked them.
+```
+
 
 #### `nnx.decisions.benchmark.permute_options`
 
