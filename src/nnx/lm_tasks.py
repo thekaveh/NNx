@@ -53,6 +53,7 @@ from typing import Any, Optional
 
 import torch
 
+from ._dtypes import full_precision
 from ._validation import require_integer
 from .components import ComponentSpec
 from .monitors import _refuse_extra_metrics
@@ -91,7 +92,7 @@ def _integer(value: Any, what: str) -> int:
 def _token_nll(flat: torch.Tensor, chosen: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """``(logsumexp, per-token NLL)`` of ``(n, V)`` logits, in float32 or
     wider: half precision would round confident tokens' NLL to 0."""
-    x = flat.float() if flat.dtype in (torch.float16, torch.bfloat16) else flat
+    x = full_precision(flat)
     lse = torch.logsumexp(x, dim=-1)
     return lse, lse - x.gather(1, chosen.unsqueeze(1)).squeeze(1)
 
