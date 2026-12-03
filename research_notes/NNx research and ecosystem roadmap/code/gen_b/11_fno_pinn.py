@@ -123,11 +123,16 @@ F_RHS = lambda x: -(math.pi ** 2) * torch.sin(math.pi * x)
 
 class PINNObjective(Objective):
     """Residual + boundary terms. Collocation points come from the objective's own generator (as DiffusionObjective
-    draws its noise), so the loader is just a step counter.
-    # not in NNx yet: no checkpointed RNG component / physics-loss helper; this generator is not saved on resume."""
+    draws its noise), so the loader is just a step counter. NNx discovers the objective as a checkpointable component
+    (nn_model.py:5512-5514, components.py:130-143), so the three methods below save the collocation RNG with each
+    checkpoint generation and restore it on resume.
+    # not in NNx yet: a physics-loss helper (input-gradient residual terms); the residual is hand-written below."""
     def __init__(self, n_col=128, bc_weight=10.0, seed=0):
         super().__init__(); self.n_col, self.bc_weight = n_col, bc_weight
         self.gen = torch.Generator().manual_seed(seed)
+    def component_spec(self): return ComponentSpec("gen_b.pinn_collocation_rng", version=1)
+    def component_state(self): return {"rng": self.gen.get_state()}
+    def load_component_state(self, state, *, version): self.gen.set_state(state["rng"])
     def __call__(self, ctx):
         net = ctx.model.net
         x = torch.rand(self.n_col, 1, generator=self.gen).requires_grad_(True)

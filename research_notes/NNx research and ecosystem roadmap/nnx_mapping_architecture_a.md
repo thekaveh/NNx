@@ -82,7 +82,7 @@ In every script the model code is raw PyTorch (the research core plus a small LM
 Every `# not in NNx yet` marker in the scripts:
 - **01:**
   - generation loop: GenerativeNNModel refuses registered nets, one str prompt, no token ids — `01_gated_attention.py:141`;
-  - no seam between the SDPA output and `w_o` for a gate — `:152` (NNx's attention goes straight from `multi_head_causal_attention` to `self.w_o`: `src/nnx/nn/net/transformer_layers.py:311-313`);
+  - no seam between the SDPA output and `w_o` for a gate — `:152` (NNx's attention goes straight from `multi_head_causal_attention` to `self.w_o`: `src/nnx/nn/net/transformer_layers.py:311-314`);
   - no GQA / qk_norm in `TransformerNN` — `:167` (`NNTransformerParams` fields: vocab, layers, heads, d_model, ffn mult, context, rope base, dropouts, tied embeddings — builder methods `src/nnx/nn/params/nn_transformer_params_builder.py:102-213`).
 - **02:**
   - GDN/KDA mixer and hybrid layer pattern — `02_gated_deltanet.py:172`;
@@ -132,7 +132,7 @@ Per-method sizes: gated attention S; MoE M; mHC M; AttnRes M; MTP M (C for specu
 ### Cited Findings
 **Evidence the proposals rest on**
 - **P-STEP-HOOKS:** `on_optimizer_update` fired 0 times over 8 default-step updates, and 48 of 48 in objective runs — `05_moe_auxfree.out`.
-- **P-NAMED-PARAMS:** a registered optimizer factory with `param_groups=[NNParamGroupSpec('*.mix.*')]` receives 2 groups with keys `['lr','params','weight_decay']` (sizes [12, 14]). With a typo, `'*.mixx.*'`, it receives 1 group of 26 and no error — `07_mhc.out`. Code: groups carry only `params` / `lr` / `weight_decay` (`src/nnx/finetune/param_groups.py:209-236`), and empty buckets are skipped silently (`:209-211`). The factory contract is documented at `src/nnx/optimizers.py:33-45`. `NNParamGroupSpec` fields are `name_pattern`, `lr`, `lr_multiplier`, `weight_decay` (`src/nnx/finetune/param_groups.py:67-70`).
+- **P-NAMED-PARAMS:** a registered optimizer factory with `param_groups=[NNParamGroupSpec('*.mix.*')]` receives 2 groups with keys `['lr','params','weight_decay']` (sizes [12, 14]). With a typo, `'*.mixx.*'`, it receives 1 group of 26 and no error — `07_mhc.out`. Code: groups carry only `params` / `lr` / `weight_decay` (`src/nnx/finetune/param_groups.py:212-241`), and empty buckets are skipped silently (`:210-211`). The factory contract is documented at `src/nnx/optimizers.py:33-45`. `NNParamGroupSpec` fields are `name_pattern`, `lr`, `lr_multiplier`, `weight_decay` (`src/nnx/finetune/param_groups.py:67-70`).
 - **Glob collision:** `'*w_*'` (meant for AttnRes pseudo-queries) also matches 8 NNx attention matrices, because NNx names them `w_qkv` / `w_o` — `08_attnres.out`; `src/nnx/nn/net/transformer_layers.py:258-259`.
 - **Cache validation** refuses latent entries ("must be rank 4") — `03_mla.out`; `src/nnx/nn/net/transformer_nn.py:159`. It also fixes the head count to `n_heads`, which blocks GQA caches — `:169`.
 - **Residual add** is hard-coded in `TransformerBlock.forward` — `src/nnx/nn/net/transformer_layers.py:359-360`. The block loop passes a single tensor — `src/nnx/nn/net/transformer_nn.py:97-98`, `:196-197`.
@@ -146,7 +146,7 @@ Per-method sizes: gated attention S; MoE M; mHC M; AttnRes M; MTP M (C for specu
 - **Where:**
   - `src/nnx/nn/params/nn_transformer_params.py` (fields)
   - `src/nnx/nn/params/nn_transformer_params_builder.py` (builder methods)
-  - `src/nnx/nn/net/transformer_layers.py` (`TransformerBlock` takes `attn` / `ffn` modules built by a `build_block(params, layer_idx)` function, instead of constructing `MultiHeadCausalAttention` / `SwiGLU` inline at `:341-350`)
+  - `src/nnx/nn/net/transformer_layers.py` (`TransformerBlock` takes `attn` / `ffn` modules built by a `build_block(params, layer_idx)` function, instead of constructing `MultiHeadCausalAttention` / `SwiGLU` inline at `:341-349`)
   - `src/nnx/nn/net/transformer_nn.py` (the block loop at `:97-98` / `:196-197` runs over a `ResidualStream` object: `init(x) -> state`, `sublayer(state, fn, layer_idx) -> state`, `readout(state) -> x`; the default `AddResidual` reproduces today's numbers)
   - new mixer files listed per method below.
 - **New fields** (each omitted from `state()` at its default):
@@ -206,7 +206,7 @@ Per-method sizes: gated attention S; MoE M; mHC M; AttnRes M; MTP M (C for specu
   - `NNParamGroupSpec.tag: Optional[str] = None`, omitted from `state()` when None (`:67-70`, `:132-146`);
   - `build_param_groups` (`:151-249`) adds `"tag"` and `"param_names"` to each group dict (the default group gets tag `"default"`).
 - **Contract:** `src/nnx/optimizers.py:33-45` is updated to say factories receive these keys. The built-in torch optimizers get the dicts with them removed (inference: removing them is the safe choice; whether torch tolerates the extra keys was not tested).
-- **Refusal:** a spec that matches no trainable parameter warns by default and raises under `strict_param_groups` (today it is skipped silently at `:209-211`).
+- **Refusal:** a spec that matches no trainable parameter warns by default and raises under `strict_param_groups` (today it is skipped silently at `:210-211`).
 - **Tests:** `tests/test_finetune_param_groups.py`, `tests/test_optimizer_factories.py`.
 - **Size:** S.
 
@@ -216,7 +216,7 @@ Per-method sizes: gated attention S; MoE M; mHC M; AttnRes M; MTP M (C for specu
 
 1. **Gated attention: S** (gate only); **M** with GQA + qk_norm.
    - `src/nnx/nn/net/transformer_layers.py` `MultiHeadCausalAttention.__init__(..., gate: Literal["none","headwise","elementwise"]="none", n_kv_heads: int|None=None, qk_norm: bool=False)`.
-   - Gate: `self.w_gate = nn.Linear(d_model, d_model if elementwise else n_heads, bias=False)`. In `forward`, `attn_out = attn_out * sigmoid(w_gate(x))` (broadcast per head for headwise), applied between `:312` and `w_o` at `:313`.
+   - Gate: `self.w_gate = nn.Linear(d_model, d_model if elementwise else n_heads, bias=False)`. In `forward`, `attn_out = attn_out * sigmoid(w_gate(x))` (broadcast per head for headwise), applied after the head merge at `:313` and before `w_o` at `:314`.
    - qk_norm: `RMSNorm(head_dim)` on q, k before RoPE.
    - GQA: K/V projections with `n_kv_heads`, then repeat (or SDPA `enable_gqa`). Cache validation then expects `n_kv_heads` (`transformer_nn.py:169`).
    - Cache unchanged (the gate depends only on x).
@@ -284,9 +284,9 @@ Per-method sizes: gated attention S; MoE M; mHC M; AttnRes M; MTP M (C for specu
 ## 4. Efficiency: per-step CPU time, LOC, and GPU gains or losses
 
 ### Takeaway
-- **CPU.** Per committed update, NNx costs 1.00–1.23× the raw loop at the tiny shapes; ratios at 7–60 ms steps are noisy on a shared box.
-- **Where the overhead comes from.** A plain LM measured with 3 interleaved repeats gives 1.13× (tiny) and 1.14× (d=128, T=128). About half is NNx's update engine (+4% to +7%) and half `CausalLMTask`'s loss kernel (+4%). `train()` as a whole costs a further 1.2–1.7× per step for per-epoch validation and checkpoints.
-- **LOC.** "NNx today" is about the same as the research script (77–133 vs 77–122 lines), because the research loop is short and NNx's wiring is similar in size. What NNx adds is reload, eval, lineage and hooks. The PROPOSED versions are 8–11 lines.
+- **CPU.** Per committed update, NNx costs 1.00–1.23× the raw loop at the tiny shapes. The one outlier, DSA's frozen-trunk warm-up at ×1.58, was ×1.05 in another run; ratios at 7–60 ms steps are noisy on a shared box.
+- **Where the overhead comes from.** A plain LM measured with 3 interleaved repeats gives 1.13× (tiny) and 1.14× (d=128, T=128). About half is NNx's update engine (+4% to +7%) and half `CausalLMTask`'s loss kernel (+4%). `train()` as a whole costs a further 1.2–1.8× per step for per-epoch validation and checkpoints.
+- **LOC.** "NNx today" is about the same as the research script (79–133 vs 77–122 lines), because the research loop is short and NNx's wiring is similar in size. What NNx adds is reload, eval, lineage and hooks. The PROPOSED versions are 8–11 lines.
 - **GPU.** NNx loses on four points:
   - its own attention passes a float mask, which is not Flash-eligible on CUDA;
   - `compile=` is refused for every one of these runs;
@@ -356,7 +356,7 @@ Per-method sizes: gated attention S; MoE M; mHC M; AttnRes M; MTP M (C for specu
 - NNx's CPU overhead at research scale is a modest constant factor, about 1.1–1.2× per step. Part of it, the loss kernel, buys precision. The rest is engine bookkeeping: per-term syncs, the finite-gradient check, and gradient buffers. On GPU the host syncs matter more than their CPU cost suggests, because each one stops the CPU from queueing kernels ahead. That is an inference: no GPU was available.
 - The largest GPU loss for "native" NNx variants is the float-mask attention.
   - A fix: pass `is_causal=True` when there is no cache and no dropout, and no mask for single-token decode.
-  - It is an S-size change in `transformer_layers.py:300-311` and should come with any P-TFM-OPTS work.
+  - It is an S-size change in `transformer_layers.py:292-311` and should come with any P-TFM-OPTS work.
   - The research modules wrapped by `ModelSpec` keep their own `is_causal` SDPA and do not suffer this.
 - Because `compile=` and DDP both exclude objectives, and LM training here requires an objective (the default step cannot train (B, T, V) logits), every method in this set trains eager and single-process in NNx today. A user can still call `torch.compile` on submodules inside the factory (not tested here).
 - LOC does not favour NNx today. The PROPOSED APIs would cut user code to about 10 lines because the model and decode code move into NNx; the training-loop code is already gone.
@@ -447,11 +447,13 @@ Three methods need new cache kinds: Gated DeltaNet/KDA (recurrent state), MLA (l
 ### Takeaway
 All eight are **A to train today** through a registered factory and `CausalLMTask`, with exact engine parity. Because generation needs a hand loop, the end-to-end grade (train + reload + generate through NNx) is A− for those with plain caches and C for the three needing new cache kinds. Getting first-class `NNTransformerParams` support is B for six methods and C for GDN/KDA and DSA (new mixers, cache kinds and optional kernels).
 
-Grade scale, as in `research_architecture_optimization.md:888-893`:
-- A: expressible now with the public API;
-- B: small or medium NNx additions for first-class support;
-- C: a new subsystem (cache protocol, kernels, speculative decoding);
+Grade scale (the shared rubric, `research_generative_representation_science.md:5`):
+- A: works today with NNx APIs;
+- B: small NNx addition;
+- C: major change;
 - D: out of scope.
+
+"A−" here means A, but with a hand-written decode loop instead of `GenerativeNNModel.generate`.
 
 ### Cited Findings
 | # | Method | Train today | Generate today | First-class (size) | Evidence |
