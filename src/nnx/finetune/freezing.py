@@ -22,6 +22,22 @@ import fnmatch
 from torch import nn
 
 
+def _set_requires_grad(module: nn.Module, patterns: tuple[str, ...], flag: bool, fn: str) -> int:
+    """Set ``requires_grad=flag`` on every parameter of ``module`` whose
+    dotted name matches any fnmatch glob in ``patterns``; return how many
+    changed. ``fn`` (``"freeze"`` / ``"unfreeze"``) names the caller in the
+    refusal of an empty ``patterns``."""
+    if not patterns:
+        raise ValueError(f"{fn}() requires at least one pattern; pass '*' to {fn} every parameter")
+    n = 0
+    for name, param in module.named_parameters():
+        if any(fnmatch.fnmatchcase(name, p) for p in patterns):
+            if param.requires_grad != flag:
+                n += 1
+            param.requires_grad = flag
+    return n
+
+
 def freeze(module: nn.Module, *patterns: str) -> int:
     """Set ``requires_grad=False`` on every parameter under ``module``
     whose dotted name matches any of ``patterns``.
@@ -44,29 +60,13 @@ def freeze(module: nn.Module, *patterns: str) -> int:
         The number of parameters newly frozen (i.e., previously had
         ``requires_grad=True``). Useful for assertion / logging.
     """
-    if not patterns:
-        raise ValueError("freeze() requires at least one pattern; pass '*' to freeze every parameter")
-    n = 0
-    for name, param in module.named_parameters():
-        if any(fnmatch.fnmatchcase(name, p) for p in patterns):
-            if param.requires_grad:
-                n += 1
-            param.requires_grad = False
-    return n
+    return _set_requires_grad(module, patterns, False, "freeze")
 
 
 def unfreeze(module: nn.Module, *patterns: str) -> int:
     """Mirror of :func:`freeze` — set ``requires_grad=True`` on matching
     parameters. Returns the count newly unfrozen."""
-    if not patterns:
-        raise ValueError("unfreeze() requires at least one pattern; pass '*' to unfreeze every parameter")
-    n = 0
-    for name, param in module.named_parameters():
-        if any(fnmatch.fnmatchcase(name, p) for p in patterns):
-            if not param.requires_grad:
-                n += 1
-            param.requires_grad = True
-    return n
+    return _set_requires_grad(module, patterns, True, "unfreeze")
 
 
 def frozen(module: nn.Module) -> list[str]:
