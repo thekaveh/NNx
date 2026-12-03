@@ -1,0 +1,6 @@
+[FNO/NNx] val rel-L2 epoch1=0.0895 last=0.0059; test rel-L2 @32x32=0.0060 @64x64 (zero-shot)=0.0060; trivial u=0 baseline=1.0
+[FNO/NNx default step + TaskSpec.regression] 2 epochs val mse=7.95e-07 mae=6.30e-04
+[FNO/NNx bf16] trained one step under bf16 autocast; 1x1-conv output torch.bfloat16 -> rfft2 output torch.complex64 (autocast runs FFT in fp32)
+[PINN/NNx] 1500 steps; max|u - sin(pi x)| epoch1=0.006 last=0.0044; residual rms last=0.016
+[PINN/NNx components] LAST checkpoint holds component state for: ['gen_b.pinn_collocation_rng', 'nnx.update_engine']
+[PINN/raw ref] max error vs sin(pi x) = 0.0101
