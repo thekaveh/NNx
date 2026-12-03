@@ -43,6 +43,7 @@ L+=["","- **READY:** start once the tickets in `Blocked by` have merged.",
 "- **Order:** a work order that respects every dependency, highest priority first.",
 "- **Labels:** every ticket also carries `review: 2026-11-27`.",
 "- **Posted** on 2026-11-28 as issues #861–#1003 (see the Issue column). `_meta/posted.json` maps each ID to its issue number, so `_meta/post_tickets.py` will not post them again.",
+"- **Follow-up batch** (2026-12-02): after checking every closed ticket against its acceptance criteria (`../SWEEP-closed-tickets-2026-12-02.md`), FIX-151…FIX-158, FEAT-142 and FEAT-143 were written against develop `9dff2a3` and posted as #1136–#1145. FIX-128, FIX-129, FIX-131 and FIX-133 were rewritten against `9dff2a3`; FIX-133 (#890) was reopened and FIX-144 (#901) closed as not planned.",
 "- **Board:** these are issues in the repository's Issues list. To put every issue on a GitHub Projects board and keep its Status in step, run `python3 _meta/sync_project.py` (dry run), then `--yes`. It needs `gh` with the `project` scope.","",
 "| Order | ID | Issue | Title | Pri | Size | Status | Blocked by | Sources | Board history |","|---:|---|---|---|---|---|---|---|---|---|"]
 for k in sorted(T,key=key):

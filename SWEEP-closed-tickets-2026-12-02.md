@@ -274,17 +274,41 @@ These are not implementation defects. The ticket's own check could not give the 
 
 ---
 
-## 5. Board follow-ups (nothing here has been changed on GitHub)
+## 5. Board follow-ups (applied on 2026-12-02)
 
-1. **Reopen #890**, or file a follow-up for D1.
-2. **#888 FIX-131** (open) assumes opt-in packing. Rewrite it for the new default, and fold in D14's "prompt with no valid token" refusal.
-3. **#901 FIX-144** (open) targets a deprecation that #1004 removed. Close it as obsolete, or re-aim it.
-4. **#885 / #886** (open) cite stale line numbers after FIX-121 and FIX-149 (see D3). Refresh them, and decide whether `tensorboard` and `wandb` join #886 or get a new ticket.
-5. **#868 FIX-111** (open) still owns the stale `docs/hub.md:167` sentence that #867 left.
-6. **New tickets suggested:** one per defect D3–D14 that you want fixed. D2 and D14 can be one ticket. D6 and D7 can be one, and so can D8 and D9, and D11 and D12.
-7. **Out of scope, possibly worth tickets:**
-   - the `0.0` metrics in `nn_model.py:1878-1881` (the all-masked microbatch);
-   - the 21 remaining `BLE001` markers in `tests/ddp_scenarios.py` and example 11.
+The owner chose the recommended option everywhere. Every defect was first re-checked against develop `9dff2a3` (39 commits after `87dda79b`), and all of them still reproduce there. The tickets cite `9dff2a3`.
+
+**Existing issues**
+
+| Issue | Action | Covers |
+|---|---|---|
+| #890 FIX-133 | Reopened, retitled ("Document that `test_split_id` is required, and the new threshold refusals") and rewritten | D1 |
+| #888 FIX-131 | Retitled ("Document DPO's no-valid-token refusals and the `prompt_packing` default") and rewritten. It now also fixes `docs/dpo.md` L142 and moves the CHANGELOG bullet to `### Changed`, so no second ticket edits the same text. | D2, D14 |
+| #901 FIX-144 | Closed as not planned: #1004 removed the deprecation it guarded | — |
+| #885 FIX-128, #886 FIX-129 | Line references refreshed. Each corrects one step: FIX-128 step 3's import placement, FIX-129 step 2's replace range | (D3 note) |
+
+**New issues**
+
+| Issue | Ticket | Covers | Note |
+|---|---|---|---|
+| #1136 | FIX-151, register every on-use optional package and derive the registry test from `src` | D3 | Also registers `onnx` and `onnxruntime` (used by `export_conformance`), which the sweep missed |
+| #1137 | FIX-152, count a TorchScript module's tensors as read in `to_onnx`'s check | D4 | Narrower than skipping the whole net: an unused eager tensor beside a scripted submodule is still reported. `torch.jit.trace` output is covered |
+| #1138 | FIX-153, validate a bundle's recorded source run id with platform-independent rules | D5 | Option (a) |
+| #1139 | FIX-154, refuse sparse, quantized and meta tensors by key in `export_to_safetensors` | D6, D7 | |
+| #1140 | FIX-155, encode checkpoint metadata before creating the directory, and fix the `_from_pretrained` docstring | D8, D9 | Option (a) |
+| #1141 | FIX-156, GGUF caveat in `docs/index.md` | D10 | Adds a test that keeps the README and home-page capability lists identical |
+| #1142 | FIX-157, describe every-path matching in `nnx.prune` and test the swap-once filter | D11, D12 | |
+| #1143 | FIX-158, re-quantize the README banner | D13 | Measured on a 64×64 corner: 4 colours before, 23 after (289 in the original) |
+| #1144 | FEAT-142, report an all-masked microbatch's metrics as unset | §3 note on #877 | Confirmed user-visible: the 0.0s reach per-step records, `idps.csv`, and TensorBoard/W&B |
+| #1145 | FEAT-143, remove the 21 inert `noqa: BLE001` markers in `tests/` and example 11 | §3 note on #916 | |
+
+**Still open, unchanged:** #868 FIX-111 owns the stale `docs/hub.md:167` sentence that #867 left.
+
+**Noticed while writing the tickets (not ticketed):**
+- **The default step and `supervised_objective()` disagree on loss.** The default step records `loss=0.0` for an all-masked microbatch that opens its accumulation window, while `supervised_objective()` records `None`. `SupervisedObjective`'s docstring says the two agree. This is listed in FEAT-142's Scope: Out.
+- **A `@torch.jit.script` function** called from an eager forward still gets a false "never reads" warning. A fix would replace FIX-107's mechanism. This is listed in FIX-152's Scope: Out.
+
+**Projects board:** this session can change only the Issues list. To bring a GitHub Projects board in step, run `python3 review-tickets/_meta/sync_project.py`, then `--yes`, with `gh` holding the `project` scope.
 
 ---
 
