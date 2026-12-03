@@ -26,13 +26,13 @@ FEAT-162: NNx logs to TensorBoard and W&B only; `docs/comparison.md` lists MLflo
 | MLflow / Comet / Neptune / Aim | Not shipped | Yes |
 ```
 
-`nnx._optional.DOMAIN_EXTRAS` (`src/nnx/_optional.py` L26–L41) has no `mlflow` entry, and `pyproject.toml` has no `mlflow` extra.
+`nnx._optional.DOMAIN_EXTRAS` (`src/nnx/_optional.py` L25–L41 at `a237f15`; L31–L52 after FIX-151 (#1136)) has no `mlflow` entry, and `pyproject.toml` has no `mlflow` extra.
 
 **Why it matters.** MLflow is the most common self-hosted experiment tracker. The roadmap study (reports/NNx research and ecosystem roadmap.md, [report](https://github.com/thekaveh/NNx/blob/173f95b/reports/NNx%20research%20and%20ecosystem%20roadmap.md)) puts "a Logger protocol with MLflow/CSV" second in its top-10 list (training-frameworks survey), and its infrastructure survey says how: "an MLflow logger should log `run.id`, the attempt id and the manifest SHA-256 as tags", so an MLflow run leads back to NNx's content-addressed run and its provenance.
 
 **History.**
 - FEAT-161 adds the `Logger` base (`log_hparams`, `log_metrics`, `finalize`), the tags `nnx.run_id` / `nnx.provenance_fingerprint` / `nnx.attempt_id`, and `src/nnx/loggers.py`. This ticket adds one class to that file.
-- #1136 (FIX-151, open) registers `tensorboard`, `wandb` and four other packages in `DOMAIN_EXTRAS` and replaces the hard-coded set in `tests/test_optional_extras.py` with one derived from `src`. Whichever lands second rebases: if #1136 is first, skip step 3's test edit (the derived test finds `require("mlflow", ...)`); if this ticket is first, #1136 keeps the `"mlflow"` entry.
+- FIX-151 (#1136, open, P2) lands before this ticket. It registers `tensorboard`, `wandb` and four other packages in `DOMAIN_EXTRAS` (after `"onnxscript"`, ending with `"IPython": ("notebook", "ipython"),`), rewrites the `_optional.py` module docstring, and replaces the hard-coded set in `tests/test_optional_extras.py` with a scan of `src/nnx` that reads import statements and `require("<module>", ...)` literals. Steps 2 and 3 are written against the code as FIX-151 leaves it.
 - #885 and #886 (FIX-128, FIX-129, open) route other on-use imports through `nnx._optional.require`; this ticket follows the same pattern from the start.
 - #999 (DEC-023, open) is about the `dev` and `docs` extras only; a user-facing `mlflow` extra is outside that decision.
 
@@ -41,7 +41,7 @@ FEAT-162: NNx logs to TensorBoard and W&B only; `docs/comparison.md` lists MLflo
 - *MLflow limits* (`mlflow.utils.validation`): a param value is at most 6000 characters; one `log_batch` takes at most 100 params and 1000 metrics.
 - *`mlflow-skinny`*: the MLflow tracking client without the server, UI and ML-library dependencies; `import mlflow` works with it. Version 3.18.0 resolves in NNx's lock (see step 4).
 - *File store*: a `file:` tracking URI stores runs in a directory. MLflow 3.x keeps it in maintenance mode and raises when it is opened unless `MLFLOW_ALLOW_FILE_STORE=true` is set (`mlflow/environment_variables.py`: "Set to ``True`` to opt out of the error raised when instantiating the file-based stores"). The tests set it; users pass an `http(s)://` server URI or set it themselves.
-- *`nnx._optional.require(module, feature)`* (L50–L69) imports a registered package and, when it is missing, raises `ImportError(f"{feature} needs {package}: {install_hint(package)}")`, where `install_hint` gives `pip install "thekaveh-nnx[<extra>]" (or pip install <requirement>)`.
+- *`nnx._optional.require(module, feature)`* (L50–L69 at `a237f15`, L61–L80 after FIX-151) imports a registered package and, when it is missing, raises `ImportError(f"{feature} needs {package}: {install_hint(package)}")`, where `install_hint` gives `pip install "thekaveh-nnx[<extra>]" (or pip install <requirement>)`.
 - *Run-id invariant*: callbacks are not part of `NNRun.state()`; nothing here changes a run id.
 
 **Proposal.**
@@ -130,9 +130,11 @@ class MLflowLogger(Logger):
 
    With `mlflow` missing, `MLflowLogger("x")` raises `ImportError: MLflowLogger needs mlflow: pip install "thekaveh-nnx[mlflow]" (or pip install 'mlflow-skinny>=3.0')`.
 
-2. `src/nnx/_optional.py`: add to `DOMAIN_EXTRAS`, after the `"onnxscript"` entry, `"mlflow": ("mlflow", "'mlflow-skinny>=3.0'"),`, and in the module docstring (L7–L8, wrapped) change "``optuna``, ``hub`` and ``onnx-dynamo`` extras" to "``optuna``, ``hub``, ``onnx-dynamo`` and ``mlflow`` extras".
+2. `src/nnx/_optional.py`, as FIX-151 (#1136) leaves it:
+   - In `DOMAIN_EXTRAS`, on a new line directly after `"wandb": ("wandb", "wandb"),`, add `"mlflow": ("mlflow", "'mlflow-skinny>=3.0'"),`.
+   - In the module docstring's extras list (L8 after FIX-151), replace ``` ``tensorboard``, ``wandb`` and ``notebook`` ``` with ``` ``tensorboard``, ``wandb``, ``mlflow`` and ``notebook`` ```. Change only those words; do not re-wrap the paragraph (ruff ignores E501 here). The docstring's `import nnx` sentence stays true: `mlflow` is imported only inside `MLflowLogger`.
 
-3. `tests/test_optional_extras.py` L24–L40: add `"mlflow",` to the hard-coded set. `test_every_registered_package_names_an_extra_that_installs_it` then checks that the `mlflow` extra lists `mlflow-skinny`. (See the #1136 rebase note above.)
+3. `tests/test_optional_extras.py`: no edit. FIX-151's `test_the_registry_covers_every_optional_package_nnx_imports_on_use` scans `src/nnx` and finds `require("mlflow", ...)` and the `from mlflow.entities import ...` lines of step 1, so it fails until step 2's entry exists. `test_every_registered_package_names_an_extra_that_installs_it` is parametrized over the registry, so it checks that step 4's `mlflow` extra lists `mlflow-skinny`.
 
 4. `pyproject.toml` `[project.optional-dependencies]`, after `wandb = ["wandb>=0.16"]`:
    ```toml
@@ -164,7 +166,7 @@ class MLflowLogger(Logger):
      - `test_mlflow_logger_refuses_an_empty_experiment`: `MLflowLogger("")` raises `ValueError` matching `MLflowLogger: experiment must be a non-empty string, got ''`.
    - In `tests/test_loggers.py` (runs without `mlflow`): `test_mlflow_logger_names_the_extra_when_mlflow_is_missing`: `monkeypatch.setitem(sys.modules, "mlflow", None)`; `MLflowLogger("nnx-test")` raises `ImportError` whose message is exactly `MLflowLogger needs mlflow: pip install "thekaveh-nnx[mlflow]" (or pip install 'mlflow-skinny>=3.0')`.
 
-**Worker setup.** Branch from `develop` after FEAT-161 has merged. `uv sync --frozen --all-extras` installs torch and every extra the tests need, `mlflow-skinny` included once step 4's lock is committed; before that, run `uv lock` (uv 0.13.9) and then `uv sync --all-extras`.
+**Worker setup.** Branch from `develop` after FEAT-161 and FIX-151 (#1136) have merged. `uv sync --frozen --all-extras` installs torch and every extra the tests need, `mlflow-skinny` included once step 4's lock is committed; before that, run `uv lock` (uv 0.13.9) and then `uv sync --all-extras`.
 
 ## Acceptance criteria
 
@@ -184,8 +186,8 @@ class MLflowLogger(Logger):
 | Location | What it shows |
 |---|---|
 | [comparison.md L128-L135](https://github.com/thekaveh/NNx/blob/747ac31/docs/comparison.md#L128-L135) | MLflow "Not shipped" |
-| [_optional.py L26-L69](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_optional.py#L26-L69) | `DOMAIN_EXTRAS`, `install_hint`, `require` |
-| [test_optional_extras.py L23-L48](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_optional_extras.py#L23-L48) | The hard-coded registry set and the per-package extra check |
+| [_optional.py L25-L69](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_optional.py#L25-L69) | `DOMAIN_EXTRAS`, `install_hint`, `require` (FIX-151 adds six entries and rewrites the docstring) |
+| [test_optional_extras.py L24-L47](https://github.com/thekaveh/NNx/blob/a237f15/tests/test_optional_extras.py#L24-L47) | The hard-coded registry set (FIX-151 replaces it with a scan of `src/nnx`) and the per-package extra check |
 | [pyproject.toml L130-L132](https://github.com/thekaveh/NNx/blob/747ac31/pyproject.toml#L130-L132) | The `tensorboard` and `wandb` extras the new one sits beside |
 | [ci.yml L23-L70](https://github.com/thekaveh/NNx/blob/747ac31/.github/workflows/ci.yml#L23-L70) | `lint-and-test`: uv 0.13.9, `uv sync --frozen --all-extras`, `uv lock --check` |
 | [test_docs_projection.py L131-L144](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_docs_projection.py#L131-L144) | Every extra must appear in the README install block |
@@ -202,6 +204,6 @@ class MLflowLogger(Logger):
 
 ## Dependencies
 
-**Blocked by:** FEAT-161 (the `Logger` base, `_run_tags`, `src/nnx/loggers.py`).
+**Blocked by:** FEAT-161 (the `Logger` base, `_run_tags`, `src/nnx/loggers.py`), FIX-151 (#1136) (the `_optional.py` docstring and the scanning registry test that steps 2 and 3 build on).
 **Blocks:** —
-**Related:** #1136 (rebase note in History), #885, #886, #999. Assumes FEAT-161 provides `Logger.log_hparams(run_id, hparams, tags)` with `hparams = flatten_dict(NNRun.state())`, `log_metrics(step, values)` with `step = epoch_idx`, `finalize(status)` with `status` in `{"completed", "failed", "cancelled"}`, and the test helpers `_Boom`, `_model`, `_params` in `tests/test_loggers.py`, as its ticket specifies.
+**Related:** #885, #886, #999. Assumes FEAT-161 provides `Logger.log_hparams(run_id, hparams, tags)` with `hparams = flatten_dict(NNRun.state())`, `log_metrics(step, values)` with `step = epoch_idx`, `finalize(status)` with `status` in `{"completed", "failed", "cancelled"}`, and the test helpers `_Boom`, `_model`, `_params` in `tests/test_loggers.py`, as its ticket specifies.

@@ -8,7 +8,7 @@ related_issues: [885, 1136]
 status: READY
 ---
 
-**Category:** Data · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Data · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -39,8 +39,9 @@ ExperimentManifest(data={"train": "org/name"})  # declared: recorded, not verifi
 The survey's sketch records the dataset's `fingerprint`. Measured for this ticket with `datasets` 5.2.0: the same 40 rows built twice with `Dataset.from_dict` share the fingerprint `b791ffde9fffcd22`, but after `save_to_disk` / `load_from_disk` the same rows carry `ff93654598d988bd`. A fingerprint names the object's processing history, not its content, so this ticket digests the columns instead, and the digest is equal across that round trip.
 
 **History.**
-- #1136 (FIX-151, open) rewrites the `_optional.py` module docstring, adds entries after `"onnxscript"` in `DOMAIN_EXTRAS`, and replaces the fixed package set in `tests/test_optional_extras.py` with a scan of `src/nnx`. This ticket's registry line goes after `"optuna"`, so the two do not touch the same lines except the docstring (see step 2).
-- #885 (FIX-128, open) appends two tests at the end of `tests/test_optional_extras.py`; this ticket inserts one line after L36 and one after L60 of that file.
+- FIX-151 (#1136, open, P2) lands before this ticket. It rewrites the `_optional.py` module docstring, adds six entries after `"onnxscript"` in `DOMAIN_EXTRAS`, and replaces the fixed package set in `tests/test_optional_extras.py` with a scan of `src/nnx` that also reads `require("<module>", ...)` calls. Steps 2 and 6 are written against the code as FIX-151 leaves it: the scan finds this ticket's `require("datasets", ...)`, so the registry test needs no edit.
+- FEAT-162 (#1210) and FEAT-189 (#1237) land before this ticket and also add a registry entry, a docstring extra, an extra and a README line. They anchor on other lines (`"wandb"`, the last entry `"IPython"`, ``` ``wandb`` and ``notebook`` ```, ``` ``optuna``, ```), so step 2's anchors `"optuna"` and ``` ``hub``, ``` are still there.
+- #885 (FIX-128, open, P2) appends two tests at the end of `tests/test_optional_extras.py`; this ticket inserts one line in the `test_install_hint_leads_with_the_extra` parameters.
 - No open issue covers Hugging Face datasets.
 
 **Background for the worker.**
@@ -49,7 +50,7 @@ The survey's sketch records the dataset's `fingerprint`. Measured for this ticke
 - **The content digest** (format `nnx.hf-columns/1`): SHA-256 over a canonical JSON header (`{"format", "rows", "columns": [[name, little-endian dtype], ...]}` with sorted keys and no spaces) followed by each selected column's values as contiguous little-endian bytes, in the declared column order. It depends only on the rows NNx reads, so a reloaded or re-downloaded copy of the same data gives the same digest. Measured: 1,000,000 rows × 10 float64 columns (80 MB) digest in 130 ms, about as long as `to_pandas()` (120 ms) on the same data. Only numeric and boolean columns are digested and passed on, because `NNTabularDataset` builds float tensors from them; a string column is refused with a message to encode or drop it.
 - **The declared source** records `hf-datasets:<repo_id>@<sha>/<config or default>/<split>` as a `declared` reference next to the digest. NNx does not contact the Hub, so it cannot verify that the rows came from that commit; the digest is what a later run compares.
 - **`NNTabularDataset`** (`src/nnx/nn/dataset/nn_tabular_dataset.py` L87-L196): a frozen dataclass over a pandas frame with `feature_cols`, `target_col`, `batch_sizes`, `val_proportion` / `test_proportion` (default 0.15 each, L82-L83), `seed`, `standardize`, `name_override`, `target_dtype`, and the split-replay fields `split`, `id_col`, `source_identity`. The adapter passes the first group through unchanged.
-- **Optional dependencies** go through `nnx._optional.require(module, feature)`, which raises `ImportError` naming `pip install "thekaveh-nnx[<extra>]"` when the package is missing and lets an error from inside an installed package propagate (L50-L69). Every registered package must name an extra that installs it (`tests/test_optional_extras.py` L43-L47), and the README must list every extra (`tests/test_docs_projection.py` L131-L145).
+- **Optional dependencies** go through `nnx._optional.require(module, feature)`, which raises `ImportError` naming `pip install "thekaveh-nnx[<extra>]"` when the package is missing and lets an error from inside an installed package propagate (L50-L69). Every registered package must name an extra that installs it (`tests/test_optional_extras.py`, `test_every_registered_package_names_an_extra_that_installs_it`), and the README must list every extra (`tests/test_docs_projection.py` L131-L145).
 
 **Proposal.**
 
@@ -262,23 +263,9 @@ The survey's sketch records the dataset's `fingerprint`. Measured for this ticke
 
    The defaults 0.15 / 0.15 equal `NNTabularDataset`'s (L82-L83). `dtype.newbyteorder` and `zip(..., strict=True)` work on the supported NumPy and Python 3.11.
 
-2. `src/nnx/_optional.py`:
-   - In `DOMAIN_EXTRAS`, after `"optuna": ("optuna", "optuna"),` (L37) add `"datasets": ("datasets", "'datasets>=2.20'"),`. The requirement is quoted because it carries a version bound, as the file's other bounded entries are.
-   - Module docstring, old text (L7-L8):
-
-     ```text
-     ``embeddings``, ``viz``, ``viz-interactive``, ``optuna``, ``hub`` and
-     ``onnx-dynamo`` extras. Apart from ``huggingface_hub`` (``NNModel``
-     ```
-
-     New text:
-
-     ```text
-     ``embeddings``, ``viz``, ``viz-interactive``, ``optuna``, ``hub``,
-     ``datasets`` and ``onnx-dynamo`` extras. Apart from ``huggingface_hub`` (``NNModel``
-     ```
-
-     If #1136 has merged first, its docstring lists the extras on other lines: add ``` ``datasets``, ``` after ``` ``hub``, ``` in that list instead.
+2. `src/nnx/_optional.py`, as FIX-151 (#1136) leaves it:
+   - In `DOMAIN_EXTRAS`, on a new line directly after `"optuna": ("optuna", "optuna"),` (L42 after FIX-151) add `"datasets": ("datasets", "'datasets>=2.20'"),`. The requirement is quoted because it carries a version bound, as the file's other bounded entries are.
+   - In the module docstring's extras list (L7 after FIX-151), replace ``` ``hub``, ``` with ``` ``hub``, ``datasets``, ```. Change only those words; do not re-wrap the paragraph (ruff ignores E501 here). The docstring's `import nnx` sentence stays true: `datasets` is imported only inside `from_hf_dataset`.
 
 3. `pyproject.toml`: after the `lm` extra (ends L180) add
 
@@ -318,8 +305,8 @@ The survey's sketch records the dataset's `fingerprint`. Measured for this ticke
    ```
 
 6. `tests/test_optional_extras.py`:
-   - in `test_the_registry_covers_every_optional_package_nnx_imports_on_use`, add `"datasets",` after `"optuna",` (L36). Once #1136 has replaced that set with a scan of `src/nnx`, this line is not needed: the scan finds the new `require("datasets", ...)` call;
-   - in the `test_install_hint_leads_with_the_extra` parameters, after the `plotly` case (L60) add `("datasets", "pip install \"thekaveh-nnx[datasets]\" (or pip install 'datasets>=2.20')"),`.
+   - `test_the_registry_covers_every_optional_package_nnx_imports_on_use` needs no edit: FIX-151's scan of `src/nnx` finds the new `require("datasets", ...)` call, so it fails until step 2's entry exists;
+   - in the `test_install_hint_leads_with_the_extra` parameters, after the `plotly` case (L102 after FIX-151) add `("datasets", "pip install \"thekaveh-nnx[datasets]\" (or pip install 'datasets>=2.20')"),`.
 
 7. New `tests/test_hf_datasets.py` (the tests that need `datasets` skip without it; the missing-package test always runs):
 
@@ -501,7 +488,7 @@ The survey's sketch records the dataset's `fingerprint`. Measured for this ticke
 
 No config field, run-id input or torch API is involved: the adapter builds an ordinary `NNTabularDataset`, and the identity enters a run only through a manifest the user passes.
 
-**Worker setup.** Branch from `develop`. `uv sync --frozen --all-extras` installs `datasets` (through `lm` today, through the new extra after the lock update). No test downloads anything.
+**Worker setup.** Branch from `develop` after FIX-151 (#1136) has merged. `uv sync --frozen --all-extras` installs `datasets` (through `lm` today, through the new extra after the lock update). No test downloads anything.
 
 ## Acceptance criteria
 
@@ -522,14 +509,14 @@ No config field, run-id input or torch API is involved: the adapter builds an or
 | Location | What it shows |
 |---|---|
 | [pyproject.toml L174-L180](https://github.com/thekaveh/NNx/blob/747ac31/pyproject.toml#L174-L180) | `datasets` ships only inside the `lm` extra |
-| [_optional.py L1-L41](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_optional.py#L1-L41) | the registry docstring and `DOMAIN_EXTRAS`, with no `datasets` entry |
+| [_optional.py L1-L41](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_optional.py#L1-L41) | the registry docstring and `DOMAIN_EXTRAS`, with no `datasets` entry (FIX-151 rewrites the docstring and adds six entries) |
 | [_optional.py L50-L69](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_optional.py#L50-L69) | `require`: names the extra for a missing package |
 | [provenance.py L136-L199](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/provenance.py#L136-L199) | `IdentityRef` kinds; `hash_bytes` writes `sha256:<hex>` |
 | [provenance.py L296-L340](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/provenance.py#L296-L340) | `ExperimentManifest(data=...)` takes named identities |
 | [nn_tabular_dataset.py L82-L196](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/dataset/nn_tabular_dataset.py#L82-L196) | `NNTabularDataset` fields and default proportions |
 | [interop/__init__.py L1-L25](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/interop/__init__.py#L1-L25) | the interop surface: GGUF and Ollama only |
 | [concepts.md L540-L544](https://github.com/thekaveh/NNx/blob/747ac31/docs/concepts.md#L540-L544) | digests come only from `hash_file` / `hash_bytes` |
-| [test_optional_extras.py L24-L64](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_optional_extras.py#L24-L64) | the fixed package set, the extra check, the install hints |
+| [test_optional_extras.py L24-L64](https://github.com/thekaveh/NNx/blob/a237f15/tests/test_optional_extras.py#L24-L64) | the fixed package set (FIX-151 replaces it with a scan), the extra check, the install hints |
 | [test_docs_projection.py L131-L145](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_docs_projection.py#L131-L145) | the README must list every extra |
 | [ci.yml L58-L70](https://github.com/thekaveh/NNx/blob/747ac31/.github/workflows/ci.yml#L58-L70) | `uv sync --frozen --all-extras` and `uv lock --check` |
 | [11_tinystories_lm.py L117](https://github.com/thekaveh/NNx/blob/747ac31/examples/11_tinystories_lm.py#L117) | the only `datasets` import in the repository |
@@ -551,6 +538,6 @@ No config field, run-id input or torch API is involved: the adapter builds an or
 
 ## Dependencies
 
-**Blocked by:** none.
+**Blocked by:** FIX-151 (#1136) (the `_optional.py` docstring and the scanning registry test that steps 2 and 6 build on).
 **Blocks:** none.
-**Related:** #1136 (FIX-151) and #885 (FIX-128), see History. Either can merge before or after this ticket; the only shared lines are the `_optional.py` docstring, covered in step 2.
+**Related:** #885 (FIX-128: appends tests to the same test file, no shared lines), FEAT-162 (#1210) and FEAT-189 (#1237) (same registry, docstring list and README block, on different lines; see History).

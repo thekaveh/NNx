@@ -46,8 +46,10 @@ Calibrators and policies are `JsonArtifact`s (`_artifacts.py` L172-L204). Their 
 
 **History.**
 - FEAT-015 (#237, closed) introduced run bundles with "schema-validated JSON", meaning the checks in `bundles.py`, not a published schema.
-- #992 (DEC-016, open) may add a field to decision records. `Record.from_state` refuses unknown keys, so such a field is a new record version: `schemas/decision-record.v2.schema.json` and new vectors, as §31 of step 7 states. Whichever lands second makes that change.
-- #995 (DEC-019, open) may change the 64-level nesting bound of `state.json`, and #1138 (FIX-153, open) the source run-id rule. The state schema mentions both in its description, and its `run_id` pattern encodes today's rule. Whichever lands second updates the schema text.
+- DEC-016 (#992, open, undecided) may add a field to decision records. This ticket is written against today's record format; if the owner picks its recommended option A, the record stays at version 1 and `schemas/decision-record.v1.schema.json` gains an optional `p_false` property (DEC-016's own steps make that change).
+- DEC-019 (#995, open, undecided) may change the 64-level nesting bound of `state.json`; its option B changes the state schema description's "nesting at most 64 levels" (DEC-019's steps make that change).
+- FIX-153 (#1138, open, P3) lands before this ticket. It moves the platform-independent run-id rules into `nn_run._validate_recorded_run_id`, which `bundles._check_state` then uses for `source.run_id`, so a bundle never applies the Windows-only rule. Step 1's state schema is written against that code: its description lists the glob-metacharacter rule, not a Windows rule.
+- DEC-023 (#999, open, undecided) may move `dev` from an extra to a dependency group. Rebase note: if it does first, step 6 adds `jsonschema>=4.18` to `[dependency-groups] dev`, and this ticket's `uv sync --frozen --extra dev` commands become `uv sync --frozen --group dev`.
 
 **Background for the worker.**
 - **JSON Schema** (Draft 2020-12) describes valid JSON documents. The keywords used: `type`, `const`, `enum`, `required`, `additionalProperties: false` (no other keys), `propertyNames` (a pattern for every key), `prefixItems` (the type of each array position), `uniqueItems`, `minimum` / `exclusiveMinimum` / `maximum`, `minLength`, `pattern`, `if` / `then` / `else`, `anyOf` / `oneOf`, and `$defs` with `$ref`. `pattern` matches anywhere in the string, so every full-string pattern is written `^...$`.
@@ -93,14 +95,14 @@ Calibrators and policies are `JsonArtifact`s (`_artifacts.py` L172-L204). Their 
    }
    ```
 
-   `schemas/run-bundle-state.v1.schema.json`. `primitive` and `value` are the same tagged encoding; only `value` admits `$tensor`, because the checkpoint section holds no tensors (`_check_state` L845). The `run_id` pattern refuses `/`, the backslash and NUL, and `not` refuses `.` and `..` (`nn_run._validate_run_id`). `nnx_training_state_version` runs 0 to `_TRAINING_STATE_FORMAT_VERSION` (4, `nn_checkpoint.py` L41); the test checks that the two agree:
+   `schemas/run-bundle-state.v1.schema.json`. `primitive` and `value` are the same tagged encoding; only `value` admits `$tensor`, because the checkpoint section holds no tensors (`_check_state` L845). The `run_id` pattern refuses `/`, the backslash and NUL, and `not` refuses `.` and `..` (`nn_run._validate_recorded_run_id`, which FIX-153 (#1138) splits out of `_validate_run_id` for the bundle check; its glob-metacharacter rule is listed in the description as a reader-only check). `nnx_training_state_version` runs 0 to `_TRAINING_STATE_FORMAT_VERSION` (4, `nn_checkpoint.py` L41); the test checks that the two agree:
 
    ```json
    {
      "$schema": "https://json-schema.org/draft/2020-12/schema",
      "$id": "https://raw.githubusercontent.com/thekaveh/NNx/main/schemas/run-bundle-state.v1.schema.json",
      "title": "NNx run bundle state (<bundle>/g-<generation>/state.json, nnx.run-bundle version 1)",
-     "description": "Written by nnx.bundles.export_bundle. Read by inspect_bundle, validate_bundle and reconstruct_bundle. JSON cannot say tuple, integer key, NaN, infinity or tensor, so state values use one-key tagged objects: {\"$tuple\": [...]}, {\"$dict\": {...}}, {\"$intdict\": [[key, value], ...]}, {\"$float\": \"nan\" | \"inf\" | \"-inf\"} and {\"$tensor\": \"t<n>\"}, a reference into model.safetensors or training.safetensors. Readers also check what this schema cannot: generation equal to the manifest's, calibrators equal to the manifest's calibrator payloads, training.safetensors present exactly in a resume bundle, every tensor referenced once and matching its safetensors header, no repeated $intdict key, nesting at most 64 levels, pre-transform weights in training_state only with a recorded transform, integers written without a fractional part, the checkpoint section readable by this NNx's from_state readers, and Windows-only run id rules.",
+     "description": "Written by nnx.bundles.export_bundle. Read by inspect_bundle, validate_bundle and reconstruct_bundle. JSON cannot say tuple, integer key, NaN, infinity or tensor, so state values use one-key tagged objects: {\"$tuple\": [...]}, {\"$dict\": {...}}, {\"$intdict\": [[key, value], ...]}, {\"$float\": \"nan\" | \"inf\" | \"-inf\"} and {\"$tensor\": \"t<n>\"}, a reference into model.safetensors or training.safetensors. Readers also check what this schema cannot: generation equal to the manifest's, calibrators equal to the manifest's calibrator payloads, training.safetensors present exactly in a resume bundle, every tensor referenced once and matching its safetensors header, no repeated $intdict key, nesting at most 64 levels, pre-transform weights in training_state only with a recorded transform, integers written without a fractional part, the checkpoint section readable by this NNx's from_state readers, and a source run id with no glob metacharacters (*, ? or [).",
      "type": "object",
      "required": ["format", "version", "generation", "source", "capability", "checkpoint", "net_state", "training_state", "calibrators"],
      "additionalProperties": false,
@@ -1060,7 +1062,7 @@ Calibrators and policies are `JsonArtifact`s (`_artifacts.py` L172-L204). Their 
    - **Artifact schemas and golden vectors.** `schemas/` publishes JSON Schemas (Draft 2020-12) for run bundle manifests and state, temperature calibrators, abstention policies and decision records. `tests/golden/` holds vectors (ids, calibrated probabilities, abstention decisions, records and a bundle) that readers in other languages can test against. See Concepts §31.
    ```
 
-**Worker setup.** Branch from `develop`. `uv sync --frozen --extra dev`. After step 6, `uv lock` and `uv sync --extra dev` install `jsonschema`. No GPU and no network beyond the package index.
+**Worker setup.** Branch from `develop` after FIX-153 (#1138) has merged. `uv sync --frozen --extra dev`. After step 6, `uv lock` and `uv sync --extra dev` install `jsonschema`. No GPU and no network beyond the package index.
 
 ## Acceptance criteria
 
@@ -1118,6 +1120,6 @@ Calibrators and policies are `JsonArtifact`s (`_artifacts.py` L172-L204). Their 
 
 ## Dependencies
 
-**Blocked by:** FEAT-201 (docs order only: FEAT-201 adds Concepts §30, so this ticket's section is §31).
+**Blocked by:** FEAT-201 (docs order only: FEAT-201 adds Concepts §30, so this ticket's section is §31), FIX-153 (#1138) (the source run-id rule the state schema describes).
 **Blocks:** none.
-**Related:** #992, #995, #1138.
+**Related:** DEC-016 (#992) (if option A is chosen, the decision-record schema adds an optional `p_false` property at version 1), DEC-019 (#995) (option B changes "nesting at most 64 levels"), DEC-023 (#999) (rebase note in History).

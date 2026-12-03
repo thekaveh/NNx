@@ -8,7 +8,7 @@ related_issues: [960, 1136, 257]
 status: READY
 ---
 
-**Category:** Training · **Priority:** P2 · **Size:** L · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Training · **Priority:** P2 · **Size:** L · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -38,7 +38,8 @@ Nothing in `src/`, `tests/` or `examples/` imports it at `747ac31`, and `nnx._op
 **History.**
 - #257 (FEAT-040) added `DiffusionObjective`, the objective form with its own checkpointed generator. FEAT-188 moves that generator into `StochasticObjective`, which this objective subclasses.
 - #960 (FEAT-111, open) shares the DDPM forward noising `x_t = √ᾱ_t·x_0 + √(1−ᾱ_t)·ε`. The flow path `x_t = t·x_1 + (1−t)·x_0` is a different formula with no schedule, so this ticket does not use or touch `q_sample` / `_extract`.
-- #1136 (FIX-151, open) rewrites the `nnx._optional` docstring and replaces the hard-coded set in `tests/test_optional_extras.py` with a scan of `src/nnx` that also reads `require("<module>", ...)` calls. Whichever of the two lands second keeps FIX-151's scan, adds ``flow-ot`` to its docstring's extras list and keeps the `"scipy"` entry; the scan finds `require("scipy.optimize", ...)` in `flow.py`.
+- FIX-151 (#1136, open, P2) lands before this ticket. It registers six packages in `DOMAIN_EXTRAS` (the last is `"IPython"`), rewrites the `nnx._optional` module docstring, and replaces the hard-coded set in `tests/test_optional_extras.py` with a scan of `src/nnx` that also reads `require("<module>", ...)` calls. Step 4 is written against the code as FIX-151 leaves it: it adds ``flow-ot`` to the docstring's extras list and ``scipy`` to its `import nnx` sentence, and adds the `"scipy"` entry; the scan finds `require("scipy.optimize", ...)` in `flow.py`, so the test file needs no edit.
+- FEAT-162 (#1210) and FEAT-207 (#1255) also add one registry entry, one docstring extra, one extra and one README line each. Each anchors on different lines (`"wandb"` / ``` ``wandb`` and ``notebook`` ``` and `"optuna"` / ``` ``hub``, ```), so the three apply in any order.
 
 **Background for the worker.**
 - *Flow matching* (Lipman et al. 2022, arXiv 2210.02747) and *rectified flow* (Liu et al. 2022, arXiv 2209.03003): learn a velocity field `v(x, t)` whose ODE `dx/dt = v` carries noise to data. On the straight path `x_t = t·x_1 + (1−t)·x_0` (`x_0 ~ N(0, I)` noise, `x_1` data, `t = 1` is data, as in `torchcfm` and JiT) the regression target is the constant velocity `x_1 − x_0`, and the loss is the mean squared error. It is a sum over samples, so accumulation is exact for the independent coupling.
@@ -478,51 +479,29 @@ def flow_matching_objective(
      "mkdocs>=1.5,<2",
 ```
 
-   Register it in `src/nnx/_optional.py`:
+   Register it in `src/nnx/_optional.py`, as FIX-151 (#1136) leaves it. Make these three exact replacements in that file (ruff ignores E501, so a longer docstring line needs no re-wrap):
+   - In `DOMAIN_EXTRAS`, on a new line directly after its last entry, `"IPython": ("notebook", "ipython"),`, add `"scipy": ("flow-ot", "'scipy>=1.10'"),`.
+   - In the module docstring's extras list (L7 after FIX-151), replace ``` ``optuna``, ``hub``, ``` with ``` ``optuna``, ``flow-ot``, ``hub``, ```.
+   - In the module docstring's `import nnx` sentence (L12–L14 after FIX-151), replace
 
-```diff
---- a/src/nnx/_optional.py
-+++ b/src/nnx/_optional.py
-@@ -4,10 +4,11 @@ Every optional package NNx imports on use is registered in
- :data:`DOMAIN_EXTRAS` with the extra that installs it: the graph
- (``torch_geometric``), vision (``torchvision``) and plotting (``plotly``)
- stacks, and the packages behind the ``quantize``, ``gguf-write``, ``jev``,
--``embeddings``, ``viz``, ``viz-interactive``, ``optuna``, ``hub`` and
--``onnx-dynamo`` extras. Apart from ``huggingface_hub`` (``NNModel``
--subclasses its mixin when it is installed), ``import nnx`` loads none of
--them. A feature that needs one imports it on use through :func:`require`,
-+``embeddings``, ``viz``, ``viz-interactive``, ``optuna``, ``hub``,
-+``onnx-dynamo`` and ``flow-ot`` extras. Apart from ``huggingface_hub``
-+(``NNModel`` subclasses its mixin when it is installed) and ``scipy``
-+(scikit-learn, a core dependency, requires and imports it), ``import nnx``
-+loads none of them. A feature that needs one imports it on use through :func:`require`,
- which names the extra to install when the package itself is missing. An
- ``ImportError`` raised from *inside* an installed package (one of its own
- dependencies missing or broken) propagates unchanged, with its cause.
-@@ -38,6 +39,7 @@ DOMAIN_EXTRAS: dict[str, tuple[str, str]] = {
-     "safetensors": ("hub", "safetensors"),
-     "huggingface_hub": ("hub", "huggingface_hub"),
-     "onnxscript": ("onnx-dynamo", "onnxscript"),
-+    "scipy": ("flow-ot", "'scipy>=1.10'"),
- }
- 
- 
-```
+     ```text
+     subclasses its mixin when it is installed) and ``tokenizers`` (the module
+     behind ``nnx.NNTokenizerParams`` imports it when it is installed); the
+     others are imported when a feature that uses them runs. :func:`require`
+     ```
 
-   Add `"scipy"` to the expected set in `tests/test_optional_extras.py`:
+     with
 
-```diff
---- a/tests/test_optional_extras.py
-+++ b/tests/test_optional_extras.py
-@@ -37,6 +37,7 @@ def test_the_registry_covers_every_optional_package_nnx_imports_on_use():
-         "safetensors",
-         "huggingface_hub",
-         "onnxscript",
-+        "scipy",
-     }
- 
- 
-```
+     ```text
+     subclasses its mixin when it is installed), ``tokenizers`` (the module
+     behind ``nnx.NNTokenizerParams`` imports it when it is installed) and
+     ``scipy`` (scikit-learn, a core dependency, imports it); the others are
+     imported when a feature that uses them runs. :func:`require`
+     ```
+
+     The sentence then reads "``import nnx`` loads none of them except ``huggingface_hub`` (…), ``tokenizers`` (…) and ``scipy`` (scikit-learn, a core dependency, imports it)", which is true: `import nnx` already loads SciPy through scikit-learn.
+
+   `tests/test_optional_extras.py` needs no edit. FIX-151's `test_the_registry_covers_every_optional_package_nnx_imports_on_use` scans `src/nnx` and finds `require("scipy.optimize", ...)` in `flow.py`; SciPy's distribution is not a `[project] dependencies` entry, so the test fails without the `"scipy"` entry and passes with it. `test_every_registered_package_names_an_extra_that_installs_it` checks that the `flow-ot` extra lists `scipy`.
 
    List the extra in `README.md` §2.3 (`tests/test_docs_projection.py::test_install_guidance_separates_the_release_from_the_current_source` requires every extra there), then regenerate `PYPI_README.md` with `uv run python -m scripts.docs.build_pypi_readme`, which adds the same line:
 
@@ -934,7 +913,7 @@ def test_the_flow_objective_is_exported():
    - **Flow matching as an objective.** `flow_matching_objective` (`nnx.diffusion.flow`) trains velocity or clean-sample prediction on the straight path from noise to data, with uniform or logit-normal times (`TimeSampler`), an optional minibatch optimal-transport coupling, and label dropout for classifier-free guidance. Its draws come from its own checkpointed generator. The coupling needs SciPy: install the new `flow-ot` extra.
    ```
 
-**Worker setup.** Branch from `develop` after FEAT-188 and FEAT-193 have merged. `uv sync --frozen --all-extras` installs torch and every extra the tests need; after step 4, run `uv lock` and then `uv sync --frozen --all-extras` again (CI lane `lint-and-test` runs both `uv sync --frozen --all-extras` and `uv lock --check`).
+**Worker setup.** Branch from `develop` after FEAT-188, FEAT-193 and FIX-151 (#1136) have merged. `uv sync --frozen --all-extras` installs torch and every extra the tests need; after step 4, run `uv lock` and then `uv sync --frozen --all-extras` again (CI lane `lint-and-test` runs both `uv sync --frozen --all-extras` and `uv lock --check`).
 
 ## Acceptance criteria
 
@@ -943,6 +922,7 @@ def test_the_flow_objective_is_exported():
 - [ ] OT coupling without SciPy names the extra. Check: `uv run pytest tests/test_diffusion_flow.py::test_ot_coupling_without_scipy_names_the_extra -q`
 - [ ] The extra is declared, registered, locked and documented. Check: `uv run pytest tests/test_optional_extras.py tests/test_docs_projection.py::test_install_guidance_separates_the_release_from_the_current_source tests/test_pypi_publication.py::test_package_uses_fresh_absolute_link_pypi_readme -q && uv lock --check`
 - [ ] The core-install and import tests still pass (`flow.py` imports SciPy only through `require`, when `coupling="ot"` is built). Check: `uv run pytest tests/test_imports.py tests/test_core_install.py -q`
+- [ ] The docstring's `import nnx` sentence matches what `import nnx` loads. Check: `uv run python -c "import sys, nnx; from nnx._optional import DOMAIN_EXTRAS; print(sorted(p for p in DOMAIN_EXTRAS if p in sys.modules))"` prints `['huggingface_hub', 'scipy', 'tokenizers']`
 - [ ] Every existing diffusion test passes. Check: `uv run pytest tests/test_diffusion_objective.py tests/test_diffusion_training.py tests/test_diffusion_sampling.py tests/test_objective_resume.py -q`
 - [ ] Run ids do not change. Check: `uv run pytest tests/test_optimizer_factories.py::test_builtin_run_ids_are_unchanged -q`
 - [ ] The concepts §9.5 and capabilities bullet are present. Check: `grep -c "### 9.5. Flow matching" docs/concepts.md` and `grep -c "trains velocity or" docs/capabilities.md` each print `1`
@@ -959,8 +939,8 @@ def test_the_flow_objective_is_exported():
 | [objective.py L137-L161](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/diffusion/objective.py#L137-L161) | The only diffusion objective draws integer timesteps for noise prediction. |
 | [pyproject.toml L79-L100](https://github.com/thekaveh/NNx/blob/747ac31/pyproject.toml#L79-L100) | SciPy is not a dependency ("still installed transitively via scikit-learn"). |
 | [pyproject.toml L188-L195](https://github.com/thekaveh/NNx/blob/747ac31/pyproject.toml#L188-L195) | The `optuna` extra the new extra follows. |
-| [_optional.py L1-L69](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/_optional.py#L1-L69) | `DOMAIN_EXTRAS` and `require`, which the OT path uses. |
-| [test_optional_extras.py L24-L40](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_optional_extras.py#L24-L40) | The hard-coded registry set (FIX-151 replaces it with a scan). |
+| [_optional.py L1-L69](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_optional.py#L1-L69) | `DOMAIN_EXTRAS` and `require`, which the OT path uses (FIX-151 rewrites the docstring and adds six entries). |
+| [test_optional_extras.py L24-L40](https://github.com/thekaveh/NNx/blob/a237f15/tests/test_optional_extras.py#L24-L40) | The hard-coded registry set (FIX-151 replaces it with a scan). |
 | [test_docs_projection.py L131-L144](https://github.com/thekaveh/NNx/blob/747ac31/tests/test_docs_projection.py#L131-L144) | Every extra must be listed in README §2. |
 | [README.md L111](https://github.com/thekaveh/NNx/blob/747ac31/README.md#L111) | The `optuna` line the new extra follows. |
 | [api_reference_catalog.txt L933-L953](https://github.com/thekaveh/NNx/blob/747ac31/scripts/docs/api_reference_catalog.txt#L933-L953) | Catalog §13, diffusion. |
@@ -988,8 +968,8 @@ Before writing this ticket, the proposed `flow.py` was run against the study's o
 
 ## Dependencies
 
-**Blocked by:** FEAT-188 (the `StochasticObjective` base; through it FIX-161, whose `_callable_name` this objective's `spec()` uses), FEAT-193 (`batch_coupled`, which `coupling="ot"` sets; this dependency is not in the plan, which lists FEAT-188 only).
+**Blocked by:** FEAT-188 (the `StochasticObjective` base; through it FIX-161, whose `_callable_name` this objective's `spec()` uses), FEAT-193 (`batch_coupled`, which `coupling="ot"` sets; this dependency is not in the plan, which lists FEAT-188 only), FIX-151 (#1136) (the `_optional.py` docstring and the scanning registry test that step 4 builds on).
 
 **Blocks:** FEAT-190.
 
-**Related:** #257 (FEAT-040), #960 (FEAT-111: same package, no shared lines), #1136 (FIX-151: same registry and registry test; see History for the merge rule).
+**Related:** #257 (FEAT-040), #960 (FEAT-111: same package, no shared lines), FEAT-162 (#1210) and FEAT-207 (#1255) (same registry, docstring list and README block, on different lines; see History).

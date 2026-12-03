@@ -40,7 +40,7 @@ So `to_pt2` raises `RuntimeError` on torch < 2.6, and its tests skip there (the 
 **Departure from the plan.** The plan asks for a conformance profile that loads the package. `nnx.export_conformance` records are ONNX-specific: their stages are `onnx.checker` and an ONNX Runtime session, `Profile.requires` names `onnx` / `onnxruntime`, and `validate_record` checks those fields. A `.pt2` record would need a second record format, and #994 is still deciding where that module lives. This ticket therefore proves parity with a pytest file that reuses FEAT-177's model templates and `build_model`, the same batches and the same tolerances (`rtol=1e-4, atol=1e-5`). A recorded `.pt2` profile is out of scope.
 
 **History.**
-- #956 (FEAT-107, open) builds `to_onnx`'s and `netron_export`'s export arguments in one place. `to_pt2` copies `to_onnx`'s example normalization (about 10 lines). If #956 has merged with a shared helper for that normalization, call it instead.
+- FEAT-107 (#956, open, P3) lands before this ticket. It adds `src/nnx/_onnx.py` with the shared example placement `example_inputs(example_input, *, net, device)`, which `to_onnx` and `netron_export` call. `to_pt2` calls it too (step 1) instead of copying `to_onnx`'s old normalization.
 - #865 (FIX-108) landed on develop in #1168 (`a237f15`): `to_onnx` now stages its export in a hidden directory so its external-data file keeps the final name. A `.pt2` package is one file, so it does not apply.
 - #994 (DEC-018, open): see the departure above.
 
@@ -52,12 +52,12 @@ So `to_pt2` raises `RuntimeError` on torch < 2.6, and its tests skip there (the 
 
 **Proposal.**
 
-1. Apply this diff to `src/nnx/nn/nn_model.py`. It adds `to_pt2` right after `to_onnx` (which ends at L4551, `return path`). Every helper it uses is already imported at the top of the module (the partial-file helpers through `from .. import _atomic_io`, which FEAT-073 (#922) adds):
+1. Apply this diff to `src/nnx/nn/nn_model.py`. It adds `to_pt2` right after `to_onnx` (which ends with `return path`: L4551 at `a237f15`, L4512 once FIX-129 (#886) and FEAT-107 (#956) have landed; the hunk header uses the latter and the diff applies by its context lines). Every helper it uses is already imported at the top of the module: the partial-file helpers through `from .. import _atomic_io`, which FEAT-073 (#922) adds, and `example_inputs` through FEAT-107's `from .._onnx import example_inputs, export_accepts_dynamo, export_kwargs`. `example_inputs(example_input, net=..., device=...)` is the placement `to_onnx` and `netron_export` share: one tensor or array becomes a 1-tuple, an array goes through a writable copy, and a floating input takes the net's floating dtype before the move to the device:
 
    ```diff
    --- a/src/nnx/nn/nn_model.py
    +++ b/src/nnx/nn/nn_model.py
-   @@ -4550,6 +4550,114 @@
+   @@ -4511,6 +4511,104 @@
                 )
             return path
     
@@ -124,17 +124,7 @@ So `to_pt2` raises `RuntimeError` on torch < 2.6, and its tests skip there (the 
    +        target = os.fspath(path)
    +        if not target.endswith(".pt2"):
    +            raise ValueError(f"to_pt2() writes a .pt2 package; got path {target!r}")
-   +        if isinstance(example_input, (torch.Tensor, np.ndarray)):
-   +            example_input = (example_input,)
-   +        net_dtype = next((param.dtype for param in self.net.parameters() if param.is_floating_point()), None)
-   +
-   +        def _example(e: Any) -> torch.Tensor:
-   +            tensor = e if isinstance(e, torch.Tensor) else torch.from_numpy(_writable(np.asarray(e)))
-   +            if net_dtype is not None and tensor.is_floating_point() and tensor.dtype != net_dtype:
-   +                tensor = tensor.to(net_dtype)
-   +            return tensor.to(self.device)
-   +
-   +        example = tuple(_example(e) for e in example_input)
+   +        example = example_inputs(example_input, net=self.net, device=self.device)
    +        dynamic_shapes = None
    +        if dynamic_batch:
    +            if any(tensor.dim() == 0 or tensor.shape[0] < 2 for tensor in example):
@@ -302,7 +292,7 @@ So `to_pt2` raises `RuntimeError` on torch < 2.6, and its tests skip there (the 
    - **`.pt2` export.** `NNModel.to_pt2(path, example_input, *, dynamic_batch=True)` compiles the network with `torch.export` and AOTInductor into a package that Python and C++ load without NNx. Needs torch ≥ 2.6 and a C++ compiler; older torch raises `RuntimeError`.
    ```
 
-**Worker setup.** Branch from `develop` after FEAT-177 has merged. `uv sync --frozen --extra dev` (torch 2.15.0 from `uv.lock`). A C++ compiler must be on `PATH` (`g++` or `clang++`; the CI images have one). Set `TORCHINDUCTOR_COMPILE_THREADS=1` on a machine with little memory.
+**Worker setup.** Branch from `develop` after FEAT-177, FEAT-073 (#922) and FEAT-107 (#956) have merged. `uv sync --frozen --extra dev` (torch 2.15.0 from `uv.lock`). A C++ compiler must be on `PATH` (`g++` or `clang++`; the CI images have one). Set `TORCHINDUCTOR_COMPILE_THREADS=1` on a machine with little memory.
 
 ## Acceptance criteria
 
@@ -324,7 +314,7 @@ So `to_pt2` raises `RuntimeError` on torch < 2.6, and its tests skip there (the 
 |---|---|
 | [nn_model.py L4338-L4551](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L4338-L4551) | `to_onnx`: example normalization, `Dim("batch", min=1)` and mode restore that `to_pt2` follows |
 | [nn_model.py L5182-L5187](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5182-L5187) | `export_state_dict`: the partial file that `to_pt2` follows |
-| [nn_model.py L3-L19, L112, L136-L144](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L112) | `contextlib`, `Mapping`, `Path`, `_capture_training_modes`, `_restore_training_modes`, `_writable` already imported; the partial-file helpers come from `nnx._atomic_io` after FEAT-073 (#922) |
+| [nn_model.py L3-L19, L112, L136-L144](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L112) | `contextlib`, `Mapping`, `Path`, `_capture_training_modes`, `_restore_training_modes` already imported; the partial-file helpers come from `nnx._atomic_io` after FEAT-073 (#922), and `example_inputs` from `nnx._onnx` after FEAT-107 (#956) |
 | [pyproject.toml L88](https://github.com/thekaveh/NNx/blob/747ac31/pyproject.toml#L88) | `torch>=2.4` |
 | [docs/capabilities.md L200-L204](https://github.com/thekaveh/NNx/blob/747ac31/docs/capabilities.md#L200-L204) | The export bullets |
 | [docs/concepts.md L1878-L1890](https://github.com/thekaveh/NNx/blob/747ac31/docs/concepts.md#L1878-L1890) | §13.2 non-destructive helpers list |
@@ -347,6 +337,6 @@ So `to_pt2` raises `RuntimeError` on torch < 2.6, and its tests skip there (the 
 
 ## Dependencies
 
-**Blocked by:** FEAT-177 (`TRANSFORMER_MODEL`, `CONV_MODEL` and `build_model` for the transformer and conv nets), FEAT-073 (#922) (it moves the partial-file helpers this ticket's diff calls into `nnx._atomic_io`).
+**Blocked by:** FEAT-177 (`TRANSFORMER_MODEL`, `CONV_MODEL` and `build_model` for the transformer and conv nets), FEAT-073 (#922) (it moves the partial-file helpers this ticket's diff calls into `nnx._atomic_io`), FEAT-107 (#956) (`nnx._onnx.example_inputs`, which `to_pt2` calls).
 **Blocks:** none.
-**Related:** #956, #865, #994; FEAT-177.
+**Related:** #865, #994; FEAT-177.
