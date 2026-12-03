@@ -42,6 +42,7 @@ from torch import nn
 from torch.nn.utils import parametrize
 from torch.utils.hooks import RemovableHandle
 
+from .._dtypes import promoted_dtype
 from .._reparameterization import legacy_reparameterizations
 from ._targets import wrap_selected_linears
 from .lora import LoRALinear, _require_lora_options
@@ -274,7 +275,7 @@ class DoRALinear(LoRALinear):
         # Gradients flow through the casts to A, B and magnitude; a zero
         # row stays exactly zero (0 / 1e-8 == 0), never an invented
         # direction.
-        acc_dtype = torch.float32 if V.dtype in (torch.float16, torch.bfloat16) else V.dtype
+        acc_dtype = promoted_dtype(V)
         V_acc = V.to(acc_dtype)
         norm = V_acc.norm(p=2, dim=1, keepdim=True).clamp_min(1e-8)
         W = (self.magnitude.to(acc_dtype).unsqueeze(1) * (V_acc / norm)).to(V.dtype)

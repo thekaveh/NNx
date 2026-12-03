@@ -852,3 +852,14 @@ def test_a_disabled_scaler_from_the_hook_is_refused_for_fp16():
     with pytest.raises(ValueError, match="returned a disabled one"):
         nn_model_module._check_scaler_hook(fp16, Disabled(), "cuda")
     nn_model_module._check_scaler_hook(fp16, _RecordingScaler([]), "cuda")  # no is_enabled: taken as enabled
+
+
+def test_the_widening_helpers_keep_float64():
+    import torch
+
+    from nnx._dtypes import full_precision, promoted_dtype
+
+    assert full_precision(torch.ones(1, dtype=torch.bfloat16)).dtype == torch.float32
+    assert full_precision(torch.ones(1, dtype=torch.float64)).dtype == torch.float64
+    assert promoted_dtype(torch.ones(1, dtype=torch.float16)) == torch.float32
+    assert promoted_dtype(torch.ones(1, dtype=torch.float64)) == torch.float64

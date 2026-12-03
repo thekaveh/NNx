@@ -24,6 +24,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from ._dtypes import full_precision as full_precision
 from ._validation import require_finite_real
 from .models import _as_inputs
 from .nn.nn_model import TrainStepContext
@@ -105,12 +106,6 @@ def adapter_output(model: Any, raw: Any) -> torch.Tensor:
     non-tensor, naming the remedy."""
     adapter = getattr(model, "_batch_adapter", None)
     return raw if adapter is None else adapter.output(raw)
-
-
-def full_precision(tensor: torch.Tensor) -> torch.Tensor:
-    """A mixed-precision (float16 / bfloat16) output as float32, so a loss
-    sum accumulates in full precision; other dtypes unchanged."""
-    return tensor.float() if tensor.dtype in (torch.float16, torch.bfloat16) else tensor
 
 
 def pin_eval(module: torch.nn.Module) -> None:

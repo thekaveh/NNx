@@ -56,6 +56,7 @@ import numpy as np
 import torch
 from torch.utils.checkpoint import checkpoint
 
+from ._dtypes import full_precision
 from ._validation import require_integer
 from .components import ComponentSpec
 from .monitors import _refuse_extra_metrics, _register_task_owned_metrics
@@ -248,8 +249,7 @@ def pairwise_logistic_loss(
         raise RankingError(f"weighting must be one of {WEIGHTINGS}, got {weighting!r}")
     if len(query_ids) != scores.shape[0] or relevance.shape[0] != scores.shape[0]:
         raise RankingError(f"{scores.shape[0]} scores for {relevance.shape[0]} grades and {len(query_ids)} query ids")
-    if scores.dtype in (torch.float16, torch.bfloat16):
-        scores = scores.float()  # differentiable; a reduced-precision running sum stalls over many queries
+    scores = full_precision(scores)  # differentiable; a reduced-precision running sum stalls over many queries
     numerator = scores.reshape(-1)[:0].sum()  # an empty sum: on the graph, finite whatever the scores hold
     order, plan = _grade_blocks(relevance, query_ids)
     if not plan:
