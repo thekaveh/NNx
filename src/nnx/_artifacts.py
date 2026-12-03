@@ -13,9 +13,9 @@ import json
 import math
 import os
 import tempfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from functools import cached_property
-from typing import Any, Optional, Union, cast
+from typing import Any, Optional, TypeVar, Union, cast
 
 from ._config import _canonical_json, _freeze_config, _FrozenConfig
 from ._json_depth import MAX_JSON_DEPTH, too_deep
@@ -131,6 +131,35 @@ def check_keys(
     problems += [f"lacks {missing}"] if missing else []
     if problems:
         raise error(f"the {what} " + " and ".join(problems))
+
+
+_T = TypeVar("_T")
+
+
+def write_jsonl(path: Union[str, os.PathLike[str]], states: Iterable[Mapping[str, Any]]) -> None:
+    """Write one strict-JSON object per line (sorted keys, no NaN / ±inf),
+    atomically: every line is serialized first, and an interrupted write
+    never leaves half a file."""
+    lines = [json.dumps(state, sort_keys=True, allow_nan=False) for state in states]
+    atomic_write(path, "".join(line + "\n" for line in lines))
+
+
+def read_jsonl(
+    path: Union[str, os.PathLike[str]], what: str, error: type[Exception], from_state: Callable[[Any], _T]
+) -> list[_T]:
+    """The records of a UTF-8 JSONL file written by :func:`write_jsonl`:
+    each non-blank line is parsed as strict JSON (:func:`parse_json`) and
+    rebuilt by ``from_state``. A line that fails raises ``error`` prefixed
+    with ``<path>:<line>: ``."""
+    records: list[_T] = []
+    for number, line in enumerate(read_text(path, what, error).split("\n"), start=1):
+        if not line.strip():
+            continue
+        try:
+            records.append(from_state(parse_json(line, what, error)))
+        except error as exc:
+            raise error(f"{os.fspath(path)}:{number}: {exc}") from exc
+    return records
 
 
 class JsonArtifact:
