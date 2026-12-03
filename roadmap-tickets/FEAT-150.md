@@ -18,16 +18,16 @@ FEAT-150: `NNModel.train()` and `Trainer.train()` always print a "Run Details...
 
 **What happens today.**
 
-`NNModel._train_impl` prints the table on the writing rank (`src/nnx/nn/nn_model.py` L5631-L5632):
+`NNModel._train_impl` prints the table on the writing rank (`src/nnx/nn/nn_model.py` L5663-L5664):
 
 ```python
             if writes:
                 Utils.print_table(header=False, title="Run Details...", data=Utils.flatten_dict(data=run.state()))
 ```
 
-It opens the bar at L5725 (`_training_bar(n_iter) as tqdm_bar`) and ends with `_print_run_saved(run.id)` under the same `if writes:` (L6071-L6072). `Trainer._train_impl` does the same without the `writes` guard: the "Trainer Run Details..." table at `src/nnx/trainer/trainer.py` L747-L751, the bar at L756 and `_print_run_saved(run.id)` at L969.
+It opens the bar at L5757 (`_training_bar(n_iter) as tqdm_bar`) and ends with `_print_run_saved(run.id)` under the same `if writes:` (L6103-L6104). `Trainer._train_impl` does the same without the `writes` guard: the "Trainer Run Details..." table at `src/nnx/trainer/trainer.py` L747-L751, the bar at L756 and `_print_run_saved(run.id)` at L969.
 
-The bar's only switch is the environment (`nn_model.py` L2720-L2726):
+The bar's only switch is the environment (`nn_model.py` L2722-L2728):
 
 ```python
 def _training_bar(n_iter: Optional[int]) -> tqdm:
@@ -38,7 +38,7 @@ def _training_bar(n_iter: Optional[int]) -> tqdm:
 
 `_print_run_saved` (`src/nnx/nn/params/nn_run.py` L166-L170) prints an empty line and then `Run saved to runs/<id> (relative to the working directory)`. Neither file has another `print`; warnings go through `warnings.warn` and are not affected.
 
-**How the other non-run-id train options are passed.** `train()` takes the configuration in one params object; its other keyword arguments are objects, not switches (callbacks, step functions, `salt`, components, objective, provenance, history, compile, distributed; `nn_model.py` L5159-L5171, `trainer.py` L317-L326). The runtime-only switches live on the params classes as `field(repr=False, default=...)` and stay out of `state()`, because `state()` lists its keys explicitly:
+**How the other non-run-id train options are passed.** `train()` takes the configuration in one params object; its other keyword arguments are objects, not switches (callbacks, step functions, `salt`, components, objective, provenance, history, compile, distributed; `nn_model.py` L5191-L5203, `trainer.py` L317-L326). The runtime-only switches live on the params classes as `field(repr=False, default=...)` and stay out of `state()`, because `state()` lists its keys explicitly:
 - `NNTrainParams` (`src/nnx/nn/params/nn_train_params.py` L283-L285): `resume_from_run_id`, `resume_from_checkpoint`, `parent_run_id`, `overwrite_existing`; then `resume_mode` and `resume_epochs`.
 - `NNTrainerParams` (`src/nnx/trainer/params.py` L94): `overwrite_existing`.
 - Bool switches are checked by the shared `_validate_common(params, owner, flags)` (`nn_train_params.py` L153-L155), which refuses a non-bool with "`<owner>.<flag> must be a bool, got <value>`". `NNTrainParams` passes `("save_phase_checkpoints", "overwrite_existing")` at L313; `NNTrainerParams` passes three flags at L159-L161.
@@ -113,7 +113,7 @@ def _training_bar(n_iter: Optional[int]) -> tqdm:
    ```
 
 4. `src/nnx/nn/nn_model.py`:
-   - replace `_training_bar` (L2720-L2726) with:
+   - replace `_training_bar` (L2722-L2728) with:
 
      ```python
      def _training_bar(n_iter: Optional[int], *, verbose: bool = True) -> tqdm:
@@ -125,9 +125,9 @@ def _training_bar(n_iter: Optional[int]) -> tqdm:
          return tqdm(colour="blue", total=n_iter, desc="Training", disable=disabled)
      ```
 
-   - L5631: `if writes:` → `if writes and params.verbose:`;
-   - L5725: `_training_bar(n_iter) as tqdm_bar,` → `_training_bar(n_iter, verbose=params.verbose) as tqdm_bar,`;
-   - L6071: `if writes:` → `if writes and params.verbose:`.
+   - L5663: `if writes:` → `if writes and params.verbose:`;
+   - L5757: `_training_bar(n_iter) as tqdm_bar,` → `_training_bar(n_iter, verbose=params.verbose) as tqdm_bar,`;
+   - L6103: `if writes:` → `if writes and params.verbose:`.
 
 5. `src/nnx/trainer/trainer.py`:
    - wrap the table at L747-L751 in `if params.verbose:`;

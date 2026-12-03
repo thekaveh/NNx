@@ -17,7 +17,7 @@ FEAT-185: Preference and RL objectives (DPO, KTO, GRPO) score the policy against
 ## Context
 
 **What happens today.**
-- Freezing is private. `freeze_module` and `freeze_apart` live in `src/nnx/_step_helpers.py` (L162-L197). The DPO factory calls `freeze_apart(m.net, ref_model.net, role="DPO reference model", remedy=_REFERENCE_REMEDY)` inside its step (`src/nnx/paradigms/dpo.py` L156). `KDObjective.check_run` freezes its teacher the same way (`src/nnx/objectives.py` L392-L400).
+- Freezing is private. `freeze_module` and `freeze_apart` live in `src/nnx/_step_helpers.py` (L157-L188). The DPO factory calls `freeze_apart(m.net, ref_model.net, role="DPO reference model", remedy=_REFERENCE_REMEDY)` inside its step (`src/nnx/paradigms/dpo.py` L160). `KDObjective.check_run` freezes its teacher the same way (`src/nnx/objectives.py` L393-L401).
 - Nothing checkpoints a reference model. The DPO factory saves no state for it, so a resume trains against whatever reference the caller passes, with no check that it is the one the run started with.
 - The roadmap study's GRPO script writes its own component to keep the reference with the run (`code/post_a/01_grpo.py` L166-L178):
 
@@ -56,14 +56,14 @@ FEAT-185: Preference and RL objectives (DPO, KTO, GRPO) score the policy against
 **Background for the worker.**
 - **Reference model.** DPO (Rafailov et al., "Direct Preference Optimization: Your Language Model is Secretly a Reward Model", 2023, arXiv 2305.18290), KTO (Ethayarajh et al., 2024, arXiv 2402.01306) and GRPO (Shao et al., "DeepSeekMath", 2024, arXiv 2402.03300) score each response by how much more likely the trained policy makes it than a frozen copy of the policy taken before training. That copy is the reference model. It must never be trained, must not share parameters with the policy, and must be the same model for the whole run, resumes included.
 - **Components** (`src/nnx/components.py`). A component has `component_spec() -> ComponentSpec(name, version, required=True)`, `component_state() -> dict` and `load_component_state(state, *, version)`, plus an optional `check_component_state(state, *, version) -> list[str]`. Each epoch commit writes `registry.collect()` (every component's state) into the training-state sidecar next to the checkpoint. A stateful resume first runs every `check_component_state` and reports all problems in one `ComponentRestoreError` before anything changes. It then loads the states in order. If one load fails, `ComponentRegistry.restore` (L394-L429) loads each already-loaded component's pre-call `component_state()` snapshot back. State must load with `torch.load(weights_only=True)`: tensors, numbers, strings, booleans, `None` and containers of those.
-- **Where the commit happens.** `NNModel._commit_epoch` (`src/nnx/nn/nn_model.py` L6673) saves the history, then the checkpoints with `components=registry.collect()` (L6718). `NNModel._save_final_last` (L6075) re-saves LAST after `on_train_end` (L6122). `Trainer.train` calls the same two methods (`src/nnx/trainer/trainer.py` L918, L955). Both run only on the writer rank of a distributed run (`if writes:` at nn_model.py L5959, `if not writes: return` at L6103). `ComponentRegistry.discover` is called with the callbacks, the step functions and the objective (nn_model.py L5513-L5515, trainer.py L648-L650).
+- **Where the commit happens.** `NNModel._commit_epoch` (`src/nnx/nn/nn_model.py` L6705) saves the history, then the checkpoints with `components=registry.collect()` (L6750). `NNModel._save_final_last` (L6107) re-saves LAST after `on_train_end` (L6154). `Trainer.train` calls the same two methods (`src/nnx/trainer/trainer.py` L918, L955). Both run only on the writer rank of a distributed run (`if writes:` at nn_model.py L5991, `if not writes: return` at L6135). `ComponentRegistry.discover` is called with the callbacks, the step functions and the objective (nn_model.py L5545-L5547, trainer.py L648-L650).
 - **Helpers this ticket reuses.**
-  - `freeze_module(module)` (`_step_helpers.py` L162): `requires_grad=False` on every parameter, then eval mode.
-  - `freeze_apart(net, frozen, *, role, remedy)` (L173): raises `ValueError` if `frozen` is `net`, lies inside it or shares a parameter with it, and only then freezes `frozen` (without changing its mode). Its first message reads "the {role} must not be part of model.net (it is model.net itself): ...".
+  - `freeze_module(module)` (`_step_helpers.py` L157): `requires_grad=False` on every parameter, then eval mode.
+  - `freeze_apart(net, frozen, *, role, remedy)` (L168): raises `ValueError` if `frozen` is `net`, lies inside it or shares a parameter with it, and only then freezes `frozen` (without changing its mode). Its first message reads "the {role} must not be part of model.net (it is model.net itself): ...".
   - `_atomic_torch_save(obj, path)` (`src/nnx/nn/params/nn_checkpoint.py` L317): `torch.save` through a temporary file, fsync and rename.
   - `_runs_root()` (`src/nnx/nn/params/nn_run.py` L63): the runs directory (`runs` under the working directory by default). `_validate_run_id(run_id)` (L184) returns the id or raises `ValueError` for one that is not a run id.
   - `_feed_digest(digest, value)` (`src/nnx/benchmarking.py` L95): feeds a tensor's dtype, shape and bytes into a `hashlib` digest.
-- **`overwrite_existing=True`** removes the whole run directory before training (`NNRun.ensure_writable`, nn_run.py L1126-L1147). A `FrozenModel` reused for a second run with the same id must therefore check that its file still exists before skipping the write.
+- **`overwrite_existing=True`** removes the whole run directory before training (`NNRun.ensure_writable`, nn_run.py L1163-L1184). A `FrozenModel` reused for a second run with the same id must therefore check that its file still exists before skipping the write.
 - **Torch floor** is `torch>=2.4` (`pyproject.toml` L88). `torch.load(..., weights_only=True)` exists since torch 1.13 and `Tensor.to(device, copy=True)` since 1.0, so no feature detection is needed.
 
 **Proposal.**
@@ -134,8 +134,8 @@ FEAT-185: Preference and RL objectives (DPO, KTO, GRPO) score the policy against
                   if callable(write):
                       write(run_id, runs_root)
       ```
-2. `src/nnx/nn/nn_model.py` (`_runs_root` is already imported, L143):
-   1. In `_commit_epoch`, right after `        try:` (L6702) and before `            saved = self._save_checkpoints(`, insert:
+2. `src/nnx/nn/nn_model.py` (`_runs_root` is already imported, L146):
+   1. In `_commit_epoch`, right after `        try:` (L6735) and before `            saved = self._save_checkpoints(`, insert:
 
       ```python
                   # Files a component keeps beside the checkpoints (a frozen
@@ -144,7 +144,7 @@ FEAT-185: Preference and RL objectives (DPO, KTO, GRPO) score the policy against
       ```
 
       Inside the `try`, a failed write rolls the history back exactly as a failed checkpoint save does.
-   2. In `_save_final_last`, right after `        if not writes:` / `            return` (L6103-L6104), insert:
+   2. In `_save_final_last`, right after `        if not writes:` / `            return` (L6135-L6136), insert:
 
       ```python
               registry.write_files(run.id, _runs_root())
@@ -708,7 +708,7 @@ FEAT-185: Preference and RL objectives (DPO, KTO, GRPO) score the policy against
 | [nn_model.py L5545-L5547](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L5545-L5547) | The objective is a `discover` source. |
 | [nn_model.py L6730-L6751](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L6730-L6751) | `_commit_epoch`: history, then the checkpoints with `components=registry.collect()`. |
 | [nn_model.py L6132-L6154](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L6132-L6154) | `_save_final_last`: the writer-only return and the final collect. |
-| [_step_helpers.py L157-L192](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_step_helpers.py#L157-L192) | `freeze_module` and `freeze_apart`, private today. |
+| [_step_helpers.py L157-L188](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/_step_helpers.py#L157-L188) | `freeze_module` and `freeze_apart`, private today. |
 | [dpo.py L160](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/paradigms/dpo.py#L160) | The DPO factory freezes its reference and saves nothing for it. |
 | [jepa.py L502-L538](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/paradigms/jepa.py#L502-L538) | The JEPA target encoder: a component whose full weights go into every sidecar (they change every step). |
 | [nn_run.py L1163-L1184](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/params/nn_run.py#L1163-L1184) | `overwrite_existing` removes the run directory. |

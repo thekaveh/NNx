@@ -28,7 +28,7 @@ Every other id is refused three times:
 
 - building a recipe ([L237-L239](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/transforms.py#L230-L242)): `problem(f"unknown operation; this NNx replays {sorted(_VERSIONS)}")`;
 - saving it to the Hub or a bundle ([L624-L641](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/transforms.py#L624-L641)): `"... is not an operation NNx can replay; only its producer can rebuild it"`;
-- loading it ([`src/nnx/nn/nn_model.py` L1117-L1121](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L1095-L1121)): `"unsupported checkpoint transform ... either an operation of a newer NNx ... or a callback's own transform, which only its producer can rebuild"`.
+- loading it ([`src/nnx/nn/nn_model.py` L1120-L1124](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L1098-L1124)): `"unsupported checkpoint transform ... either an operation of a newer NNx ... or a callback's own transform, which only its producer can rebuild"`.
 
 So a module-swapping method that NNx does not ship cannot be saved and reloaded. Its only routes are a forward hook, which `save_pretrained` drops silently (FIX-160 makes that a refusal), or a module swap, which a reload rebuilds as the plain base.
 
@@ -411,7 +411,7 @@ So a module-swapping method that NNx does not ship cannot be saved and reloaded.
                           )
       ```
 
-   21. The replay's final refusal: the `raise ValueError(f"unsupported checkpoint transform …")` at the end of `_replay_checkpoint_transform` (`_apply_checkpoint_transform` at [`nn_model.py` L1117-L1121](https://github.com/thekaveh/NNx/blob/747ac31/src/nnx/nn/nn_model.py#L1095-L1121); #957 renames it, #924 moves it into this file) becomes:
+   21. The replay's final refusal: the `raise ValueError(f"unsupported checkpoint transform …")` at the end of `_replay_checkpoint_transform` (`_apply_checkpoint_transform` at [`nn_model.py` L1120-L1124](https://github.com/thekaveh/NNx/blob/a237f15/src/nnx/nn/nn_model.py#L1098-L1124); #957 renames it, #924 moves it into this file) becomes:
 
       ```python
           raise ValueError(

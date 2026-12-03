@@ -8,7 +8,7 @@ related_issues: [1003]
 status: READY
 ---
 
-**Category:** Training · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Training · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -28,7 +28,7 @@ def nt_xent_loss(
     """SimCLR's Normalized Temperature-scaled cross-entropy loss.
 ```
 
-It is trained through `simclr_train_step_factory`, an imperative step whose helper refuses accumulation and reduced precision (`src/nnx/_step_helpers.py` L375–L389), and through `nnx.embeddings.train_contrastive`, a separate loop (`src/nnx/embeddings/contrastive_trainer.py` L324). No sigmoid loss and no contrastive objective exist.
+It is trained through `simclr_train_step_factory`, an imperative step whose helper refuses accumulation and reduced precision (`src/nnx/_step_helpers.py` L370–L384), and through `nnx.embeddings.train_contrastive`, a separate loop (`src/nnx/embeddings/contrastive_trainer.py` L324). No sigmoid loss and no contrastive objective exist.
 
 **Why it matters.** The roadmap study wrote SigLIP as an NNx objective (`code/gen_a/08_siglip.py`): its loss matched open_clip's `SigLipLoss` on the same embeddings ("reference 9.900376  NNx 9.900376  |diff|=0.0e+00"), a two-tower model reached retrieval@1 0.996 on 512 pairs in 300 steps with the scale and bias learned (`t=12.2 b=-10.97`), and the objective form ran under bf16 autocast, which the SimCLR step refuses (`08_siglip.out`). The same run measured why accumulation must be refused: the accumulated gradient of two 64-pair halves differs from the 128-pair gradient by 6.279 times its norm.
 
@@ -39,7 +39,7 @@ It is trained through `simclr_train_step_factory`, an imperative step whose help
 **Background for the worker.**
 - *SigLIP* (Zhai et al. 2023, "Sigmoid Loss for Language Image Pre-Training", arXiv 2303.15343; SigLIP 2, arXiv 2502.14786; reference implementation open_clip `SigLipLoss`, MIT): for a batch of `B` true pairs with L2-normalized embeddings `x_i`, `y_i`, every pair `(i, j)` is an independent binary problem: `logit_ij = t · ⟨x_i, y_j⟩ + b`, label `z_ij = +1` if `i = j` else `−1`, and `L = −(1/B) Σ_i Σ_j log σ(z_ij · logit_ij)`. The temperature is learned through its log, `t = exp(t')`, with `t' = log 10` and `b = −10` at initialization (the bias offsets the `B² − B` negatives). The `1/B` normalization is open_clip's.
 - *Why it is batch-coupled*: every row is a negative for every other row of the batch, so the loss of two half-batches drops the cross-half pairs. FEAT-193's `batch_coupled = True` makes the engine refuse `accumulate_grad_batches > 1` before any run is reserved.
-- *Where the scale and bias live*: they are parameters, so the run's optimizer must own them and checkpoints must save them. `LogitScaleBias` is an `nn.Module` the user registers under `model.net` (`net.add_module("siglip", scale_bias)`) before the model and optimizer are built; `check_run` refuses it when it is not a submodule of `model.net` (`submodule_path`, `src/nnx/_step_helpers.py` L142–L145) or when its parameters are frozen or not in any optimizer's param groups.
+- *Where the scale and bias live*: they are parameters, so the run's optimizer must own them and checkpoints must save them. `LogitScaleBias` is an `nn.Module` the user registers under `model.net` (`net.add_module("siglip", scale_bias)`) before the model and optimizer are built; `check_run` refuses it when it is not a submodule of `model.net` (`submodule_path`, `src/nnx/_step_helpers.py` L137–L140) or when its parameters are frozen or not in any optimizer's param groups.
 - *Net contract*: `model.net(a, b)` returns `(z_a, z_b)`, two `(B, D)` tensors. The objective calls `model.net` directly, as `CausalLMObjective` and `RankingObjective` do, because the default batch adapter's `output()` refuses a tuple; objective runs refuse `distributed=` and `compile=` at `747ac31`, so no wrapper is bypassed.
 - *Plan signature*: the roadmap plan wrote `sigmoid_contrastive_loss(img, txt, t, b)`. The loss takes `logit_scale` (= `t'`, the log of `t`) and `logit_bias` by keyword, as open_clip and the study do, so the learnable log-scale is passed as is and no `log` is applied to a value that could be non-positive.
 

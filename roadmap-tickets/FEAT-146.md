@@ -8,7 +8,7 @@ related_issues: [502, 928, 948]
 status: READY
 ---
 
-**Category:** Training · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Training · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -30,7 +30,7 @@ FEAT-146: `Optims.ADAM`, `Optims.ADAM_AMSGRAD` and `Optims.ADAMW` build `torch.o
                 )
 ```
 
-`ADAMW` (L138-L146) and `ADAM_AMSGRAD` (L147-L156) are the same with `optim.AdamW` and `amsgrad=True`. `grep -rn "fused=" src/nnx` finds no optimizer argument. Both `NNModel.train` (`nn_model.py` L5338) and `Trainer.train` (`trainer.py` L519) reach this code through `nnx.build_optimizer` (`optimizers.py` L372-L407).
+`ADAMW` (L138-L146) and `ADAM_AMSGRAD` (L147-L156) are the same with `optim.AdamW` and `amsgrad=True`. `grep -rn "fused=" src/nnx` finds no optimizer argument. Both `NNModel.train` (`nn_model.py` L5370) and `Trainer.train` (`trainer.py` L519) reach this code through `nnx.build_optimizer` (`optimizers.py` L372-L407).
 
 When neither `fused` nor `foreach` is given, torch's `adam()` calls `_default_to_fused_or_foreach(params, differentiable, use_fused=False)`: it never picks fused by itself. The torch source says why: "give the fused impl bake-in time before making it the default, even if it is typically faster".
 
@@ -46,7 +46,7 @@ When neither `fused` nor `foreach` is given, torch's `adam()` calls `_default_to
 - *Fused optimizer kernels* (PyTorch, `torch.optim.Adam(fused=True)`): the whole Adam update for all parameters of one device and dtype runs in one kernel (`torch._fused_adam_` / `torch._fused_adamw_`) instead of one Python iteration per parameter. The result is mathematically the same update but rounds differently, so weights differ in the last bits. `fused=True` refuses `differentiable=True` (NNx never sets it) and any parameter that is not a floating-point tensor on a supported device.
 - *Which devices have fused kernels.* `torch.utils._foreach_utils._get_fused_kernels_supported_devices()` lists them. In the torch release sources: 2.3.1 returns `["cuda", "xpu", <privateuse1>]`; 2.4.0 and 2.4.1 add `"cpu"`; 2.5.0 adds `"mps"`; later versions add `"hpu"` and `"mtia"`. NNx's floor is torch 2.4 (`pyproject.toml` L88, `"torch>=2.4"`), so CPU fusion exists at the floor; MPS fusion needs torch 2.5. The helper exists at the floor; the code still catches an `ImportError` (a private module can move) and then builds unfused.
 - *Dtypes.* The fused Adam kernels take float64, float32, float16 and bfloat16 parameters. The proposal checks exactly these four, which is stricter than torch's own `torch.is_floating_point` check.
-- *Resume.* `torch.optim.Optimizer.load_state_dict` replaces each parameter group with the saved group, `fused` flag included. NNx restores the optimizer at `nn_model.py` L1047 after building it, so a resumed run keeps the implementation its checkpoint was saved with: a run saved before this ticket continues unfused, bit for bit as before. That is why metadata is recorded after the resume restore (Proposal step 4).
+- *Resume.* `torch.optim.Optimizer.load_state_dict` replaces each parameter group with the saved group, `fused` flag included. NNx restores the optimizer at `nn_model.py` L1050 after building it, so a resumed run keeps the implementation its checkpoint was saved with: a run saved before this ticket continues unfused, bit for bit as before. That is why metadata is recorded after the resume restore (Proposal step 4).
 - *Loss scaling.* Fused Adam sets `_step_supports_amp_scaling`, so `GradScaler.step` hands it the scale and inf flag instead of unscaling first. `scaler_step` (`_update_engine.py` L483-L495) already judges a skipped step by the lowered scale, "a fused optimizer included", so no change is needed there.
 
 **Proposal.**
@@ -110,7 +110,7 @@ When neither `fused` nor `foreach` is given, torch's `adam()` calls `_default_to
    The fallback is `None` (torch's default), not `foreach=True`: on CUDA torch's default already is foreach, and on CPU an explicit foreach is slower than the default loop (2,220 vs 2,037 µs in the study).
 
 3. `src/nnx/nn/params/nn_run.py`, following the `compile` record (FEAT-029):
-   - After `_load_compile` (it ends at L822), add:
+   - After `_load_compile` (it ends at L859), add:
 
      ```python
      def _load_fused_optimizers(metadata: Optional[Mapping[str, Any]]) -> Optional[dict[str, bool]]:
@@ -124,7 +124,7 @@ When neither `fused` nor `foreach` is given, torch's `adam()` calls `_default_to
          return dict(record)
      ```
 
-   - In `class NNRun`, after the `compile` field (L878), add:
+   - In `class NNRun`, after the `compile` field (L915), add:
 
      ```python
          # Whether each optimizer ran torch's fused kernel (FEAT-146), by name
@@ -133,26 +133,26 @@ When neither `fused` nor `foreach` is given, torch's `adam()` calls `_default_to
          fused_optimizers: Optional[dict[str, bool]] = field(repr=False, compare=False, default=None)
      ```
 
-   - After `with_compile` (L1114-L1115), add:
+   - After `with_compile` (L1151-L1152), add:
 
      ```python
          def with_fused_optimizers(self, value: Optional[dict[str, bool]]) -> NNRun:
              return replace(self, fused_optimizers=value)
      ```
 
-   - In the metadata write, after `metadata["compile"] = self.compile.record()` (L1252), add:
+   - In the metadata write, after `metadata["compile"] = self.compile.record()` (L1289), add:
 
      ```python
              if self.fused_optimizers is not None:
                  metadata["fused_optimizers"] = dict(self.fused_optimizers)
      ```
 
-   - In `NNRun.load`, after `compile=_load_compile(metadata),` (L1413), add `fused_optimizers=_load_fused_optimizers(metadata),`.
+   - In `NNRun.load`, after `compile=_load_compile(metadata),` (L1450), add `fused_optimizers=_load_fused_optimizers(metadata),`.
 
    `state()` does not change, so no run id changes.
 
 4. Record the flag after the resume restore, where precision and compile are recorded:
-   - `src/nnx/nn/nn_model.py`: add `from .enum.optims import uses_fused` after `from .enum.nets import Nets` (L115). In `_train_impl`, extend the chain at L5748-L5752 to:
+   - `src/nnx/nn/nn_model.py`: add `from .enum.optims import uses_fused` after `from .enum.nets import Nets` (L115). In `_train_impl`, extend the chain at L5780-L5784 to:
 
      ```python
                  run = (

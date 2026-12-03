@@ -8,7 +8,7 @@ related_issues: [1000, 216, 84, 559, 964]
 status: READY
 ---
 
-**Category:** Inference · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Inference · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -77,7 +77,7 @@ The cached loop is the only place that looks inside the cache. It reads the cach
 **Background for the worker.**
 - `GenerativeNNModel`: the `NNModel` subclass for decoder-only language models (`src/nnx/nn/generative_nn_model.py`). It adds `generate(prompt: str, ...) -> str`.
 - `NNModelParams.net`: either a built-in `Nets` member (built from `net_params`), a `ModelSpec` (a registered factory, built from its config), or a `RuntimeModule` descriptor (a module instance the caller passed with `NNModel(module=...)`). `params.builtin` is True only for a `Nets` member.
-- `ModelSpec(id, version=1, config=None, *, seed=0)` and `register_model_factory(id, version, factory)` (`src/nnx/models.py`): a registered factory builds the net from a JSON config, so `NNModel.from_checkpoint` can rebuild it. For a `ModelSpec` net, `net_params` is `None` and `from_checkpoint` calls `cls(params=model_params, **model_kwargs)` (`src/nnx/nn/nn_model.py` L4655–L4656). That is why `net_params` needs a default of `None`.
+- `ModelSpec(id, version=1, config=None, *, seed=0)` and `register_model_factory(id, version, factory)` (`src/nnx/models.py`): a registered factory builds the net from a JSON config, so `NNModel.from_checkpoint` can rebuild it. For a `ModelSpec` net, `net_params` is `None` and `from_checkpoint` calls `cls(params=model_params, **model_kwargs)` (`src/nnx/nn/nn_model.py` L4675–L4676). That is why `net_params` needs a default of `None`.
 - `forward_with_cache(tokens, past_kvs=None) -> (logits, cache)`: the KV-cache seam of `TransformerNN` (`src/nnx/nn/net/transformer_nn.py` L103). `tokens` is `(batch, seq)`, `logits` is `(batch, seq, vocab)`. The first call passes `past_kvs=None`; each later call passes back the cache the previous call returned. The loop never looks inside the cache after this ticket.
 - KV cache: keys and values of the tokens already processed, kept so each new token runs attention against them instead of recomputing the whole prefix.
 - Context window (`max_seq_len`): the most tokens the net attends to. When the generated text outgrows it, the loop slides the window: it keeps the last `max_seq_len` tokens and rebuilds the cache from them. `effective_max_seq_len` is a smaller window advertised by a wrapper (`PromptTuner`, whose soft prompt takes window slots).

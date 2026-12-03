@@ -21,7 +21,7 @@ FEAT-148: The three dataset wrappers that build plain `DataLoader`s, `NNDataset`
 - `src/nnx/nn/dataset/nn_tabular_dataset.py` L462-L479: `DataLoader(train_ds, batch_size=resolved_batch_sizes[0], shuffle=True)`, and so on.
 - `src/nnx/nn/dataset/nn_preference_dataset.py` L218-L232: the same pattern.
 
-The supervised forward moves each batch with `_to_device` (`nn_model.py` L2670-L2674: `to(device)`) and `Y = Y.to(self.device)` (L6559), never with `non_blocking`. `grep -rn "pin_memory\|persistent_workers\|non_blocking" src/nnx` finds only `lr_finder.py`'s check for a live persistent-worker iterator.
+The supervised forward moves each batch with `_to_device` (`nn_model.py` L2672-L2676: `to(device)`) and `Y = Y.to(self.device)` (L6591), never with `non_blocking`. `grep -rn "pin_memory\|persistent_workers\|non_blocking" src/nnx` finds only `lr_finder.py`'s check for a live persistent-worker iterator.
 
 **Which class owns the settings.** The dataset wrappers, for three reasons:
 - They are where NNx builds a `DataLoader` a user trains from, and they already own the per-loader setting `batch_sizes`.
@@ -30,7 +30,7 @@ The supervised forward moves each batch with `_to_device` (`nn_model.py` L2670-L
 
 **Why it matters.** PyTorch's performance tuning guide recommends `num_workers > 0` to overlap loading with training and `pin_memory=True` for faster asynchronous host-to-GPU copies. The roadmap study ([reports/NNx research and ecosystem roadmap.md](https://github.com/thekaveh/NNx/blob/173f95b/reports/NNx%20research%20and%20ecosystem%20roadmap.md), "Measured hot spots", "Ranked avenues" rank 5; [performance_avenues.md](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/performance_avenues.md) §1 and §3 rank 8) found no way to ask an NNx-built loader for either. The gain depends on the workload (image decoding and augmentation gain most) and was not measured.
 
-**History.** #222 (FIX-012) made resume read `train_loader.num_workers` through a safe capability check (`_loader_num_workers`, `nn_model.py` L260-L271) and kept the warning "exact warm-resume continuity requires train_loader.num_workers=0; worker-local RNG state cannot be reconstructed" (L1060-L1066). That warning now also fires for a wrapper built with `n_workers > 0`, which is correct.
+**History.** #222 (FIX-012) made resume read `train_loader.num_workers` through a safe capability check (`_loader_num_workers`, `nn_model.py` L263-L274) and kept the warning "exact warm-resume continuity requires train_loader.num_workers=0; worker-local RNG state cannot be reconstructed" (L1063-L1069). That warning now also fires for a wrapper built with `n_workers > 0`, which is correct.
 
 **Background for the worker.**
 - *Workers* (`DataLoader(num_workers=N)`): N subprocesses load and collate batches in parallel. The main process still draws the shuffle order and one base seed per epoch from the global torch RNG, in the same order as with `num_workers=0`, so a dataset without random transforms yields the same batches; checked for this ticket by training identical weights (see the test in step 8). A random transform running in a worker draws from that worker's stream, so augmented runs differ from in-process ones. Workers need a picklable dataset; the wrappers' `Subset`, `SplitView`, `TensorDataset` and `_PreferenceCorpus` are.
@@ -140,7 +140,7 @@ The supervised forward moves each batch with `_to_device` (`nn_model.py` L2670-L
    - In the `_state` dict (L244-L254), add `**_loader_state(self),` after `pad_token_id=self.pad_token_id,` (L253).
 
 6. `src/nnx/nn/nn_model.py`:
-   - Replace `_to_device` (L2670-L2674) with:
+   - Replace `_to_device` (L2672-L2676) with:
 
      ```python
      def _copies_async(value: Any, device: torch.device) -> bool:
@@ -167,9 +167,9 @@ The supervised forward moves each batch with `_to_device` (`nn_model.py` L2670-L
 
      The `device.type != "cpu"` test comes first, so a CPU model never calls `is_pinned()`.
 
-   - In `_fwd_outputs`, replace `Y = Y.to(self.device)` (L6559) with `Y = Y.to(self.device, non_blocking=_copies_async(Y, self.device))`. A target without `.to` still fails here as before.
+   - In `_fwd_outputs`, replace `Y = Y.to(self.device)` (L6591) with `Y = Y.to(self.device, non_blocking=_copies_async(Y, self.device))`. A target without `.to` still fails here as before.
 
-   `_to_device` also serves `predict()`'s `_inference_forward` (L6490-L6491), `link_tasks.py`, `ranking.py` and `viz/summary.py`, which therefore copy pinned batches without blocking too.
+   `_to_device` also serves `predict()`'s `_inference_forward` (L6522-L6523), `link_tasks.py`, `ranking.py` and `viz/summary.py`, which therefore copy pinned batches without blocking too.
 
 7. Docs:
    - `docs/quickstart-recipes.md` §2.5, after the paragraph that ends "`NNGraphDataset(sampler="full")` rejects every explicit size, since the whole graph is always one batch." (before `### 2.6. Custom metrics`), add:

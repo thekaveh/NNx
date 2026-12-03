@@ -279,7 +279,7 @@ with `shape(p) = 1 − p` (`"linear"`), `(1 + cos(π p)) / 2` (`"cosine"`) or `1
 
 4. `src/nnx/_scheduler_clock.py` L47: `HORIZON_KINDS = frozenset({"one_cycle", "linear_warmup_decay", "wsd"})`.
 
-5. `src/nnx/nn/nn_model.py` `_check_resume_horizon` L316: change `str(kind) == "linear_warmup_decay"` to `str(kind) in ("linear_warmup_decay", "wsd")` (an epoch-clock resume with the default warm-up would warm up over another length), and in its docstring "A resumed one-cycle / warmup-decay schedule" to "A resumed one-cycle / warmup-decay / WSD schedule".
+5. `src/nnx/nn/nn_model.py` `_check_resume_horizon` L319: change `str(kind) == "linear_warmup_decay"` to `str(kind) in ("linear_warmup_decay", "wsd")` (an epoch-clock resume with the default warm-up would warm up over another length), and in its docstring "A resumed one-cycle / warmup-decay schedule" to "A resumed one-cycle / warmup-decay / WSD schedule".
 
 6. `src/nnx/plans.py` `_update_budget_problem` L1328–L1333: add `Schedulers.WSD: "total_steps",` to the mapping.
 

@@ -7,7 +7,7 @@ depends_on: ["FEAT-166", "FEAT-185"]
 related_issues: [996]
 status: READY
 ---
-**Category:** Training · **Priority:** P3 · **Size:** L · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Training · **Priority:** P3 · **Size:** L · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -416,6 +416,11 @@ per-step CPU ms (min of 5): NNx objective 61.7 | raw loop 11.7 | ratio 5.3x
            }
 
        def __call__(self, ctx: ObjectiveContext) -> ObjectiveResult:
+           if ctx.extra_metrics:  # no labels to score; refused before anything is sampled or updated (#875)
+               raise ValueError(
+                   "grpo_objective records losses and rewards, not labels: extra_metrics would never be called; "
+                   "drop extra_metrics"
+               )
            prompts = _prompts_of(ctx.batch, owner="grpo_objective")
            cache = self._cache
            if cache is not None and cache["uses"] < self.num_iterations:
@@ -565,6 +570,7 @@ per-step CPU ms (min of 5): NNx objective 61.7 | raw loop 11.7 | ratio 5.3x
    - `num_iterations > 1` keeps one rollout in `self._cache` and refuses a different prompt batch before the rollout is used up. This replaces TRL's `RepeatSampler`: the user's loader repeats each batch.
    - The reward function receives `(samples, ctx.batch)`, so a batch tuple can carry answers or other per-prompt data after the prompt ids.
    - `check_run` raises `TypeError` for a model without `sample()` before `freeze_reference` runs, so a plain `NNModel` is refused before anything is frozen.
+   - `__call__` refuses `extra_metrics` passed to `train()` with a `ValueError`, before anything is sampled or updated. The record has no labels to score, so the metrics would never be called. This is the rule #875 set for `kd_objective` at `alpha=1` (commit 5dcd2fe7, PR #1174), which follows the ranking task's refusal.
    - The objective's own state is its spec and the rollout counter. The reference is `FrozenModel(ref_model, name="grpo.reference", save="once")` in `__nnx_components__`, so its weights are written once per run and each checkpoint holds only their digest. On resume the component registry, not this objective, handles the reference: FEAT-185 restores changed reference weights from the run file and refuses a resume it cannot restore, or one with a reference added or removed.
 
 3. **Exports.**
@@ -1010,6 +1016,24 @@ per-step CPU ms (min of 5): NNx objective 61.7 | raw loop 11.7 | ratio 5.3x
        objective = grpo_objective(_reward, policy, num_generations=4, max_new_tokens=2, beta=0.1)
        with pytest.raises(ValueError, match="the reference model must not be part of model.net"):
            _train(policy, objective, _batches(n=1))
+
+
+   def test_extra_metrics_are_refused_before_any_update(tmp_path, monkeypatch):
+       monkeypatch.chdir(tmp_path)
+       policy = _policy()
+       before = {key: value.clone() for key, value in policy.net.state_dict().items()}
+       params = NNTrainParams(
+           n_epochs=1,
+           seed=0,
+           overwrite_existing=True,
+           train_loader=_batches(n=1),
+           optim=NNOptimParams.builder().adamw(max_lr=1e-2).build(),
+           extra_metrics={"x": lambda y, p: 0.0},
+       )
+       objective = grpo_objective(_reward, num_generations=4, max_new_tokens=2)
+       with contextlib.redirect_stdout(io.StringIO()), pytest.raises(ValueError, match="drop extra_metrics"):
+           policy.train(params=params, objective=objective, salt="metrics")
+       assert all(torch.equal(value, before[key]) for key, value in policy.net.state_dict().items())
    ```
 
    What the end-to-end tests rely on: a 1-layer `TransformerNN` with a 16-token vocabulary; prompts of 3 tokens drawn from ids 8-15; the reward is 1.0 when the first completion token is in `{4, 5, 6, 7}` (a random policy scores about 0.25). With a stand-in batched sampler the recorded reward rose from 0.312 (mean of the first 5 steps) to 0.981 (last 5) for each of grpo, dapo, dr_grpo and cispo. The test asserts only `last > first + 0.2`, so it does not depend on the exact sampling stream of FEAT-166.
@@ -1032,7 +1056,7 @@ per-step CPU ms (min of 5): NNx objective 61.7 | raw loop 11.7 | ratio 5.3x
 - [ ] With `beta=0.04` the reference stays unchanged and frozen, the first recorded `kl` is 0 within 1e-6, the objective's own state holds only its spec and 4 rollouts, and the reference's weights are written once, to `runs/<run_id>/components/grpo.reference.pt`. Check: `uv run pytest tests/test_paradigms_rl.py::test_kl_penalty_uses_the_frozen_reference`
 - [ ] `num_iterations=2` samples once per two batches, records `clip_ratio` 0.0 on the first use, and refuses another prompt batch mid-rollout and `accumulate_grad_batches=2`. Check: `uv run pytest tests/test_paradigms_rl.py::test_num_iterations_reuses_each_rollout`
 - [ ] `mask_truncated_completions=True` with an unreachable stop id masks every row (every recorded loss is `None`). Check: `uv run pytest tests/test_paradigms_rl.py::test_mask_truncated_completions_drops_unfinished_rows`
-- [ ] Bad options, a wrong-shaped or non-finite reward, and a reference inside the policy are refused with the messages in step 2. Check: `uv run pytest tests/test_paradigms_rl.py -k "refused or epsilon_high_defaults or reward_fn_must_return"`
+- [ ] Bad options, a wrong-shaped or non-finite reward, a reference inside the policy, and `extra_metrics` are refused with the messages in step 2. Check: `uv run pytest tests/test_paradigms_rl.py -k "refused or epsilon_high_defaults or reward_fn_must_return"`
 - [ ] `grpo_objective` and `GRPOObjective` are exported from `nnx` and `nnx.paradigms`. Check: `uv run pytest tests/test_paradigms_rl.py::test_grpo_api_is_public`
 - [ ] The existing paradigm and objective tests pass. Check: `uv run pytest tests/test_objective_engine.py tests/test_objective_resume.py tests/test_paradigms_distillation.py tests/test_public_api_exports.py`
 - [ ] The catalog has §14.7 and `docs/api.md` is regenerated. Check: `grep -c "^### 14.7. On-policy RL (GRPO family)$" scripts/docs/api_reference_catalog.txt` prints `1`

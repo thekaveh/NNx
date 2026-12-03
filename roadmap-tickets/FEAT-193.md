@@ -8,7 +8,7 @@ related_issues: []
 status: READY
 ---
 
-**Category:** Training · **Priority:** P2 · **Size:** S · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Training · **Priority:** P2 · **Size:** S · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -41,7 +41,7 @@ The only built-in objective that refuses accumulation writes it by hand (`src/nn
             )
 ```
 
-The imperative paradigm steps (SimCLR, BYOL, ...) refuse accumulation through `_refuse_unsupported_knobs` (`src/nnx/_step_helpers.py` L384–L389), but that is a step-function refusal, not an objective property. NT-Xent has no objective form at `747ac31`, so there is no objective to mark for it.
+The imperative paradigm steps (SimCLR, BYOL, ...) refuse accumulation through `_refuse_unsupported_knobs` (`src/nnx/_step_helpers.py` L379–L384), but that is a step-function refusal, not an objective property. NT-Xent has no objective form at `747ac31`, so there is no objective to mark for it.
 
 **Why it matters.** The roadmap study measured the error on SigLIP: one gradient over a batch of 128 pairs against the accumulated gradients of two batches of 64, "relative gradient difference |g_acc - g_full| / |g_full| = 6.279 (0 for per-sample-decomposable losses such as the flow-matching or masked-diffusion terms)" (`08_siglip.out`). Nothing warns: the run trains, on the wrong objective. The objective-library tickets add three coupled objectives (FEAT-189's OT coupling, FEAT-191 SigLIP, FEAT-192 LeJEPA); each would otherwise copy the refusal.
 
@@ -50,7 +50,7 @@ The imperative paradigm steps (SimCLR, BYOL, ...) refuse accumulation through `_
 **Background for the worker.**
 - *Update window*: with `accumulate_grad_batches=n`, the engine runs `n` microbatches, adds each term's numerator and denominator across them, and steps once (`docs/concepts.md` L1226–L1230: "uneven microbatches give the full-batch update, and unequal target masks combine as `(sum_1 + sum_2) / (count_1 + count_2)`"). That identity holds only when the numerator is a sum over samples.
 - *Batch-coupled loss*: one whose per-sample contribution depends on the other samples of the same microbatch. Examples: in-batch negatives (SigLIP, Zhai et al. 2023, arXiv 2303.15343; NT-Xent/SimCLR, Chen et al. 2020, arXiv 2002.05709); a batch statistic (LeJEPA's SIGReg, arXiv 2511.08544); a minibatch optimal-transport coupling (OT-CFM, Tong et al. 2023, arXiv 2302.00482). Exact accumulation for them needs cross-microbatch caching (GradCache, Gao et al. 2021, arXiv 2101.06983), out of scope here.
-- *Who calls the check*: `NNModel.train` (`src/nnx/nn/nn_model.py` L5342–L5348) and `Trainer.train` (`src/nnx/trainer/trainer.py` L524–L529) call `_check_objective_run(..., accumulate_grad_batches=...)` before any run is reserved.
+- *Who calls the check*: `NNModel.train` (`src/nnx/nn/nn_model.py` L5374–L5380) and `Trainer.train` (`src/nnx/trainer/trainer.py` L524–L529) call `_check_objective_run(..., accumulate_grad_batches=...)` before any run is reserved.
 
 **Proposal.**
 

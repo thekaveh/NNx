@@ -8,7 +8,7 @@ related_issues: [928, 939, 768, 540, 214]
 status: READY
 ---
 
-**Category:** Training · **Priority:** P1 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Training · **Priority:** P1 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 

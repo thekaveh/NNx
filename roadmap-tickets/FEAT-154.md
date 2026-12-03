@@ -8,7 +8,7 @@ related_issues: [540, 768]
 status: READY
 ---
 
-**Category:** Training · **Priority:** P2 · **Size:** S · **Evidence:** read at `747ac31` (develop)
+**Category:** Training · **Priority:** P2 · **Size:** S · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`
 
 ## Summary
 

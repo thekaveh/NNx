@@ -45,10 +45,10 @@ W&B (L710–L722) builds the same tags into one dict, `{"epoch": ..., "lr": ...,
 
 **Background for the worker.**
 - *`Callback`* (`src/nnx/nn/callbacks.py` L34–L70): hooks `on_train_begin`, `on_epoch_begin`, `on_epoch_end`, `on_train_end`, `on_optimizer_update`, each taking a `_CallbackContext` (`ctx.model`, `ctx.run`, `ctx.optimizer`, `ctx.idp`, …). `distributed` declares the rank behaviour under DDP: `"writer"` runs on the writer rank only and may write files; `None` is refused under DDP.
-- *`_CallbackFinalizer`* (`src/nnx/nn/nn_model.py` L1449–L1512): a context manager around the fit. `start()` calls every `on_train_begin`; `__exit__(exc_type, exc, tb)` calls every started callback's `on_train_end`, also when the fit raised. `NNModel.train` and `Trainer.train` both use it (`src/nnx/trainer/trainer.py` L699, L757).
+- *`_CallbackFinalizer`* (`src/nnx/nn/nn_model.py` L1451–L1514): a context manager around the fit. `start()` calls every `on_train_begin`; `__exit__(exc_type, exc, tb)` calls every started callback's `on_train_end`, also when the fit raised. `NNModel.train` and `Trainer.train` both use it (`src/nnx/trainer/trainer.py` L699, L757).
 - *`_edp_metric_iter` / `_summary_metric_iter`* (L600–L632): the per-record scalars (loss, error, declared metrics) and the FEAT-003 summary tags.
 - *`flatten_dict`* (`src/nnx/utils.py` L116–L129): `{"a": {"b": 1}}` → `{"a.b": 1}`.
-- *Provenance* (`src/nnx/provenance.py`): with `train(provenance=ExperimentManifest(...))`, NNx writes the manifest, its fingerprint (SHA-256 of the canonical manifest) and the attempt record into `runs/<id>/` before the fit starts. `load_provenance(run_id)` returns a `ProvenanceRecord(manifest, fingerprint, attempt)` or `None`; `_load_provenance_tolerantly(run_id, root)` in `src/nnx/nn/params/nn_run.py` (L752–L765) warns instead of raising on unreadable files.
+- *Provenance* (`src/nnx/provenance.py`): with `train(provenance=ExperimentManifest(...))`, NNx writes the manifest, its fingerprint (SHA-256 of the canonical manifest) and the attempt record into `runs/<id>/` before the fit starts. `load_provenance(run_id)` returns a `ProvenanceRecord(manifest, fingerprint, attempt)` or `None`; `_load_provenance_tolerantly(run_id, root)` in `src/nnx/nn/params/nn_run.py` (L789–L802) warns instead of raising on unreadable files.
 - *Run-id invariant*: callbacks are not part of `NNRun.state()`; nothing here changes a run id.
 
 **Proposal.**
@@ -159,13 +159,13 @@ class Logger(Callback):
    - Neither overrides `log_hparams`, so neither writes anything new at `on_train_begin`.
 
 3. `src/nnx/nn/nn_model.py`:
-   - `_CallbackContext.__init__`, after `self.failed_before_update: bool = False` (L6937):
+   - `_CallbackContext.__init__`, after `self.failed_before_update: bool = False` (L6969):
      ```python
              # FEAT-161: how the fit ended, set before on_train_end: "completed",
              # "failed", or "cancelled" (a KeyboardInterrupt). None until then.
              self.train_status: Optional[str] = None
      ```
-   - `_CallbackFinalizer.__exit__`, directly after the two lines that set `failed_before_update` (L1477–L1478):
+   - `_CallbackFinalizer.__exit__`, directly after the two lines that set `failed_before_update` (L1479–L1480):
      ```python
              if exc is None:
                  self._ctx.train_status = "completed"

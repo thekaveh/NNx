@@ -7,7 +7,7 @@ depends_on: ["FEAT-186"]
 related_issues: [959]
 status: READY
 ---
-**Category:** Training · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Training · **Priority:** P3 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -202,6 +202,11 @@ But it took 78 lines of user code (L13), one-at-a-time `generate` calls (58.3 vs
            )
 
        def __call__(self, ctx: ObjectiveContext) -> ObjectiveResult:
+           if ctx.extra_metrics:  # no labels to score; refused before anything is sampled or updated (#875)
+               raise ValueError(
+                   "onpolicy_distill_objective records its loss, not labels: extra_metrics would never be called; "
+                   "drop extra_metrics"
+               )
            model = cast("GenerativeNNModel", ctx.model)  # check_run refused a model without sample()
            teacher = self.teacher
            prompts = _prompts_of(ctx.batch, owner="onpolicy_distill_objective")
@@ -327,6 +332,7 @@ But it took 78 lines of user code (L13), one-at-a-time `generate` calls (58.3 vs
    - The student and the teacher are scored by FEAT-186's `_completion_logits` on the same packed rows, so the two logit tensors line up token by token. The teacher runs in its own inference precision and its logits are moved to the student's device as float32 before the log-softmax.
    - The vocabulary check runs after the first teacher forward, because only then are both output widths known. A teacher with another tokenizer but the same vocabulary size is not caught; the docs say the two must share a tokenizer.
    - The teacher is `FrozenModel(teacher, name="onpolicy_distill.teacher", save="once")` in `__nnx_components__`, so its weights are written once per run and the objective's own state is its spec and the rollout counter. On resume the component registry handles the teacher: FEAT-185 restores changed teacher weights from the run file and refuses a resume it cannot restore.
+   - `__call__` refuses `extra_metrics` passed to `train()` with a `ValueError`, before anything is sampled or updated. The record has no labels to score, so the metrics would never be called. This is the rule #875 set for `kd_objective` at `alpha=1` (commit 5dcd2fe7, PR #1174), which follows the ranking task's refusal.
    - The rollout seed is `(seed · 1_000_003 + rollouts) % 2**63`, as in `grpo_objective`, so a resumed run samples what an uninterrupted one would.
    - `num_generations` defaults to 1: unlike GRPO, distillation compares no group of samples. `max_new_tokens=256` is `grpo_objective`'s default.
    - `generalized_jsd` is public (catalogued below) so a user can compute the divergence on logits of their own; it is not re-exported from `nnx`.
@@ -622,6 +628,23 @@ But it took 78 lines of user code (L13), one-at-a-time `generate` calls (58.3 vs
        student = _lm(0)
        with pytest.raises(ValueError, match="the on-policy distillation teacher must not be part of model.net"):
            _train(student, onpolicy_distill_objective(student, max_new_tokens=2), _batches(n=1))
+
+
+   def test_extra_metrics_are_refused_before_any_update():
+       student = _lm(0)
+       before = {key: value.clone() for key, value in student.net.state_dict().items()}
+       params = NNTrainParams(
+           n_epochs=1,
+           seed=0,
+           overwrite_existing=True,
+           train_loader=_batches(n=1),
+           optim=NNOptimParams.builder().adamw(max_lr=1e-2).build(),
+           extra_metrics={"x": lambda y, p: 0.0},
+       )
+       objective = onpolicy_distill_objective(_teacher(), max_new_tokens=2)
+       with contextlib.redirect_stdout(io.StringIO()), pytest.raises(ValueError, match="drop extra_metrics"):
+           student.train(params=params, objective=objective, salt="metrics")
+       assert all(torch.equal(value, before[key]) for key, value in student.net.state_dict().items())
    ```
 
    What the end-to-end tests rely on: a 1-layer `TransformerNN` student (`d_model` 16) with a 16-token vocabulary; a wider teacher (`d_model` 32) whose forward hook puts all its probability on tokens 4-7; prompts of 3 tokens drawn from ids 8-15; 2 epochs of 20 batches, so 40 rollouts. With a stand-in batched sampler the mean sampled reverse KL fell from 12.2 (first 5 steps) to 0.08 (last 5) with `reverse_kl`, from 11.4 to 0.001 with `gkd` and from 11.7 to 0.08 with `gkd`, `beta=0.5`. The test asserts only that it at least halves, so it does not depend on the exact sampling stream of FEAT-166.
@@ -641,7 +664,7 @@ But it took 78 lines of user code (L13), one-at-a-time `generate` calls (58.3 vs
 - [ ] `generalized_jsd` equals the study's `generalized_jsd_loss` for `beta` 0.0, 0.5 and 1.0 within 1e-6, with gradients equal within 1e-7. Check: `uv run pytest tests/test_paradigms_onpolicy_distillation.py::test_generalized_jsd_matches_the_reference_core`
 - [ ] One `reverse_kl` microbatch of the objective equals the study's `opd_sampled_reverse_kl_loss` on the same tokens within 1e-6. Check: `uv run pytest tests/test_paradigms_onpolicy_distillation.py::test_reverse_kl_loss_matches_the_reference_core`
 - [ ] Trained through `NNModel.train` for 40 rollouts, each of `reverse_kl`, `gkd` (default `beta` 1.0) and `gkd` with `beta=0.5` at least halves the mean sampled reverse KL (last 5 steps against the first 5). The teacher stays frozen, the objective's state holds only its spec and rollout counter, and the teacher's weights are written once, to `runs/<run_id>/components/onpolicy_distill.teacher.pt`. Check: `uv run pytest tests/test_paradigms_onpolicy_distillation.py::test_the_student_moves_toward_the_teacher`
-- [ ] A bad `mode`, `beta` with `mode="reverse_kl"`, `beta` outside [0, 1], a teacher that is not a model, a teacher with another vocabulary size and the student as its own teacher are refused with the messages in step 2. Check: `uv run pytest tests/test_paradigms_onpolicy_distillation.py -k refused`
+- [ ] A bad `mode`, `beta` with `mode="reverse_kl"`, `beta` outside [0, 1], a teacher that is not a model, a teacher with another vocabulary size, the student as its own teacher, and `extra_metrics` are refused with the messages in step 2. Check: `uv run pytest tests/test_paradigms_onpolicy_distillation.py -k "refused"`
 - [ ] `onpolicy_distill_objective` and `OnPolicyDistillObjective` are exported from `nnx` and `nnx.paradigms`. Check: `uv run pytest tests/test_paradigms_onpolicy_distillation.py::test_onpolicy_distill_api_is_public`
 - [ ] The GRPO, objective and distillation tests still pass. Check: `uv run pytest tests/test_paradigms_rl.py tests/test_objective_engine.py tests/test_objective_resume.py tests/test_paradigms_distillation.py tests/test_public_api_exports.py`
 - [ ] The catalog has §14.8 and `docs/api.md` is regenerated. Check: `grep -c "^### 14.8. On-policy distillation$" scripts/docs/api_reference_catalog.txt` prints `1`

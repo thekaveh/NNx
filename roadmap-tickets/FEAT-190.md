@@ -8,7 +8,7 @@ related_issues: [257]
 status: READY
 ---
 
-**Category:** Inference · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Inference · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
@@ -42,7 +42,7 @@ under ``torch.no_grad`` and ``model.net.eval()`` mode.
 - *Heun* (the explicit trapezoid rule; used with the Euler last step by EDM, Karras et al. 2022, arXiv 2206.00364): `d = v(x, t)`, `d' = v(x + h·d, t + h)`, `x ← x + h · (d + d') / 2`; two calls per step and error `O(h²)`. On the last step it takes the Euler step, so the net is never called at `t = 1`, where an x-prediction net's velocity `(out − x) / (1 − t)` divides by the clamp: `2 · steps − 1` calls in all.
 - *x-prediction* (JiT, Li & He 2025, repository `LTH14/JiT`): the net predicts the clean sample `x̂`; the sampler uses the velocity it implies, `(x̂ − x) / max(1 − t, t_eps)`, with the same `t_eps` (0.05) as training.
 - *Classifier-free guidance* (Ho & Salimans 2022, arXiv 2207.12598): with a net trained with label dropout to a reserved `null_label`, the guided velocity is `v_null + w · (v_label − v_null)`. `w = 1` is the conditional velocity (one call); `w = 0` is unconditional; `w > 1` sharpens towards the label. The mixing is linear, so mixing x-predictions and then converting equals converting and then mixing.
-- *`model._net_forward(args, kwargs)`* (`src/nnx/nn/nn_model.py` L6525–L6531): calls `model.net` and reads its return value through the batch adapter's `output()`, as `sample` and the objectives do.
+- *`model._net_forward(args, kwargs)`* (`src/nnx/nn/nn_model.py` L6557–L6563): calls `model.net` and reads its return value through the batch adapter's `output()`, as `sample` and the objectives do.
 - *Precision policy* (`src/nnx/precision.py`): the mixed-precision rules a model applies to training, evaluation and prediction. `NOT_COVERED` (L68) lists the code paths it does not apply to, `nnx.diffusion.sampling` among them, so both samplers run in the net's own dtype.
 
 **Proposal.**

@@ -37,10 +37,10 @@ FEAT-144: Every training batch of a classifier builds its record through `NNEval
 
 Every per-batch classification record reaches this function:
 
-- the default step without a task: `default_train_step` → `_classification_edp_for_loss` → `classification_edp` → `of()` (`nn_model.py` L3370, L1871; `_metrics.py` L167);
-- the default step with a `TaskSpec.categorical` task: `adapter.accumulator(keep_arrays=...)` returns `_CategoricalAccumulator`, whose `result` calls `of()` (`nn_model.py` L3363, `tasks.py` L625-L629 and L645);
-- `supervised_objective()` and `kd_objective()` (`objectives.py` L323/L331 and L440/L452), the KD, feature-KD and MoE paradigm steps (`_classification_edp_for_loss`), `TaskAdapter.record`, and `_step_helpers.py` L249;
-- `NNModel.evaluate()` and the per-epoch validation record without `bounded=True` (`nn_model.py` L3479), once per epoch on the concatenated arrays.
+- the default step without a task: `default_train_step` → `_classification_edp_for_loss` → `classification_edp` → `of()` (`nn_model.py` L3372, L1873; `_metrics.py` L167);
+- the default step with a `TaskSpec.categorical` task: `adapter.accumulator(keep_arrays=...)` returns `_CategoricalAccumulator`, whose `result` calls `of()` (`nn_model.py` L3365, `tasks.py` L625-L629 and L645);
+- `supervised_objective()` and `kd_objective()` (`objectives.py` L323/L331 and L445/L457), the KD, feature-KD and MoE paradigm steps (`_classification_edp_for_loss`), `TaskAdapter.record`, and `_step_helpers.py` L244;
+- `NNModel.evaluate()` and the per-epoch validation record without `bounded=True` (`nn_model.py` L3481), once per epoch on the concatenated arrays.
 
 **Why it matters.**
 - The roadmap study ([reports/NNx research and ecosystem roadmap.md](https://github.com/thekaveh/NNx/blob/173f95b/reports/NNx%20research%20and%20ecosystem%20roadmap.md), "Measured hot spots"; [performance_avenues.md](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/performance_avenues.md) §2(a-c), §3 rank 1) profiled the task path: of `default_train_step`'s 13.69 s, `of()` and scikit-learn took 11.97 s (87%), mostly in `precision_recall_fscore_support`, `_check_targets`, `check_array` and `type_of_target`. [nnx_inventory.md](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/nnx_inventory.md) measured 89% on the task-free path; [nnx_mapping_generative_b.md](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/nnx_mapping_generative_b.md) §1 (P-FAST-RECORD) and [multi_language_feasibility.md](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/multi_language_feasibility.md) Q1 reached the same finding.
@@ -58,7 +58,7 @@ Every per-batch classification record reaches this function:
 
 **History.**
 - #242 (FEAT-020) added `nnx._confusion` and the bounded accumulators for streaming evaluation (`_evaluate(bounded=True)`, `_CategoricalCounts`); its module docstring already states that the counts "reproduce scikit-learn's `accuracy_score` and `precision_score` / `recall_score` / `f1_score` with `zero_division=0`".
-- #1144 (FEAT-142, open) makes an all-masked microbatch's four fields `None` instead of `0.0`. It had not landed at `747ac31` (`nn_model.py` L1862-L1870 still writes `f1=0.0`). That branch returns before `of()` is called, so this ticket keeps today's semantics there and does not conflict with #1144 in either merge order.
+- #1144 (FEAT-142, open) makes an all-masked microbatch's four fields `None` instead of `0.0`. It had not landed at `747ac31` or at `a237f15` (`nn_model.py` L1864-L1872 still writes `f1=0.0`). That branch returns before `of()` is called, so this ticket keeps today's semantics there and does not conflict with #1144 in either merge order.
 
 **Background for the worker.**
 - *Confusion counts.* For class labels, accuracy and the macro averages need only, per class, the true-positive count, the number of targets and the number of predictions of that class: precision = tp / predicted, recall = tp / true, F1 = 2·tp / (true + predicted), each 0 when its denominator is 0 (scikit-learn's `zero_division=0`), then the unweighted mean over the classes seen in targets or predictions ("macro"). `nnx._confusion.ConfusionCounts` keeps these counts (`np.bincount` below 2¹⁸, sorted sparse arrays for other labels); `MultilabelCounts` does the same per column for `(N, K)` 0/1 indicator rows, with exact-row (subset) accuracy. `label_counts(Y)` picks the right one from the shape; `record_scores(counts)` returns `(accuracy, precision, recall, f1)` with macro averaging.
@@ -131,7 +131,7 @@ Every per-batch classification record reaches this function:
 
    The scikit-learn `return` below it stays unchanged. Extras still run first, on the arrays, exactly as before.
 
-5. No other source file changes: `_metrics.py`, `nn_model.py`, `tasks.py`, `objectives.py`, `_step_helpers.py` and the paradigm steps all reach the new code through `of()`. `_classification_edp_for_loss`'s all-masked branch (L1862-L1870) stays as it is (see #1144 under History).
+5. No other source file changes: `_metrics.py`, `nn_model.py`, `tasks.py`, `objectives.py`, `_step_helpers.py` and the paradigm steps all reach the new code through `of()`. `_classification_edp_for_loss`'s all-masked branch (L1864-L1872) stays as it is (see #1144 under History).
 
 6. Regenerate the API reference, because the class and `of()` docstrings changed: `uv run python -m scripts.docs.build_api_reference` (it rewrites `docs/api.md` around L12085 and L12151; commit the result).
 

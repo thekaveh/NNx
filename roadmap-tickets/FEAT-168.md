@@ -64,9 +64,9 @@ FEAT-168: `TransformerNN` always applies a causal mask, so it cannot serve as th
 - *KV cache*: `TransformerNN.forward_with_cache` keeps each layer's keys and values for the tokens already seen and processes only new tokens. This is valid only when earlier positions never attend to later ones, that is, only for a causal net.
 - *SDPA*: `torch.nn.functional.scaled_dot_product_attention`. `multi_head_causal_attention` (L172–L228) calls it when there is no attention dropout, and otherwise runs a manual softmax-dropout path.
 - *FEAT-145*: lands before this ticket. It replaces the mask block quoted above with a selection that sets two variables, `mask` and `is_causal`: `is_causal=True` and no mask when the query and key lengths are equal, no mask for a one-token decode step, and an explicit mask for a multi-token step with a cache. `multi_head_causal_attention` gains a keyword-only `is_causal: bool = False` and accepts `mask=None`.
-- *Run id*: `NNRun.__post_init__` hashes `str()` of the model, net and train `state()` dicts with MD5 (`src/nnx/nn/params/nn_run.py` L900–L937). A key added to a default config's `state()` changes every existing run id. A field is therefore emitted only when it differs from its default ("omit-when-default"; module docstring of `nn_transformer_params.py`, L11–L15).
+- *Run id*: `NNRun.__post_init__` hashes `str()` of the model, net and train `state()` dicts with MD5 (`src/nnx/nn/params/nn_run.py` L937–L974). A key added to a default config's `state()` changes every existing run id. A field is therefore emitted only when it differs from its default ("omit-when-default"; module docstring of `nn_transformer_params.py`, L11–L15).
 - *Positional pickles*: a frozen `slots` dataclass pickles as a list of field values in declaration order. Python's generated `__setstate__` leaves any field missing from an older pickle unset, so the first read raises `AttributeError`. `pickle_with_trailing_defaults(cls)` (`src/nnx/nn/params/_pickling.py` L7–L38) restores a missing trailing field with its default. `NNModelParams` already uses it (`nn_model_params.py` L154). `NNTransformerParams` does not yet.
-- *`LMTaskError`*: the `ValueError` subclass every `CausalLMTask` refusal raises (`src/nnx/lm_tasks.py` L83).
+- *`LMTaskError`*: the `ValueError` subclass every `CausalLMTask` refusal raises (`src/nnx/lm_tasks.py` L84).
 - *`Objective.check_run(model, *, optimizers, callbacks)`*: an objective hook that `NNModel.train` and `Trainer.train` call before any run is reserved (`src/nnx/objectives.py` L219–L225). The default accepts every run.
 - *`PrefixTuner`*: `nnx.peft.prefix.PrefixTuner` replaces each block's attention `forward` with `_prefix_patched_forward` (`src/nnx/peft/prefix.py` L306–L391). That function re-implements the default attention and always builds a causal mask (L369).
 - *GGUF export*: `write_gguf` (`src/nnx/interop/gguf/writer.py`) reads the net through `map_tensors` (`tensor_name_map.py` L198) before it creates any directory (L232, L243). GGUF has no key that records the attention direction.
@@ -171,7 +171,7 @@ FEAT-168: `TransformerNN` always applies a causal mask, so it cannot serve as th
    Refusing at construction covers both decode paths: the cached path and the `use_cache=False` path. The no-cache path would read the last position's logits, which a bidirectional net does not train as a next-token prediction. It also covers `from_checkpoint` and `from_pretrained`, which call the constructor. The research script used `NNModel` for its bidirectional runs, so nothing that works today breaks.
 
 7. `src/nnx/lm_tasks.py`:
-   - After `class LMTaskError` (L83–L84):
+   - After `class LMTaskError` (L84–L85):
      ```python
      _BIDIRECTIONAL_REFUSAL = (
          "CausalLMTask trains and scores next-token prediction, which needs a causal net: with "
@@ -185,8 +185,8 @@ FEAT-168: `TransformerNN` always applies a causal mask, so it cannot serve as th
          if getattr(getattr(model, "net_params", None), "causal", True) is False:
              raise LMTaskError(_BIDIRECTIONAL_REFUSAL)
      ```
-   - First line of `CausalLMTask.logits` (L431), after the docstring: `_refuse_bidirectional(model)`. `CausalLMObjective.__call__` and `CausalLMEval.__call__` both call `logits`.
-   - Add to `CausalLMObjective`, after `__init__` (L546–L551), so `NNModel.train` refuses before it reserves a run:
+   - First line of `CausalLMTask.logits` (L432), after the docstring: `_refuse_bidirectional(model)`. `CausalLMObjective.__call__` and `CausalLMEval.__call__` both call `logits`.
+   - Add to `CausalLMObjective`, after `__init__` (L547–L552), so `NNModel.train` refuses before it reserves a run:
      ```python
          def check_run(
              self, model: Any, *, optimizers: Mapping[str, torch.optim.Optimizer], callbacks: Sequence[Any]

@@ -8,17 +8,17 @@ related_issues: [576, 928]
 status: READY
 ---
 
-**Category:** Training · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); measured in the roadmap study at `5235014`
+**Category:** Training · **Priority:** P2 · **Size:** M · **Evidence:** read at `747ac31` (develop); re-checked at `a237f15`; measured in the roadmap study at `5235014`
 
 ## Summary
 
-FEAT-147: Two places rescale gradients with one `mul_` per tensor in a Python loop: the default step's `_scale_gradients` (`nn_model.py` L1939), which runs at every committed update, and the update engine's `_assign_gradients` (`_update_engine.py` L421), which scales each loss term's buffer before summing. On a GPU each `mul_` is a separate kernel launch. Add one helper, `scale_in_place(tensors, factor)`, that multiplies all dense float32 and float64 tensors of one device and dtype with a single `torch._foreach_mul_`, keeps `mul_` for every other tensor, and does nothing when the factor is exactly 1. Use it in both places. Every updated weight stays bit-identical to today's.
+FEAT-147: Two places rescale gradients with one `mul_` per tensor in a Python loop: the default step's `_scale_gradients` (`nn_model.py` L1941), which runs at every committed update, and the update engine's `_assign_gradients` (`_update_engine.py` L421), which scales each loss term's buffer before summing. On a GPU each `mul_` is a separate kernel launch. Add one helper, `scale_in_place(tensors, factor)`, that multiplies all dense float32 and float64 tensors of one device and dtype with a single `torch._foreach_mul_`, keeps `mul_` for every other tensor, and does nothing when the factor is exactly 1. Use it in both places. Every updated weight stays bit-identical to today's.
 
 ## Context
 
 **What happens today.**
 
-`src/nnx/nn/nn_model.py` L1939-L1942:
+`src/nnx/nn/nn_model.py` L1941-L1944:
 
 ```python
 def _scale_gradients(module: torch.nn.Module, factor: float) -> None:
@@ -27,7 +27,7 @@ def _scale_gradients(module: torch.nn.Module, factor: float) -> None:
             parameter.grad.mul_(factor)
 ```
 
-`default_train_step` calls it at every committed update (L3327-L3339): by `1 / W` (the window's loss denominator) when the loss is normalized, by `accumulate_grad_batches / cycle_size` for a short last window, and by the DDP world size factors. The default step back-propagates `loss × N` (`_loss_terms`, L1730) and rescales afterwards, so a one-batch window is scaled by `1 / N`, not by 1.
+`default_train_step` calls it at every committed update (L3329-L3341): by `1 / W` (the window's loss denominator) when the loss is normalized, by `accumulate_grad_batches / cycle_size` for a short last window, and by the DDP world size factors. The default step back-propagates `loss × N` (`_loss_terms`, L1732) and rescales afterwards, so a one-batch window is scaled by `1 / N`, not by 1.
 
 `src/nnx/_update_engine.py`, `UpdateEngine._assign_gradients` (L421-L451), for each parameter and each term of the window:
 
@@ -129,7 +129,7 @@ so a window with T terms over P trained parameters launches up to T × P multipl
 
 3. `src/nnx/nn/nn_model.py`:
    - L46: change the import to `from .._update_engine import gradients_finite, scale_in_place, scaler_step, warn_unowned_trainables`.
-   - Replace the body of `_scale_gradients` (L1939-L1942) with:
+   - Replace the body of `_scale_gradients` (L1941-L1944) with:
 
      ```python
      def _scale_gradients(module: torch.nn.Module, factor: float) -> None:
@@ -139,7 +139,7 @@ so a window with T terms over P trained parameters launches up to T × P multipl
          scale_in_place([parameter.grad for parameter in module.parameters() if parameter.grad is not None], factor)
      ```
 
-   The callers at L3327-L3339 do not change.
+   The callers at L3329-L3341 do not change.
 
 4. Tests: append to `tests/test_objective_engine.py` (it already imports `UpdateEngine`, `LossTerm`, `NNModel`, `NNParams`, `NNModelParams`, `NNOptimParams`, `NNTrainParams`, `Nets`, `Devices`, `Losses`, `Activations` and `set_seed`):
 

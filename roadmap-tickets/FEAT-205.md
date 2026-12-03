@@ -32,7 +32,7 @@ There are three task kinds (`src/nnx/tasks.py` L87):
 TASK_KINDS = ("categorical", "multilabel", "regression")
 ```
 
-A regression task needs targets shaped like the output, so `(N, Q, H)` quantile predictions against `(N, H)` targets cannot be declared. Without a task, `predict()` decodes by argmax over axis 1 (`src/nnx/nn/nn_model.py` L6197-L6210), so a quantile head's `classes` is the index of the largest quantile.
+A regression task needs targets shaped like the output, so `(N, Q, H)` quantile predictions against `(N, H)` targets cannot be declared. Without a task, `predict()` decodes by argmax over axis 1 (`src/nnx/nn/nn_model.py` L6229-L6242), so a quantile head's `classes` is the index of the largest quantile.
 
 **Why it matters.** The roadmap study trained a patch + instance-norm quantile forecaster ([`12_quantile_forecaster.py`](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/gen_b/12_quantile_forecaster.py)) through `objective=` and `eval_step_fn=`. Its results matched the raw loop exactly: test WQL 0.0313, [q10, q90] coverage 0.766, median MAE 0.256 ([`12_quantile_forecaster.out`](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/gen_b/12_quantile_forecaster.out)). It needed both custom hooks, and `predict()` returned `logits` of shape `(3, 3, 16)` with `classes` of shape `(3, 16)`: an argmax over the quantile axis. A plain quantile regressor, such as a conformalized quantile regression head, should need no custom code: `TaskSpec.quantile((0.05, 0.95))` with `Losses.PINBALL` through the default step.
 
@@ -45,10 +45,10 @@ A regression task needs targets shaped like the output, so `(N, Q, H)` quantile 
 - **Weighted quantile loss (WQL)** (as used to evaluate Chronos: Ansari et al., "Chronos: Learning the Language of Time Series", 2024, arXiv 2403.07815). `WQL = sum over cells and levels of 2 * rho_tau(u) / (Q * sum over cells of |y|)`. The study computes it in `wql_cov` (L92-L95) as the per-level ratio averaged over levels, which is the same number. It is scale-free, so it compares series of different magnitudes; it is undefined when every target is 0, and the record then omits it.
 - **Coverage.** The share of targets inside `[q_low, q_high]`, the predictions at the lowest and highest declared levels. For levels 0.1 and 0.9 a calibrated model covers about 80%. The study measured 0.766.
 - **Quantile crossing.** Independently trained quantile outputs can decrease from one level to the next, which no distribution allows (Chernozhukov, Fernández-Val & Galichon, "Quantile and Probability Curves Without Crossing", Econometrica 78(3), 2010). `crossing_rate` is the share of target cells whose predictions are not non-decreasing across the levels. This ticket reports it and does not fix it (sorting or monotone heads are out of scope).
-- **The levels live on the task.** `NNModel` builds `self.loss_fn = self.params.loss().to(self.device)` (`nn_model.py` L4078), and `ExperimentPlan` calls `self.model.loss()` (`plans.py` L591, L965). `tests/test_losses.py::test_all_enum_variants_have_a_factory_branch` (L37-L43) calls every member with no arguments and expects an `nn.Module`. So `Losses.PINBALL()` returns a `PinballLoss()` without levels; the quantile adapter scores the loss with the task's levels, and the unbound module refuses to score on its own. (The roadmap note proposed a `TypeError` from `Losses.PINBALL()`; that would break all three call sites.)
+- **The levels live on the task.** `NNModel` builds `self.loss_fn = self.params.loss().to(self.device)` (`nn_model.py` L4080), and `ExperimentPlan` calls `self.model.loss()` (`plans.py` L591, L965). `tests/test_losses.py::test_all_enum_variants_have_a_factory_branch` (L37-L43) calls every member with no arguments and expects an `nn.Module`. So `Losses.PINBALL()` returns a `PinballLoss()` without levels; the quantile adapter scores the loss with the task's levels, and the unbound module refuses to score on its own. (The roadmap note proposed a `TypeError` from `Losses.PINBALL()`; that would break all three call sites.)
 - **Adapter contract** (`TaskAdapter`, `tasks.py` L391-L547): `check_model` (the `_enum_losses` rule, L405-L427), `check_loss_fn`, `prepare(output, target) -> (output, target, valid)`, `loss_terms(...) -> (display loss, additive numerator, weight)` (L442-L472, which also fixes the all-masked convention), `decode`, `decode_array`, `accumulator`, `prediction`. Records are `NNEvaluationDataPoint`s with `kind`, `count`, `status` and `metrics`.
 - **Paradigm steps.** `_StepTasks` (`tasks.py` L266-L283) lists `("categorical", "multilabel")` by default, so KD, feature-KD, MoE, Mixup, CutMix and `kd_objective` refuse a quantile task exactly as they refuse a regression task, with no code change (checked: `mixup_train_step_factory trains categorical and multilabel tasks only, but this model declares a quantile task (TaskSpec.quantile): …`).
-- **`predict()` keeps its type.** It returns `PredictResult(logits, classes)` (`nn_model.py` L1518-L1528), a `NamedTuple` of two arrays that callers unpack. It cannot return a `QuantilePrediction`, so quantile results come from a new `predict_quantiles(X)`, and `predict().classes` holds the quantile values (as for regression) instead of an argmax.
+- **`predict()` keeps its type.** It returns `PredictResult(logits, classes)` (`nn_model.py` L1520-L1530), a `NamedTuple` of two arrays that callers unpack. It cannot return a `QuantilePrediction`, so quantile results come from a new `predict_quantiles(X)`, and `predict().classes` holds the quantile values (as for regression) instead of an argmax.
 
 **Proposal.**
 
@@ -393,9 +393,9 @@ A regression task needs targets shaped like the output, so `(N, Q, H)` quantile 
    `PredictionResult` has no `model_id` or `state()`, so neither does this type.
 
 5. `src/nnx/nn/nn_model.py`:
-   - L149: `from ..prediction import PredictionResult, ProbabilitySpec, QuantilePrediction` (inside `if TYPE_CHECKING:`).
-   - `predict` docstring (L6156-L6158): "(argmax classes; continuous values for a regression task; 0/1\n        indicators for a bernoulli / BCE output)." becomes "(argmax classes; continuous values for a regression or quantile task;\n        0/1 indicators for a bernoulli / BCE output).".
-   - `iter_predict`, directly after the `rich and adapter is None` refusal (L6250-L6254):
+   - L152: `from ..prediction import PredictionResult, ProbabilitySpec, QuantilePrediction` (inside `if TYPE_CHECKING:`).
+   - `predict` docstring (L6188-L6190): "(argmax classes; continuous values for a regression task; 0/1\n        indicators for a bernoulli / BCE output)." becomes "(argmax classes; continuous values for a regression or quantile task;\n        0/1 indicators for a bernoulli / BCE output).".
+   - `iter_predict`, directly after the `rich and adapter is None` refusal (L6282-L6286):
 
      ```python
              if explicit is None and rich and adapter is not None and adapter.spec.kind == "quantile":
@@ -405,7 +405,7 @@ A regression task needs targets shaped like the output, so `(N, Q, H)` quantile 
                  )
      ```
 
-   - Directly before `def predict_proba` (L6285) add:
+   - Directly before `def predict_proba` (L6317) add:
 
      ```python
          def predict_quantiles(self, X) -> QuantilePrediction:
@@ -430,7 +430,7 @@ A regression task needs targets shaped like the output, so `(N, Q, H)` quantile 
              return QuantilePrediction(values=logits, quantiles=adapter.spec.quantiles, sample_ids=sample_ids)
      ```
 
-   - `predict_proba`, after the `adapter is None` refusal (L6327-L6331) and before `self._predict_logits(...)`:
+   - `predict_proba`, after the `adapter is None` refusal (L6359-L6363) and before `self._predict_logits(...)`:
 
      ```python
                  if adapter.spec.kind == "quantile":
