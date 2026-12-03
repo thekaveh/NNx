@@ -269,11 +269,28 @@ a ``UserWarning`` names those it never reads, which the exported
 graph does not carry. The warning is raised after the file is in
 place, so a warnings-as-errors filter does not discard the export.
 
+The export is staged in a new hidden directory beside ``path`` and
+moved in only once complete, so an export that fails while torch
+writes it leaves an existing file and its external data untouched
+and nothing behind. External data the exporter writes beside the
+file (``dynamo=True`` writes ``<name>.data``, for example
+``model.onnx.data``) then moves first, under the name the exporter
+gave it, and the file itself last. These moves are not one atomic
+step: an interruption between them can leave the previous file next
+to the new external data, so export again after an interrupted
+move. External data an earlier export wrote under another name is
+not removed.
+
 Raises:
     ImportError: ``dynamo=False`` without the ``onnx`` package, or
         ``dynamo=True`` without ``onnxscript``; the message names
         the extra (``thekaveh-nnx[onnx]`` / ``[onnx-dynamo]``) and
         nothing is written.
+    NotImplementedError: the network declares
+        ``onnx_export_unsupported`` (a graph classifier); nothing is
+        written.
+    TypeError: ``example_input`` is a mapping or holds one; nothing
+        is written.
 ```
 
 ##### `nnx.nn.nn_model.NNModel.from_checkpoint`
