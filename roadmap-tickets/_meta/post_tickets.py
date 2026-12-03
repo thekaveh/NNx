@@ -29,6 +29,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 TICKETS = HERE.parent  # roadmap-tickets/
@@ -105,6 +106,7 @@ def gh_json(method, path, payload=None):
             json.dump(payload, handle)
         args += ["--input", handle.name]
     out = gh(*args)
+    time.sleep(1)  # GitHub's secondary rate limit allows about 80 content-creating requests a minute
     return json.loads(out) if out.strip() else None
 
 
