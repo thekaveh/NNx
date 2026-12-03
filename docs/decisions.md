@@ -664,6 +664,11 @@ print(report.text())
       that records none);
     - the same sample set (a digest of the samples' ids, questions, inputs,
       labels and slicing), when both reports record it.
+
+    A report saved by NNx 0.5.0 or earlier (no `report_version`) compares
+    with a newer one with a `UserWarning`: only its split and metric
+    identity are checked.
+
 - **Policy split.** `evaluate` refuses a policy tuned on the evaluation
   split (`tuning_split_id` equal to `split`): its coverage and risk would be
   measured on the rows it was chosen on.
