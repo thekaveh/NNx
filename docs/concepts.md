@@ -896,7 +896,7 @@ below):
   before any run is reserved: by `NNModel.train`, `Trainer.train`,
   `ExperimentPlan.validate()` and, before generation 0, `born_again_train`.
   `kd_objective(alpha=1)` scores no labels, so placeholder labels train as
-  with `kd_train_step_factory(alpha=1)`.
+  with `kd_train_step_factory(alpha=1)`, and records the loss only.
 
     With a declared task both still
   validate each batch's labels, so a placeholder must be the task's
@@ -1598,13 +1598,13 @@ step_fn = kd_train_step_factory(teacher, alpha=0.5, temperature=4.0)
 student.train(params=train_params, train_step_fn=step_fn)
 ```
 
-Every step **freezes the teacher's parameters and puts its net in eval mode** before its forward. So the step keeps the teacher's weights from changing during student training. A teacher switched to train mode by a callback still gives its eval-mode soft targets. This does not stop outside code from writing the teacher's weights, or an optimizer that holds them.
+Every step **freezes the teacher's parameters and puts its net in eval mode** around its forward, then gives each submodule's training flag back. So the step keeps the teacher's weights from changing during student training. A teacher switched to train mode by a callback still gives its eval-mode soft targets. This does not stop outside code from writing the teacher's weights, or an optimizer that holds them.
 
 The teacher must be kept apart from the student. Building the step leaves it alone. Each step first refuses a teacher that is the student's net, lies inside it or shares one of its parameters. That check raises a `ValueError` before anything is frozen. Freezing such a teacher would freeze the student. `kd_objective` makes the same check before any run is reserved.
 
 The loss is `α · KL(softmax(t/T) || softmax(s/T)) · T² + (1-α) · L_hard`. That is the standard Hinton direction (teacher first), implemented via `F.kl_div(log_softmax(student/T), softmax(teacher/T))`.
 
-The hard-label term uses the student's `loss_fn`. Native NLL gets the same internal log-softmax adaptation as the supervised loop, so CE and NLL students train identically from the same weights. The soft KL term always works on raw logits. EDP reports the combined loss and student top-1 error.
+The hard-label term uses the student's `loss_fn`. Native NLL gets the same internal log-softmax adaptation as the supervised loop, so CE and NLL students train identically from the same weights. The soft KL term always works on raw logits. EDP reports the combined loss and student top-1 error. At `alpha=1` without a declared task the labels are placeholders, so the record carries the loss only (no error, accuracy, F1, precision or recall), and `extra_metrics` are refused with a `ValueError` at the first step; `kd_objective(alpha=1)` and `feature_kd_train_step_factory(alpha=1)` record and refuse the same.
 
 `kd_objective(teacher, alpha=..., temperature=...)` is the same loss as an objective (§6.5). Pass it as `student.train(..., objective=...)`. It then gains gradient accumulation (exact for uneven microbatches and short windows), mixed precision and clipping from the shared update engine. See `examples/10_knowledge_distillation.py::objective_mode`.
 
