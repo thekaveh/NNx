@@ -32,6 +32,7 @@ class HindsightBatches:
     def __init__(self, S, A, n_batches, batch_size, gamma=0.95, seed=1):
         self.S, self.A, self.n, self.bs, self.gamma, self.seed, self.epoch = S, A, n_batches, batch_size, gamma, seed, 0
     def __len__(self): return self.n
+    def set_epoch(self, epoch): self.epoch = epoch   # NNx announces each epoch (nn_model.py:2677-2685): a resumed run redraws the same stream
     def __iter__(self):
         g = torch.Generator().manual_seed(self.seed * 1000 + self.epoch); self.epoch += 1
         n_traj, T = self.A.shape

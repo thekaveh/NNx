@@ -134,7 +134,7 @@ class LeJEPAObjective(Objective):
 # --- method: end -------------------------------------------------------------------------------------------
 
 
-class MultiView(Dataset):
+class MultiView(Dataset):  # not in NNx yet: multi-view augmentation (nnx.paradigms.augmentation has Mixup/CutMix)
     """V augmented views per image: random +-1 px shift, intensity scale, Gaussian noise (global RNG, which NNx
     seeds and restores on resume)."""
 

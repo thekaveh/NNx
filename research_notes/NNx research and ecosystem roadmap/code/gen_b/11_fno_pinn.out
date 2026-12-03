@@ -5,3 +5,6 @@
 [PINN/NNx components] LAST checkpoint holds component state for: ['gen_b.pinn_collocation_rng', 'nnx.update_engine']
 [PINN/raw ref] max error vs sin(pi x) = 0.0101
 [FNO/raw ref] test rel-L2 @32=0.0049 @64=0.0050
+[bench FNO 32x32 b16] NNx objective: 29.68 ms/step marginal, 76 ms fixed per train() | raw loop: 28.28 ms/step | ratio 1.05x | amortized over 20 steps: NNx 33.46 vs raw 28.36 ms/step
+[bench PINN n_col=128] NNx objective: 1.49 ms/step marginal, 51 ms fixed per train() | raw loop: 1.43 ms/step | ratio 1.05x | amortized over 200 steps: NNx 1.74 vs raw 1.41 ms/step
+[exit=0 wall=50s]

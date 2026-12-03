@@ -35,6 +35,7 @@ class PriorBatches:
     context size, so the objective stays a pure function of the batch."""
     def __init__(self, n_batches, batch_size, seed): self.n, self.bs, self.seed, self.epoch = n_batches, batch_size, seed, 0
     def __len__(self): return self.n
+    def set_epoch(self, epoch): self.epoch = epoch   # NNx announces each epoch (nn_model.py:2677-2685): a resumed run redraws the same stream
     def __iter__(self):
         g = torch.Generator().manual_seed(self.seed * 1000 + self.epoch); self.epoch += 1
         for _ in range(self.n):

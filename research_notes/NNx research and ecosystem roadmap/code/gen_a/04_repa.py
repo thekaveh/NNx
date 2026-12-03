@@ -73,7 +73,7 @@ class TinySiT(nn.Module):
         return out, [z_tilde]
 
 
-class REPAObjective(Objective):
+class REPAObjective(Objective):  # NNx Objective API; the frozen-encoder placement check is hand-written
     """REPA as an NNx objective: two LossTerms, "denoise_mse" (sum of squared v errors / element count) and
     "repa_proj" (sum over tokens of -cos / token count, weight lam), both accumulation-exact. The frozen encoder
     is kept outside model.net (refused otherwise, like KDObjective's teacher) and is never optimizer-owned.

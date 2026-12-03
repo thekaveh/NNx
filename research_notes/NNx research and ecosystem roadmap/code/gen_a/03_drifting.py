@@ -39,7 +39,7 @@ def cpu_min(fn, repeats=5):
 
 # --- method: begin -----------------------------------------------------------------------------------------
 @torch.no_grad()
-def drift_field(gen, pos, temp=0.05):
+def drift_field(gen, pos, temp=0.05):  # not in NNx yet: no drift-field / one-step generator objective
     """V(gen): doubly-normalised Laplace kernel; attraction to positives (data) minus repulsion from the other
     generated samples (logic of the official notebook's compute_drift, MIT)."""
     n_gen = gen.shape[0]

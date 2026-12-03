@@ -1,6 +1,6 @@
 [CRL/NNx Trainer] 400 steps, depth 16 (x2 encoders + depth-8 actor); train loss first step=11.126 last step=6.993; Linear layers in phi=18
 [CRL/NNx eval] goal-reaching success: actor=0.995 random=0.340 greedy-oracle=1.000; critic top-1 retrieval in a 256 batch=0.066 (chance 0.004)
 [CRL/raw ref] last loss=6.993; actor success=0.995; retrieval=0.066
-[bench CRL depth 16 b256] NNx Trainer objective: 21.96 ms/step marginal, 203 ms fixed per train() | raw loop: 20.79 ms/step | ratio 1.06x | amortized over 20 steps: NNx 32.09 vs raw 21.10 ms/step
-[bench CRL depth 64 b256] NNx Trainer objective: 86.98 ms/step marginal, 705 ms fixed per train() | raw loop: 75.23 ms/step | ratio 1.16x | amortized over 20 steps: NNx 122.23 vs raw 76.88 ms/step
-[exit=0 wall=66s]
+[bench CRL depth 16 b256] NNx Trainer objective: 22.49 ms/step marginal, 221 ms fixed per train() | raw loop: 21.14 ms/step | ratio 1.06x | amortized over 20 steps: NNx 33.56 vs raw 21.71 ms/step
+[bench CRL depth 64 b256] NNx Trainer objective: 102.07 ms/step marginal, 575 ms fixed per train() | raw loop: 80.19 ms/step | ratio 1.27x | amortized over 20 steps: NNx 130.85 vs raw 81.60 ms/step
+[exit=0 wall=68s]

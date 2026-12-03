@@ -73,7 +73,7 @@ def tube_mask_fn(grid):
     return mask_fn
 
 
-class L1JEPAObjective(JEPAObjective):
+class L1JEPAObjective(JEPAObjective):  # not in NNx yet: JEPAObjective has no loss option (L2 only)
     """V-JEPA's L1 latent loss. JEPAObjective hard-codes the L2 "latent_mse" term, so __call__ is re-written here;
     check_run (contract + placement + ownership refusals), after_update (EMA) and component state are inherited."""
 

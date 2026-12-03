@@ -45,7 +45,7 @@ def cpu_min(fn, repeats=5):
 
 
 # --- method: begin -----------------------------------------------------------------------------------------
-def dino_ce(student_logits, teacher_probs, student_temp):        # per-row cross-entropy, (B,)
+def dino_ce(student_logits, teacher_probs, student_temp):  # not in NNx yet (P-SSL-LOSSES): DINO/KoLeo/Gram losses
     return -(teacher_probs * F.log_softmax(student_logits / student_temp, dim=-1)).sum(-1)
 
 
@@ -63,7 +63,7 @@ def gram_sq_error(student_patches, gram_patches):               # (B, N, D) each
     return diff.pow(2).sum(), diff.numel()
 
 
-class DINOHead(nn.Module):  # MLP -> L2 bottleneck -> unit-norm prototypes (DINO's norm_last_layer=True)
+class DINOHead(nn.Module):  # not in NNx yet: DINO projection head (MLP -> L2 bottleneck -> unit-norm prototypes)
     def __init__(self, d_in=32, hidden=64, bottleneck=32, k=64):
         super().__init__()
         self.mlp = nn.Sequential(nn.Linear(d_in, hidden), nn.GELU(), nn.Linear(hidden, bottleneck))
@@ -110,7 +110,7 @@ class DINOObjective(Objective):
             raise ValueError("the DINO teacher must live outside model.net and not be optimizer-owned")
         self.teacher.requires_grad_(False)
 
-    def momentum(self):  # cosine schedule ema[0] -> ema[1] over the run
+    def momentum(self):  # not in NNx yet (P-EMA): update_ema / JEPAObjective take a fixed momentum, no schedule
         return self.ema[1] - (self.ema[1] - self.ema[0]) * (math.cos(math.pi * self.updates / self.total) + 1) / 2
 
     def __call__(self, ctx):

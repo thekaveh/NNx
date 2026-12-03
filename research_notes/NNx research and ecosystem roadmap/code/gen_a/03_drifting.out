@@ -7,6 +7,6 @@ accumulate_grad(2): REFUSED before the run by Objective.check_accumulation: the 
 == numeric match vs the reference core (same net, same noise, same positives)
 reference 2.04962518e-08  NNx objective 2.04962518e-08  rel diff 0.0e+00
 == efficiency (CPU process time, 1 thread, min of 5)
-train step (B=1024): NNx objective 39.84 ms/step (+0.05 s fixed per train()) | raw reference loop 40.84 ms/step | ratio 0.98x
-1-NFE sampling of 2,000 points: 4.82 ms (identical code path in the reference: one net forward)
-[exit=0 wall=66s]
+train step (B=1024): NNx objective 37.30 ms/step (+0.10 s fixed per train()) | raw reference loop 43.00 ms/step | ratio 0.87x
+1-NFE sampling of 2,000 points: 5.25 ms (identical code path in the reference: one net forward)
+[exit=0 wall=67s]
