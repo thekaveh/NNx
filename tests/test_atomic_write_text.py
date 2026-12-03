@@ -399,15 +399,15 @@ def test_an_existing_files_mode_is_kept(tmp_path, monkeypatch):
     try:
         _atomic_write_text(str(config), "old", plain_mode=True)
         model.export_state_dict(str(weights))
-        os.chmod(config, 0o640)
-        os.chmod(weights, 0o640)
+        os.chmod(config, 0o600)
+        os.chmod(weights, 0o600)
         _atomic_write_text(str(config), "new", plain_mode=True)
         model.export_state_dict(str(weights))
     finally:
         os.umask(old)
     assert config.read_text(encoding="utf-8") == "new"
-    assert stat.S_IMODE(config.stat().st_mode) == 0o640
-    assert stat.S_IMODE(weights.stat().st_mode) == 0o640
+    assert stat.S_IMODE(config.stat().st_mode) == 0o600
+    assert stat.S_IMODE(weights.stat().st_mode) == 0o600
 
 
 def test_a_failed_plain_mode_write_leaves_no_temp(tmp_path, monkeypatch):
@@ -424,7 +424,7 @@ def test_create_exclusive_never_opens_a_taken_name(tmp_path, monkeypatch):
     names = iter(["taken", "free"])
     monkeypatch.setattr(nn_run.secrets, "token_hex", lambda nbytes: next(names))
     (tmp_path / ".x.taken.partial").write_text("someone else's", encoding="utf-8")
-    fd, path = nn_run._create_exclusive(str(tmp_path), ".x.", ".partial", 0o666)
-    os.close(fd)
+    raw, path = nn_run._create_exclusive(str(tmp_path), ".x.", ".partial")
+    raw.close()
     assert os.path.basename(path) == ".x.free.partial"
     assert (tmp_path / ".x.taken.partial").read_text(encoding="utf-8") == "someone else's"

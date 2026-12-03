@@ -123,9 +123,9 @@ def test_a_resave_keeps_the_mode_of_the_files_it_replaces(tmp_path):
     try:
         _tiny_model().save_pretrained(str(tmp_path))
         for name in names:
-            os.chmod(tmp_path / name, 0o640)
+            os.chmod(tmp_path / name, 0o600)
         _tiny_model().save_pretrained(str(tmp_path))
     finally:
         os.umask(old)
     for name in names:
-        assert stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o640, name
+        assert stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o600, name
