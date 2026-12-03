@@ -113,3 +113,19 @@ def test_hub_weights_are_flushed_through_a_writable_descriptor(tmp_path, monkeyp
     _tiny_model().save_pretrained(str(tmp_path / "hub"))
     flushes = _flush_opens_of_partials(opened)
     assert flushes and all(flags & os.O_RDWR for flags in flushes)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_a_resave_keeps_the_mode_of_the_files_it_replaces(tmp_path):
+    """The save is staged and moved in, so an existing file's mode was lost; it is kept."""
+    names = ("config.json", "model.safetensors", "nnx_hub_manifest.json")
+    old = os.umask(0o022)  # a fresh file gives 0644, so a kept 0640 is visible
+    try:
+        _tiny_model().save_pretrained(str(tmp_path))
+        for name in names:
+            os.chmod(tmp_path / name, 0o640)
+        _tiny_model().save_pretrained(str(tmp_path))
+    finally:
+        os.umask(old)
+    for name in names:
+        assert stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o640, name
