@@ -126,3 +126,32 @@ def test_to_onnx_dynamo_true_preserves_exporter_typeerror(tmp_path, monkeypatch)
     model = _model()
     with pytest.raises(TypeError, match="model exploded"):
         model.to_onnx(str(tmp_path / "model.onnx"), example_input=torch.randn(2, 4), dynamo=True)
+
+
+def test_dynamo_external_data_is_named_after_the_target(tmp_path, skip_on_dynamo_dispatch_error):
+    """torch names external data after the file it writes. The export used to write into a hidden partial
+    file, so model.onnx referenced `.model.onnx.<random>.partial.data` and every export leaked one."""
+    onnx = pytest.importorskip("onnx")
+    pytest.importorskip("onnxscript")
+    model = NNModel(
+        net_params=NNParams(input_dim=4, output_dim=2, hidden_dims=[64], dropout_prob=0.0, activation=Activations.RELU),
+        params=NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
+    )
+    path = tmp_path / "model.onnx"
+    try:
+        for _ in range(2):  # a re-export leaks nothing either
+            model.to_onnx(str(path), example_input=torch.randn(2, 4), dynamo=True)
+    except Exception as error:
+        skip_on_dynamo_dispatch_error(error)
+        raise
+    assert sorted(os.listdir(tmp_path)) == ["model.onnx", "model.onnx.data"]
+    graph = onnx.load(str(path), load_external_data=False).graph
+    locations = {
+        entry.value
+        for init in graph.initializer
+        if init.data_location == onnx.TensorProto.EXTERNAL
+        for entry in init.external_data
+        if entry.key == "location"
+    }
+    assert locations == {"model.onnx.data"}
+    onnx.checker.check_model(str(path))
