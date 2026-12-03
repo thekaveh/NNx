@@ -359,12 +359,13 @@ class KDObjective(Objective):
     sharing none of its parameters): building the objective leaves it
     alone, and each run checks that before any run is reserved
     (:meth:`check_run`), then freezes it. It is never updated, and is put
-    back in eval mode before every teacher forward, as
-    ``kd_train_step_factory`` does. At
+    in eval mode around every teacher forward, then each submodule's
+    training flag is given back, as ``kd_train_step_factory`` does. At
     ``alpha=0`` only the ``"supervised"`` term is returned, and at
     ``alpha=1`` only the ``"distillation"`` term (the labels are not
     scored, so placeholder labels train as with
-    ``kd_train_step_factory(alpha=1)``). An all-masked microbatch at
+    ``kd_train_step_factory(alpha=1)``; without a declared task the record
+    then carries the loss alone, and ``extra_metrics`` are refused). An all-masked microbatch at
     ``alpha=0`` records like :class:`SupervisedObjective`'s, never NaN.
 
     A model that declares a categorical or multilabel ``TaskSpec`` scores the
@@ -410,6 +411,10 @@ class KDObjective(Objective):
         from .nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
 
         model = ctx.model
+        from .paradigms.distillation import _refuse_placeholder_metrics
+
+        if self.alpha == 1 and getattr(model, "task_adapter", None) is None:  # before anything is run or updated
+            _refuse_placeholder_metrics(ctx.extra_metrics, "kd_objective")
         model.net.train()
         X, Y = supervised_input(model, ctx.batch, who="kd_objective")
         student = ctx.full_precision(model._net_forward((X,), {}))

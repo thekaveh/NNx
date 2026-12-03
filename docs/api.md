@@ -2700,12 +2700,13 @@ must be kept apart from the student's net (not the net, not inside it,
 sharing none of its parameters): building the objective leaves it
 alone, and each run checks that before any run is reserved
 (:meth:`check_run`), then freezes it. It is never updated, and is put
-back in eval mode before every teacher forward, as
-``kd_train_step_factory`` does. At
+in eval mode around every teacher forward, then each submodule's
+training flag is given back, as ``kd_train_step_factory`` does. At
 ``alpha=0`` only the ``"supervised"`` term is returned, and at
 ``alpha=1`` only the ``"distillation"`` term (the labels are not
 scored, so placeholder labels train as with
-``kd_train_step_factory(alpha=1)``). An all-masked microbatch at
+``kd_train_step_factory(alpha=1)``; without a declared task the record
+then carries the loss alone, and ``extra_metrics`` are refused). An all-masked microbatch at
 ``alpha=0`` records like :class:`SupervisedObjective`'s, never NaN.
 
 A model that declares a categorical or multilabel ``TaskSpec`` scores the
@@ -15868,7 +15869,8 @@ learn from (every target masked at ``alpha=0``) takes no update and
 records ``status="empty"``. A regression task is refused before any run
 is reserved. Without a task and at ``alpha=1`` the labels are
 placeholders the loss never reads, so the record carries the loss alone:
-accuracy, F1, precision and recall are left unset.
+accuracy, F1, precision and recall are left unset, and ``extra_metrics``
+passed to ``train()`` are refused.
 
 Returns:
     A ``TrainStepFn`` suitable for ``NNModel.train(..., train_step_fn=...)``.
@@ -15880,7 +15882,8 @@ Raises:
         student's net, lies inside it or shares a parameter with it
         (freezing it would freeze the student); a single-logit head
         with ``alpha > 0`` (no class distribution to distill), or a
-        teacher of another shape. ``NNModel.train`` refuses a model
+        teacher of another shape, or ``extra_metrics`` at ``alpha=1``
+        without a declared task. ``NNModel.train`` refuses a model
         that declares a regression task (``TaskValidationError``)
         before any run is reserved.
     TypeError: if ``teacher`` is not an ``NNModel`` (stored teacher
@@ -15912,7 +15915,8 @@ Args:
         logits of the same shape as the student's, kept apart from the
         student's net. Each step checks that, then freezes the
         teacher's parameters (``requires_grad=False``) and puts its
-        net in eval mode before every teacher forward — same guarantee
+        net in eval mode around every teacher forward, then gives each
+        submodule's training flag back — same guarantee
         as :func:`kd_train_step_factory`.
     auxiliary_layers: dict mapping ``teacher_layer_name ->
         student_layer_name`` for each (teacher, student) pair to
@@ -15936,6 +15940,9 @@ A declared ``TaskSpec`` is treated as by :func:`kd_train_step_factory`:
 the hard term scores the valid targets only, a batch with nothing to
 learn from (every target masked at ``alpha=0, beta=0``) takes no
 update, and a regression task is refused before any run is reserved.
+
+Without a task and at ``alpha=1`` the record carries the loss alone and
+``extra_metrics`` are refused, as by :func:`kd_train_step_factory`.
 
 Returns:
     A ``TrainStepFn`` suitable for ``NNModel.train(...,
