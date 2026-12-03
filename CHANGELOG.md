@@ -58,6 +58,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **Export-conformance weight digests accept bfloat16 weights.** `_weights_digest` raised NumPy's `TypeError` on a bfloat16 tensor; it now hashes such a tensor's bytes under the dtype name `bfloat16`. Digests of every other dtype are byte-identical, so recorded FP32 evidence still replays.
 - **`magnitude_prune` validates `sparsity` as a finite real number.** A string or `None` raised a bare `TypeError` from the comparison; it now raises `ValueError` naming `sparsity`, before any layer is touched. NumPy numbers are accepted.
 
+- **GGUF export reads the feed-forward width from the network.** `write_gguf` records `feed_forward_length` from the first block's `ffn.w1` instead of recomputing it from `ffn_mult`, so a network whose feed-forward layers were resized by hand gets metadata that matches its tensors. Networks NNx builds get the same value as before.
 ### Added
 
 - **DPO packs prompts by default.** `dpo_train_step_factory` places each response directly after its valid prompt, so response log-probabilities no longer depend on prompt padding. This changes DPO results for padded prompts. Pass `prompt_packing=False` to keep the previous layout.
