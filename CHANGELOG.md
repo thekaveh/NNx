@@ -62,6 +62,9 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **`magnitude_prune` validates `sparsity` as a finite real number.** A string or `None` raised a bare `TypeError` from the comparison; it now raises `ValueError` naming `sparsity`, before any layer is touched. NumPy numbers are accepted.
 
 - **GGUF export reads the feed-forward width from the network.** `write_gguf` records `feed_forward_length` from the first block's `ffn.w1` instead of recomputing it from `ffn_mult`, so a network whose feed-forward layers were resized by hand gets metadata that matches its tensors. Networks NNx builds get the same value as before.
+- **Exported files get the umask in force when they are written, and keep an existing file's permission bits.** `to_onnx`, `export_state_dict`, `write_gguf`, the Hub files and the Ollama `Modelfile` no longer use a mode computed once at import (which also set the process umask to 0 for a moment), and a re-export no longer widens a file the user restricted: a 0600 `model.onnx` stays 0600.
+- **Quantize, prune, GGUF, Jev and search keep a broken install's own error.** `quantize_int8`, QAT, `semi_structured_24`, `write_gguf` / `export_ollama_modelfile`, `JevProvider` and `nnx.search` told you to install their extra for any `ImportError`, even when the package was installed and one of its own imports failed; that error now propagates unchanged. A missing package still raises `ImportError` naming the extra, worded like every other optional extra's: `<feature> needs <package>: pip install "thekaveh-nnx[<extra>]" (or pip install <requirement>)`.
+
 ### Added
 
 - **Pruning takes several layer patterns.** `magnitude_prune(net, sparsity, *layer_patterns)` and `semi_structured_24(net, *layer_patterns)` accept fnmatch globs positionally, as `apply_lora_to` does; the `layer_pattern` keyword still works and joins them.
@@ -113,7 +116,6 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 * publish the curated 0.4.2 notes on main ([a639733](https://github.com/thekaveh/NNx/commit/a639733044c2e16513b6dbc3851759723682bb36))
 
 ## [0.4.2](https://github.com/thekaveh/NNx/compare/v0.4.1...v0.4.2) (2026-11-14)
-- **Exported files get the umask in force when they are written, and keep an existing file's permission bits.** `to_onnx`, `export_state_dict`, `write_gguf`, the Hub files and the Ollama `Modelfile` no longer use a mode computed once at import (which also set the process umask to 0 for a moment), and a re-export no longer widens a file the user restricted: a 0600 `model.onnx` stays 0600.
 
 ### Added
 

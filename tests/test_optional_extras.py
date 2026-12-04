@@ -79,3 +79,21 @@ def test_require_onnxscript_names_the_onnx_dynamo_extra(monkeypatch):
     )
     with pytest.raises(ImportError, match=expected):
         _optional.require_onnxscript("to_onnx(dynamo=True)")
+
+
+def test_write_gguf_without_gguf_names_the_gguf_write_extra(monkeypatch):
+    from nnx.interop.gguf.writer import _require_gguf
+
+    monkeypatch.setitem(sys.modules, "gguf", None)
+    expected = r"""^nnx\.interop\.gguf\.write_gguf needs gguf: pip install "thekaveh-nnx\[gguf-write\]" \(or pip install 'gguf>=0\.19\.0'\)$"""
+    with pytest.raises(ImportError, match=expected):
+        _require_gguf()
+
+
+def test_jev_without_the_sdk_names_the_jev_extra_and_its_range(monkeypatch):
+    from nnx.decisions.jev import _sdk
+
+    monkeypatch.setitem(sys.modules, "typesafe_sdk", None)
+    expected = r"""^JevProvider needs typesafe_sdk: pip install "thekaveh-nnx\[jev\]" \(or pip install 'typesafe-sdk>=0\.7,<0\.8'\)$"""
+    with pytest.raises(ImportError, match=expected):
+        _sdk()

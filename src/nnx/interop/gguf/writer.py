@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, Optional, cast
 import torch
 from torch import nn
 
+from ..._optional import require
 from .tensor_name_map import map_tensors
 
 if TYPE_CHECKING:
@@ -88,21 +89,14 @@ _NEEDS_LLAMA_QUANTIZE: frozenset[str] = frozenset(
 
 
 def _require_gguf() -> Any:
-    """Lazy import of the ``gguf`` Python package. Raise a clear
-    ImportError pointing at the install path if it's missing.
+    """The ``gguf`` package, imported on use (:func:`nnx._optional.require`):
+    a missing one raises an ``ImportError`` naming the ``gguf-write`` extra,
+    and an installed one that fails to import raises its own error.
 
     Returns the imported module so the caller can grab
     ``gguf.GGUFWriter`` and ``gguf.GGMLQuantizationType`` from it.
     """
-    try:
-        import gguf  # type: ignore[import-not-found]
-    except ImportError as e:
-        raise ImportError(
-            "The `gguf` package is required for nnx.interop.gguf.write_gguf. "
-            "Install with `pip install 'thekaveh-nnx[gguf-write]'` or "
-            "`pip install 'gguf>=0.19.0'` directly."
-        ) from e
-    return gguf
+    return require("gguf", "nnx.interop.gguf.write_gguf")
 
 
 def _validate_quantization(quantization: str) -> None:

@@ -169,7 +169,8 @@ def test_semi_structured_24_without_torchao_names_the_extra(monkeypatch):
 
     from nnx.prune import semi_structured_24
 
-    monkeypatch.setitem(sys.modules, "torchao.sparsity", None)  # import torchao.sparsity raises
+    monkeypatch.setitem(sys.modules, "torchao", None)  # torchao itself missing, not just a broken submodule
+    monkeypatch.setitem(sys.modules, "torchao.sparsity", None)
     with pytest.raises(ImportError, match=r"thekaveh-nnx\[quantize\]"):
         semi_structured_24(nn.Sequential(nn.Linear(8, 8)))
 
