@@ -624,9 +624,12 @@ class NNCheckpoint:
         """
         if format not in ("pickle", "safetensors"):  # before any directory is created
             raise ValueError(f"unknown checkpoint format: {format!r} (expected 'pickle' or 'safetensors')")
+        metadata: dict[str, str] = {}
         if format == "safetensors":
             self._require_portable()  # before any directory or file is created
             self._require_replayable()
+            # A record value JSON cannot hold raises TypeError here, before any directory exists.
+            metadata = self._safetensors_metadata()
         dir_path = os.path.dirname(path)
         if dir_path:
             os.makedirs(dir_path, exist_ok=True)  # a concurrent writer may create it first
@@ -634,7 +637,7 @@ class NNCheckpoint:
         if format == "pickle":
             _atomic_torch_save(self, path)
             return
-        self._to_safetensors_file(path)
+        self._to_safetensors_file(path, metadata)
 
     def _require_portable(self) -> None:
         if not self.reconstructible:
@@ -660,16 +663,15 @@ class NNCheckpoint:
                 "which save_pretrained and export_bundle also refuse"
             )
 
-    def _to_safetensors_file(self, path: str) -> None:
-        """Atomic safetensors write. Requires the ``thekaveh-nnx[hub]`` extra."""
-        self._require_portable()
-        save_file = require("safetensors.torch", 'NNCheckpoint.to_file(format="safetensors")').save_file
-
+    def _safetensors_metadata(self) -> dict[str, str]:
+        """The safetensors metadata of this checkpoint. A record value JSON
+        cannot hold raises ``TypeError`` naming its type, so ``to_file``
+        encodes it before it creates any directory or file."""
         # safetensors metadata is str→str only — every value must be a
         # string. We JSON-encode each subsection so the reader can parse
         # them back without ambiguity; NumPy scalars in a custom step's
         # records are stored as the Python numbers they hold.
-        metadata = {
+        return {
             "nnx_format_version": _SAFETENSORS_FORMAT_VERSION,
             "model_params": _metadata_json(self.model_params.state()),
             "net_params": _metadata_json(self.net_params.state() if self.net_params is not None else None),
@@ -678,6 +680,13 @@ class NNCheckpoint:
             "training_state_id": self.training_state_id or "",
             "training_state_present": _metadata_json(self.training_state_present),
         }
+
+    def _to_safetensors_file(self, path: str, metadata: dict[str, str]) -> None:
+        """Atomic safetensors write of the tensors with ``metadata`` (from
+        :meth:`_safetensors_metadata`). Requires the ``thekaveh-nnx[hub]`` extra.
+        Reached only through :meth:`to_file`."""
+        self._require_portable()
+        save_file = require("safetensors.torch", 'NNCheckpoint.to_file(format="safetensors")').save_file
 
         # safetensors save_file doesn't accept OrderedDict (only dict). The
         # iteration order is preserved either way in Python 3.7+, so coerce.

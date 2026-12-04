@@ -4983,8 +4983,9 @@ class NNModel(_HubMixinBase):
         ``UserWarning``), rebuild the net params with
         ``NNParams.resolve_from_state`` and ``NNModelParams`` with
         ``from_state``, check the declared shapes against the weights'
-        header on the meta device (when the net can be built there), then
-        build ``self.net`` and load ``model.safetensors`` into it.
+        header on the meta device (for a built-in net whose constructor
+        runs there), then build ``self.net`` and load ``model.safetensors``
+        into it.
 
         ``map_location`` (default CPU) is forwarded as the safetensors
         ``device=`` and becomes the model's ``NNModelParams.device``, so a

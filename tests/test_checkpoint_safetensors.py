@@ -756,7 +756,8 @@ class _Opaque:
 )
 def test_safetensors_export_refuses_unserializable_record_values(tmp_path, value):
     """A value the metadata cannot hold still raises TypeError naming its
-    type, before the destination or a temporary file exists."""
+    type, before the destination's directory, the destination or a temporary
+    file exists (FIX-155: the directory was created first)."""
     model = _tiny_model()
     idp = NNIterationDataPoint(
         lr=1e-3, iter_idx=0, epoch_idx=0, batch_idx=0, train_edp=NNEvaluationDataPoint(loss=0.5, extra={"v": value})
@@ -764,11 +765,11 @@ def test_safetensors_export_refuses_unserializable_record_values(tmp_path, value
     checkpoint = NNCheckpoint(
         idp=idp, model_params=model.params, net_params=model.net_params, net_state=model.net.state_dict()
     )
-    path = tmp_path / "bad.safetensors"
+    path = tmp_path / "portable" / "bad.safetensors"
 
     with pytest.raises(TypeError, match=type(value).__name__):
         checkpoint.to_file(str(path), format="safetensors")
-    assert list(tmp_path.iterdir()) == []
+    assert list(tmp_path.iterdir()) == []  # no "portable" directory was left behind
 
 
 # --- #552: the safetensors write is flushed, and a real I/O error fails it ---------------------
