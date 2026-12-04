@@ -27,7 +27,7 @@ from ..generation.logits_processors import (
 from ..generation.pipeline import OrderedLogitsPipeline
 from ..generation.sampling import sample_next_token
 from ..utils import _capture_training_modes, _restore_training_modes
-from .nn_model import NNModel
+from .nn_model import _HUB_TOKENIZER_FILENAME, NNModel
 from .params.nn_model_params import NNModelParams
 from .params.nn_params import NNParams
 from .params.nn_run import _atomic_write_text
@@ -61,7 +61,7 @@ class GenerativeNNModel(NNModel):
     def _hub_reconstruction_config(self, save_directory) -> dict[str, Any]:
         if self.tokenizer is None:
             return {}
-        filename = "tokenizer.json"
+        filename = _HUB_TOKENIZER_FILENAME
         # Written by the atomic writer, not tokenizers' save(): save() writes through a symlink at
         # tokenizer.json, which could land outside the artifact directory. to_str(pretty=True) is the
         # exact text save() writes.

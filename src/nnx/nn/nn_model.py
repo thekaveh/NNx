@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Siz
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
-from typing import TYPE_CHECKING, Any, NamedTuple, Optional, Self, Union, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, Optional, Self, Union, cast
 
 import numpy as np
 import torch
@@ -177,7 +177,7 @@ except ImportError:  # pragma: no cover — gated by optional dep
 
         _optional_stub = True  # the API reference renders the real mixin's methods only
 
-        def _hub_unavailable(self) -> NNModel:
+        def _hub_unavailable(self) -> NoReturn:
             require("huggingface_hub", "Hugging Face Hub integration")
             raise ImportError(_HUB_IMPORTED_LATE)
 
