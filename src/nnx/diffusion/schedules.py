@@ -22,8 +22,25 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import Optional
 
 import torch
+
+
+def _extract(
+    values: torch.Tensor, t: torch.Tensor, target_shape: torch.Size, dtype: Optional[torch.dtype] = None
+) -> torch.Tensor:
+    """Pull ``values[t]`` and reshape so it broadcasts against a sample
+    tensor of shape ``target_shape``. ``values`` is 1D of length T,
+    ``t`` is ``(B,)``, output is ``(B, 1, 1, ...)`` matching the rank of
+    target_shape, in ``dtype`` when given (the sample's, so a bf16 / fp16
+    net is not promoted to float32)."""
+    out = values.to(t.device)[t]
+    if dtype is not None:
+        out = out.to(dtype)
+    while out.dim() < len(target_shape):
+        out = out.unsqueeze(-1)
+    return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +85,15 @@ class NoiseSchedule:
             sqrt_one_minus_alphas_cumprod=self.sqrt_one_minus_alphas_cumprod.to(device),
             posterior_variance=self.posterior_variance.to(device),
         )
+
+    def q_sample(self, x_0: torch.Tensor, t: torch.Tensor, eps: torch.Tensor) -> torch.Tensor:
+        """The forward-noised sample ``x_t = √ᾱ_t · x_0 + √(1 - ᾱ_t) · eps``
+        (q(x_t | x_0) given the noise ``eps``): the coefficients are read at
+        the timesteps ``t`` (``(B,)``, on any device: moved to ``t``'s) in
+        ``x_0``'s dtype and broadcast over its shape."""
+        sqrt_a = _extract(self.sqrt_alphas_cumprod, t, x_0.shape, x_0.dtype)
+        sqrt_1ma = _extract(self.sqrt_one_minus_alphas_cumprod, t, x_0.shape, x_0.dtype)
+        return sqrt_a * x_0 + sqrt_1ma * eps
 
 
 def _from_betas(kind: NoiseSchedulers, betas: torch.Tensor) -> NoiseSchedule:

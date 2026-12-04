@@ -50,7 +50,6 @@ from ..components import ComponentSpec
 from ..nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
 from ..objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult
 from .schedules import NoiseSchedule
-from .training import _extract
 
 __all__ = ["DiffusionObjective", "diffusion_objective"]
 
@@ -175,9 +174,7 @@ class DiffusionObjective(Objective):
             raise ValueError("diffusion_objective got an empty batch: there is no noise to predict")
         t, eps = self.draw(x_0)
         schedule = self._schedule_on(x_0.device)
-        sqrt_a = _extract(schedule.sqrt_alphas_cumprod, t, x_0.shape, x_0.dtype)
-        sqrt_1ma = _extract(schedule.sqrt_one_minus_alphas_cumprod, t, x_0.shape, x_0.dtype)
-        x_t = sqrt_a * x_0 + sqrt_1ma * eps
+        x_t = schedule.q_sample(x_0, t, eps)
         # Through the model's batch adapter, whose output() extracts a non-tensor return.
         eps_pred = model._net_forward((x_t, t), {})
         if eps_pred.shape != eps.shape:  # a broadcast would train on a wrong loss silently

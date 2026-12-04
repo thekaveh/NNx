@@ -15525,6 +15525,14 @@ nnx.diffusion.schedules.NoiseSchedule.to(self, device) -> 'NoiseSchedule'
 
 Return a copy with every tensor moved to ``device``. The kind and T fields are unchanged.
 
+##### `nnx.diffusion.schedules.NoiseSchedule.q_sample`
+
+```python
+nnx.diffusion.schedules.NoiseSchedule.q_sample(self, x_0: 'torch.Tensor', t: 'torch.Tensor', eps: 'torch.Tensor') -> 'torch.Tensor'
+```
+
+The forward-noised sample ``x_t = √ᾱ_t · x_0 + √(1 - ᾱ_t) · eps`` (q(x_t | x_0) given the noise ``eps``): the coefficients are read at the timesteps ``t`` (``(B,)``, on any device: moved to ``t``'s) in ``x_0``'s dtype and broadcast over its shape.
+
 
 #### `nnx.diffusion.nets.DiffusionMLP`
 
