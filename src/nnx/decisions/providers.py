@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Optional, Protocol, Union, runtime_checka
 import numpy as np
 
 from .._probability import class_labels
-from .._validation import checked, require_count
+from .._validation import checked, require_count, required_text
 from .schema import (
     Boolean,
     Choice,
@@ -79,8 +79,7 @@ def _check_max_batch(max_batch: Any) -> None:
 
 
 def _check_name(name: Any) -> None:
-    if not isinstance(name, str) or not name:
-        raise InvalidDecisionRequest(f"a provider name must be a non-empty string, got {name!r}")
+    required_text(name, "a provider name", error=InvalidDecisionRequest, strip=False)
 
 
 @dataclass(frozen=True)

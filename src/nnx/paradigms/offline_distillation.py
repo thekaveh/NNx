@@ -75,7 +75,7 @@ from .._artifacts import check_keys, read_jsonl, write_jsonl
 from .._frozen import FrozenMapping
 from .._probability import SUM_TOLERANCE
 from .._step_helpers import full_precision
-from .._validation import checked, require_count, shown
+from .._validation import checked, require_count, required_text, shown
 from ..components import ComponentSpec
 from ..monitors import _register_task_owned_metrics
 from ..objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult
@@ -129,9 +129,7 @@ class TeacherRecordError(ValueError):
 
 
 def _text(value: Any, what: str) -> str:
-    if not isinstance(value, str) or not value:
-        raise TeacherRecordError(f"{what} must be a non-empty string, got {value!r}")
-    return value
+    return required_text(value, what, error=TeacherRecordError, strip=False)
 
 
 def _ids(values: Any, what: str) -> tuple[str, ...]:

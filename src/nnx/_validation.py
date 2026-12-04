@@ -44,7 +44,7 @@ from __future__ import annotations
 import math
 import numbers
 import re
-from typing import Any, Optional, TypeGuard
+from typing import Any, Literal, Optional, TypeGuard, overload
 
 
 def require_finite_real(
@@ -262,6 +262,34 @@ def required_id(value: Any, what: str, *, error: type[Exception]) -> str:
     """A non-empty string id, or ``error``."""
     if not isinstance(value, str) or not value:
         raise error(f"{what} must be a non-empty string, got {value!r}")
+    return value
+
+
+@overload
+def required_text(
+    value: Any, what: str, *, error: type[Exception], optional: Literal[False] = False, strip: bool = True
+) -> str: ...
+
+
+@overload
+def required_text(
+    value: Any, what: str, *, error: type[Exception], optional: bool, strip: bool = True
+) -> Optional[str]: ...
+
+
+def required_text(
+    value: Any, what: str, *, error: type[Exception], optional: bool = False, strip: bool = True
+) -> Optional[str]:
+    """``value`` once it is a non-empty ``str``, else ``error("<what> must be
+    a non-empty string, got <value!r>")``. ``optional=True`` also accepts
+    ``None`` (returned as is; the message then says ``"or None"``);
+    ``strip=True`` also refuses whitespace-only text, ``strip=False`` only
+    ``""``. The text is returned as given. (:func:`required_id` is the ids'
+    rule and stays separate.)"""
+    if value is None and optional:
+        return None
+    if not isinstance(value, str) or not (value.strip() if strip else value):
+        raise error(f"{what} must be a non-empty string{' or None' if optional else ''}, got {value!r}")
     return value
 
 
