@@ -26,6 +26,7 @@ from filelock import FileLock
 
 from ..._metrics import _resolve_metric
 from ..._validation import plain_str
+from ..._warnings import _warn_at_user_frame
 from ...compilation import CompileRecord
 from ...components import ResumeStatus
 from ...history import (
@@ -846,8 +847,6 @@ def _load_provenance_tolerantly(run_id: str, root: Optional[str]) -> Optional[Pr
     try:
         return load_provenance(run_id, root)
     except (OSError, ValueError, KeyError, TypeError) as error:
-        from ..callbacks import _warn_at_user_frame
-
         _warn_at_user_frame(
             f"run {run_id}: unreadable provenance ignored ({error}); run.provenance is None", once_per_location=True
         )

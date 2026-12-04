@@ -571,3 +571,36 @@ else:
     raise AssertionError("an unknown name did not raise AttributeError")
 """
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_the_warning_helper_is_standard_library_only_and_imported_at_module_level():
+    """FEAT-082: nnx._warnings imports only the standard library, and no nnx
+    module imports _warn_at_user_frame inside a function."""
+    import ast
+    import pathlib
+
+    import nnx
+    import nnx._warnings as user_warnings
+    from nnx.nn.callbacks import _warn_at_user_frame
+
+    assert _warn_at_user_frame is user_warnings._warn_at_user_frame
+    root = pathlib.Path(nnx.__file__).parent
+    tree = ast.parse((root / "_warnings.py").read_text(encoding="utf-8"))
+    imported = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    imported |= {
+        n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module and not n.level
+    }
+    assert imported <= set(sys.stdlib_module_names) and not any(
+        isinstance(n, ast.ImportFrom) and n.level for n in ast.walk(tree)
+    )
+    local = []
+    for path in root.rglob("*.py"):
+        for function in (
+            n
+            for n in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ):
+            for node in ast.walk(function):
+                if isinstance(node, ast.ImportFrom) and any(a.name == "_warn_at_user_frame" for a in node.names):
+                    local.append(f"{path.relative_to(root)}:{node.lineno}")
+    assert local == []
