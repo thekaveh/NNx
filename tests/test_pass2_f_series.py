@@ -931,18 +931,53 @@ def test_f5_tensorboard_callback_writes_events(tmp_path, monkeypatch):
     assert lr_event.step == 0 and lr_event.value == pytest.approx(1e-2, rel=1e-6)
 
 
+def test_f5_tensorboard_callback_without_tensorboard_names_the_extra(tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "tensorboard", None)
+    monkeypatch.delitem(sys.modules, "torch.utils.tensorboard", raising=False)  # re-import it, not a cached copy
+    expected = r'^TensorBoardCallback needs tensorboard: pip install "thekaveh-nnx\[tensorboard\]" \(or pip install tensorboard\)$'
+    with pytest.raises(ImportError, match=expected):
+        TensorBoardCallback(log_dir=str(tmp_path))
+
+
+def test_f5_tensorboard_callback_keeps_the_error_of_a_broken_install(tmp_path, monkeypatch):
+    """tensorboard is installed but torch's module for it fails to import:
+    that error propagates instead of an instruction to install the extra."""
+    import sys
+
+    pytest.importorskip("tensorboard")
+    monkeypatch.setitem(sys.modules, "torch.utils.tensorboard", None)
+    with pytest.raises(ModuleNotFoundError) as raised:
+        TensorBoardCallback(log_dir=str(tmp_path))
+    assert "thekaveh-nnx" not in str(raised.value)
+
+
 # --- F6: WandbCallback construction ---------------------------------------
 
 
 def test_f6_wandb_callback_raises_helpful_error_without_wandb(monkeypatch):
     """When wandb isn't installed, attempting to construct the callback
-    raises ImportError with a one-line install hint."""
+    raises ImportError naming the extra."""
     import sys
 
     # Simulate wandb being uninstalled.
     monkeypatch.setitem(sys.modules, "wandb", None)
-    with pytest.raises(ImportError, match="wandb"):
+    expected = r'^WandbCallback needs wandb: pip install "thekaveh-nnx\[wandb\]" \(or pip install wandb\)$'
+    with pytest.raises(ImportError, match=expected):
         WandbCallback(project="x")
+
+
+def test_f6_wandb_callback_starts_its_run_with_the_installed_package(monkeypatch):
+    import sys
+    import types
+
+    started = []
+    fake_wandb = types.SimpleNamespace(init=lambda **kwargs: started.append(kwargs) or "run")
+    monkeypatch.setitem(sys.modules, "wandb", fake_wandb)
+    callback = WandbCallback(project="x", name="trial")
+    assert started == [{"project": "x", "name": "trial"}]
+    assert callback._run == "run" and callback._owns_run
 
 
 # --- F7: ONNX export ------------------------------------------------------
