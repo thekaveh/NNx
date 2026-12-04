@@ -1085,6 +1085,7 @@ def _topology_preflight(model: Any, *, nnx_updates: bool) -> None:
     owns its topology."""
     if nnx_updates or _recipe_transforms(model._topology_transforms):
         model._assert_reconstructible_topology()
+        model._warn_live_hooks()  # FIX-160: the checkpoints will not store them
 
 
 def _collect_checkpoint_transforms(callbacks: list[Callback]) -> tuple[NNCheckpointTransform, ...]:
@@ -1231,6 +1232,46 @@ def _final_transforms(
     _check_trained_recipe(model, trained_recipe, declared)
     final = (*model._topology_transforms, *declared)
     return final, any(not _replayable(t) for t in final)
+
+
+def _hook_ids(net: torch.nn.Module) -> frozenset[int]:
+    """The handle ids of every forward hook and forward pre-hook registered
+    on ``net``'s modules (``with_kwargs`` and ``always_call`` ones included:
+    torch keeps them in the same two dicts)."""
+    return frozenset(
+        handle
+        for module in net.modules()
+        for hooks in (module._forward_hooks, module._forward_pre_hooks)
+        for handle in hooks
+    )
+
+
+def _live_hooks(net: torch.nn.Module, reference: frozenset[int]) -> list[str]:
+    """Where ``net`` runs code a reload would not (FIX-160): forward hooks and
+    pre-hooks, and instance-level ``forward`` overrides. Not counted: hooks
+    the descriptor's own build registered (``reference``), the pre-hook a
+    pending lazy module infers its shapes with, and the prune / legacy
+    ``weight_norm`` / ``spectral_norm`` pre-hooks the reconstructibility
+    check refuses with its own message."""
+    from torch.nn.modules.lazy import LazyModuleMixin
+    from torch.nn.utils.prune import BasePruningMethod
+    from torch.nn.utils.spectral_norm import SpectralNorm
+    from torch.nn.utils.weight_norm import WeightNorm
+
+    lazy_infer = vars(LazyModuleMixin).get("_infer_parameters")  # the pre-hook a pending lazy module removes itself
+    found: list[str] = []
+    for path, module in net.named_modules():
+        name = path or "the root module"
+        for kind, hooks in (("forward hook", module._forward_hooks), ("forward pre-hook", module._forward_pre_hooks)):
+            for handle, hook in hooks.items():
+                if handle in reference or isinstance(hook, (BasePruningMethod, WeightNorm, SpectralNorm)):
+                    continue
+                if lazy_infer is not None and getattr(hook, "__func__", None) is lazy_infer:
+                    continue
+                found.append(f"{name} has a {kind} ({getattr(hook, '__qualname__', type(hook).__qualname__)})")
+        if "forward" in module.__dict__:
+            found.append(f"{name} has an instance-level forward (a patched method, as nnx.peft.PrefixTuner installs)")
+    return found
 
 
 def _refuse_unrecorded_recipe_state(net_state: Mapping[str, Any], base_state: Mapping[str, Any]) -> None:
@@ -4104,6 +4145,8 @@ class NNModel(_HubMixinBase):
             # for the reconstructibility checks (FEAT-016); a shape is None
             # where a rebuild leaves the tensor uninitialized (a lazy layer).
             self._reference_state = _state_shapes(self.net.state_dict())
+            # The hooks the descriptor's own build registers (FIX-160): a rebuild registers them again.
+            self._reference_hooks = _hook_ids(self.net)
         # Built-in nets keep their own unpack_batch (the legacy path); other
         # modules see batches through an adapter (FEAT-006).
         self._batch_adapter: Optional[BatchAdapter] = (
@@ -4244,6 +4287,34 @@ class NNModel(_HubMixinBase):
         if base is None or getattr(self, "_reference_names_only", False):
             return frozenset()
         return frozenset(key for key, shape in base.items() if shape is None)
+
+    def _live_hook_problems(self) -> Optional[str]:
+        """Forward hooks, pre-hooks and patched forwards a reload would drop
+        (FIX-160), as one message; ``None`` when there are none, or for a
+        runtime module, which nothing rebuilds."""
+        if self._base_state() is None:
+            return None
+        reference = getattr(self, "_reference_hooks", None)
+        if reference is None:
+            if not isinstance(self.params.net, Nets):
+                return None  # an older factory model: which hooks its factory registers is unknown
+            reference = frozenset()  # built-in nets register none
+        found = _live_hooks(self.net, reference)
+        if not found:
+            return None
+        return (
+            "the model's net carries forward hooks or patched forwards that no checkpoint or Hub artifact stores, "
+            "so a reload would run without them: " + "; ".join(found[:5])
+        )
+
+    def _warn_live_hooks(self) -> None:
+        problems = self._live_hook_problems()
+        if problems is not None:
+            _warn_at_user_frame(
+                problems + "; this run's checkpoints do not store them, so register them again after from_checkpoint "
+                "or a resume (save_pretrained and push_to_hub refuse such a net)",
+                RuntimeWarning,
+            )
 
     def _topology_drift(self) -> Optional[str]:
         """How the live topology differs from the descriptor plus the
@@ -4840,6 +4911,9 @@ class NNModel(_HubMixinBase):
         # Last, as it was when _save_pretrained ran after these: a non-tensor entry must be refused before
         # create_repo (push_to_hub) or any file is written, and checking it copies no tensor.
         _refuse_non_tensor_state(state, operation="Hugging Face Hub export")
+        hooks = self._live_hook_problems()
+        if hooks is not None:
+            raise ValueError(f"{refused}: {hooks}")
 
     def _only_attached_submodules(self, state: Optional[Mapping[str, Any]] = None) -> bool:
         """The live state is the base exactly, plus tensors under top-level
