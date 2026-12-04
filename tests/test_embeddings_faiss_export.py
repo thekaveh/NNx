@@ -5,8 +5,10 @@ embed a 100-text corpus, save, reload, and verify that searching for
 each item's own embedding returns its own index at top-1.
 
 Optional-deps gating: FAISS tests are skipped (not failed) when
-``faiss-cpu`` isn't installed; safetensors tests likewise skip when
-the package is missing.
+``faiss-cpu`` isn't installed. ``export_to_safetensors`` writes with
+NNx's own writer, so its tests run without the ``safetensors`` package;
+only :func:`test_export_to_safetensors_output_loads_with_the_safetensors_package`,
+which reads the file back with that package, skips without it.
 """
 
 from __future__ import annotations
@@ -279,6 +281,25 @@ def test_export_to_safetensors_refuses_a_dtype_safetensors_cannot_hold(tmp_path)
     out = tmp_path / "weights.safetensors"
     with pytest.raises(TypeError, match=r"no safetensors dtype for: z \(torch\.complex64\)"):
         export_to_safetensors({"z": torch.zeros(2, dtype=torch.complex64)}, str(out))
+    assert list(tmp_path.iterdir()) == []
+
+
+_NOT_DENSE = {
+    "sparse_coo": (lambda: torch.eye(3).to_sparse(), r"s \(torch\.sparse_coo\)"),
+    "sparse_csr": (lambda: torch.eye(3).to_sparse_csr(), r"s \(torch\.sparse_csr\)"),
+    "quantized": (lambda: torch.quantize_per_tensor(torch.ones(2), 0.1, 0, torch.qint8), r"s \(quantized\)"),
+    "meta": (lambda: torch.empty(3, device="meta"), r"s \(meta\)"),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(_NOT_DENSE))
+def test_export_to_safetensors_refuses_a_tensor_that_is_not_dense_by_key(tmp_path, kind):
+    """A safetensors file holds dense tensors with their data. A sparse or meta tensor failed inside the writer with
+    a torch error that named no key; a quantized one was refused for its dtype alone."""
+    make, named = _NOT_DENSE[kind]
+    message = rf"writes dense tensors only; these state entries are sparse, quantized or meta: {named}$"
+    with pytest.raises(TypeError, match=message):
+        export_to_safetensors({"w": torch.ones(2), "s": make()}, str(tmp_path / "weights.safetensors"))
     assert list(tmp_path.iterdir()) == []
 
 
