@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Union
 import torch
 from torch import nn
 
+from .._optional import require
 from ..seeding import _global_rng_kept
 
 if TYPE_CHECKING:
@@ -71,12 +72,7 @@ def summary(
     The module's identity, state and every submodule's training mode are left as they
     were (torchinfo itself only restores the top-level mode).
     """
-    try:
-        from torchinfo import summary as _ti_summary
-    except ImportError as e:
-        raise ImportError(
-            "nnx.viz.summary requires torchinfo — install via `pip install thekaveh-nnx[viz]` or `pip install 'torchinfo>=1.8.0'`."
-        ) from e
+    _ti_summary = require("torchinfo", "nnx.viz.summary").summary
     # Accept NNModel directly — unwrap to .net so callers don't have to.
     # Local import to avoid a circular import at package init time.
     from ..nn.nn_model import NNModel

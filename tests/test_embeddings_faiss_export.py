@@ -343,3 +343,14 @@ def test_embed_texts_takes_a_numpy_batch_size():
     expected = embed_texts(backbone, texts, batch_size=2)
     for batch_size in (np.int64(2), np.int32(2)):
         torch.testing.assert_close(embed_texts(backbone, texts, batch_size=batch_size), expected)
+
+
+def test_export_to_faiss_without_faiss_names_the_embeddings_extra(monkeypatch):
+    import sys
+
+    from nnx.embeddings.faiss_export import _import_faiss
+
+    monkeypatch.setitem(sys.modules, "faiss", None)
+    expected = r'^export_to_faiss needs faiss: pip install "thekaveh-nnx\[embeddings\]" \(or pip install faiss-cpu\)$'
+    with pytest.raises(ImportError, match=expected):
+        _import_faiss()

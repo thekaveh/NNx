@@ -298,3 +298,46 @@ def test_with_the_extras_installed_the_flat_names_are_the_deep_classes():
     ]
     with pytest.raises(AttributeError, match="no attribute 'NotAThing'"):
         nnx.NotAThing  # noqa: B018
+
+
+def test_the_hub_stub_names_the_hub_extra(tmp_path):
+    out = _run(
+        """
+        import nnx
+        import nnx.nn.nn_model as nn_model
+        assert nn_model._HUB_AVAILABLE is False
+        try:
+            nnx.NNModel.from_pretrained("any/repo")
+        except ImportError as error:
+            print("ImportError:", error)
+        """,
+        blocked=("huggingface_hub",),
+        tmp_path=tmp_path,
+    )
+    assert 'Hugging Face Hub integration needs huggingface_hub: pip install "thekaveh-nnx[hub]"' in out, out
+
+
+def test_a_broken_huggingface_hub_keeps_its_own_error(tmp_path):
+    out = _run(
+        """
+        import importlib.abc, sys
+
+        class _Broken(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "huggingface_hub":
+                    raise ModuleNotFoundError("No module named 'hf_inner_dep'", name="hf_inner_dep")
+                return None
+
+        sys.meta_path.insert(0, _Broken())
+        import nnx
+        try:
+            nnx.NNModel.from_pretrained("any/repo")
+        except ModuleNotFoundError as error:
+            assert error.name == "hf_inner_dep", error
+            assert "thekaveh-nnx" not in str(error)
+            print("kept its cause")
+        """,
+        blocked=(),
+        tmp_path=tmp_path,
+    )
+    assert "kept its cause" in out
