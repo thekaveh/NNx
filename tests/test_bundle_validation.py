@@ -445,6 +445,16 @@ def _malformed_tag(path):
     _rehash(path, "state.json")
 
 
+def _traversal_source_run_id(path):
+    target = os.path.join(_generation_dir(path), "state.json")
+    with open(target, encoding="utf-8") as handle:
+        state = json.load(handle)
+    state["source"]["run_id"] = "../escape"
+    with open(target, "w", encoding="utf-8") as handle:
+        json.dump(state, handle)
+    _rehash(path, "state.json")
+
+
 TAMPERING = {
     "removed payload": (_remove, "missing"),
     "unlisted file": (_extra, "unlisted"),
@@ -469,6 +479,7 @@ TAMPERING = {
     "components not a mapping": (_components_not_a_mapping, "components must map names"),
     "boolean state version": (_boolean_state_version, "another format or version"),
     "negative epoch": (_negative_epoch, "malformed checkpoint epoch"),
+    "traversal source run id": (_traversal_source_run_id, "malformed source run id"),
     "duplicate calibrator key": (_duplicate_calibrator_key, "repeats the key 'labels'"),
     "relabelled calibrator": (_relabelled_calibrator, "fitted for the labels"),
     "huge tensor dimension": (_huge_dimension, "malformed entry for tensor 'empty'"),
@@ -1065,3 +1076,24 @@ def test_a_recipe_bundle_resumes():
         )
     )
     assert resumed.resume_status.mode == "stateful"
+
+
+def test_a_bundle_of_a_run_windows_would_rename_validates_and_resumes_under_windows_rules(monkeypatch):
+    """Linux and macOS still read runs NNx 0.5.0 saved under ids such as ``legacy.``, which Windows reads as
+    ``legacy``. A bundle exported from one records that id but never opens ``runs/<id>``, so it validates and
+    resumes under the Windows rules too; a read of the run directory itself is still refused there."""
+    from nnx import NNRun
+    from nnx.nn.params import nn_run
+
+    run = _train(_classifier(), "legacy")
+    shutil.copytree(os.path.join("runs", run.id), os.path.join("runs", "legacy."))
+    export_bundle("legacy.", "legacy-bundle")
+    monkeypatch.setattr(nn_run, "_ON_WINDOWS", True)
+    assert validate_bundle("legacy-bundle").source_run_id == "legacy."
+    params = NNTrainParams(
+        n_epochs=1, data_id="legacy", train_loader=_batches(), optim=NNOptimParams.builder().adam(max_lr=0.01).build()
+    )
+    resumed = reconstruct_bundle("legacy-bundle").resume(params)
+    assert resumed.resume_status.mode == "stateful"
+    with pytest.raises(ValueError, match="must not end in a space or a dot"):
+        NNRun.load("legacy.")
