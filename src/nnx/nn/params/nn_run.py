@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import PurePath
-from typing import TYPE_CHECKING, Any, Optional, cast
+from typing import TYPE_CHECKING, Any, Optional, TypeVar, cast
 
 import pandas as pd
 import yaml
@@ -866,16 +866,29 @@ def _read_metadata(metadata_path: str) -> Optional[dict[str, Any]]:
     return metadata if isinstance(metadata, dict) else None
 
 
+_Record = TypeVar("_Record")
+
+
+def _metadata_record(
+    metadata: Optional[Mapping[str, Any]], key: str, parse: Callable[[dict[str, Any]], _Record]
+) -> Optional[_Record]:
+    """The record ``metadata.yaml`` holds under ``key``, rebuilt by ``parse``;
+    ``None`` when there is no metadata, no such record, a record that is not
+    a mapping, or one ``parse`` refuses (``KeyError``, ``TypeError``,
+    ``ValueError``): provenance, never needed to reload the run."""
+    record = metadata.get(key) if metadata is not None else None
+    if not isinstance(record, dict):
+        return None
+    try:
+        return parse(record)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def _load_resume_status(metadata: Optional[Mapping[str, Any]]) -> Optional[ResumeStatus]:
     """The :class:`~nnx.ResumeStatus` recorded in ``metadata.yaml``
     (FEAT-005); ``None`` for runs written before it or when unreadable."""
-    resume = metadata.get("resume") if metadata is not None else None
-    if not isinstance(resume, dict):
-        return None
-    try:
-        return ResumeStatus.from_state(resume)
-    except (KeyError, TypeError, ValueError):
-        return None
+    return _metadata_record(metadata, "resume", ResumeStatus.from_state)
 
 
 def _recorded_attempt_token(run_path: str) -> Optional[str]:
@@ -889,25 +902,13 @@ def _recorded_attempt_token(run_path: str) -> Optional[str]:
 def _load_compile(metadata: Optional[Mapping[str, Any]]) -> Optional[CompileRecord]:
     """The compile record in ``metadata.yaml`` (FEAT-029); ``None`` for an
     eager run, runs written before it, or when unreadable."""
-    record = metadata.get("compile") if metadata is not None else None
-    if not isinstance(record, dict):
-        return None
-    try:
-        return CompileRecord.from_record(record)
-    except (KeyError, TypeError, ValueError):
-        return None
+    return _metadata_record(metadata, "compile", CompileRecord.from_record)
 
 
 def _load_precision(metadata: Optional[Mapping[str, Any]]) -> Optional[ResolvedPrecision]:
     """The resolved precision recorded in ``metadata.yaml`` (FEAT-028);
     ``None`` for runs written before it or when unreadable."""
-    record = metadata.get("precision") if metadata is not None else None
-    if not isinstance(record, dict):
-        return None
-    try:
-        return ResolvedPrecision.from_record(record)
-    except (KeyError, TypeError, ValueError):
-        return None
+    return _metadata_record(metadata, "precision", ResolvedPrecision.from_record)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
