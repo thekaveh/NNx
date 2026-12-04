@@ -61,6 +61,7 @@ from ._probability import brier_terms as _brier_terms
 from ._probability import nll_terms as _nll_terms
 from ._update_engine import trains
 from ._validation import plain_str, require_count, require_finite_real, shown
+from ._warnings import _warn_at_user_frame
 
 if TYPE_CHECKING:
     from .nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
@@ -680,8 +681,6 @@ class MonitorTracker:
                 # so a monitor that is never fed would silently never
                 # select BEST.
                 self._warn_missing = False
-                from .nn.callbacks import _warn_at_user_frame
-
                 _warn_at_user_frame(
                     f"epoch {epoch}: monitor {spec.key!r} has no value, so this epoch makes no BEST / plateau "
                     "decision; a custom step or evaluator must report the metric in its record's metrics",

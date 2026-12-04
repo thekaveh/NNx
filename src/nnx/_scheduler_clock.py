@@ -41,6 +41,8 @@ from typing import Any, Optional
 import torch
 from torch.optim import lr_scheduler
 
+from ._warnings import _warn_at_user_frame
+
 CLOCK = "optimizer_update"
 # Scheduler kinds with a hard ``total_steps`` budget (shared with the
 # resume-horizon check in ``nn_model``).
@@ -270,8 +272,6 @@ class SchedulerClock:
             period = self.scheduler.T_max  # the live period, a restored one included
             if self.count > period and period != self.configured_period:
                 self._period_warned = True
-                from .nn.callbacks import _warn_at_user_frame
-
                 _warn_at_user_frame(
                     f"optimizer {self.owner!r}'s cosine schedule passed its T_max of {period} optimizer updates, "
                     "so its learning rate now rises again; set T_max to cover every update of the run (a "

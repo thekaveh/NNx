@@ -45,6 +45,7 @@ from .._scheduler_clock import (
 )
 from .._update_engine import gradients_finite, scaler_step, warn_unowned_trainables
 from .._validation import is_sha256_hex
+from .._warnings import _warn_at_user_frame
 from ..compilation import CompileSpec, _CompileHolder, _CompileSession
 from ..components import _BUNDLE_ATTEMPT_PREFIX, ComponentRegistry, ComponentRestoreError, ResumeStatus
 from ..history import (
@@ -659,8 +660,6 @@ def _rollback_resume(
     try:
         net.load_state_dict(net_state)
     except Exception as error:
-        from .callbacks import _warn_at_user_frame
-
         try:  # an error filter (-W error) must not replace the original error either (#507)
             _warn_at_user_frame(
                 "the resume failed after its restore and the model could not be rolled back "
@@ -767,8 +766,6 @@ def _plan_component_restore(registry: ComponentRegistry, training_state: Mapping
         if problems:
             raise ComponentRestoreError(problems)
         if len(registry):
-            from .callbacks import _warn_at_user_frame
-
             _warn_at_user_frame(
                 f"checkpoint predates component state; {', '.join(registry.names)} start fresh",
             )
@@ -955,8 +952,6 @@ def _resume_fit(
         with window:
             net.load_state_dict(source.net_state)
             if params.resume_mode != "weights_only":  # inside the window: a warnings-as-errors filter raises here
-                from .callbacks import _warn_at_user_frame
-
                 _warn_at_user_frame(
                     "checkpoint has no training-state sidecar; model weights were restored, but optimizer, "
                     "scheduler, scaler, RNG and component state restart from their configured defaults",
@@ -1066,8 +1061,6 @@ def _resume_fit(
         if training_state.get("rng") is not None or rank_rng is not None:
             rng_state = _capture_rng_state(train_loader)
         if warn_worker_rng:  # a warnings-as-errors filter raises here: rolled back too
-            from .callbacks import _warn_at_user_frame
-
             _warn_at_user_frame(
                 "exact warm-resume continuity requires train_loader.num_workers=0; "
                 "worker-local RNG state cannot be reconstructed",
@@ -1418,8 +1411,6 @@ def _verify_hub_manifest(directory: str, model_id: str) -> Optional[dict[str, tu
     with a warning, and ``None`` is returned."""
     manifest_path = os.path.join(directory, _HUB_MANIFEST_FILENAME)
     if not os.path.isfile(manifest_path):
-        from .callbacks import _warn_at_user_frame
-
         # The load runs under huggingface_hub's from_pretrained: its frames are passed too, so the warning names the
         # caller's line (and the default filter shows it once per caller line).
         _warn_at_user_frame(
@@ -1495,8 +1486,6 @@ class _CallbackFinalizer:
 
         if exc is not None:
             for cleanup_error in cleanup_errors:
-                from .callbacks import _warn_at_user_frame
-
                 try:  # an error filter (-W error) must not replace the training error (#507)
                     _warn_at_user_frame(
                         f"on_train_end cleanup failed while handling {type(exc).__name__}: {cleanup_error}",
@@ -1507,8 +1496,6 @@ class _CallbackFinalizer:
 
         if cleanup_errors:
             for cleanup_error in cleanup_errors[1:]:
-                from .callbacks import _warn_at_user_frame
-
                 try:  # nor the first on_train_end error
                     _warn_at_user_frame(
                         f"additional on_train_end cleanup failed: {cleanup_error}",
@@ -2616,8 +2603,6 @@ def _with_attempt(
     try:
         recorder.complete()
     except Exception as record_error:  # the fit succeeded and is saved; do not lose it
-        from .callbacks import _warn_at_user_frame
-
         try:  # an error filter (-W error) must not lose the saved run either
             _warn_at_user_frame(
                 f"run {run.id} trained and saved, but its attempt could not be recorded as completed "
@@ -3624,8 +3609,6 @@ def _shuffles(X: Any) -> bool:
 
 
 def _warn_positional_ids(caller: str) -> None:
-    from .callbacks import _warn_at_user_frame  # at the first caller outside nnx, whoever called predict
-
     _warn_at_user_frame(
         f"{caller} over a shuffling DataLoader: sample_ids are iteration positions, not "
         "dataset indices, so they cannot be joined back to the dataset; use a non-shuffled "
@@ -5946,9 +5929,7 @@ class NNModel(_HubMixinBase):
                     # A built-in step's skipped window (#513) is a reason for no update, as the default step's.
                     skipped = update_reporter.skipped_windows != skips_before_epoch
                     if clock.count == updates_before_epoch and not owns_windows and engine is None and not skipped:
-                        from .callbacks import _warn_at_user_frame
-
-                        _warn_at_user_frame(
+                        _warn_at_user_frame(  # at the first caller outside nnx, whoever called predict
                             f"epoch {idx_epoch}: the step function reported no optimizer update, so the "
                             "optimizer_update-clock scheduler did not step; call ctx.report_update() after each "
                             "optimizer.step() the step function takes itself (default_train_step and finalize_step "

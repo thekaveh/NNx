@@ -52,6 +52,7 @@ from .._scheduler_clock import (
     uses_update_clock,
 )
 from .._update_engine import check_scaler_ownership, warn_unowned_trainables
+from .._warnings import _warn_at_user_frame
 from ..components import ComponentRegistry
 from ..history import HistoryJournal, _check_history, _dispatch_epoch_end, _training_history
 from ..monitors import MonitorRecord, MonitorSpec, MonitorTracker, _TrainEpochSummary
@@ -198,8 +199,6 @@ def _warn_full_precision_objective(model: Any) -> None:
     otherwise. Say so when the flag asks for mixed precision where it would
     apply."""
     if getattr(model.params, "mixed_precision", False) and model.device.type == "cuda":
-        from ..nn.callbacks import _warn_at_user_frame
-
         _warn_at_user_frame(
             "Trainer.train(objective=...) runs in full precision: Trainer never applies the legacy "
             "mixed_precision=True (NNModel.train(objective=...) does); set "
@@ -893,8 +892,6 @@ class Trainer:
                     if clock.attached and clock.count == updates_before_epoch[name]
                 ]
                 if silent and engine is None:
-                    from ..nn.callbacks import _warn_at_user_frame
-
                     _warn_at_user_frame(
                         f"epoch {idx_epoch}: the step function reported no update for {silent}, whose "
                         "optimizer_update-clock schedulers therefore did not step; call ctx.report_update(name) "
