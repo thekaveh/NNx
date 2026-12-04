@@ -407,7 +407,12 @@ class TransformRecipe:
 def _recorded_operations(model: Any) -> tuple[TransformOp, ...]:
     """The recipe operations already recorded on a model; any other
     recorded transform (a train-end QAT conversion) refuses a recipe."""
-    recorded = tuple(getattr(model, "_topology_transforms", ()))
+    return _recorded_operations_in(getattr(model, "_topology_transforms", ()))
+
+
+def _recorded_operations_in(transforms: Iterable[NNCheckpointTransform]) -> tuple[TransformOp, ...]:
+    """:func:`_recorded_operations` of the recorded ``transforms`` themselves."""
+    recorded = tuple(transforms)
     foreign = [t for t in recorded if t.name not in _VERSIONS]
     if foreign:
         reason = (
@@ -655,17 +660,28 @@ def _recipe_transforms(transforms: Iterable[NNCheckpointTransform]) -> tuple[NNC
     return tuple(t for t in transforms if _replayable(t))
 
 
+def _replay_on(
+    net: nn.Module, transform: NNCheckpointTransform, recorded: Iterable[NNCheckpointTransform] = ()
+) -> NNCheckpointTransform:
+    """Rebuild one recorded operation's topology on ``net`` (a freshly built
+    base, with the transforms ``recorded`` replayed on it already) before its
+    saved tensors are loaded; return the operation's canonical transform for
+    the caller to record."""
+    from .surgery._utils import get_module, set_module
+
+    op = TransformOp.from_checkpoint_transform(transform)
+    _validate(net, (op,), _recorded_operations_in(recorded), (), indexed=False, replay=True)
+    for path in op.targets:
+        set_module(net, path, _build(op, get_module(net, path), allocate_only=True))
+    return op.checkpoint_transform()
+
+
 def _replay(model: NNModel, transform: NNCheckpointTransform) -> None:
     """Rebuild one recorded operation's topology on a freshly built base
     before its saved tensors are loaded (``from_checkpoint`` /
     ``from_pretrained``)."""
-    from .surgery._utils import get_module, set_module
-
-    op = TransformOp.from_checkpoint_transform(transform)
-    _validate(model.net, (op,), _recorded_operations(model), (), indexed=False, replay=True)
-    for path in op.targets:
-        set_module(model.net, path, _build(op, get_module(model.net, path), allocate_only=True))
-    model._topology_transforms = (*model._topology_transforms, op.checkpoint_transform())
+    replayed = _replay_on(model.net, transform, getattr(model, "_topology_transforms", ()))
+    model._topology_transforms = (*model._topology_transforms, replayed)
 
 
 def _canonical_transforms(transforms: Iterable[NNCheckpointTransform]) -> tuple[NNCheckpointTransform, ...]:

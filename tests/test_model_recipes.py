@@ -677,6 +677,20 @@ def test_rebuilt_low_rank_factors_have_defined_values():
     assert all(torch.equal(p, torch.zeros_like(p)) for p in model.net.layers[1].parameters())
 
 
+def test_recorded_transforms_replay_on_a_bare_module():
+    """FEAT-108: the Hub preflight replays a checkpoint's transforms on a bare
+    meta-device module, not on a stand-in model."""
+    from nnx.nn.nn_model import _replay_transforms_on
+    from nnx.transforms import _canonical_transforms
+
+    recorded = TransformRecipe([lora("layers.0", r=4, alpha=8.0)]).checkpoint_transforms()
+    net = _model().net
+    assert _replay_transforms_on(net, recorded) == _canonical_transforms(recorded)
+    assert type(net.layers[0]).__name__ == "LoRALinear"
+    with pytest.raises(ValueError, match=r"topology transform 0 \('prune' version 1\) cannot be replayed"):
+        _replay_transforms_on(_model().net, (NNCheckpointTransform(name="prune"),))
+
+
 def test_a_runtime_module_recipe_checkpoint_is_refused_before_the_module_is_wrapped():
     module = nn.Sequential(nn.Linear(6, 8), nn.ReLU(), nn.Linear(8, 3))
     model = NNModel(params=NNModelParams(device=Devices.CPU, loss=Losses.CROSS_ENTROPY), module=module)
