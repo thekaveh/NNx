@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 import tempfile
 from unittest import mock
 
@@ -373,3 +374,57 @@ def test_reservation_release_also_clears_a_stranded_marker_temp(tmp_path):
     (kept / "run.yaml").write_text("x")
     nn_run._release_empty_reservation(str(kept))
     assert sorted(p.name for p in kept.iterdir()) == [nn_run._HISTORY_PROTOCOL_FILE, "run.yaml"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_the_plain_mode_follows_the_umask_at_write_time(tmp_path, monkeypatch):
+    """The mode was read once at import (with os.umask(0) and a restore), so a stricter umask set later was
+    ignored. The kernel now applies the umask in force at each write."""
+    model, _ = _tiny_run(tmp_path, monkeypatch)
+    old = os.umask(0o077)
+    try:
+        _atomic_write_text(str(tmp_path / "config.json"), "x", plain_mode=True)
+        model.export_state_dict(str(tmp_path / "weights.pt"))
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE((tmp_path / "config.json").stat().st_mode) == 0o600
+    assert stat.S_IMODE((tmp_path / "weights.pt").stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_an_existing_files_mode_is_kept(tmp_path, monkeypatch):
+    model, _ = _tiny_run(tmp_path, monkeypatch)
+    config, weights = tmp_path / "config.json", tmp_path / "weights.pt"
+    old = os.umask(0o022)  # a fresh plain write gives 0644, so a kept 0640 is visible
+    try:
+        _atomic_write_text(str(config), "old", plain_mode=True)
+        model.export_state_dict(str(weights))
+        os.chmod(config, 0o600)
+        os.chmod(weights, 0o600)
+        _atomic_write_text(str(config), "new", plain_mode=True)
+        model.export_state_dict(str(weights))
+    finally:
+        os.umask(old)
+    assert config.read_text(encoding="utf-8") == "new"
+    assert stat.S_IMODE(config.stat().st_mode) == 0o600
+    assert stat.S_IMODE(weights.stat().st_mode) == 0o600
+
+
+def test_a_failed_plain_mode_write_leaves_no_temp(tmp_path, monkeypatch):
+    target = tmp_path / "config.json"
+    target.write_text("old", encoding="utf-8")
+    monkeypatch.setattr(nn_run.os, "replace", mock.Mock(side_effect=Injected("replace")))
+    with pytest.raises(Injected):
+        _atomic_write_text(str(target), "new", plain_mode=True)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["config.json"]
+    assert target.read_text(encoding="utf-8") == "old"
+
+
+def test_create_exclusive_never_opens_a_taken_name(tmp_path, monkeypatch):
+    names = iter(["taken", "free"])
+    monkeypatch.setattr(nn_run.secrets, "token_hex", lambda nbytes: next(names))
+    (tmp_path / ".x.taken.partial").write_text("someone else's", encoding="utf-8")
+    raw, path = nn_run._create_exclusive(str(tmp_path), ".x.", ".partial")
+    raw.close()
+    assert os.path.basename(path) == ".x.free.partial"
+    assert (tmp_path / ".x.taken.partial").read_text(encoding="utf-8") == "someone else's"

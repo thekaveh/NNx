@@ -113,6 +113,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 * publish the curated 0.4.2 notes on main ([a639733](https://github.com/thekaveh/NNx/commit/a639733044c2e16513b6dbc3851759723682bb36))
 
 ## [0.4.2](https://github.com/thekaveh/NNx/compare/v0.4.1...v0.4.2) (2026-11-14)
+- **Exported files get the umask in force when they are written, and keep an existing file's permission bits.** `to_onnx`, `export_state_dict`, `write_gguf`, the Hub files and the Ollama `Modelfile` no longer use a mode computed once at import (which also set the process umask to 0 for a moment), and a re-export no longer widens a file the user restricted: a 0600 `model.onnx` stays 0600.
 
 ### Added
 
