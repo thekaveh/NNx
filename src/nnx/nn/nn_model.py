@@ -4803,11 +4803,12 @@ class NNModel(_HubMixinBase):
         rebuild, before anything is written (``refused`` prefixes the
         ``ValueError``s)."""
         self._require_portable(operation)
+        state = self.net.state_dict()  # one snapshot for every check below
         # A quantized tensor subclass (torchao int8 weights) has no plain
         # storage for safetensors: refuse before the directory exists.
         quantized = sorted(
             name
-            for name, tensor in self.net.state_dict().items()
+            for name, tensor in state.items()
             if isinstance(tensor, torch.Tensor) and type(tensor) not in (torch.Tensor, torch.nn.Parameter)
         )
         if quantized:
@@ -4833,21 +4834,26 @@ class NNModel(_HubMixinBase):
             # new top-level submodule or tensor (a JEPA predictor, a
             # logit_scale) is not drift: loading names exclude_submodules
             # for it.
-            drift = None if not transforms and self._only_attached_submodules() else self._topology_drift()
+            drift = None if not transforms and self._only_attached_submodules(state) else self._topology_drift()
             if drift is not None:
                 raise ValueError(f"{refused}: {drift}")
         # Last, as it was when _save_pretrained ran after these: a non-tensor entry must be refused before
         # create_repo (push_to_hub) or any file is written, and checking it copies no tensor.
-        _refuse_non_tensor_state(self.net.state_dict(), operation="Hugging Face Hub export")
+        _refuse_non_tensor_state(state, operation="Hugging Face Hub export")
 
-    def _only_attached_submodules(self) -> bool:
+    def _only_attached_submodules(self, state: Optional[Mapping[str, Any]] = None) -> bool:
         """The live state is the base exactly, plus tensors under top-level
         submodules the base does not have, or top-level tensors it does not
-        have (attached auxiliaries: ``exclude_submodules`` names either)."""
+        have (attached auxiliaries: ``exclude_submodules`` names either).
+        ``state`` is the net's state dict when the caller has read it already."""
         base = self._base_state()
         if base is None:
             return False
-        live = {name: tuple(tensor.shape) for name, tensor in self.net.state_dict().items() if torch.is_tensor(tensor)}
+        live = {
+            name: tuple(tensor.shape)
+            for name, tensor in (self.net.state_dict() if state is None else state).items()
+            if torch.is_tensor(tensor)
+        }
         extra = set(live) - set(base)
         base_tops = {name.split(".", 1)[0] for name in base}
         return (
@@ -4883,6 +4889,8 @@ class NNModel(_HubMixinBase):
         emitted on top of these files by the base implementation, and the
         manifest does not list it.
         """
+        # Repeated from save_pretrained on purpose: huggingface_hub calls this hook, and a caller can call it
+        # directly, without save_pretrained's refusals.
         self._require_portable("save_pretrained")
         save_file = require("safetensors.torch", "save_pretrained").save_file
 

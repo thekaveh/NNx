@@ -684,8 +684,8 @@ class NNCheckpoint:
     def _to_safetensors_file(self, path: str, metadata: dict[str, str]) -> None:
         """Atomic safetensors write of the tensors with ``metadata`` (from
         :meth:`_safetensors_metadata`). Requires the ``thekaveh-nnx[hub]`` extra.
-        Reached only through :meth:`to_file`."""
-        self._require_portable()
+        Reached only through :meth:`to_file`, which refuses a runtime-only
+        module first."""
         save_file = require("safetensors.torch", 'NNCheckpoint.to_file(format="safetensors")').save_file
 
         # safetensors save_file doesn't accept OrderedDict (only dict). The
