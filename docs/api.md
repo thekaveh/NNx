@@ -15295,8 +15295,9 @@ Returns:
     first forward; LoRA and IA3 adapters compose with int8 bases.
 
 Raises:
-    ImportError: if ``torchao`` is not installed. Install with
-        ``pip install thekaveh-nnx[quantize]``.
+    ImportError: if ``torchao`` is not installed; the message names
+        ``thekaveh-nnx[quantize]``. An installed torchao that fails to
+        import raises its own error.
 ```
 
 
