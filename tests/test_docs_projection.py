@@ -227,6 +227,16 @@ def test_product_banner_stays_under_the_large_file_limit():
     assert banner.stat().st_size < 500 * 1024
 
 
+def test_product_banner_keeps_texture_in_its_dark_corner():
+    """FIX-158: a plain 256-colour quantize flattened the banner's dark fabric
+    to 4 colours in its bottom-left 64x64 corner (the resized original has
+    289); the gamma-boosted palette keeps 23."""
+    image_module = pytest.importorskip("PIL.Image")
+    with image_module.open(build_docs.ROOT / "docs" / "assets" / "nnx-poster.png") as banner:
+        corner = banner.convert("RGB").crop((0, banner.height - 64, 64, banner.height))
+    assert len(corner.getcolors(64 * 64)) >= 16
+
+
 def test_audited_copy_does_not_reintroduce_unsupported_claims():
     sources = [build_docs.ROOT / "README.md", *(build_docs.ROOT / "docs").glob("*.md")]
     text = "\n".join(path.read_text(encoding="utf-8") for path in sources)
