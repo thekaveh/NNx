@@ -649,8 +649,13 @@ class TensorBoardCallback(Callback):
     distributed = "unsupported"  # rank behaviour under DDP (FEAT-030)
 
     def __init__(self, log_dir: Optional[str] = None, flush_each_epoch: bool = True):
-        require("tensorboard", "TensorBoardCallback")  # torch.utils.tensorboard imports it
-        from torch.utils.tensorboard import SummaryWriter
+        try:
+            from torch.utils.tensorboard import SummaryWriter
+        except ImportError:
+            # torch.utils.tensorboard needs `tensorboard`: name the extra when it is missing,
+            # and keep the cause when it is installed but broken.
+            require("tensorboard", "TensorBoardCallback")
+            raise
 
         self._writer = SummaryWriter(log_dir=log_dir)
         self._flush_each_epoch = flush_each_epoch

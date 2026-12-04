@@ -935,6 +935,7 @@ def test_f5_tensorboard_callback_without_tensorboard_names_the_extra(tmp_path, m
     import sys
 
     monkeypatch.setitem(sys.modules, "tensorboard", None)
+    monkeypatch.delitem(sys.modules, "torch.utils.tensorboard", raising=False)  # re-import it, not a cached copy
     expected = r'^TensorBoardCallback needs tensorboard: pip install "thekaveh-nnx\[tensorboard\]" \(or pip install tensorboard\)$'
     with pytest.raises(ImportError, match=expected):
         TensorBoardCallback(log_dir=str(tmp_path))
