@@ -17,7 +17,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Sized
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from types import MappingProxyType, SimpleNamespace
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, Optional, Self, Union, cast
 
 import numpy as np
@@ -105,6 +105,7 @@ from ..transforms import (
     _canonical_transforms,
     _is_qat_conversion,
     _recipe_transforms,
+    _replay_on,
     _replayable,
     _snapshot_transforms,
     _state_shapes,
@@ -1093,15 +1094,18 @@ def _collect_checkpoint_transforms(callbacks: list[Callback]) -> tuple[NNCheckpo
     return tuple(transform for callback in reversed(callbacks) for transform in callback.checkpoint_transforms())
 
 
-def _apply_checkpoint_transform(model: NNModel, transform: NNCheckpointTransform) -> None:
+def _replay_checkpoint_transform(
+    net: torch.nn.Module, transform: NNCheckpointTransform, recorded: Sequence[NNCheckpointTransform]
+) -> Optional[NNCheckpointTransform]:
+    """Rebuild one recorded transform's topology on ``net``, after the
+    transforms ``recorded`` (already replayed on it): a recipe operation
+    (FEAT-016), whose canonical form is returned for the caller to record,
+    or the torchao QAT conversion, which records nothing here (``None``)."""
     if _replayable(transform):
         # FEAT-016: a recorded recipe operation — its topology is rebuilt
         # (low-rank factors allocated, never re-factorized) before the
         # saved tensors are loaded.
-        from ..transforms import _replay
-
-        _replay(model, transform)
-        return
+        return _replay_on(net, transform, recorded)
     if _is_qat_conversion(transform):
         from ..quantize.qat import _build_quantizer
 
@@ -1111,9 +1115,9 @@ def _apply_checkpoint_transform(model: NNModel, transform: NNCheckpointTransform
         except KeyError as error:
             raise ValueError(f"invalid torchao_qat checkpoint transform: missing option {error.args[0]!r}") from error
         quantizer = _build_quantizer(qat_config, groupsize=groupsize)
-        quantizer.prepare(model.net)
-        quantizer.convert(model.net)
-        return
+        quantizer.prepare(net)
+        quantizer.convert(net)
+        return None
 
     raise ValueError(
         f"unsupported checkpoint transform {transform.name!r} version {transform.version}: either an operation of a "
@@ -1122,17 +1126,33 @@ def _apply_checkpoint_transform(model: NNModel, transform: NNCheckpointTransform
     )
 
 
-def _replay_transforms(model: NNModel, transforms: Sequence[NNCheckpointTransform]) -> None:
-    """Replay a checkpoint's recorded transforms in order — before any saved
-    tensor is loaded — naming the transform that cannot be replayed."""
+def _replay_transforms_on(
+    net: torch.nn.Module,
+    transforms: Sequence[NNCheckpointTransform],
+    recorded: Sequence[NNCheckpointTransform] = (),
+) -> tuple[NNCheckpointTransform, ...]:
+    """Replay a checkpoint's recorded transforms on ``net`` in order — before
+    any saved tensor is loaded — naming the transform that cannot be replayed;
+    return ``recorded`` followed by the recipe operations replayed, in
+    canonical form."""
+    replayed = tuple(recorded)
     for index, transform in enumerate(transforms):
         try:
-            _apply_checkpoint_transform(model, transform)
+            canonical = _replay_checkpoint_transform(net, transform, replayed)
         except (TypeError, ValueError) as error:
             raise ValueError(
                 f"topology transform {index} ({transform.name!r} version {transform.version}) cannot be replayed: "
                 f"{error}"
             ) from error
+        if canonical is not None:
+            replayed = (*replayed, canonical)
+    return replayed
+
+
+def _replay_transforms(model: NNModel, transforms: Sequence[NNCheckpointTransform]) -> None:
+    """Replay a checkpoint's recorded transforms on ``model.net`` (see
+    :func:`_replay_transforms_on`) and record the recipe operations."""
+    model._topology_transforms = _replay_transforms_on(model.net, transforms, model._topology_transforms)
 
 
 def _is_batch_list(X: Any) -> bool:
@@ -1297,7 +1317,7 @@ def _declared_module(
     try:
         with torch.device("meta"), _global_rng_kept():
             module = build()
-            _replay_transforms(cast(NNModel, SimpleNamespace(net=module, _topology_transforms=())), transforms)
+            _replay_transforms_on(module, transforms)
     except Exception:  # the constructor cannot run on meta: the real build raises any real error
         return None
     return module
