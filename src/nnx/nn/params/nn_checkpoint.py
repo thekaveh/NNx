@@ -27,6 +27,7 @@ except ImportError:  # Windows
     fcntl = None  # type: ignore[assignment]
 
 from ..._artifacts import file_sha256
+from ..._optional import require
 from ...monitors import MonitorRecord
 from ..enum.checkpoints import Checkpoints
 from ..params.nn_evaluation_data_point import NNEvaluationDataPoint
@@ -662,12 +663,7 @@ class NNCheckpoint:
     def _to_safetensors_file(self, path: str) -> None:
         """Atomic safetensors write. Requires the ``thekaveh-nnx[hub]`` extra."""
         self._require_portable()
-        try:
-            from safetensors.torch import save_file
-        except ImportError as e:  # pragma: no cover — gated by optional dep
-            raise ImportError(
-                "safetensors checkpoint format requires the `hub` extra: `pip install thekaveh-nnx[hub]`."
-            ) from e
+        save_file = require("safetensors.torch", 'NNCheckpoint.to_file(format="safetensors")').save_file
 
         # safetensors metadata is str→str only — every value must be a
         # string. We JSON-encode each subsection so the reader can parse
@@ -1233,12 +1229,7 @@ class NNCheckpoint:
                 f"{path!r} is a payload of an NNx run bundle, not a checkpoint; read the bundle directory "
                 "with nnx.bundles.reconstruct_bundle"
             )
-        try:
-            from safetensors import safe_open
-        except ImportError as e:  # pragma: no cover — gated by optional dep
-            raise ImportError(
-                "loading a safetensors checkpoint requires the `hub` extra: `pip install thekaveh-nnx[hub]`."
-            ) from e
+        safe_open = require("safetensors", "NNCheckpoint.from_file of a safetensors file").safe_open
 
         net_state: OrderedDict[str, torch.Tensor] = OrderedDict()
         if not isinstance(map_location, (str, torch.device)):

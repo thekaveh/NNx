@@ -97,6 +97,14 @@ def test_attribute_missing_captum_raises_importerror(tiny_model, tiny_input, mon
         attribute(tiny_model, tiny_input, method="saliency", target=0)
 
 
+def test_attribute_with_a_broken_captum_keeps_its_own_error(tiny_model, tiny_input, monkeypatch):
+    pytest.importorskip("captum")
+    monkeypatch.setitem(sys.modules, "captum.attr", None)  # captum is installed; its attr module fails
+    with pytest.raises(ModuleNotFoundError) as raised:
+        attribute(tiny_model, tiny_input, method="saliency", target=0)
+    assert "thekaveh-nnx" not in str(raised.value)
+
+
 @pytest.mark.parametrize("method", SUPPORTED_METHODS)
 def test_attribute_each_supported_method_callable(method, tiny_model, tiny_input):
     # Each method should run end-to-end with the wrapper's per-method
