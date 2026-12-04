@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Optional, Union, cast
 
 from .._metrics import _resolve_metric_with_provenance
+from .._optional import require
 from .._validation import require_count, require_finite_real
 from ..components import ComponentSpec
 from ..monitors import MetricSpec, MonitorSpec, MonitorTracker
@@ -648,13 +649,9 @@ class TensorBoardCallback(Callback):
     distributed = "unsupported"  # rank behaviour under DDP (FEAT-030)
 
     def __init__(self, log_dir: Optional[str] = None, flush_each_epoch: bool = True):
-        try:
-            from torch.utils.tensorboard import SummaryWriter
-        except ImportError as e:
-            raise ImportError(
-                "TensorBoardCallback requires `tensorboard`. "
-                "Install with `pip install thekaveh-nnx[tensorboard]` or `pip install tensorboard`."
-            ) from e
+        require("tensorboard", "TensorBoardCallback")  # torch.utils.tensorboard imports it
+        from torch.utils.tensorboard import SummaryWriter
+
         self._writer = SummaryWriter(log_dir=log_dir)
         self._flush_each_epoch = flush_each_epoch
 
@@ -695,12 +692,7 @@ class WandbCallback(Callback):
         **init_kwargs,
     ):
         if wandb_run is None:
-            try:
-                import wandb
-            except ImportError as e:
-                raise ImportError(
-                    "WandbCallback requires `wandb`. Install with `pip install thekaveh-nnx[wandb]` or `pip install wandb`."
-                ) from e
+            wandb = require("wandb", "WandbCallback")
             self._run = wandb.init(project=project, **init_kwargs)
             self._owns_run = True
         else:

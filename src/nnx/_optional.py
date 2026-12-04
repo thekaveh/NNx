@@ -1,19 +1,24 @@
 """Optional dependencies (FEAT-031).
 
-Every optional package NNx imports on use is registered in
-:data:`DOMAIN_EXTRAS` with the extra that installs it: the graph
-(``torch_geometric``), vision (``torchvision``) and plotting (``plotly``)
-stacks, and the packages behind the ``quantize``, ``gguf-write``, ``jev``,
-``embeddings``, ``viz``, ``viz-interactive``, ``optuna``, ``hub`` and
-``onnx-dynamo`` extras. Apart from ``huggingface_hub`` (``NNModel``
-subclasses its mixin when it is installed), ``import nnx`` loads none of
-them. A feature that needs one imports it on use through :func:`require`,
-which names the extra to install when the package itself is missing. An
-``ImportError`` raised from *inside* an installed package (one of its own
-dependencies missing or broken) propagates unchanged, with its cause.
-:func:`require_onnx` does the same for the ``onnx`` extra before a legacy
-ONNX export, and :func:`require_onnxscript` for the ``onnx-dynamo`` extra
-before a dynamo export.
+Every optional package NNx imports is registered in :data:`DOMAIN_EXTRAS`
+with the extra that installs it: the graph (``torch_geometric``), vision
+(``torchvision``) and plotting (``plotly``) stacks, and the packages behind
+the ``quantize``, ``gguf-write``, ``jev``, ``embeddings``, ``viz``,
+``viz-interactive``, ``optuna``, ``hub``, ``onnx``, ``onnx-dynamo``,
+``onnx-runtime``, ``lm``, ``tensorboard``, ``wandb`` and ``notebook``
+extras. ``tests/test_optional_extras.py`` derives that set from the imports
+in ``src/nnx``, so a new optional import cannot skip the registry.
+``import nnx`` loads none of them except ``huggingface_hub`` (``NNModel``
+subclasses its mixin when it is installed) and ``tokenizers`` (the module
+behind ``nnx.NNTokenizerParams`` imports it when it is installed); the
+others are imported when a feature that uses them runs. :func:`require`
+imports a registered package on use: it names the extra to install when the
+package itself is missing, and lets an ``ImportError`` raised from *inside*
+an installed package (one of its own dependencies missing or broken)
+propagate unchanged, with its cause. :func:`require_onnx` does the same for
+the ``onnx`` extra before a legacy ONNX export, and
+:func:`require_onnxscript` for the ``onnx-dynamo`` extra before a dynamo
+export.
 """
 
 from __future__ import annotations
@@ -38,6 +43,12 @@ DOMAIN_EXTRAS: dict[str, tuple[str, str]] = {
     "safetensors": ("hub", "safetensors"),
     "huggingface_hub": ("hub", "huggingface_hub"),
     "onnxscript": ("onnx-dynamo", "onnxscript"),
+    "onnx": ("onnx", "onnx"),
+    "onnxruntime": ("onnx-runtime", "onnxruntime"),
+    "tokenizers": ("lm", "'tokenizers>=0.20'"),
+    "tensorboard": ("tensorboard", "tensorboard"),
+    "wandb": ("wandb", "wandb"),
+    "IPython": ("notebook", "ipython"),
 }
 
 
