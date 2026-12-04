@@ -253,6 +253,16 @@ it with `MissingModelFactoryError` before any directory or file is written,
 and `push_to_hub` before any repository is created. Register a factory and
 train from a `ModelSpec` to publish it.
 
+A net with a forward hook, a forward pre-hook or a
+patched instance `forward` that its descriptor does not build is refused
+too, before anything is written: hooks are not part of a `state_dict`, so
+`from_pretrained` would run the net without them. Hooks a registered
+model factory installs while it builds the net are allowed, because
+loading runs the factory again. `NNModel.train` and `Trainer.train` only
+warn about such hooks, since a run's checkpoints are reloaded by your own
+code, which can register them again; a hook a callback registers in
+`on_train_begin` and removes in `on_train_end` raises no warning.
+
 ## 3. Three artifact formats and their trust boundaries
 
 NNx writes three kinds of artifact. Each has one reader, and no reader opens

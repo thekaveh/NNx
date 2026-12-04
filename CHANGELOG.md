@@ -33,6 +33,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 ### Fixed
 
+- **`save_pretrained` and `push_to_hub` refuse a net with live forward hooks.** Forward hooks, pre-hooks (including `with_kwargs` / `always_call` ones) and patched instance `forward`s are not part of a `state_dict`, so the Hub artifact reloaded without them and silently computed something else (an online Hadamard rotation's perplexity went from 2.40 to 7.02). Both now raise a `ValueError` naming each module and hook before anything is written. Hooks a registered model factory installs are allowed, and `NNModel.train` / `Trainer.train` warn that the run's checkpoints will not store such hooks.
 - **PEFT adapter saves, `to_file` on the feed-forward and transformer nets, and the FAISS and safetensors fallback saves are atomic.** A failed save leaves the previous file intact instead of a truncated one under its final name.
 - A corrupted checkpoint can no longer become a verified run bundle: `export_bundle` verifies the resume point first.
 - A training-state id that is not the writer's 32-character hex form is refused before it becomes a path.
