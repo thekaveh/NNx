@@ -55,6 +55,7 @@ from fractions import Fraction
 from typing import Any, Optional, Union, cast
 
 from ._artifacts import atomic_write, check_keys, parse_json, read_text
+from ._validation import required_text
 
 __all__ = [
     "FORMAT",
@@ -97,11 +98,7 @@ class IncompatibleObservations(ComparisonError):
 
 
 def _text(value: Any, what: str, *, optional: bool = False) -> Optional[str]:
-    if value is None and optional:
-        return None
-    if not isinstance(value, str) or not value.strip():
-        raise ComparisonError(f"{what} must be a non-empty string{' or None' if optional else ''}, got {value!r}")
-    return value
+    return required_text(value, what, error=ComparisonError, optional=optional)
 
 
 def _number(value: Any) -> Optional[float]:

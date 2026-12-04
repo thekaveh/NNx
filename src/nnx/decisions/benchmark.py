@@ -71,7 +71,7 @@ from .._confusion import ConfusionCounts
 from .._frozen import FrozenMapping
 from .._json_depth import MAX_JSON_DEPTH, too_deep
 from .._probability import brier_terms, nll_terms
-from .._validation import checked, require_count
+from .._validation import checked, require_count, required_text
 from .providers import _synchronous
 from .schema import (
     PROBABILITY_TOLERANCE,
@@ -146,11 +146,7 @@ def _count(value: Any, field: str, **domain: Any) -> int:
 
 
 def _text(value: Any, what: str, *, optional: bool = False) -> Optional[str]:
-    if value is None and optional:
-        return None
-    if not isinstance(value, str) or not value.strip():
-        raise BenchmarkError(f"{what} must be a non-empty string{' or None' if optional else ''}, got {value!r}")
-    return value
+    return required_text(value, what, error=BenchmarkError, optional=optional)
 
 
 def _labels(question: Question) -> tuple[str, ...]:
