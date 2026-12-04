@@ -827,10 +827,11 @@ def _check_state(state: Any, manifest: Mapping[str, Any]) -> dict[str, Any]:
         )
     if (capability == "resume") != (_TRAINING in manifest["payloads"]):
         raise BundleIntegrityError(f"the manifest's {_TRAINING} payload contradicts the {capability!r} capability")
-    from .nn.params.nn_run import _validate_run_id
+    from .nn.params.nn_run import _validate_recorded_run_id
 
     try:
-        _validate_run_id(source["run_id"])
+        # Recorded, not opened: the Windows alias rule waits for a read of runs/<id>, so the bundle stays portable.
+        _validate_recorded_run_id(source["run_id"])
     except ValueError as exc:
         raise BundleIntegrityError(f"{_STATE} has a malformed source run id: {exc}") from None
     checkpoint = state["checkpoint"]
