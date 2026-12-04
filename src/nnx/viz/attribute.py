@@ -47,28 +47,14 @@ def _build_attributor(method: str, model: nn.Module) -> Any:
     Lazy-imports `captum.attr` so the rest of `nnx.viz` keeps importing
     without the optional Captum dep installed.
     """
-    try:
-        from captum.attr import (
-            DeepLift,
-            GradientShap,
-            InputXGradient,
-            IntegratedGradients,
-            Occlusion,
-            Saliency,
-        )
-    except ImportError as e:
-        raise ImportError(
-            "nnx.viz.attribute requires captum — install via `pip install thekaveh-nnx[viz]` "
-            "or `pip install 'captum>=0.7.0'`."
-        ) from e
-
+    attr = require("captum.attr", "nnx.viz.attribute")
     factories = {
-        "integrated_gradients": IntegratedGradients,
-        "gradient_shap": GradientShap,
-        "deep_lift": DeepLift,
-        "saliency": Saliency,
-        "input_x_gradient": InputXGradient,
-        "occlusion": Occlusion,
+        "integrated_gradients": attr.IntegratedGradients,
+        "gradient_shap": attr.GradientShap,
+        "deep_lift": attr.DeepLift,
+        "saliency": attr.Saliency,
+        "input_x_gradient": attr.InputXGradient,
+        "occlusion": attr.Occlusion,
     }
     return factories[method](model)
 

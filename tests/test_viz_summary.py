@@ -261,3 +261,13 @@ def test_summary_places_mixed_adapter_keywords_and_nested_namedtuples_on_the_mod
     assert summary(model.net, input_data=[Pair(torch.randn(3, 4), torch.randn(3, 4))]) == "statistics"
     (pair,), _ = seen[1]
     assert type(pair) is Pair and all(t.device.type == "meta" for t in pair)
+
+
+def test_summary_without_torchinfo_names_the_viz_extra(monkeypatch):
+    import sys
+
+    import torch
+
+    monkeypatch.setitem(sys.modules, "torchinfo", None)
+    with pytest.raises(ImportError, match=r'^nnx\.viz\.summary needs torchinfo: pip install "thekaveh-nnx\[viz\]"'):
+        summary(torch.nn.Linear(2, 2), input_size=(1, 2))
