@@ -135,3 +135,17 @@ def test_cosine_schedule_T_one_is_valid():
     assert s.betas.shape == (1,)
     assert torch.isfinite(s.betas).all()
     assert torch.isfinite(s.alphas_cumprod).all()
+
+
+def test_q_sample_is_the_forward_process():
+    schedule = NoiseSchedulers.LINEAR(T=10)
+    generator = torch.Generator().manual_seed(0)
+    x_0 = torch.randn(3, 2, 4, generator=generator)
+    eps = torch.randn(3, 2, 4, generator=generator)
+    t = torch.tensor([0, 4, 9])
+    expected = (
+        schedule.sqrt_alphas_cumprod[t].view(3, 1, 1) * x_0
+        + schedule.sqrt_one_minus_alphas_cumprod[t].view(3, 1, 1) * eps
+    )
+    assert torch.equal(schedule.q_sample(x_0, t, eps), expected)
+    assert schedule.q_sample(x_0.half(), t, eps.half()).dtype == torch.float16
