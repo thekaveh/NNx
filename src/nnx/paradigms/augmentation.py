@@ -112,6 +112,36 @@ def _weighted_acc(
     return lam * accuracy(Y_a) + (1.0 - lam) * accuracy(Y_b)
 
 
+def _mixed_supervised_step(
+    ctx: TrainStepContext,
+    m: NNModel,
+    X_in: torch.Tensor,
+    Y_a: torch.Tensor,
+    Y_b: torch.Tensor,
+    lam: float,
+    *,
+    paradigm: str,
+) -> NNEvaluationDataPoint:
+    """The shared tail of a Mixup / CutMix step once the batch is mixed:
+    the forward pass on ``X_in``, the ``lam``-mixed loss over ``Y_a`` and
+    ``Y_b`` (through the declared task when there is one,
+    :func:`_mixed_task_step`), the update and the record. ``paradigm``
+    (``"mixup"`` / ``"cutmix"``) names the step in every refusal and
+    warning."""
+    Y_hat_logits = m._net_forward((X_in,), {})
+    require_row_logits(Y_hat_logits, paradigm)
+    if m.task_adapter is not None:
+        return _mixed_task_step(ctx, m, Y_hat_logits, Y_a, Y_b, lam, paradigm=paradigm)
+    loss_input = _loss_input(m.loss_fn, Y_hat_logits)
+    loss = lam * m.loss_fn(loss_input, Y_a) + (1.0 - lam) * m.loss_fn(loss_input, Y_b)
+    _check_scorable_target(m.loss_fn, Y_a, paradigm=paradigm)  # before the update
+    loss_val = finalize_step(loss, ctx, paradigm=paradigm)
+
+    Y_hat = predicted_labels(m.loss_fn, Y_hat_logits)
+    acc = _weighted_acc(m.loss_fn, Y_hat, Y_a, Y_b, lam)
+    return NNEvaluationDataPoint(accuracy=acc, loss=loss_val, error=float(1.0 - acc))
+
+
 def mixup_train_step_factory(*, alpha: float = 0.4) -> TrainStepFn:
     """Build a Mixup :class:`TrainStepFn`.
 
@@ -159,25 +189,7 @@ def mixup_train_step_factory(*, alpha: float = 0.4) -> TrainStepFn:
         lam = float(beta.sample())
         perm = torch.randperm(B, device=m.device)
         X_mixed = lam * X + (1.0 - lam) * X[perm]
-        Y_a = Y
-        Y_b = Y[perm]
-
-        Y_hat_logits = m._net_forward((X_mixed,), {})
-        require_row_logits(Y_hat_logits, "mixup")
-        if m.task_adapter is not None:
-            return _mixed_task_step(ctx, m, Y_hat_logits, Y_a, Y_b, lam, paradigm="mixup")
-        loss_input = _loss_input(m.loss_fn, Y_hat_logits)
-        loss = lam * m.loss_fn(loss_input, Y_a) + (1.0 - lam) * m.loss_fn(loss_input, Y_b)
-        _check_scorable_target(m.loss_fn, Y, paradigm="mixup")  # before the update
-        loss_val = finalize_step(loss, ctx, paradigm="mixup")
-
-        Y_hat = predicted_labels(m.loss_fn, Y_hat_logits)
-        acc = _weighted_acc(m.loss_fn, Y_hat, Y_a, Y_b, lam)
-        return NNEvaluationDataPoint(
-            accuracy=acc,
-            loss=loss_val,
-            error=float(1.0 - acc),
-        )
+        return _mixed_supervised_step(ctx, m, X_mixed, Y, Y[perm], lam, paradigm="mixup")
 
     # finalize_step: full precision
     return full_precision_only(
@@ -248,25 +260,7 @@ def cutmix_train_step_factory(*, alpha: float = 1.0) -> TrainStepFn:
         # Re-derive λ from the actual cut area — clipping at the edges
         # makes the realized box smaller than the nominal Beta draw.
         lam = 1.0 - ((x2 - x1) * (y2 - y1) / (W * H))
-        Y_a = Y
-        Y_b = Y[perm]
-
-        Y_hat_logits = m._net_forward((X_cut,), {})
-        require_row_logits(Y_hat_logits, "cutmix")
-        if m.task_adapter is not None:
-            return _mixed_task_step(ctx, m, Y_hat_logits, Y_a, Y_b, lam, paradigm="cutmix")
-        loss_input = _loss_input(m.loss_fn, Y_hat_logits)
-        loss = lam * m.loss_fn(loss_input, Y_a) + (1.0 - lam) * m.loss_fn(loss_input, Y_b)
-        _check_scorable_target(m.loss_fn, Y, paradigm="cutmix")  # before the update
-        loss_val = finalize_step(loss, ctx, paradigm="cutmix")
-
-        Y_hat = predicted_labels(m.loss_fn, Y_hat_logits)
-        acc = _weighted_acc(m.loss_fn, Y_hat, Y_a, Y_b, lam)
-        return NNEvaluationDataPoint(
-            accuracy=acc,
-            loss=loss_val,
-            error=float(1.0 - acc),
-        )
+        return _mixed_supervised_step(ctx, m, X_cut, Y, Y[perm], lam, paradigm="cutmix")
 
     # finalize_step: full precision
     return full_precision_only(
