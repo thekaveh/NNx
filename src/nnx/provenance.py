@@ -55,6 +55,7 @@ from ._config import _canonical_json
 from ._json_depth import MAX_JSON_DEPTH, too_deep
 from ._probability import CONTAINER_ITERATORS, class_labels
 from ._validation import require_count
+from ._warnings import _warn_at_user_frame
 
 if TYPE_CHECKING:
     from .nn.params.nn_run import NNRun
@@ -692,8 +693,6 @@ class _AttemptRecorder:
                     self._parent_source = _resolve_run_id(parent_run_id, root)
                 prior = None if bundled or self._parent_source is None else load_provenance(self._parent_source, root)
             except (OSError, ValueError, KeyError, TypeError) as error:  # linkage is optional; the fit is not
-                from .nn.callbacks import _warn_at_user_frame
-
                 _warn_at_user_frame(
                     f"parent run {parent_run_id}'s provenance is unreadable ({error}); its attempt is not linked"
                 )
@@ -773,8 +772,6 @@ class _AttemptRecorder:
         try:
             self._finish(status, error)
         except BaseException as record_error:  # never mask the training error
-            from .nn.callbacks import _warn_at_user_frame
-
             try:  # an error filter (-W error) must not replace the training error either
                 _warn_at_user_frame(f"could not record the {status} attempt {self.attempt.attempt_id}: {record_error}")
             except Exception:

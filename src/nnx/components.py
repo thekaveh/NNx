@@ -49,6 +49,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional, Protocol, cast, runtime_checkable
 
 from ._validation import require_count, shown
+from ._warnings import _warn_at_user_frame
 
 __all__ = [
     "COMPONENT_STATE_VERSION",
@@ -416,8 +417,6 @@ class ComponentRegistry:
                 except Exception as rollback_error:  # keep rolling the others back
                     failed.append(f"{name!r} ({type(rollback_error).__name__}: {rollback_error})")
             if failed:
-                from .nn.callbacks import _warn_at_user_frame
-
                 try:  # an error filter (-W error) must not replace the original error either (#507)
                     _warn_at_user_frame(
                         f"component restore failed and could not roll back {', '.join(failed)}; "
