@@ -111,6 +111,20 @@ def test_primary_openers_share_centered_brand_contract_and_executive_summary():
     assert _lead_summary(readme) == _lead_summary(home)  # one shared summary, no length quota
 
 
+def _capability_bullets(text: str) -> list[str]:
+    section = text[text.index("### 1.1. Capabilities") : text.index("\n## 2. ")]
+    return [line for line in section.splitlines() if line.startswith("- **")]
+
+
+def test_readme_and_home_list_the_same_capabilities():
+    """#905: the README's feature list gained the GGUF runtime caveat while the
+    docs home page kept the old bullet; both openers list the same items."""
+    readme = (build_docs.ROOT / "README.md").read_text(encoding="utf-8")
+    home = (build_docs.ROOT / "docs" / "index.md").read_text(encoding="utf-8")
+    bullets = _capability_bullets(readme)
+    assert bullets and _capability_bullets(home) == bullets
+
+
 def _h2_titles(text: str) -> list[str]:
     return [line[3:].split(". ", 1)[-1].strip() for line in text.splitlines() if line.startswith("## ")]
 
