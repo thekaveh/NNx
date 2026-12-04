@@ -36,6 +36,7 @@ from __future__ import annotations
 from copy import copy, deepcopy
 from typing import TypeVar
 
+from .._optional import require
 from ..nn.nn_model import NNModel
 
 _M = TypeVar("_M", bound=NNModel)
@@ -84,16 +85,12 @@ def quantize_int8(model: _M) -> _M:
         first forward; LoRA and IA3 adapters compose with int8 bases.
 
     Raises:
-        ImportError: if ``torchao`` is not installed. Install with
-            ``pip install thekaveh-nnx[quantize]``.
+        ImportError: if ``torchao`` is not installed; the message names
+            ``thekaveh-nnx[quantize]``. An installed torchao that fails to
+            import raises its own error.
     """
-    try:
-        from torchao.quantization import Int8WeightOnlyConfig, quantize_
-    except ImportError as e:  # pragma: no cover — opt-in extra
-        raise ImportError(
-            "quantize_int8 requires torchao. Install with `pip install thekaveh-nnx[quantize]` "
-            "(or `pip install 'torchao>=0.17'` directly)."
-        ) from e
+    quantization = require("torchao.quantization", "quantize_int8")
+    Int8WeightOnlyConfig, quantize_ = quantization.Int8WeightOnlyConfig, quantization.quantize_
 
     # Operate on a copy so the caller's original NNModel stays untouched —
     # lets users keep both around for an accuracy delta comparison.

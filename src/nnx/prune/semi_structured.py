@@ -27,6 +27,7 @@ from typing import Optional
 
 from torch import nn
 
+from .._optional import require
 from ._select import _matched_linears, _patterns
 
 
@@ -82,13 +83,7 @@ def semi_structured_24(net: nn.Module, *layer_patterns: str, layer_pattern: Opti
     """
     # Defer the torchao import so consumers of `nnx.prune.magnitude_prune`
     # don't pay the torchao dep cost just by importing the package.
-    try:
-        import torchao.sparsity as ao_sparsity
-    except ImportError as error:
-        raise ImportError(
-            "semi_structured_24 requires torchao. Install with `pip install thekaveh-nnx[quantize]` "
-            "(or `pip install 'torchao>=0.17'` directly)."
-        ) from error
+    ao_sparsity = require("torchao.sparsity", "semi_structured_24")
 
     # Two-phase: select the matched Linears FIRST, on every registration path,
     # so we can return the count and short-circuit when there's nothing to do.

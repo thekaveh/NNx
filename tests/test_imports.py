@@ -68,7 +68,7 @@ import sys
 class BlockSDK(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         if fullname == "typesafe_sdk" or fullname.startswith("typesafe_sdk."):
-            raise ModuleNotFoundError("blocked typesafe_sdk for test")
+            raise ModuleNotFoundError(f"No module named {fullname!r}", name=fullname)
         return None
 
 sys.meta_path.insert(0, BlockSDK())

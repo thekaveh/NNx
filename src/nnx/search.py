@@ -84,6 +84,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Optional, Union
 
+from ._optional import require
 from ._validation import checked, plain_real, plain_str, require_count, require_finite_real, shown
 from .nn.callbacks import Callback
 
@@ -102,13 +103,7 @@ _STUDY_ATTR = "nnx.search"
 
 
 def _optuna() -> Any:
-    try:
-        import optuna
-    except ImportError as error:
-        raise ImportError(
-            'nnx.search needs Optuna: pip install "thekaveh-nnx[optuna]" (or pip install optuna)'
-        ) from error
-    return optuna
+    return require("optuna", "nnx.search")
 
 
 def _name(value: Any) -> str:
