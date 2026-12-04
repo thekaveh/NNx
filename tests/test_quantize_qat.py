@@ -761,3 +761,12 @@ def test_a_fit_failing_after_an_update_still_converts(loop, tmp_path, monkeypatc
 
     assert callback.is_prepared and callback.is_converted
     assert _types(model.net)["layers.0"] == "Int8DynActInt4WeightLinear"
+
+
+def test_qat_without_torchao_names_the_extra(monkeypatch):
+    import sys
+
+    for name in ("torchao", "torchao.quantization", "torchao.quantization.qat"):
+        monkeypatch.setitem(sys.modules, name, None)
+    with pytest.raises(ImportError, match=r'^QAT needs torchao: pip install "thekaveh-nnx\[quantize\]"'):
+        qat_train_step_factory(qat_config="8da4w")

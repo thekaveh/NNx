@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Optional
 
 from torch import nn
 
+from .._optional import require
 from .._validation import require_count, shown
 from ..nn.callbacks import Callback
 from ..nn.nn_model import TrainStepFn, default_train_step
@@ -91,13 +92,7 @@ def _build_quantizer(qat_config: str, *, groupsize: int = 32):
     ValueError when the recipe name isn't recognized.
     """
     groupsize = _check_groupsize(groupsize)
-    try:
-        from torchao.quantization.qat import Int8DynActInt4WeightQATQuantizer
-    except ImportError as e:  # pragma: no cover — opt-in extra
-        raise ImportError(
-            "QAT requires torchao. Install with `pip install thekaveh-nnx[quantize]` "
-            "(or `pip install 'torchao>=0.17'` directly)."
-        ) from e
+    Int8DynActInt4WeightQATQuantizer = require("torchao.quantization.qat", "QAT").Int8DynActInt4WeightQATQuantizer
 
     if qat_config == "8da4w":
         # int8 dynamic per-token activations + int4 grouped per-channel

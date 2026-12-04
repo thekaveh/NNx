@@ -435,21 +435,22 @@ def test_quantize_int8_larger_model_predict_round_trip():
 
 def test_quantize_int8_clear_error_when_torchao_missing(monkeypatch, tiny_model):
     """Simulate torchao being uninstalled and confirm the error message
-    points the user at the right pip extra. Mocks the import inside the
-    function rather than uninstalling the package."""
-    import builtins
-
-    real_import = builtins.__import__
-
-    def _no_torchao(name, *a, **kw):
-        if name.startswith("torchao"):
-            raise ImportError("simulated: torchao not installed")
-        return real_import(name, *a, **kw)
-
-    monkeypatch.setattr(builtins, "__import__", _no_torchao)
-
+    points the user at the right pip extra. ``None`` in ``sys.modules`` is
+    how a missing package looks to ``importlib``, which ``require`` uses
+    (a ``builtins.__import__`` patch does not reach it)."""
+    monkeypatch.setitem(sys.modules, "torchao", None)
+    monkeypatch.setitem(sys.modules, "torchao.quantization", None)
     with pytest.raises(ImportError, match=r"thekaveh-nnx\[quantize\]"):
         quantize_int8(tiny_model)
+
+
+def test_quantize_int8_keeps_the_error_of_a_broken_torchao(monkeypatch, tiny_model):
+    """torchao is installed but one of its own modules fails to import: that
+    error propagates instead of an instruction to install the extra."""
+    monkeypatch.setitem(sys.modules, "torchao.quantization", None)
+    with pytest.raises(ModuleNotFoundError) as raised:
+        quantize_int8(tiny_model)
+    assert "thekaveh-nnx" not in str(raised.value)
 
 
 # -------------------------------------------------------------------------

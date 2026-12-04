@@ -73,6 +73,7 @@ import warnings
 from collections.abc import Mapping, Sequence
 from typing import Any, Optional
 
+from .._optional import require
 from .providers import Capabilities, Question, _synchronous_caller
 from .schema import (
     Boolean,
@@ -99,16 +100,10 @@ __all__ = [
 SDK_RANGE = ">=0.7,<0.8"
 """The ``typesafe-sdk`` versions the adapter is tested against (the ``jev`` extra's pin)."""
 
-_INSTALL_HINT = 'JevProvider needs the TypeSafe SDK: pip install "thekaveh-nnx[jev]" (or "typesafe-sdk{range}")'
-
 
 def _sdk() -> Any:
     """The ``typesafe_sdk`` module, imported on demand."""
-    try:
-        import typesafe_sdk
-    except ImportError as error:
-        raise ImportError(_INSTALL_HINT.format(range=SDK_RANGE)) from error
-    return typesafe_sdk
+    return require("typesafe_sdk", "JevProvider")
 
 
 # --- errors -----------------------------------------------------------------------------------
