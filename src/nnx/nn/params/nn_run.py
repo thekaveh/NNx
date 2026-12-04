@@ -183,6 +183,33 @@ def _refuse_windows_alias(run_id: str) -> None:
         raise ValueError(f"run id must not end in a space or a dot, or be empty or `..` once stripped; got {run_id!r}")
 
 
+def _validate_recorded_run_id(run_id: str) -> str:
+    """The rules of :func:`_validate_run_id` that hold on every platform.
+
+    For a run id an artifact records rather than one NNx opens under
+    ``runs/``: a run bundle's ``source.run_id``. A bundle is meant to be
+    portable, and Linux and macOS still read runs NNx 0.5.0 saved under an
+    id Windows would read as another name (``runs/legacy.``), so a bundle
+    exported from one validates on Windows too. The Windows rule applies
+    when a read opens ``runs/<id>`` (:func:`_validate_run_id`).
+
+    Raises `ValueError` on any traversal-shaped input.
+    """
+    if not isinstance(run_id, str) or not run_id:
+        raise ValueError(f"run id must be a non-empty string; got {run_id!r}")
+    # `os.path.basename` strips trailing separators and the prefix path; if
+    # the result differs from the input, the input contained a separator.
+    # The explicit ``..`` and null-byte checks catch the residual cases that
+    # basename happens to leave alone (e.g., `..` itself is its own basename).
+    if "/" in run_id or "\\" in run_id or "\x00" in run_id or run_id in (".", ".."):
+        raise ValueError(f"run id must not contain path separators or `..`; got {run_id!r}")
+    if any(character in run_id for character in "*?["):
+        raise ValueError(f"run id must not contain glob metacharacters; got {run_id!r}")
+    if os.path.basename(run_id) != run_id:
+        raise ValueError(f"run id must be a single path component; got {run_id!r}")
+    return run_id
+
+
 def _validate_run_id(run_id: str) -> str:
     """Reject `run_id` values that would escape the `runs/` directory.
 
@@ -198,26 +225,17 @@ def _validate_run_id(run_id: str) -> str:
     Accepts: any non-empty string that is its own basename (no path
     separators, no `..`, no embedded null). On Windows it also refuses an id
     that ends in a space or a dot, or is empty or `..` once stripped;
-    :func:`_validate_new_run_id` refuses those on every platform.
+    :func:`_validate_new_run_id` refuses those on every platform, and
+    :func:`_validate_recorded_run_id` (the platform-independent rules) on
+    none.
 
     Raises `ValueError` on any traversal-shaped input.
     """
-    if not isinstance(run_id, str) or not run_id:
-        raise ValueError(f"run id must be a non-empty string; got {run_id!r}")
-    # `os.path.basename` strips trailing separators and the prefix path; if
-    # the result differs from the input, the input contained a separator.
-    # The explicit ``..`` and null-byte checks catch the residual cases that
-    # basename happens to leave alone (e.g., `..` itself is its own basename).
-    if "/" in run_id or "\\" in run_id or "\x00" in run_id or run_id in (".", ".."):
-        raise ValueError(f"run id must not contain path separators or `..`; got {run_id!r}")
+    _validate_recorded_run_id(run_id)
     # A read refuses a Windows alias only on Windows, where it names another directory. Linux and macOS hold such
     # directories (NNx 0.5.0 saved them), which keep loading; a new run id is refused everywhere (_validate_new_run_id).
     if _ON_WINDOWS:
         _refuse_windows_alias(run_id)
-    if any(character in run_id for character in "*?["):
-        raise ValueError(f"run id must not contain glob metacharacters; got {run_id!r}")
-    if os.path.basename(run_id) != run_id:
-        raise ValueError(f"run id must be a single path component; got {run_id!r}")
     return run_id
 
 
