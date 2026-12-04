@@ -120,6 +120,18 @@ def test_checkpoint_safetensors_round_trip(tmp_path):
         assert torch.equal(m.net.state_dict()[k], rt.net_state[k])
 
 
+def test_checkpoint_safetensors_without_the_package_names_the_hub_extra(tmp_path, monkeypatch):
+    import sys
+
+    ckpt = _build_checkpoint(_tiny_model())
+    monkeypatch.setitem(sys.modules, "safetensors", None)
+    monkeypatch.setitem(sys.modules, "safetensors.torch", None)
+    expected = r'needs safetensors: pip install "thekaveh-nnx\[hub\]" \(or pip install safetensors\)$'
+    with pytest.raises(ImportError, match=expected):
+        ckpt.to_file(str(tmp_path / "ckpt.safetensors"), format="safetensors")
+    assert not (tmp_path / "ckpt.safetensors").exists()
+
+
 @pytest.mark.parametrize("map_location", [{"cuda:0": "cpu"}, lambda storage, location: storage])
 def test_checkpoint_safetensors_rejects_unsupported_map_location(tmp_path, map_location):
     checkpoint = _build_checkpoint(_tiny_model())

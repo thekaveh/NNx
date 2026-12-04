@@ -26,6 +26,7 @@ from typing import Any, Optional, Union
 
 import torch
 
+from .._optional import require
 from ..bundles import _CODES, _save_tensors
 from ..nn.params.nn_run import _commit_partial, _discard_partial, _reserve_partial
 from .contrastive_trainer import embed_texts
@@ -38,17 +39,7 @@ def _import_faiss():
     nnx.embeddings`` doesn't blow up when the optional FAISS extra
     isn't installed — only the actual export call does.
     """
-    try:
-        import faiss  # type: ignore[import-not-found]
-    except ImportError as e:
-        raise ImportError(
-            "export_to_faiss requires the optional `faiss-cpu` (or `faiss-gpu`) "
-            "package. Install via:\n"
-            '    pip install "thekaveh-nnx[embeddings]"\n'
-            "or directly:\n"
-            "    pip install faiss-cpu"
-        ) from e
-    return faiss
+    return require("faiss", "export_to_faiss")
 
 
 _INDEX_TYPES = ("IndexFlatIP", "IndexFlatL2", "IndexHNSWFlat")

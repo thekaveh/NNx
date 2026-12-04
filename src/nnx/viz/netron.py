@@ -26,7 +26,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from .._optional import require_onnx
+from .._optional import require, require_onnx
 from ..utils import _capture_training_modes, _restore_training_modes, _writable
 
 if TYPE_CHECKING:
@@ -114,13 +114,7 @@ def netron_export(
     if launch:
         # Lazy import — keeps `netron` out of required deps. Checked before
         # the export, so a missing viewer writes no file.
-        try:
-            import netron  # type: ignore[import-not-found]
-        except ImportError as e:
-            raise ImportError(
-                "netron_export(launch=True) requires the `netron` package. "
-                "Install via `pip install thekaveh-nnx[viz-interactive]` (or `pip install netron`)."
-            ) from e
+        netron = require("netron", "netron_export(launch=True)")
     training_modes = _capture_training_modes(net)
     net.eval()
     try:

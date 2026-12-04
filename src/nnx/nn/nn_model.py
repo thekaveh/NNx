@@ -31,7 +31,7 @@ from .._artifacts import file_digest, parse_json
 from .._confusion import LabelCounts, label_counts, label_kind, record_scores
 from .._json_depth import MAX_JSON_DEPTH
 from .._metrics import _resolve_metric_with_provenance, _resolve_scheduler_metric, classification_edp
-from .._optional import require_onnx
+from .._optional import require, require_onnx, require_onnxscript
 from .._reparameterization import UNNAMED, legacy_reparameterized_paths, qualified_name
 from .._scheduler_clock import (
     HORIZON_KINDS,
@@ -163,18 +163,22 @@ try:
 
     _HUB_AVAILABLE = True
 except ImportError:  # pragma: no cover — gated by optional dep
+    _HUB_IMPORTED_LATE = "huggingface_hub became importable after nnx was imported; restart Python to use the Hub"
 
     class _HubMixinBase:
-        """No-op stub installed when ``huggingface_hub`` is not available.
+        """No-op stub installed when ``huggingface_hub`` could not be imported.
 
         Any attempt to call save_pretrained / from_pretrained / push_to_hub
-        raises a clear ImportError pointing at the ``thekaveh-nnx[hub]`` extra.
+        raises the ImportError :func:`nnx._optional.require` gives: one
+        naming the ``thekaveh-nnx[hub]`` extra when the package is
+        missing, or an installed package's own import error.
         """
 
         _optional_stub = True  # the API reference renders the real mixin's methods only
 
         def _hub_unavailable(self) -> NNModel:
-            raise ImportError("HuggingFace Hub integration requires the `hub` extra: `pip install thekaveh-nnx[hub]`.")
+            require("huggingface_hub", "Hugging Face Hub integration")
+            raise ImportError(_HUB_IMPORTED_LATE)
 
         def save_pretrained(self, *args, **kwargs):
             self._hub_unavailable()
@@ -184,7 +188,8 @@ except ImportError:  # pragma: no cover — gated by optional dep
 
         @classmethod
         def from_pretrained(cls, *args, **kwargs):
-            raise ImportError("HuggingFace Hub integration requires the `hub` extra: `pip install thekaveh-nnx[hub]`.")
+            require("huggingface_hub", "Hugging Face Hub integration")
+            raise ImportError(_HUB_IMPORTED_LATE)
 
     _HUB_AVAILABLE = False
 
@@ -4420,18 +4425,11 @@ class NNModel(_HubMixinBase):
                 "module whose forward takes them positionally"
             )
         if dynamo:
-            # Lazy-import: keep `onnxscript` out of NNx's required deps so
-            # plain `pip install thekaveh-nnx[onnx]` (legacy path) still works. If
-            # the user opted in to `dynamo=True` without the extra, give
-            # an error that names the install command instead of letting
-            # torch surface a less actionable failure.
-            try:
-                import onnxscript  # noqa: F401
-            except ImportError as e:
-                raise ImportError(
-                    "to_onnx(dynamo=True) requires the `onnxscript` package. "
-                    "Install via `pip install thekaveh-nnx[onnx-dynamo]` (or `pip install onnxscript`)."
-                ) from e
+            # Lazy-import: keep `onnxscript` out of NNx's required deps so a plain
+            # `pip install thekaveh-nnx[onnx]` (the legacy path) still works. A missing
+            # one names the onnx-dynamo extra instead of letting torch surface a less
+            # actionable failure.
+            require_onnxscript("to_onnx(dynamo=True)")
         else:
             # Without `onnx` torch's legacy exporter raises a RuntimeError
             # naming no extra: refuse first, with an ImportError that does.
@@ -4903,10 +4901,7 @@ class NNModel(_HubMixinBase):
         manifest does not list it.
         """
         self._require_portable("save_pretrained")
-        try:
-            from safetensors.torch import save_file
-        except ImportError as e:  # pragma: no cover — gated by optional dep
-            raise ImportError("save_pretrained requires the `hub` extra: `pip install thekaveh-nnx[hub]`.") from e
+        save_file = require("safetensors.torch", "save_pretrained").save_file
 
         save_dir = Path(save_directory)
         save_dir.mkdir(parents=True, exist_ok=True)
@@ -5053,10 +5048,7 @@ class NNModel(_HubMixinBase):
                 f"from_pretrained got unexpected model kwargs {sorted(model_kwargs)!r} — "
                 "NNModel reconstructs entirely from the repo's config.json."
             )
-        try:
-            from safetensors.torch import load_file
-        except ImportError as e:  # pragma: no cover — gated by optional dep
-            raise ImportError("from_pretrained requires the `hub` extra: `pip install thekaveh-nnx[hub]`.") from e
+        load_file = require("safetensors.torch", "from_pretrained").load_file
 
         if os.path.isdir(model_id):
             config_path = os.path.join(model_id, _HUB_CONFIG_FILENAME)
