@@ -311,3 +311,19 @@ def test_require_integer_keeps_the_task_module_wording():
         require_integer(True, "k", error=KeyError)
     with pytest.raises(KeyError):
         require_integer(2.0, "k", error=KeyError, minimum=1)
+
+
+def test_required_text_keeps_each_rule():
+    from nnx._validation import required_id, required_text
+
+    with pytest.raises(KeyError, match="x must be a non-empty string, got '  '"):
+        required_text("  ", "x", error=KeyError)
+    assert required_text("  ", "x", error=KeyError, strip=False) == "  "
+    assert required_text(None, "x", error=KeyError, optional=True) is None
+    with pytest.raises(KeyError, match="x must be a non-empty string or None, got 3"):
+        required_text(3, "x", error=KeyError, optional=True)
+    with pytest.raises(KeyError):
+        required_text("", "x", error=KeyError, strip=False)
+    assert required_id("  ", "x", error=KeyError) == "  "
+    with pytest.raises(KeyError, match="x must be a non-empty string, got ''"):
+        required_id("", "x", error=KeyError)
