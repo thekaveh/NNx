@@ -14,14 +14,13 @@ from __future__ import annotations
 import math
 import os
 import re
-import sys
-import warnings
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Optional, Union, cast
 
 from .._metrics import _resolve_metric_with_provenance
 from .._optional import require
 from .._validation import require_count, require_finite_real
+from .._warnings import _warn_at_user_frame
 from ..components import ComponentSpec
 from ..monitors import MetricSpec, MonitorSpec, MonitorTracker
 from ..transforms import _snapshot_transforms
@@ -107,49 +106,6 @@ class _LegacyCallback(Callback):
 
         self._clear_output(wait=True)
         self._fn(ctx.idps)
-
-
-def _warn_at_user_frame(
-    message: str,
-    category: type[Warning] = RuntimeWarning,
-    *,
-    once_per_location: bool = False,
-    skip: tuple[str, ...] = ("nnx",),
-) -> None:
-    """Emit a warning (``RuntimeWarning`` by default) attributed to the first
-    caller outside nnx.
-
-    ``warnings.warn(stacklevel=...)`` would point at a fixed line inside the
-    training loop, and Python's default filter shows a given message from a
-    given location only once per process — so a second ``train()`` call in
-    the same notebook would be silent. A fresh registry per call keeps user
-    filters (``ignore`` / ``error`` / ``once``) authoritative while callers
-    bound the volume themselves (``EarlyStopping`` reports once per run).
-    ``once_per_location`` uses that caller's registry instead, as
-    ``warnings.warn`` does, so the default filter shows a warning once per
-    user call site. ``skip`` names the top-level packages whose frames are
-    passed over (``nnx`` by default); a warning raised under another
-    library's entry point passes that library too, as ``("nnx",
-    "huggingface_hub")`` for ``from_pretrained``.
-    """
-    frame = sys._getframe(1)
-    while frame.f_back is not None and str(frame.f_globals.get("__name__", "")).split(".")[0] in skip:
-        frame = frame.f_back
-    filename, lineno = frame.f_code.co_filename, frame.f_lineno
-    module = frame.f_globals.get("__name__")
-    registry = frame.f_globals.setdefault("__warningregistry__", {}) if once_per_location else None
-    # A script's __main__ has no __spec__: passing its globals would make
-    # linecache warn (DeprecationWarning, an error under -W error) before ours.
-    module_globals = frame.f_globals if frame.f_globals.get("__spec__") is not None else None
-    try:
-        warnings.warn_explicit(
-            message, category, filename, lineno, module=module, registry=registry, module_globals=module_globals
-        )
-    except (ImportError, ValueError):
-        # A REPL / ``-c`` / notebook ``__main__`` has no loader to read its
-        # source from, and CPython raises while looking it up (before any
-        # filter runs): warn without the source line rather than crash.
-        warnings.warn_explicit(message, category, filename, lineno, module=module, registry=registry)
 
 
 class EarlyStopping(Callback):

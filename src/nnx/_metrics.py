@@ -31,6 +31,7 @@ from typing import Optional
 
 import torch
 
+from ._warnings import _warn_at_user_frame
 from .nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
 
 
@@ -117,30 +118,22 @@ def _resolve_scheduler_metric(
     value, source, rejected = _resolve_metric_with_provenance(val_edp, train_edp)
     if value is not None:
         if rejected:
-            from .nn.callbacks import _warn_at_user_frame
-
             _warn_at_user_frame(
                 f"epoch {epoch_idx}: ignoring non-finite metric(s) {', '.join(rejected)}; "
                 f"using {source}={value} for ReduceLROnPlateau",
             )
         return value
     if "val_edp=unavailable" in rejected:
-        from .nn.callbacks import _warn_at_user_frame
-
         _warn_at_user_frame(
             f"epoch {epoch_idx}: skipping ReduceLROnPlateau step: the validation record is unavailable "
             "(every target was masked, or it holds no error or loss)",
         )
     elif rejected:
-        from .nn.callbacks import _warn_at_user_frame
-
         _warn_at_user_frame(
             f"epoch {epoch_idx}: skipping ReduceLROnPlateau step: every candidate metric is "
             f"non-finite ({', '.join(rejected)})",
         )
     else:
-        from .nn.callbacks import _warn_at_user_frame
-
         _warn_at_user_frame(
             f"epoch {epoch_idx}: skipping ReduceLROnPlateau step: no metric available "
             "(error and loss are absent on both the validation and training data points)",

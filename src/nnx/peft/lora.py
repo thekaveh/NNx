@@ -46,6 +46,7 @@ from torch import nn
 
 from .._artifacts import atomic_torch_save
 from .._validation import require_count, require_finite_real, shown
+from .._warnings import _warn_at_user_frame
 from ._mode import inherit_training_mode
 from ._ownership import owned_adapter_keys, select_owned
 from ._source import _refuse_shape_mismatch, _resolve_source_to_state_dict
@@ -303,12 +304,11 @@ def save_lora_weights(module: nn.Module, path: Union[str, Path]) -> str:
     Returns:
         The path written (so calls can be chained).
     """
-    from ..nn.callbacks import _warn_at_user_frame  # attributed to the caller, not NNx
     from .dora import DoRALinear  # dora imports lora at module level: a top-level import would cycle
 
     dora_paths = [name or "<root>" for name, sub in module.named_modules() if isinstance(sub, DoRALinear)]
     if dora_paths:
-        _warn_at_user_frame(
+        _warn_at_user_frame(  # attributed to the caller, not NNx
             f"save_lora_weights saves only lora_A / lora_B: the learned magnitude of {len(dora_paths)} "
             f"DoRALinear layer(s) ({', '.join(dora_paths)}) is not saved. Persist a DoRA adapter with the "
             "full module state_dict().",

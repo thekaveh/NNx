@@ -60,6 +60,8 @@ from typing import Any, Optional, cast
 
 import torch
 
+from ._warnings import _warn_at_user_frame
+
 NONFINITE_POLICIES = ("fail", "skip")
 REDUCTIONS = ("mean", "sum")
 
@@ -73,9 +75,7 @@ def warn_unowned_trainables(net: torch.nn.Module, optimizers: Iterable[torch.opt
     fresh = sorted(set(unowned) - warned)
     if fresh:
         warned.update(fresh)
-        from .nn.callbacks import _warn_at_user_frame  # attributed to the caller's train(), not NNx
-
-        _warn_at_user_frame(
+        _warn_at_user_frame(  # attributed to the caller's train(), not NNx
             f"parameters {fresh[:5]} require gradients but no optimizer owns them, so they never train: "
             "param_groups left them out (frozen at build time, or unmatched by a strict Trainer's specs)",
             RuntimeWarning,
