@@ -197,7 +197,7 @@ For approximate search at scale, switch `index_type="IndexHNSWFlat"`. The wrappe
 export_to_safetensors(backbone, out_path) -> str
 ```
 
-Persists the backbone's `state_dict()` to disk for HuggingFace Hub / sentence-transformers reload, in the `safetensors` format. NNx writes the file itself, so the `safetensors` package is not needed and the file is never a pickle. The write is atomic. A non-tensor state entry, or a dtype safetensors cannot hold, raises `TypeError` naming the keys.
+Persists the backbone's `state_dict()` to disk for HuggingFace Hub / sentence-transformers reload, in the `safetensors` format. NNx writes the file itself, so the `safetensors` package is not needed and the file is never a pickle. The write is atomic. A non-tensor state entry, a sparse, quantized or meta tensor, or a dtype safetensors cannot hold, raises `TypeError` naming the keys.
 
 ## 5. How it composes with the rest of NNx
 

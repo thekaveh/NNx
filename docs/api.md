@@ -17394,9 +17394,11 @@ Returns:
     The string path written.
 
 Raises:
-    TypeError: if a state entry is not a tensor, or a tensor's dtype
-        has no safetensors code (a complex tensor, for example); the
-        message names the keys. Nothing is written.
+    TypeError: if a state entry is not a tensor; if a tensor is
+        sparse, quantized or on the meta device (a safetensors file
+        holds dense tensors with their data only); or if a tensor's
+        dtype has no safetensors code (a complex tensor, for example).
+        The message names the keys. Nothing is written.
 ```
 
 

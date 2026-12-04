@@ -180,9 +180,11 @@ def export_to_safetensors(backbone: Any, out_path: Union[str, Path]) -> str:
         The string path written.
 
     Raises:
-        TypeError: if a state entry is not a tensor, or a tensor's dtype
-            has no safetensors code (a complex tensor, for example); the
-            message names the keys. Nothing is written.
+        TypeError: if a state entry is not a tensor; if a tensor is
+            sparse, quantized or on the meta device (a safetensors file
+            holds dense tensors with their data only); or if a tensor's
+            dtype has no safetensors code (a complex tensor, for example).
+            The message names the keys. Nothing is written.
     """
     out_path = str(out_path)
     sd = backbone.state_dict() if hasattr(backbone, "state_dict") else backbone
@@ -191,6 +193,17 @@ def export_to_safetensors(backbone: Any, out_path: Union[str, Path]) -> str:
         raise TypeError(
             f"export_to_safetensors writes tensors only; these state entries are not tensors: "
             f"{', '.join(not_tensors)}. Remove them from the state dict, or save them separately."
+        )
+    # Before the dtype check: a quantized tensor's dtype (torch.qint8) has no code either, but "quantized" says why.
+    not_dense = sorted(
+        f"{k} ({'quantized' if v.is_quantized else 'meta' if v.is_meta else v.layout})"
+        for k, v in sd.items()
+        if v.layout is not torch.strided or v.is_quantized or v.is_meta
+    )
+    if not_dense:
+        raise TypeError(
+            f"export_to_safetensors writes dense tensors only; these state entries are sparse, quantized or meta: "
+            f"{', '.join(not_dense)}"
         )
     unsupported = sorted(f"{k} ({v.dtype})" for k, v in sd.items() if v.dtype not in _CODES)
     if unsupported:
