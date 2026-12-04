@@ -240,3 +240,43 @@ def test_semi_structured_24_takes_several_patterns(monkeypatch):
     seen = _record_filtered(monkeypatch)
     assert nnx_prune.semi_structured_24(_LinearOnly(), "fc1", "fc3") == 2
     assert seen == ["fc1", "fc3"]
+
+
+def _record_every_path(monkeypatch) -> tuple[list[str], list[str]]:
+    """A ``sparsify_`` stub that walks the net as torchao does: from the root,
+    it offers each module to the filter and recurses through
+    ``named_children()`` into one it rejects, so a Linear shared by two
+    parents is offered under both paths. Returns the offered and the
+    accepted paths."""
+    offered: list[str] = []
+    accepted: list[str] = []
+
+    def fake_sparsify_(model, config, filter_fn=None):
+        def visit(module: nn.Module, fqn: str) -> None:
+            offered.append(fqn)
+            if filter_fn is not None and filter_fn(module, fqn):
+                accepted.append(fqn)
+                return
+            for name, child in module.named_children():
+                visit(child, f"{fqn}.{name}" if fqn else name)
+
+        visit(model, "")
+        return model
+
+    monkeypatch.setattr(torchao_sparsity, "sparsify_", fake_sparsify_)
+    return offered, accepted
+
+
+@pytest.mark.parametrize("pattern", ["a.x", "b.x"])
+def test_semi_structured_24_swaps_a_shared_linear_once(monkeypatch, pattern):
+    """FIX-157: torchao offers a Linear shared by two parents under both of
+    its paths (#906); the filter accepts it once, whichever path the pattern
+    names."""
+    offered, accepted = _record_every_path(monkeypatch)
+    shared = nn.Linear(32, 32)
+    net = nn.Module()
+    net.a = nn.ModuleDict({"x": shared})
+    net.b = nn.ModuleDict({"x": shared})
+    assert nnx_prune.semi_structured_24(net, pattern) == 1
+    assert {"a.x", "b.x"} <= set(offered)  # the stub offered the shared Linear twice
+    assert accepted == ["a.x"]  # and it is swapped once, on the first path torchao reaches

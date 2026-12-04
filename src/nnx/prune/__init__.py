@@ -15,10 +15,11 @@ submodules without touching the surrounding training loop:
     inference per torchao's ViT/SAM benchmarks); CPU and pre-Ampere
     hardware raise ``RuntimeError``.
 
-The two functions share the same pattern-filter convention as
-:func:`nnx.peft.apply_lora_to` and :func:`nnx.finetune.freeze` —
-fnmatch globs against dotted submodule names from
-``module.named_modules()``.
+The two functions take layer patterns as :func:`nnx.peft.apply_lora_to`
+does: fnmatch globs matched against every dotted path an
+:class:`nn.Linear` is registered under, not only the first name
+``module.named_modules()`` reports. A Linear shared by two paths therefore
+matches by either name and is pruned once.
 
 Structured pruning that REMOVES channels / heads (and so changes the
 weight matrix shape) is deferred — it breaks ``state_dict``
