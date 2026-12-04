@@ -893,3 +893,18 @@ def test_parse_json_refuses_a_repeated_key_at_any_depth():
         parse_json('{"a": 1, "a": 2}', "x", ValueError)
     with pytest.raises(ValueError, match="repeats the key 'b'"):
         parse_json('{"outer": {"b": 1, "b": 1}}', "x", ValueError)
+
+
+def test_the_hub_refusal_checks_read_the_state_dict_once(monkeypatch):
+    model = _tiny_model()
+    calls = []
+    original = model.net.state_dict
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(model.net, "state_dict", counting)
+    model._refuse_unloadable_hub_artifact("save_pretrained refused before writing anything")
+    # One snapshot for the checks, and one inside the topology comparison (_topology_problems).
+    assert len(calls) == 2
