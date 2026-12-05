@@ -608,4 +608,4 @@ and a policy checks a row's score against a threshold in `[0, 1]` (`AbstentionPo
 
 **Blocked by:** FEAT-201.
 **Blocks:** FEAT-060 (#909), FEAT-121 (#970).
-**Related:** #218, #890, #909, #1001, DEC-017 (#993) (undecided; its option B moves `nnx.decisions`, which this ticket edits, out of NNx). FEAT-203 edits neighbouring lines of `ThresholdSelection.__post_init__` and `select_threshold` (the basis lines two lines below the `_kind` calls this ticket changes); the two merge cleanly in either order.
+**Related:** #218, #890, #909, #1001, DEC-017 (#993) (decided on 2026-12-05: option A, so `nnx.decisions` stays in NNx). FEAT-203 edits neighbouring lines of `ThresholdSelection.__post_init__` and `select_threshold` (the basis lines two lines below the `_kind` calls this ticket changes); the two merge cleanly in either order.

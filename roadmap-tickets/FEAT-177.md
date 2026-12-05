@@ -595,5 +595,5 @@ and the code enforces it: `_check_model` (L231-L276) refuses any `net` other tha
 ## Dependencies
 
 **Blocked by:** none.
-**Blocks:** FEAT-178 (reuses `TRANSFORMER_MODEL`, `CONV_MODEL` and `build_model`), DEC-029 (option A waits on this evidence), FEAT-140 (#989) (it hoists the two function-local imports this ticket adds to `build_model`).
+**Blocks:** FEAT-178 (reuses `TRANSFORMER_MODEL`, `CONV_MODEL` and `build_model`), DEC-029 (option A, chosen on 2026-12-05, waits on this evidence), FEAT-140 (#989) (it hoists the two function-local imports this ticket adds to `build_model`).
 **Related:** #255, #994, #865, #956; FIX-169 (adds the scope sentences step 6 updates). Assumes FIX-169 provides the two sentences quoted in step 6, worded as its ticket gives them.

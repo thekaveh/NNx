@@ -46,8 +46,8 @@ Calibrators and policies are `JsonArtifact`s (`_artifacts.py` L172-L204). Their 
 
 **History.**
 - FEAT-015 (#237, closed) introduced run bundles with "schema-validated JSON", meaning the checks in `bundles.py`, not a published schema.
-- DEC-016 (#992, open, undecided) may add a field to decision records. This ticket is written against today's record format; if the owner picks its recommended option A, the record stays at version 1 and `schemas/decision-record.v1.schema.json` gains an optional `p_false` property (DEC-016's own steps make that change).
-- DEC-019 (#995, open, undecided) may change the 64-level nesting bound of `state.json`; its option B changes the state schema description's "nesting at most 64 levels" (DEC-019's steps make that change).
+- DEC-016 (#992) chose option A on 2026-12-05 and lands before this ticket. A decision record gains an optional `p_false` key, written only when a provider gave its own false probability (a Boolean answer), and the record stays at version 1. Step 1's decision-record schema describes that key, and step 4's writers test validates a record that carries it.
+- DEC-019 (#995) chose option A on 2026-12-05: `export_bundle` refuses a too-deep config up front and the 64-level nesting bound of `state.json` stays, so the state schema's "nesting at most 64 levels" stays as written.
 - FIX-153 (#1138, open, P3) lands before this ticket. It moves the platform-independent run-id rules into `nn_run._validate_recorded_run_id`, which `bundles._check_state` then uses for `source.run_id`, so a bundle never applies the Windows-only rule. Step 1's state schema is written against that code: its description lists the glob-metacharacter rule, not a Windows rule.
 - DEC-023 (#999, open, undecided) may move `dev` from an extra to a dependency group. Rebase note: if it does first, step 6 adds `jsonschema>=4.18` to `[dependency-groups] dev`, and this ticket's `uv sync --frozen --extra dev` commands become `uv sync --frozen --group dev`.
 
@@ -313,7 +313,7 @@ Calibrators and policies are `JsonArtifact`s (`_artifacts.py` L172-L204). Their 
      "$schema": "https://json-schema.org/draft/2020-12/schema",
      "$id": "https://raw.githubusercontent.com/thekaveh/NNx/main/schemas/decision-record.v1.schema.json",
      "title": "NNx decision record (nnx.decision-record/1)",
-     "description": "One line of a records file: nnx.decisions.write_records writes one object per line (strict JSON, sorted keys) and read_records reads them. Readers also refuse what this schema cannot express: repeated option ids in a distribution, probabilities that do not sum to 1 within 1e-6, and execution metadata nested deeper than NNx's JSON depth limit. A text field must hold a character other than whitespace, as Python's str.isspace defines it.",
+     "description": "One line of a records file: nnx.decisions.write_records writes one object per line (strict JSON, sorted keys) and read_records reads them. Readers also refuse what this schema cannot express: repeated option ids in a distribution, probabilities that do not sum to 1 within 1e-6, a p_false whose sum with p_true is not 1 within 1e-6, and execution metadata nested deeper than NNx's JSON depth limit. A text field must hold a character other than whitespace, as Python's str.isspace defines it.",
      "type": "object",
      "required": ["format", "sample_id", "question_digest", "provider", "status"],
      "additionalProperties": false,
@@ -325,6 +325,7 @@ Calibrators and policies are `JsonArtifact`s (`_artifacts.py` L172-L204). Their 
        "status": {"enum": ["answered", "unsupported", "failed"]},
        "distribution": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/distribution"}]},
        "p_true": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/probability"}]},
+       "p_false": {"description": "The provider's own false probability of a Boolean answer, written only when the provider gave one.", "$ref": "#/$defs/probability"},
        "reason": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]},
        "revision": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]},
        "prompt_identity": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]},
@@ -332,17 +333,17 @@ Calibrators and policies are `JsonArtifact`s (`_artifacts.py` L172-L204). Their 
      },
      "if": {"required": ["status"], "properties": {"status": {"const": "answered"}}},
      "then": {
-       "description": "An answer is a distribution (Choice, Score) or a p_true (Boolean), never both, and has no reason.",
+       "description": "An answer is a distribution (Choice, Score) or a p_true (Boolean), never both, and has no reason. Only a Boolean answer may carry p_false.",
        "properties": {"reason": {"type": "null"}},
        "oneOf": [
-         {"required": ["distribution"], "properties": {"distribution": {"type": "array"}, "p_true": {"type": "null"}}},
+         {"required": ["distribution"], "properties": {"distribution": {"type": "array"}, "p_true": {"type": "null"}, "p_false": false}},
          {"required": ["p_true"], "properties": {"p_true": {"type": "number"}, "distribution": {"type": "null"}}}
        ]
      },
      "else": {
        "description": "An unsupported or failed record has a reason and no answer.",
        "required": ["reason"],
-       "properties": {"reason": {"type": "string"}, "distribution": {"type": "null"}, "p_true": {"type": "null"}}
+       "properties": {"reason": {"type": "string"}, "distribution": {"type": "null"}, "p_true": {"type": "null"}, "p_false": false}
      },
      "$defs": {
        "text": {"type": "string", "pattern": "\\S"},
@@ -604,6 +605,7 @@ Calibrators and policies are `JsonArtifact`s (`_artifacts.py` L172-L204). Their 
    from __future__ import annotations
 
    import copy
+   import dataclasses
    import hashlib
    import json
    import shutil
@@ -757,6 +759,9 @@ Calibrators and policies are `JsonArtifact`s (`_artifacts.py` L172-L204). Their 
        write_records(tmp_path / "records.jsonl", records)
        for line in (tmp_path / "records.jsonl").read_text(encoding="utf-8").splitlines():
            _validator("decision-record").validate(json.loads(line))
+       boolean = next(record for record in records if record.p_true is not None)
+       write_records(tmp_path / "p_false.jsonl", [dataclasses.replace(boolean, p_false=1 - boolean.p_true)])
+       _validator("decision-record").validate(json.loads((tmp_path / "p_false.jsonl").read_text(encoding="utf-8")))
 
        resume = export_bundle(run.id, "resume", calibrators=[calibrator])
        inference = export_bundle(run.id, "inference", checkpoint="snap_e0", calibrators=[calibrator])
@@ -1062,12 +1067,12 @@ Calibrators and policies are `JsonArtifact`s (`_artifacts.py` L172-L204). Their 
    - **Artifact schemas and golden vectors.** `schemas/` publishes JSON Schemas (Draft 2020-12) for run bundle manifests and state, temperature calibrators, abstention policies and decision records. `tests/golden/` holds vectors (ids, calibrated probabilities, abstention decisions, records and a bundle) that readers in other languages can test against. See Concepts §31.
    ```
 
-**Worker setup.** Branch from `develop` after FIX-153 (#1138) has merged. `uv sync --frozen --extra dev`. After step 6, `uv lock` and `uv sync --extra dev` install `jsonschema`. No GPU and no network beyond the package index.
+**Worker setup.** Branch from `develop` after FIX-153 (#1138) and DEC-016 (#992) have merged. `uv sync --frozen --extra dev`. After step 6, `uv lock` and `uv sync --extra dev` install `jsonschema`. No GPU and no network beyond the package index.
 
 ## Acceptance criteria
 
 - [ ] The five schemas are valid Draft 2020-12, their file names and `$id`s match, and their constants equal the code's (`BUNDLE_FORMAT`, `BUNDLE_VERSION`, `nnx.calibration.FORMAT`, `nnx.abstention.FORMAT`, `POLICY_KINDS`, `INPUT_FIELDS`, `RECORD_FORMAT`, `STATUSES`, `_TRAINING_STATE_FORMAT_VERSION`). Check: `uv run pytest tests/test_artifact_schemas.py -k codes_constants`
-- [ ] A fitted calibrator, policies of every kind and field, written records, and a resume and an inference bundle with a calibrator all validate against their schemas. Check: `uv run pytest tests/test_artifact_schemas.py -k current_writers`
+- [ ] A fitted calibrator, policies of every kind and field, written records (one of them a Boolean record with the provider's own `p_false`), and a resume and an inference bundle with a calibrator all validate against their schemas. Check: `uv run pytest tests/test_artifact_schemas.py -k current_writers`
 - [ ] The golden calibrator reloads to the same state, canonical JSON and id; the id is the SHA-256 of `canonical_json`; its calibrated probabilities match within `rtol=1e-12`. Check: `uv run pytest tests/test_artifact_schemas.py -k golden_calibrator`
 - [ ] Both golden policies reproduce their ids, and every row's prediction, score, acceptance and reason, exactly. The first policy reads the calibrator vector's probabilities and names its id. Check: `uv run pytest tests/test_artifact_schemas.py -k golden_policies`
 - [ ] `write_records(read_records(golden))` reproduces `decision-record.v1.jsonl` byte for byte. Check: `uv run pytest tests/test_artifact_schemas.py -k golden_records`
@@ -1120,6 +1125,6 @@ Calibrators and policies are `JsonArtifact`s (`_artifacts.py` L172-L204). Their 
 
 ## Dependencies
 
-**Blocked by:** FEAT-201 (docs order only: FEAT-201 adds Concepts §30, so this ticket's section is §31), FIX-153 (#1138) (the source run-id rule the state schema describes).
+**Blocked by:** FEAT-201 (docs order only: FEAT-201 adds Concepts §30, so this ticket's section is §31), FIX-153 (#1138) (the source run-id rule the state schema describes), DEC-016 (#992) (its option A, chosen on 2026-12-05, adds the `p_false` record key that step 1's schema describes).
 **Blocks:** none.
-**Related:** DEC-016 (#992) (if option A is chosen, the decision-record schema adds an optional `p_false` property at version 1), DEC-019 (#995) (option B changes "nesting at most 64 levels"), DEC-023 (#999) (rebase note in History).
+**Related:** DEC-019 (#995) (option A chosen: the 64-level bound stays), DEC-023 (#999) (rebase note in History).
