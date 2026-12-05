@@ -428,4 +428,4 @@ The highest ratio, 2.65x, came from a 2-repeat run on a busy machine; every 7-re
 
 **Blocked by:** FEAT-144 (without it the gate fails at about 8.4x).
 **Blocks:** none.
-**Related:** #242 (FEAT-020); FEAT-167 (adds `scripts/bench/generate_throughput.py` to the same directory); DEC-023 (#999) (undecided; rebase note: under its option A every workflow `uv sync --frozen --all-extras` gains ` --all-groups`, so if option A lands first, step 4's new `uv sync --frozen --all-extras --python "3.12"` line gets it too; if this ticket lands first, DEC-023's grep covers that line).
+**Related:** #242 (FEAT-020); FEAT-167 (adds `scripts/bench/generate_throughput.py` to the same directory); DEC-023 (#999) (decided on 2026-12-05: option B, `dev` and `docs` stay extras, so step 4's `uv sync --frozen --all-extras --python "3.12"` line stays as written).

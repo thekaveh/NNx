@@ -49,7 +49,7 @@ Calibrators and policies are `JsonArtifact`s (`_artifacts.py` L172-L204). Their 
 - DEC-016 (#992) chose option A on 2026-12-05 and lands before this ticket. A decision record gains an optional `p_false` key, written only when a provider gave its own false probability (a Boolean answer), and the record stays at version 1. Step 1's decision-record schema describes that key, and step 4's writers test validates a record that carries it.
 - DEC-019 (#995) chose option A on 2026-12-05: `export_bundle` refuses a too-deep config up front and the 64-level nesting bound of `state.json` stays, so the state schema's "nesting at most 64 levels" stays as written.
 - FIX-153 (#1138, open, P3) lands before this ticket. It moves the platform-independent run-id rules into `nn_run._validate_recorded_run_id`, which `bundles._check_state` then uses for `source.run_id`, so a bundle never applies the Windows-only rule. Step 1's state schema is written against that code: its description lists the glob-metacharacter rule, not a Windows rule.
-- DEC-023 (#999, open, undecided) may move `dev` from an extra to a dependency group. Rebase note: if it does first, step 6 adds `jsonschema>=4.18` to `[dependency-groups] dev`, and this ticket's `uv sync --frozen --extra dev` commands become `uv sync --frozen --group dev`.
+- DEC-023 (#999) chose option B on 2026-12-05: `dev` stays an extra, so step 6 adds `jsonschema>=4.18` to the `dev` extra and this ticket's `uv sync --frozen --extra dev` commands stay as written.
 
 **Background for the worker.**
 - **JSON Schema** (Draft 2020-12) describes valid JSON documents. The keywords used: `type`, `const`, `enum`, `required`, `additionalProperties: false` (no other keys), `propertyNames` (a pattern for every key), `prefixItems` (the type of each array position), `uniqueItems`, `minimum` / `exclusiveMinimum` / `maximum`, `minLength`, `pattern`, `if` / `then` / `else`, `anyOf` / `oneOf`, and `$defs` with `$ref`. `pattern` matches anywhere in the string, so every full-string pattern is written `^...$`.
@@ -1127,4 +1127,4 @@ Calibrators and policies are `JsonArtifact`s (`_artifacts.py` L172-L204). Their 
 
 **Blocked by:** FEAT-201 (docs order only: FEAT-201 adds Concepts §30, so this ticket's section is §31), FIX-153 (#1138) (the source run-id rule the state schema describes), DEC-016 (#992) (its option A, chosen on 2026-12-05, adds the `p_false` record key that step 1's schema describes).
 **Blocks:** none.
-**Related:** DEC-019 (#995) (option A chosen: the 64-level bound stays), DEC-023 (#999) (rebase note in History).
+**Related:** DEC-019 (#995) (option A chosen: the 64-level bound stays), DEC-023 (#999) (option B chosen: `dev` stays an extra).
