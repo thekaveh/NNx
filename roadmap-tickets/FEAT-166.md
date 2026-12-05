@@ -56,7 +56,7 @@ After FEAT-163, `generate_ids` does the same on token ids. After FEAT-164 and FE
 - No board issue covers batched sampling or `SampleBatch`.
 - #84 added `on_token`; `sample` returns tensors and takes no callback.
 - #964 (FEAT-115) set `require_count` for generation counts; `sample` validates `num_generations`, `max_new_tokens`, `seed` and `pad_token_id` with it.
-- #1000 (DEC-024, open) decides the future of `LogitsChain` and `OrderedLogitsPipeline`. `sample` takes neither: it builds the processors from its keyword arguments, so neither option changes it. Pipeline support in `sample` is out of scope until #1000 is decided.
+- #1000 (DEC-024) chose option A on 2026-12-05: `LogitsChain` and `OrderedLogitsPipeline` both stay. `sample` takes neither: it builds the processors from its keyword arguments, so the decision does not change it. Pipeline support in `sample` is out of scope.
 
 **Background for the worker.**
 - GRPO, Group Relative Policy Optimization (Shao et al. 2024, "DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models", arXiv 2402.03300): an RL method that samples G completions per prompt, scores them, and uses each completion's reward relative to its group's mean as the advantage. It needs the completions as token ids, a mask of the real completion tokens, the group of each row, and the log-probability of each sampled token under the sampling policy.

@@ -58,7 +58,7 @@ and its causal mask is the same for every row (L304–L311, which FEAT-145 repla
 - No open or closed board issue covers padding in `forward_with_cache`.
 - #203 (FIX-004) made the manual (dropout) attention path dtype-safe: it adds the float mask in the compute dtype. The padded mask of this ticket goes through that same addition.
 - FEAT-145 (this batch) replaces the float causal mask with SDPA's `is_causal` for a full forward or a prefill, no mask for one decoded token, and an explicit mask only for several tokens over a cache. This ticket adds one more case in front of those: a caller-supplied padded mask.
-- #1000 (DEC-024, open) is about logits processors; this ticket does not touch them.
+- #1000 (DEC-024, decided: option A) is about logits processors; this ticket does not touch them.
 
 **Background for the worker.**
 - KV cache: keys and values of the tokens already processed, kept per layer as a `(k, v)` pair of `(batch, heads, cached_len, head_dim)` tensors, so each new token runs attention against them instead of recomputing the prefix. `forward_with_cache(tokens, past_kvs)` takes the cache and returns the extended one.

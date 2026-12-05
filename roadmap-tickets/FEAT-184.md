@@ -51,7 +51,7 @@ Wrapping freezes only each wrapped layer's base. On the study's toy transformer,
 
 **History.**
 - No board issue covers rsLoRA, PiSSA or `freeze_others`.
-- #996 (DEC-020, open) recommends that DoRA adapters keep persisting through the full `state_dict()`. This ticket follows the same rule for PiSSA: the adapter-only save is refused and the message says "Save the full module state_dict()". No DoRA option is added. `freeze_others` keeps DoRA's `magnitude` trainable, since it is adapter state.
+- #996 (DEC-020) chose option A on 2026-12-05: DoRA adapters keep persisting through the full `state_dict()`. This ticket follows the same rule for PiSSA: the adapter-only save is refused and the message says "Save the full module state_dict()". No DoRA option is added. `freeze_others` keeps DoRA's `magnitude` trainable, since it is adapter state.
 - #974 (FEAT-125, open) shares the save and load bodies across adapter families. The PiSSA refusal added at the top of `save_lora_weights` (step 6) runs before any body it moves.
 - FIX-166 records `r`, `alpha` and `scaling` in the adapter file. Because `scaling` is recorded, an rsLoRA adapter loaded into a plain-LoRA layer of the same `r` and `alpha` is already refused (scaling 4.0 vs 2.0); this ticket adds a test for it. FEAT-183 adds `merge_lora` and the shared `_weight_rewrite_problem`, `_lora_layers` and `_lora_delta` helpers this ticket reuses.
 

@@ -41,7 +41,7 @@ and the code enforces it: `_check_model` (L231-L276) refuses any `net` other tha
 
 **History.**
 - #255 (FEAT-038, closed) created the harness. Its Scope In was "Executable CPU conformance profiles for the FP32 feed-forward model under both exporters"; other architectures were left structural.
-- #994 (DEC-018, open) decides whether `nnx.export_conformance` stays in the runtime package or moves to `scripts/`. This ticket adds profiles to the module wherever it lives; it does not move it. If #994's option B lands first, apply the same diff to the moved file.
+- #994 (DEC-018) chose option A on 2026-12-05: `nnx.export_conformance` stays a public module of the runtime package, where this ticket adds its profiles.
 - #865 (FIX-108) changed how `to_onnx` names its external-data file; it landed on develop in #1168 (`a237f15`), and a `dynamo=True` export now writes `<name>.data` beside the file. The new profiles' records list every file the export writes, as the existing ones do, so they follow #865 with no change here.
 - #956 (FEAT-107, open) builds `to_onnx`'s export arguments in one place. No overlap: this ticket only calls `to_onnx`.
 - FIX-169 (this roadmap batch) adds a sentence to the `to_onnx` docstring and `docs/capabilities.md` saying executed parity covers only the 4-8-2 `FeedFwdNN`. Step 6 updates it.

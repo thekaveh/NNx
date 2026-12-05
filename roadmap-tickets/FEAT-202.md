@@ -39,7 +39,7 @@ and a policy checks a row's score against a threshold in `[0, 1]` (`AbstentionPo
 **History.**
 - #218 (FEAT-008) defined the two kinds and the policy artifact (`nnx.abstention/1`).
 - #909 (FEAT-060, open) moves the body of `abstention.decide` into `nnx/decisions/selective.py`. This ticket does not touch `decide`'s body: `decide`, `decide_result` and `DecisionJob.ask` already call `policy._check(...)` before scoring, and the new check inside `_check` refuses a set-size policy there. #909 lands after this ticket (it is blocked by it: both edit the `benchmark.evaluate` policy block and `AbstentionPolicy._check`) and keeps that call.
-- #1001 (DEC-025, open) decides the shared input-modality rule of `DecisionJob` and the benchmark. Unrelated to policy kinds; linked because this ticket adds one refusal to `benchmark.evaluate`'s policy checks, next to code DEC-025's outcome may move.
+- #1001 (DEC-025) chose option B on 2026-12-05: the benchmark's input-modality rule becomes the one `DecisionJob` and the benchmark share. Unrelated to policy kinds; linked because this ticket adds one refusal to `benchmark.evaluate`'s policy checks, next to code DEC-025's outcome may move.
 - #890 (FIX-133): #1176 rewrote §19's **Threshold selection** bullet on develop (`docs/concepts.md` L2697-L2704 at `a237f15`) and added a `test_split_id` paragraph to §18's **Split separation** bullet, so the §19 lines cited here moved down 4. This ticket adds a new bullet after **Policies** (L2625-L2629) and does not touch #890's lines.
 
 **Background for the worker.**

@@ -67,9 +67,7 @@ FEAT-164: `sample_next_token` refuses anything but one row, `RepetitionPenalty` 
 **History.**
 - #578 (FEAT-056) skipped the temperature guard at `T >= 1` ("skip it, its upcast and its two tensor-to-bool syncs (default generate())"). This ticket keeps that early return and reduces the guard below 1 to one tensor-to-bool sync. `tests/test_logits_chain.py::test_temperature_below_one_keeps_the_overflow_guard` asserts the guard still syncs (count > 0); it passes unchanged.
 - #254 (FEAT-037) added `OrderedLogitsPipeline` and kept `LogitsChain` "unchanged". This ticket edits neither `logits_chain.py` nor `pipeline.py`.
-- #1000 (DEC-024, open) decides whether `LogitsChain` is deprecated in favour of `OrderedLogitsPipeline`. How this ticket relates to each option:
-  - **Option A** (docstrings only, in `logits_chain.py` and `pipeline.py`): no overlap. This ticket does not touch those files. `LogitsChain.apply` and `OrderedLogitsPipeline.__call__` both run `apply_chain`, so they accept a tensor history at run time; their `token_history: list[int]` hints stay as they are until #1000 is decided.
-  - **Option B** (deprecate `LogitsChain` / `LogitsChainBuilder`, add `OrderedLogitsPipeline.from_chain(chain)`): no conflict. `from_chain` copies built-in processors into `LogitsStage` specs, whose `processor()` (`pipeline.py` L135–L143) builds the same four classes this ticket makes per-row. Nothing here depends on `LogitsChain` staying.
+- #1000 (DEC-024) chose option A on 2026-12-05: both classes stay, and only the docstrings of `logits_chain.py` and `pipeline.py` change. No overlap: this ticket does not touch those files. `LogitsChain.apply` and `OrderedLogitsPipeline.__call__` both run `apply_chain`, so they accept a tensor history at run time; their `token_history: list[int]` hints stay as they are.
 - #964 (FEAT-115) moved processor counts to `require_count`; the constructors are untouched.
 
 **Background for the worker.**

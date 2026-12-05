@@ -36,7 +36,7 @@ No function in `src/nnx/peft/` merges, unmerges or disables an adapter (the road
 
 **History.**
 - No board issue covers merge, unmerge or disable.
-- #996 (DEC-020, open) decides whether DoRA gets save and load helpers; its recommended option keeps "a DoRA adapter persists with the full `state_dict()`". This ticket adds no DoRA persistence. `merge_lora` refuses DoRA layers (DoRA's magnitude rescales the merged weight, so a plain subtraction cannot undo it). `disable_adapters` covers DoRA, since switching a layer off needs no saved state.
+- #996 (DEC-020) chose option A on 2026-12-05: DoRA gets no save and load helpers, and "a DoRA adapter persists with the full `state_dict()`". This ticket adds no DoRA persistence. `merge_lora` refuses DoRA layers (DoRA's magnitude rescales the merged weight, so a plain subtraction cannot undo it). `disable_adapters` covers DoRA, since switching a layer off needs no saved state.
 - #201 (FIX-002, closed) made the adapter helpers select keys by ownership. Nothing here changes which keys are saved.
 - #974 (FEAT-125, open) moves the save and load bodies into shared helpers. This ticket adds a refusal at the top of `load_lora_weights` (step 4), before the resolve call; it rebases onto #974 without conflict in meaning.
 - FIX-166 (this batch) adds the `nnx_lora` settings record to `save_lora_weights` / `load_lora_weights`. This ticket lands after it and keeps its code.

@@ -63,7 +63,7 @@ per-step CPU ms (min of 5, B=16): NNx dpo_train_step_factory 9.85 | NNx Preferen
 - #888 (FIX-131) landed on develop in #1164 (`a237f15`): it documents the DPO refusals in `docs/dpo.md` §1 and §3 and the factory's `Raises:` section, and adds no section. This ticket does not edit those places. It adds §9 and rewrites three bullets of §6.
 - #981 (FEAT-132, open) moves `_require_response_tokens` and `_require_prompt_tokens` behind a shared `_first_empty_row`, keeping their signatures. This objective calls both by name, so #981 needs no change for it.
 - #959 (FEAT-110, open) moves `KDObjective` next to its paradigm and keeps `_own_precision` in `objectives.py`. This ticket follows that layout: the objective lives in `paradigms/` and imports `_own_precision` from `nnx.objectives`.
-- #1003 (DEC-027, open) is about `train_contrastive` and does not touch DPO; it is linked because it is the other open objective-engine decision in this area.
+- #1003 (DEC-027, decided: option A) is about `train_contrastive` and does not touch DPO; it is linked because it is the other open objective-engine decision in this area.
 
 **Background for the worker.**
 - **The losses.** All of them compare the chosen response `y_w` with the rejected one `y_l` for the same prompt `x`. `P_w` and `P_l` are the policy's summed response log-probabilities, `R_w` and `R_l` the frozen reference's, `D_w = P_w - R_w`, `D_l = P_l - R_l`, `D = D_w - D_l`, `n_w` and `n_l` the two responses' token counts, `b = beta`, `e = label_smoothing`, `g = simpo_gamma`, and `σ` the logistic sigmoid.
@@ -963,7 +963,7 @@ per-step CPU ms (min of 5, B=16): NNx dpo_train_step_factory 9.85 | NNx Preferen
 | #888 | FIX-131, landed in #1164: documents the DPO refusals in §1 and §3 and the factory's `Raises:`; not edited here. |
 | #981 | FEAT-132: refactors the two empty-row checks this objective calls; their signatures stay. |
 | #959 | FEAT-110: paradigm objectives live with their paradigm; `_own_precision` stays in `objectives.py`. |
-| #1003 | DEC-027: the other open objective-engine decision; no overlap. |
+| #1003 | DEC-027: `train_contrastive` keeps its own loop (option A); no overlap. |
 
 ## Scope
 

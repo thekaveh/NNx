@@ -36,7 +36,7 @@ per-step CPU ms (min of 5): NNx objective 61.7 | raw loop 11.7 | ratio 5.3x
 **History.**
 - No board issue covers GRPO, RL from rewards or on-policy training.
 - DPO is the existing preference path (`dpo_train_step_factory`, `docs/dpo.md`); this ticket does not touch it. FEAT-180 → FEAT-181 → FEAT-182 (this batch) move DPO and KTO to objectives; they share no code with this ticket.
-- #996 (DEC-020, open) is about DoRA adapter files; it bears on this ticket only in that a LoRA policy here persists like any other model (no adapter-only save is involved).
+- #996 (DEC-020, decided: option A) is about DoRA adapter files; it bears on this ticket only in that a LoRA policy here persists like any other model (no adapter-only save is involved).
 - FIX-173 (this batch) records "Production RLHF with asynchronous remote rollouts" as not planned ("Use TRL with a vLLM rollout server"). This ticket keeps to in-process rollouts and says so in the docs.
 
 **Background for the worker.**

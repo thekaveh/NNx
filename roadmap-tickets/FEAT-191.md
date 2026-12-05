@@ -33,7 +33,7 @@ It is trained through `simclr_train_step_factory`, an imperative step whose help
 **Why it matters.** The roadmap study wrote SigLIP as an NNx objective (`code/gen_a/08_siglip.py`): its loss matched open_clip's `SigLipLoss` on the same embeddings ("reference 9.900376  NNx 9.900376  |diff|=0.0e+00"), a two-tower model reached retrieval@1 0.996 on 512 pairs in 300 steps with the scale and bias learned (`t=12.2 b=-10.97`), and the objective form ran under bf16 autocast, which the SimCLR step refuses (`08_siglip.out`). The same run measured why accumulation must be refused: the accumulated gradient of two 64-pair halves differs from the 128-pair gradient by 6.279 times its norm.
 
 **History.**
-- #1003 (DEC-027, open) decides whether `train_contrastive` becomes a wrapper over `NNModel.train`. This ticket does not touch `contrastive_trainer.py` or `contrastive.py`; the research proposal's `loss="sigmoid"` option for `text_contrastive_train_step_factory` and `train_contrastive` waits for that decision (Scope).
+- #1003 (DEC-027) chose option A on 2026-12-05: `train_contrastive` keeps its own loop. This ticket does not touch `contrastive_trainer.py` or `contrastive.py`; the research proposal's `loss="sigmoid"` option for `text_contrastive_train_step_factory` and `train_contrastive` is a separate follow-up (Scope).
 - `nt_xent_loss` accepts a learnable temperature tensor; this ticket follows that pattern for the scale and bias.
 
 **Background for the worker.**
@@ -618,14 +618,14 @@ def test_a_two_tower_model_learns_to_retrieve_its_pairs():
 | [08_siglip.py](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/gen_a/08_siglip.py) | The study's objective and two-tower toy. |
 | [08_siglip.out](https://github.com/thekaveh/NNx/blob/173f95b/research_notes/NNx%20research%20and%20ecosystem%20roadmap/code/gen_a/08_siglip.out) | Exact match with open_clip, retrieval, bf16, the 6.279 accumulation error. |
 | [Roadmap report](https://github.com/thekaveh/NNx/blob/173f95b/reports/NNx%20research%20and%20ecosystem%20roadmap.md#L392) | Method 8, SigLIP. |
-| #1003 | DEC-027, the open decision on `train_contrastive`. |
+| #1003 | DEC-027, the decision on `train_contrastive` (option A: it keeps its own loop). |
 
 ## Scope
 
 **In:** `nnx.paradigms.siglip` (`sigmoid_contrastive_loss`, `LogitScaleBias`, `SigLIPObjective`, `siglip_objective`), the exports, the tests, the concepts paragraph and capabilities bullet, the catalog lines, the regenerated `docs/api.md` and the CHANGELOG entry.
 
 **Out:**
-- A `loss="sigmoid"` option for `text_contrastive_train_step_factory` and `train_contrastive` (research S1): after DEC-027 (#1003) decides `train_contrastive`'s form.
+- A `loss="sigmoid"` option for `text_contrastive_train_step_factory` and `train_contrastive` (research S1): a follow-up ticket; DEC-027 (#1003) kept `train_contrastive`'s own loop.
 - An objective form of SimCLR (`simclr_objective`, research A1): no ticket in this roadmap.
 - Exact accumulation for the sigmoid loss (GradCache, research A3) and SigLIP's chunked multi-device loss.
 - A `reduction=` argument (research S1): the loss returns open_clip's `sum / B`.

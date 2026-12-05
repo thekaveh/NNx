@@ -37,12 +37,12 @@ Compile time rose to about 105 s on a loaded machine. The test file below took 9
 
 So `to_pt2` raises `RuntimeError` on torch < 2.6, and its tests skip there (the `floor-deps` lane runs torch 2.4.1). The method was run only on torch 2.15.0.
 
-**Departure from the plan.** The plan asks for a conformance profile that loads the package. `nnx.export_conformance` records are ONNX-specific: their stages are `onnx.checker` and an ONNX Runtime session, `Profile.requires` names `onnx` / `onnxruntime`, and `validate_record` checks those fields. A `.pt2` record would need a second record format, and #994 is still deciding where that module lives. This ticket therefore proves parity with a pytest file that reuses FEAT-177's model templates and `build_model`, the same batches and the same tolerances (`rtol=1e-4, atol=1e-5`). A recorded `.pt2` profile is out of scope.
+**Departure from the plan.** The plan asks for a conformance profile that loads the package. `nnx.export_conformance` records are ONNX-specific: their stages are `onnx.checker` and an ONNX Runtime session, `Profile.requires` names `onnx` / `onnxruntime`, and `validate_record` checks those fields. A `.pt2` record would need a second record format, and #994 (DEC-018) kept that module as it is. This ticket therefore proves parity with a pytest file that reuses FEAT-177's model templates and `build_model`, the same batches and the same tolerances (`rtol=1e-4, atol=1e-5`). A recorded `.pt2` profile is out of scope.
 
 **History.**
 - FEAT-107 (#956, open, P3) lands before this ticket. It adds `src/nnx/_onnx.py` with the shared example placement `example_inputs(example_input, *, net, device)`, which `to_onnx` and `netron_export` call. `to_pt2` calls it too (step 1) instead of copying `to_onnx`'s old normalization.
 - #865 (FIX-108) landed on develop in #1168 (`a237f15`): `to_onnx` now stages its export in a hidden directory so its external-data file keeps the final name. A `.pt2` package is one file, so it does not apply.
-- #994 (DEC-018, open): see the departure above.
+- #994 (DEC-018, option A chosen on 2026-12-05): see the departure above.
 
 **Background for the worker.**
 - **`torch.export`:** captures a module's forward into an `ExportedProgram`, a graph with no Python control flow left (PyTorch 2.x, `torch.export.export(module, args, dynamic_shapes=...)`). `Dim("batch", min=1)` marks a dimension as symbolic. An example of size 1 in that dimension is fixed as a constant, so the example must have at least 2 rows.

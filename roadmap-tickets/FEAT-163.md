@@ -72,7 +72,7 @@ The cached loop is the only place that looks inside the cache. It reads the cach
 - #84 added `on_token`. `generate_ids` takes it too and calls it at the same point.
 - #559 (FIX-091) made `stop=` read a one-shot iterable once. `stop_token_ids=` follows the same rule.
 - #964 (FEAT-115) moved the generation counts to `require_count`. `generate_ids` validates its counts and token ids the same way.
-- #1000 (DEC-024, open) decides whether `LogitsChain` is deprecated in favour of `OrderedLogitsPipeline`. `generate_ids` accepts `logits_chain=` and `logits_pipeline=` exactly as `generate` does and shares the same check, so either option applies to both methods without further change.
+- #1000 (DEC-024) chose option A on 2026-12-05: `LogitsChain` and `OrderedLogitsPipeline` both stay. `generate_ids` accepts `logits_chain=` and `logits_pipeline=` exactly as `generate` does and shares the same check.
 
 **Background for the worker.**
 - `GenerativeNNModel`: the `NNModel` subclass for decoder-only language models (`src/nnx/nn/generative_nn_model.py`). It adds `generate(prompt: str, ...) -> str`.
