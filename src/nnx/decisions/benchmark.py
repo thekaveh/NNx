@@ -33,8 +33,12 @@ metrics — replayed from saved records, with no provider and no network.
 - :class:`BenchmarkReport` — JSON, CSV and text exports that agree on
   units, eligible and failure counts and unavailable states;
   :func:`compare_reports` refuses reports of another split or metric
-  identity. :class:`Resources` declares how cost was measured — or leaves
-  it ``None``.
+  identity, of another sample set (when both record one) and, unless
+  ``same_records=False``, of other model revisions or prompt identities.
+  A report saved before ``report_version`` 2 (NNx 0.5.0 or earlier) is
+  compared on its split and metric identity only, with a ``UserWarning``.
+  :class:`Resources` declares how cost was measured — or leaves it
+  ``None``.
 
 Metrics are defined per row over each question's own options, so samples
 with different label spaces share one report: NLL, Brier and macro-F1 are
@@ -1626,19 +1630,27 @@ def _report_state(report: Any) -> dict[str, Any]:
 
 
 def compare_reports(
-    a: Union[BenchmarkReport, Mapping[str, Any]], b: Union[BenchmarkReport, Mapping[str, Any]]
+    a: Union[BenchmarkReport, Mapping[str, Any]],
+    b: Union[BenchmarkReport, Mapping[str, Any]],
+    *,
+    same_records: bool = True,
 ) -> dict[str, dict[str, Optional[float]]]:
     """``b - a`` per slice and metric, for two reports of the same split and
-    metric identity, the same model revisions and prompt identities, and —
-    when both record it — the same sample set (a :class:`BenchmarkReport` or
-    a saved report's state); anything else raises :class:`BenchmarkError`. A
-    metric unavailable on either side has no delta.
+    metric identity and — when both record it — the same sample set (a
+    :class:`BenchmarkReport` or a saved report's state). With
+    ``same_records=True`` (the default) the scored records must also carry
+    the same model revisions and prompt identities; ``same_records=False``
+    skips that check, to compare two models or two prompts on the same
+    samples. Anything else raises :class:`BenchmarkError`. A metric
+    unavailable on either side has no delta.
 
     A report saved before ``report_version`` 2 (NNx 0.5.0 or earlier) did not
     digest sample inputs or record revisions and prompt identities: compared
     with a newer report, only the split and metric identity are checked,
     with a ``UserWarning``. Two such reports are checked as NNx 0.5.0
     checked them."""
+    if not isinstance(same_records, bool):
+        raise BenchmarkError(f"same_records must be a bool, got {same_records!r}")
     left, right = _report_state(a), _report_state(b)
     if left["split"] != right["split"]:
         raise BenchmarkError(f"the reports cover different splits: {left['split']!r} and {right['split']!r}")
@@ -1661,11 +1673,12 @@ def compare_reports(
             raise BenchmarkError(
                 f"the reports scored different samples of split {left['split']!r}: {sets[0]} and {sets[1]}"
             )
-        # A report without the key recorded no revision or prompt, which is the same as none.
-        for key, what in (("revisions", "model revisions"), ("prompt_identities", "prompt identities")):
-            recorded = (list(left.get(key) or []), list(right.get(key) or []))
-            if recorded[0] != recorded[1]:
-                raise BenchmarkError(f"the reports scored with different {what}: {recorded[0]} and {recorded[1]}")
+        if same_records:
+            # A report without the key recorded no revision or prompt, which is the same as none.
+            for key, what in (("revisions", "model revisions"), ("prompt_identities", "prompt identities")):
+                recorded = (list(left.get(key) or []), list(right.get(key) or []))
+                if recorded[0] != recorded[1]:
+                    raise BenchmarkError(f"the reports scored with different {what}: {recorded[0]} and {recorded[1]}")
     deltas: dict[str, dict[str, Optional[float]]] = {}
     for name in sorted(set(left["slices"]) & set(right["slices"])):
         row = {}

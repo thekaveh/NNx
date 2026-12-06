@@ -661,7 +661,8 @@ print(report.text())
     - the same metric identity (metric set, `epsilon`, `n_bins`, policy);
     - the same model revisions and prompt identities (the distinct values
       the scored records carry; a report that records none matches only one
-      that records none);
+      that records none), unless you pass `same_records=False` to compare
+      two models or two prompts on the same samples;
     - the same sample set (a digest of the samples' ids, questions, inputs,
       labels and slicing), when both reports record it.
 

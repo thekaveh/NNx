@@ -77,6 +77,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 ### Added
 
 - **Pruning takes several layer patterns.** `magnitude_prune(net, sparsity, *layer_patterns)` and `semi_structured_24(net, *layer_patterns)` accept fnmatch globs positionally, as `apply_lora_to` does; the `layer_pattern` keyword still works and joins them.
+- **`compare_reports(..., same_records=False)` compares reports whose records carry different model revisions or prompt identities.** The split, metric identity and sample set must still match, so two models or two prompts can be compared on the same samples. The default (`same_records=True`) keeps refusing them.
 - **`NoiseSchedule.q_sample(x_0, t, eps)`.** The DDPM forward process, shared by `diffusion_train_step_factory` and `diffusion_objective`; custom diffusion steps can call it too.
 - **`on_optimizer_update` fires on every training path.** The default step, a step function that calls `ctx.report_update()` and `Trainer` step functions now call `Callback.on_optimizer_update` once per committed update, as objective runs do. Outside an objective run the event's `loss` is `None` and `losses` is empty.
 
