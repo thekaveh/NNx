@@ -118,3 +118,54 @@ def test_train_bpe_keeps_an_unknown_token_for_unseen_characters():
     tk = train_bpe(texts=["hello world"] * 20, vocab_size=60, special_tokens=["<pad>", "<eos>"])
     assert tk.token_to_id("<pad>") == 0 and tk.token_to_id("<unk>") is not None
     assert tk.token_to_id("<unk>") in tk.encode("hello zzq!").ids  # an unseen character encodes as <unk>
+
+
+class _RecordingTokenizer:
+    """Stands in for a Tokenizer in NNTokenizerParams.of, which only calls save(path): records the path it was
+    given and writes the real tokenizer there, or fails after a partial write."""
+
+    def __init__(self, tokenizer, fail: bool = False):
+        self.tokenizer, self.fail, self.paths = tokenizer, fail, []
+
+    def save(self, path):
+        self.paths.append(path)
+        if self.fail:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("trunc")
+            raise RuntimeError("disk full")
+        self.tokenizer.save(path)
+
+
+def test_of_writes_through_a_unique_flushed_partial_file(tmp_path, monkeypatch):
+    import nnx.nn.params.nn_run as nn_run
+
+    flushed = []
+    real_fsync_file = nn_run._fsync_file
+    monkeypatch.setattr(nn_run, "_fsync_file", lambda path: flushed.append(path) or real_fsync_file(path))
+    tk = train_bpe(files=None, vocab_size=64, texts=_tiny_corpus())
+    recording = _RecordingTokenizer(tk)
+    target = tmp_path / "tok.json"
+    NNTokenizerParams.of(tokenizer=recording, path=str(target))
+    written = os.path.basename(recording.paths[0])
+    assert written.startswith(".tok.json.") and written.endswith(".partial")
+    assert flushed == recording.paths  # flushed before the rename
+    assert sorted(os.listdir(tmp_path)) == ["tok.json"]
+    assert NNTokenizerParams.from_state({"path": str(target)}).vocab_size == tk.get_vocab_size()
+
+
+def test_of_leaves_a_file_named_like_the_old_temporary_alone(tmp_path):
+    (tmp_path / "tok.json.tmp").write_text("someone else's", encoding="utf-8")
+    tk = train_bpe(files=None, vocab_size=64, texts=_tiny_corpus())
+    NNTokenizerParams.of(tokenizer=tk, path=str(tmp_path / "tok.json"))
+    assert (tmp_path / "tok.json.tmp").read_text(encoding="utf-8") == "someone else's"
+
+
+def test_a_failed_save_keeps_the_previous_tokenizer_and_leaves_no_partial(tmp_path):
+    tk = train_bpe(files=None, vocab_size=64, texts=_tiny_corpus())
+    target = tmp_path / "tok.json"
+    NNTokenizerParams.of(tokenizer=tk, path=str(target))
+    previous = target.read_bytes()
+    with pytest.raises(RuntimeError, match="disk full"):
+        NNTokenizerParams.of(tokenizer=_RecordingTokenizer(tk, fail=True), path=str(target))
+    assert target.read_bytes() == previous
+    assert sorted(os.listdir(tmp_path)) == ["tok.json"]
