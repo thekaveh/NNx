@@ -141,3 +141,166 @@ def test_resolve_metric_with_provenance_reports_rejected_fields():
 
     assert _resolve_metric_with_provenance(_edp(), _edp()) == (None, None, ())
     assert _resolve_metric_with_provenance(None, _edp(error=None, loss=0.3)) == (0.3, "train_edp.loss", ())
+
+
+# --- FEAT-144: classification records from confusion counts ------------------------------------------
+
+
+def _f1_from_counts() -> bool:
+    """scikit-learn 1.4 and later compute F1 from the counts, as ``nnx._confusion``
+    does; 1.3 computed it from the rounded precision and recall."""
+    import sklearn
+
+    return tuple(int(part) for part in sklearn.__version__.split(".")[:2]) >= (1, 4)
+
+
+needs_f1_from_counts = pytest.mark.skipif(not _f1_from_counts(), reason="scikit-learn < 1.4 rounds F1 differently")
+
+
+def _scikit_learn_scores(Y, Y_hat):
+    """``(accuracy, precision, recall, f1)`` as NNEvaluationDataPoint.of computed them before FEAT-144."""
+    from sklearn import metrics
+
+    return (
+        float(metrics.accuracy_score(y_true=Y, y_pred=Y_hat)),
+        float(metrics.precision_score(y_true=Y, y_pred=Y_hat, average="macro", zero_division=0)),
+        float(metrics.recall_score(y_true=Y, y_pred=Y_hat, average="macro", zero_division=0)),
+        float(metrics.f1_score(y_true=Y, y_pred=Y_hat, average="macro", zero_division=0)),
+    )
+
+
+@needs_f1_from_counts
+@pytest.mark.parametrize("labels", ["classes", "column", "indicators", "sparse-ids"])
+def test_counted_scores_equal_scikit_learn_bit_for_bit(labels):
+    """FEAT-144: confusion counts reproduce scikit-learn's accuracy and macro
+    precision / recall / f1 exactly (``==``, not approx) on the label
+    arrays the training steps and evaluate() pass to ``of()``."""
+    import numpy as np
+
+    from nnx.nn.params.nn_evaluation_data_point import _counted_scores
+
+    rng = np.random.default_rng(144)
+    for _ in range(100):
+        rows = int(rng.integers(1, 200))
+        if labels == "classes":
+            classes = int(rng.integers(1, 40))
+            Y = rng.integers(0, classes, rows)
+            Y_hat = np.where(rng.random(rows) < rng.random(), Y, rng.integers(0, classes, rows))
+        elif labels == "column":
+            Y, Y_hat = rng.integers(0, 2, (rows, 1)), rng.integers(0, 2, (rows, 1))
+        elif labels == "indicators":
+            Y = rng.integers(0, 2, (rows, int(rng.integers(2, 8))))
+            Y_hat = np.where(rng.random(Y.shape) < 0.7, Y, 1 - Y)
+        else:
+            Y = rng.integers(0, 300_000, rows)  # above the dense-count limit (2**18)
+            Y_hat = np.where(rng.random(rows) < 0.5, Y, rng.integers(0, 300_000, rows))
+        assert _counted_scores(Y, Y_hat) == _scikit_learn_scores(Y, Y_hat)
+
+
+def test_labels_counts_do_not_cover_still_go_through_scikit_learn():
+    """FEAT-144: float, bool, unequal-shape, non-0/1 indicator, 3-D and empty
+    labels are not counted, so scikit-learn checks them and raises its own
+    errors, as before."""
+    import numpy as np
+
+    from nnx import NNEvaluationDataPoint
+    from nnx.nn.params.nn_evaluation_data_point import _counted_scores
+
+    uncovered = [
+        (np.array([0.0, 1.0]), np.array([0, 1])),
+        (np.array([True, False]), np.array([True, True])),
+        (np.array([[0], [1]]), np.array([0, 1])),
+        (np.array([[0, 2], [1, 0]]), np.array([[0, 2], [1, 0]])),
+        (np.zeros((2, 2, 2), dtype=np.int64), np.zeros((2, 2, 2), dtype=np.int64)),
+        (np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)),
+    ]
+    for Y, Y_hat in uncovered:
+        assert _counted_scores(Y, Y_hat) is None
+    with pytest.raises(ValueError, match="continuous"):
+        NNEvaluationDataPoint.of(Y=np.array([0, 1]), Y_hat=np.array([0.5, 1.0]))
+    micro = NNEvaluationDataPoint.of(Y=np.array([0, 1, 1]), Y_hat=np.array([0, 1, 0]), average="micro")
+    assert micro.f1 == micro.accuracy == pytest.approx(2 / 3)  # other averages: scikit-learn, unchanged
+
+
+def _feat144_run(tmp_path, monkeypatch, case):
+    """A seeded 4-epoch fit with validation and uneven batches ([16, 16, 16, 16, 6])."""
+    import torch
+    from torch.utils.data import DataLoader, TensorDataset
+
+    from nnx import (
+        Activations,
+        Devices,
+        Losses,
+        Nets,
+        NNModel,
+        NNModelParams,
+        NNOptimParams,
+        NNParams,
+        NNTrainParams,
+        TaskSpec,
+        set_seed,
+    )
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
+    generator = torch.Generator().manual_seed(144)
+    X = torch.randn(70, 6, generator=generator)
+    task = None
+    if case == "bce-indicators":  # (N, 3) 0/1 indicator rows, no task
+        Y = (torch.rand(70, 3, generator=generator) > 0.5).float()
+        loss, output_dim = Losses.BINARY_CROSS_ENTROPY, 3
+    else:  # 4 classes, every 7th target ignored
+        Y = torch.randint(0, 4, (70,), generator=generator)
+        Y[::7] = -100
+        loss, output_dim = Losses.CROSS_ENTROPY, 4
+        if case == "categorical-task":
+            task = TaskSpec.categorical(4, ignore_index=-100)
+    set_seed(0)  # the same initial weights in every call
+    net_params = NNParams(
+        input_dim=6, output_dim=output_dim, hidden_dims=[8], dropout_prob=0.0, activation=Activations.RELU
+    )
+    model = NNModel(
+        net_params=net_params,
+        params=NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=loss, task=task),
+    )
+    loader = DataLoader(TensorDataset(X, Y), batch_size=16)
+    optim = NNOptimParams.builder().adam(max_lr=1e-2).build()
+    return model.train(params=NNTrainParams(n_epochs=4, seed=0, train_loader=loader, val_loader=loader, optim=optim))
+
+
+@needs_f1_from_counts
+@pytest.mark.parametrize("case", ["default", "categorical-task", "bce-indicators"])
+def test_recorded_values_are_bit_identical_to_scikit_learn_records(tmp_path, monkeypatch, case):
+    """FEAT-144: a fit whose records come from confusion counts writes exactly
+    the records (every field, ``==``) and the run id of the same fit scored
+    by scikit-learn."""
+    import nnx.nn.params.nn_evaluation_data_point as edp_module
+
+    counted = _feat144_run(tmp_path / "counts", monkeypatch, case)
+    monkeypatch.setattr(edp_module, "_counted_scores", lambda Y, Y_hat: None)  # every record through scikit-learn
+    scored = _feat144_run(tmp_path / "sklearn", monkeypatch, case)
+    assert counted.id == scored.id
+    assert len(counted.idps) == len(scored.idps) == 20
+    for mine, theirs in zip(counted.idps, scored.idps, strict=True):
+        assert mine.train_edp.state() == theirs.train_edp.state()
+        assert (mine.val_edp is None) == (theirs.val_edp is None)
+        if mine.val_edp is not None:
+            assert mine.val_edp.state() == theirs.val_edp.state()
+    assert counted.idps[0].train_edp.accuracy is not None
+
+
+@pytest.mark.parametrize("case", ["default", "categorical-task", "bce-indicators"])
+def test_training_and_validation_records_never_call_scikit_learn(tmp_path, monkeypatch, case):
+    """FEAT-144: the per-batch training records and the validation records of
+    integer labels are built without scikit-learn (it took 87-89% of a small
+    model's step)."""
+    import nnx.nn.params.nn_evaluation_data_point as edp_module
+
+    class _NoScikitLearn:
+        def __getattr__(self, name):
+            raise AssertionError(f"sklearn.metrics.{name} was called")
+
+    monkeypatch.setattr(edp_module, "metrics", _NoScikitLearn())
+    run = _feat144_run(tmp_path, monkeypatch, case)
+    assert all(idp.train_edp.accuracy is not None for idp in run.idps)

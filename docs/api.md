@@ -12122,7 +12122,9 @@ Per-batch / per-epoch evaluation metrics.
 
 ```text
 The four classification fields (f1, recall, accuracy, precision) are
-computed by `of()` via sklearn. `loss` and `error` are typically
+computed by `of()`: from confusion counts for integer class labels and
+0/1 indicator rows, through scikit-learn for any other labels, with
+the same values either way. `loss` and `error` are typically
 attached after the fact by NNModel during training / evaluation.
 
 `extra` is a free-form dict of user-supplied custom metric names to
@@ -12189,6 +12191,11 @@ of user-supplied custom metrics, called as ``fn(Y, Y_hat)`` — truth
 first, decoded predictions second — once on the arrays passed here
 (one batch in the default training step, the aggregate in
 `NNModel.evaluate`) and stored in the returned object's `extra` dict.
+
+With ``average="macro"``, integer class labels and 0/1 indicator
+rows are scored from confusion counts, which give scikit-learn's
+values bit for bit without its per-call input checks (FEAT-144);
+any other labels or average go through scikit-learn.
 ```
 
 ##### `nnx.nn.params.nn_evaluation_data_point.NNEvaluationDataPoint.mean_of`
