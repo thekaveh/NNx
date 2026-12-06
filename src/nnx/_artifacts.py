@@ -19,7 +19,6 @@ import hashlib
 import json
 import math
 import os
-import tempfile
 from collections.abc import Callable, Iterable, Mapping
 from functools import cached_property
 from typing import Any, Optional, TypeVar, Union, cast
@@ -224,31 +223,25 @@ def file_sha256(path: str) -> str:
     return file_digest(path)[0]
 
 
-def _created_file_mode() -> int:
-    """The mode ``open(path, "w")`` creates a file with under the current umask."""
-    umask = os.umask(0)  # read once at import: os.umask is process-wide
-    os.umask(umask)
-    return 0o666 & ~umask
-
-
-_CREATED_FILE_MODE = _created_file_mode()
-
-
 def atomic_torch_save(obj: Any, path: Union[str, os.PathLike[str]]) -> None:
-    """``torch.save(obj, path)`` written to a temporary file beside ``path``, flushed to disk, then
-    renamed onto ``path``. A failure removes the temporary file and leaves ``path`` as it was, so a
-    reader never sees a truncated file under the final name."""
+    """``torch.save(obj, path)`` through a partial file beside ``path``, as
+    ``NNModel.export_state_dict`` writes. The partial is created under the
+    umask in force now (the mode a plain write gives), flushed to stable
+    storage (``F_FULLFSYNC`` on macOS; a filesystem that cannot flush is
+    tolerated, a real I/O error raises), given an existing ``path``'s
+    permission bits so a re-save never widens them, and renamed onto
+    ``path``. A failure removes the partial and leaves ``path`` as it was,
+    so a reader never sees a truncated file under the final name."""
     import torch  # lazy: this module is imported by modules that do not need torch
 
+    # lazy: the run module is heavy and imports modules that import this one
+    from .nn.params.nn_run import _commit_partial, _discard_partial, _reserve_partial
+
     target = os.fspath(path)
-    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(target)}.", dir=os.path.dirname(os.path.abspath(target)))
+    partial = _reserve_partial(target)
     try:
-        with os.fdopen(fd, "wb") as handle:
-            torch.save(obj, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(tmp, _CREATED_FILE_MODE)  # what a plain write gives, not mkstemp's 0600
-        os.replace(tmp, target)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+        torch.save(obj, partial)
+        _commit_partial(partial, target)
+    except BaseException:
+        _discard_partial(partial)
+        raise
