@@ -58,16 +58,26 @@ class Callback:
         pass
 
     def on_optimizer_update(self, ctx: _CallbackContext, event: Any) -> None:
-        """Called once per committed optimizer update of an objective run
-        — never per microbatch, for an all-masked window or a
-        skipped step. ``event`` is a detached ``nnx.objectives.UpdateEvent``
-        (optimizer name, its update index, epoch / batch, microbatches,
-        loss values); ``ctx.update_count`` is the run's committed-update
-        count."""
+        """Called once per committed optimizer update, on every training
+        path: the default step, a ``train_step_fn`` that calls
+        ``ctx.report_update()``, an objective run, and ``Trainer`` step
+        functions (once per ``ctx.report_update(name)``) — never per
+        microbatch, for an all-masked window or a skipped step. ``event``
+        is a detached ``nnx.objectives.UpdateEvent`` (optimizer name, its
+        update index, epoch / batch, microbatches, loss values; ``loss`` is
+        ``None`` and ``losses`` empty outside an objective run);
+        ``ctx.update_count`` is the event's ``update_idx``."""
 
     def checkpoint_transforms(self) -> tuple[NNCheckpointTransform, ...]:
         """Completed topology transforms to persist on the final checkpoint."""
         return ()
+
+
+def _hooks_updates(callback: Any) -> bool:
+    """Whether ``callback``'s type overrides ``Callback.on_optimizer_update``
+    (FEAT-153): only such callbacks make a step judge its update."""
+    hook = getattr(type(callback), "on_optimizer_update", None)
+    return callable(hook) and hook is not Callback.on_optimizer_update
 
 
 def _changes_topology(callback: Any) -> bool:

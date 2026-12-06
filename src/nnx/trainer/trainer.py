@@ -51,7 +51,7 @@ from .._scheduler_clock import (
     step_scheduler,
     uses_update_clock,
 )
-from .._update_engine import check_scaler_ownership, warn_unowned_trainables
+from .._update_engine import UpdateEvent, check_scaler_ownership, warn_unowned_trainables
 from .._warnings import _warn_at_user_frame
 from ..components import ComponentRegistry
 from ..history import HistoryJournal, _check_history, _dispatch_epoch_end, _training_history
@@ -278,21 +278,21 @@ def _step_schedulers(scheds, val_edp, train_edp, *, epoch_idx: int, record: Opti
             step_scheduler(sched)
 
 
-def _refuse_update_listeners(ctx: Any) -> None:
-    """Update-boundary listeners and ``ctx.stop_at_update`` are an
-    NNModel.train feature; under Trainer.train they would silently never
-    fire. Checked after each callback dispatch, so a late registration is
-    refused too."""
+def _refuse_update_stop(ctx: Any) -> None:
+    """``ctx.stop_at_update`` is an NNModel.train feature: under Trainer.train it
+    would silently never stop. Checked after each callback dispatch and
+    update, so a late request is refused too."""
     if ctx.stop_at_update:
         raise ValueError(
             "a callback set ctx.stop_at_update, which Trainer.train does not deliver: Trainer has no "
             "update-boundary stop; set ctx.should_stop in on_epoch_end, or train with NNModel.train"
         )
-    if ctx.update_listeners:
-        raise ValueError(
-            "a callback registered ctx.update_listeners, which Trainer.train does not deliver: use "
-            "Callback.on_optimizer_update, or train with NNModel.train"
-        )
+
+
+def _call_update_listeners(ctx: Any) -> None:
+    """Tell ``ctx.update_listeners`` of one committed update (FEAT-153)."""
+    for listener in list(ctx.update_listeners):
+        listener(ctx)
 
 
 class Trainer:
@@ -710,7 +710,8 @@ class Trainer:
 
                 def _dispatch_and_refuse(event: Any) -> None:
                     _dispatch_update(normalized_callbacks, ctx, event)
-                    _refuse_update_listeners(ctx)  # a stop or listener set at an update is refused there
+                    _call_update_listeners(ctx)
+                    _refuse_update_stop(ctx)  # a stop set at an update is refused there
 
                 engine.listeners.append(_dispatch_and_refuse)
                 # After the callbacks, which see the learning rate the update was
@@ -720,15 +721,35 @@ class Trainer:
                 )
                 ctx.update_count = engine.commits
 
+            # FEAT-153: a step function's reported updates reach the callbacks
+            # and update listeners too, counted per optimizer name.
+            reported = dict.fromkeys(optimizers, 0)
+            window_starts = dict.fromkeys(optimizers, 0)
+            where = {"epoch": 0, "batch": 0}
+
             def report_update(name: str) -> None:
                 if name not in optimizers:
                     raise ValueError(
                         f"report_update({name!r}): no optimizer of that name; this Trainer has {sorted(optimizers)}"
                     )
                 resume_window.close()  # an update NNx sees: a resume's rollback window ends (#507)
+                reported[name] += 1
+                event = UpdateEvent(
+                    optimizer=name,
+                    update_idx=reported[name],
+                    epoch_idx=where["epoch"],
+                    batch_idx=where["batch"],
+                    microbatches=where["batch"] - window_starts[name] + 1,
+                    losses={},
+                    loss=None,
+                )
+                window_starts[name] = where["batch"] + 1
+                _dispatch_update(normalized_callbacks, ctx, event)  # before the clock steps the schedule
                 clock = clocks.get(name)
                 if clock is not None:
                     clock.committed()
+                _call_update_listeners(ctx)
+                _refuse_update_stop(ctx)
 
             records = _training_history(run, history)  # FEAT-036: eager list or bounded journal
             ctx.history_retention = history.retention if history is not None else None
@@ -761,7 +782,7 @@ class Trainer:
             resume_window,
         ):
             callback_lifecycle.start()
-            _refuse_update_listeners(ctx)
+            _refuse_update_stop(ctx)
             # FEAT-005: reset hooks have run once; restore the validated
             # component states (all-or-nothing) before the first resumed epoch.
             if resumed.component_plan is not None:
@@ -789,7 +810,7 @@ class Trainer:
                 _set_loader_epoch(params.train_loader, idx_epoch)
                 for cb in normalized_callbacks:
                     cb.on_epoch_begin(ctx)
-                _refuse_update_listeners(ctx)
+                _refuse_update_stop(ctx)
                 warn_unowned_trainables(self.model.net, optimizers.values(), unowned_warned)
 
                 records.begin_epoch()
@@ -840,6 +861,9 @@ class Trainer:
                             epoch_idx=idx_epoch,
                             report_update=report_update,
                         )
+                        if idx_batch == 0:
+                            window_starts.update(dict.fromkeys(window_starts, 0))
+                        where["epoch"], where["batch"] = idx_epoch, idx_batch
                         train_edp = trainer_step_fn(step_ctx)
                         # #507: a custom step may never report an update, so its
                         # first return closes the window; an objective's closes
@@ -908,7 +932,7 @@ class Trainer:
                 # ctx.idps: the running list, or the journal's window (the whole
                 # history, read back, for a callback declaring history_access="full").
                 _dispatch_epoch_end(normalized_callbacks, ctx, records)
-                _refuse_update_listeners(ctx)
+                _refuse_update_stop(ctx)
 
                 # NNModel.train's epoch commit (#536): history, then LAST (the
                 # commit marker), phase / BEST and the deferred writes; the

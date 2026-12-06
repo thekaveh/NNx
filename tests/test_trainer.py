@@ -1333,6 +1333,21 @@ def _two_step(ctx: TrainerStepContext) -> NNEvaluationDataPoint:
     return NNEvaluationDataPoint(loss=float(loss.detach()), error=float(loss.detach()))
 
 
+def _two_reporting_step(ctx: TrainerStepContext) -> NNEvaluationDataPoint:
+    model = ctx.model
+    model.net.train()
+    for optimizer in ctx.optimizers.values():
+        optimizer.zero_grad()
+    (x,), y = model.net.unpack_batch(ctx.batch)
+    loss = model.loss_fn(model.net(x), y)
+    loss.backward()
+    for optimizer in ctx.optimizers.values():
+        optimizer.step()
+    ctx.report_update("body")
+    ctx.report_update("head")
+    return NNEvaluationDataPoint(loss=float(loss.detach()), error=float(loss.detach()))
+
+
 def test_two_optimizer_trainer_resume_matches_the_continuous_run(tmp_path, monkeypatch):
     from nnx import Checkpoints, NNCheckpoint
 
@@ -1716,38 +1731,39 @@ def test_lr_monitor_keeps_one_history_entry_per_epoch_on_the_update_clock(tmp_pa
     assert monitor.history[-1] == pytest.approx(monitor.update_history[-1][1])
 
 
-def test_trainer_refuses_update_listeners_it_would_never_call(tmp_path, monkeypatch):
-    """Update-boundary listeners (and ctx.stop_at_update) are an
-    NNModel.train feature; under Trainer they would silently never fire."""
+def test_trainer_calls_update_listeners(tmp_path, monkeypatch):
+    """Update listeners are delivered under Trainer too: each committed update
+    (each ``ctx.report_update(name)``) calls them (FEAT-153)."""
     from nnx import Callback
+
+    seen: list[int] = []
 
     class Listening(Callback):
         def on_train_begin(self, ctx) -> None:
-            ctx.update_listeners.append(lambda ctx: None)
+            ctx.update_listeners.append(lambda ctx: seen.append(ctx.committed_updates))
 
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(ValueError, match="update_listeners"):
-        Trainer(_gan_like_model()).train(_two_optimizer_params(1), trainer_step_fn=_two_step, callbacks=[Listening()])
+    run = Trainer(_gan_like_model()).train(
+        _two_optimizer_params(1), trainer_step_fn=_two_reporting_step, callbacks=[Listening()]
+    )
+    assert len(seen) == 2 * len(run.idps)
 
 
 @pytest.mark.parametrize("hook", ["on_epoch_begin", "on_epoch_end"])
-def test_trainer_refuses_a_late_update_listener_or_stop(hook, tmp_path, monkeypatch):
-    """A listener appended (or stop_at_update set) after training began is
-    refused at the next dispatch, never silently ignored."""
+def test_trainer_refuses_a_late_stop_at_update(hook, tmp_path, monkeypatch):
+    """ctx.stop_at_update set after training began is refused at the next
+    dispatch, never silently ignored: Trainer has no update-boundary stop."""
     from nnx import Callback
 
     class Late(Callback):
         pass
 
     def register(self, ctx) -> None:
-        if hook == "on_epoch_begin":
-            ctx.update_listeners.append(lambda ctx: None)
-        else:
-            ctx.stop_at_update = True
+        ctx.stop_at_update = True
 
     setattr(Late, hook, register)
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(ValueError, match="update_listeners|stop_at_update"):
+    with pytest.raises(ValueError, match="stop_at_update"):
         Trainer(_gan_like_model()).train(_two_optimizer_params(2), trainer_step_fn=_two_step, callbacks=[Late()])
 
 
@@ -1877,7 +1893,7 @@ def test_a_refused_train_or_epoch_begin_after_a_resume_leaves_the_model_unchange
         pass
 
     def register(self, ctx) -> None:
-        ctx.update_listeners.append(lambda ctx: None)
+        ctx.stop_at_update = True
 
     setattr(Listening, hook, register)
 
@@ -1888,7 +1904,7 @@ def test_a_refused_train_or_epoch_begin_after_a_resume_leaves_the_model_unchange
     resumed = _two_optimizer_params(2, run_id=first.id, mode=mode)  # its loader seeds: build it first
     torch.manual_seed(123)
     rng = torch.get_rng_state()
-    with pytest.raises(ValueError, match="update_listeners"):
+    with pytest.raises(ValueError, match="stop_at_update"):
         Trainer(model).train(params=resumed, trainer_step_fn=_two_step, callbacks=[Listening()])
     assert all(torch.equal(value, before[key]) for key, value in model.net.state_dict().items())
     assert torch.equal(torch.get_rng_state(), rng)
