@@ -33,6 +33,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **Classification records are scored from confusion counts.** `NNEvaluationDataPoint.of` computes `accuracy`, `f1`, `recall` and `precision` for integer class labels and 0/1 indicator rows from confusion counts instead of calling scikit-learn, so the default step's per-batch records, objectives' records and `evaluate()` no longer pay scikit-learn's input checks: scoring a 32-row, 3-class record takes about 40 µs instead of about 1.9 ms on a laptop CPU. The values are scikit-learn's bit for bit (with scikit-learn 1.3, `f1` can differ in the last bit). Run ids are unchanged; other labels still go through scikit-learn.
 - **`Trainer.train` calls update listeners.** A callback that appends to `ctx.update_listeners` is called after each committed update instead of being refused. `ctx.stop_at_update` stays refused under `Trainer`.
 - **`UpdateEvent.loss` is `Optional[float]`.** It is `None` for an update that reports no loss terms.
+- **Transformer attention lets SDPA apply the causal mask.** A full forward and a prefill call `scaled_dot_product_attention` with `is_causal=True` instead of a float mask, so CUDA can choose FlashAttention, and a one-token decode step builds no mask. Only several new tokens over a cache still build the explicit mask. Outputs are unchanged.
 
 ### Fixed
 

@@ -173,15 +173,24 @@ def multi_head_causal_attention(
     q: torch.Tensor,
     k: torch.Tensor,
     v: torch.Tensor,
-    mask: torch.Tensor,
+    mask: Optional[torch.Tensor],
     dropout_p: float = 0.0,
+    *,
+    is_causal: bool = False,
 ) -> torch.Tensor:
     """Vanilla scaled-dot-product attention with an additive causal mask.
 
     Shapes:
-      q, k, v: (B, H, T, D_head)
-      mask:    (T, T) — broadcast over batch + head.
-    Returns: (B, H, T, D_head).
+      q:       (B, H, T_q, D_head); k, v: (B, H, T_kv, D_head)
+      mask:    (T_q, T_kv) additive float mask, broadcast over batch +
+               head; or ``None``.
+    Returns: (B, H, T_q, D_head).
+
+    ``is_causal=True`` (with ``mask=None`` and ``T_q == T_kv``) applies
+    the square causal mask inside SDPA, so PyTorch may pick a fused
+    kernel (FlashAttention on CUDA refuses any explicit mask) (FEAT-145).
+    ``mask=None`` with ``is_causal=False`` masks nothing: every query
+    attends to every key, as one decoded token does over its cache.
 
     Implementation note: we deliberately use ``F.scaled_dot_product_attention``
     when no dropout is configured (PyTorch picks the fastest available
@@ -195,7 +204,16 @@ def multi_head_causal_attention(
     because CPU SDPA mis-applies an FP32 mask to FP64 queries at longer
     sequence lengths.
     """
+    if is_causal and mask is not None:
+        raise ValueError("multi_head_causal_attention takes a mask or is_causal=True, not both")
+    if is_causal and q.size(-2) != k.size(-2):
+        raise ValueError(
+            f"is_causal=True needs as many queries as keys, got {q.size(-2)} and {k.size(-2)}; "
+            "pass the trailing rows of build_causal_mask(seq_len=keys) as mask instead"
+        )
     if dropout_p == 0.0:
+        if mask is None:
+            return F.scaled_dot_product_attention(q, k, v, dropout_p=0.0, is_causal=is_causal)
         # PyTorch's SDPA accepts an additive (float) mask. CPU SDPA silently
         # mis-applies a lower-precision float mask to FP64 queries once the
         # sequence reaches the kernel's vector width (T >= 8 on AVX2, T >= 16
@@ -219,10 +237,13 @@ def multi_head_causal_attention(
     # matmul so the caller-facing output dtype (and the following
     # projection) is unchanged. Nothing is detached and the mask's
     # -inf semantics are untouched.
+    if is_causal:
+        mask = build_causal_mask(seq_len=q.size(-2), device=q.device)
     compute_dtype = _accumulation_dtype(q.dtype)
     head_dim = q.size(-1)
     scores = torch.matmul(q.to(compute_dtype), k.to(compute_dtype).transpose(-1, -2)) / (head_dim**0.5)
-    scores = scores + mask.to(compute_dtype)  # additive causal mask
+    if mask is not None:
+        scores = scores + mask.to(compute_dtype)  # additive causal mask
     attn = F.softmax(scores, dim=-1)
     attn = F.dropout(attn, p=dropout_p, training=True)
     return torch.matmul(attn.to(v.dtype), v)
@@ -301,14 +322,22 @@ class MultiHeadCausalAttention(nn.Module):
             k = torch.cat([past_k, k], dim=-2)
             v = torch.cat([past_v, v], dim=-2)
 
-        # Build the additive causal mask. Under the cache path (T_q < T_kv),
-        # only the trailing T_q rows of the full T_kv x T_kv mask apply.
+        # The causal mask (FEAT-145). As many queries as keys (a full forward
+        # or a prefill) is SDPA's own causal case, which keeps a fused kernel
+        # eligible; one decoded token attends to every cached key, so it needs
+        # no mask. Only several new tokens over a cache (T_q < T_kv) need the
+        # trailing T_q rows of the explicit mask.
         kv_len = k.size(-2)
-        mask = build_causal_mask(seq_len=kv_len, device=x.device)
-        if t < kv_len:
-            mask = mask[-t:, :]
+        mask: Optional[torch.Tensor] = None
+        is_causal = False
+        if t == kv_len:
+            is_causal = True
+        elif t > 1:
+            mask = build_causal_mask(seq_len=kv_len, device=x.device)[-t:, :]
 
-        attn_out = multi_head_causal_attention(q, k, v, mask, dropout_p=self.attn_dropout if self.training else 0.0)
+        attn_out = multi_head_causal_attention(
+            q, k, v, mask, dropout_p=self.attn_dropout if self.training else 0.0, is_causal=is_causal
+        )
         # (B, H, T, D_head) -> (B, T, d_model)
         attn_out = attn_out.transpose(1, 2).contiguous().view(b, t, self.d_model)
         out = self.w_o(attn_out)

@@ -469,3 +469,69 @@ def test_manual_attention_under_cpu_autocast_keeps_contract():
     assert out.dtype == torch.bfloat16 and torch.isfinite(out).all()
     out.float().sum().backward()
     assert x.grad is not None and torch.isfinite(x.grad).all()
+
+
+# ---------------- FEAT-145: SDPA is_causal and the unmasked decode ----------------
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64], ids=str)
+@pytest.mark.parametrize("t", [1, 7, 32])
+@pytest.mark.parametrize("dropout_p", [0.0, 0.25])
+def test_is_causal_matches_the_explicit_causal_mask(dtype, t, dropout_p):
+    """is_causal=True gives the output of the square build_causal_mask, on
+    the SDPA path and on the manual dropout path (same dropout seed)."""
+    torch.manual_seed(0)
+    q, k, v = (torch.randn(2, 2, t, 8, dtype=dtype) for _ in range(3))
+    torch.manual_seed(1)
+    causal = multi_head_causal_attention(q, k, v, None, dropout_p=dropout_p, is_causal=True)
+    torch.manual_seed(1)
+    masked = multi_head_causal_attention(q, k, v, build_causal_mask(seq_len=t), dropout_p=dropout_p)
+    tol = {torch.float32: 1e-6, torch.float64: 1e-12}[dtype]
+    torch.testing.assert_close(causal, masked, atol=tol, rtol=tol)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64], ids=str)
+def test_no_mask_lets_one_query_attend_to_every_key(dtype):
+    """One decoded token over a cache: mask=None equals the last row of the
+    causal mask, which allows every key."""
+    torch.manual_seed(0)
+    q = torch.randn(1, 2, 1, 8, dtype=dtype)
+    k, v = (torch.randn(1, 2, 9, 8, dtype=dtype) for _ in range(2))
+    unmasked = multi_head_causal_attention(q, k, v, None)
+    masked = multi_head_causal_attention(q, k, v, build_causal_mask(seq_len=9)[-1:, :])
+    tol = {torch.float32: 1e-6, torch.float64: 1e-12}[dtype]
+    torch.testing.assert_close(unmasked, masked, atol=tol, rtol=tol)
+
+
+def test_is_causal_refuses_a_mask_and_unequal_lengths():
+    q = torch.randn(1, 2, 3, 8)
+    k = torch.randn(1, 2, 5, 8)
+    with pytest.raises(ValueError, match="takes a mask or is_causal=True, not both"):
+        multi_head_causal_attention(q, q, q, build_causal_mask(seq_len=3), is_causal=True)
+    with pytest.raises(ValueError, match="is_causal=True needs as many queries as keys, got 3 and 5"):
+        multi_head_causal_attention(q, k, k, None, is_causal=True)
+
+
+def test_attention_layer_passes_is_causal_and_no_mask_to_sdpa(monkeypatch):
+    """A full forward and a prefill call SDPA with is_causal=True and no
+    mask, one decoded token with neither, and several tokens over a cache
+    with the trailing rows of the explicit mask."""
+    import nnx.nn.net.transformer_layers as layers
+
+    calls = []
+    real_sdpa = layers.F.scaled_dot_product_attention
+
+    def spy(q, k, v, attn_mask=None, dropout_p=0.0, is_causal=False, **kwargs):
+        calls.append((q.size(-2), k.size(-2), None if attn_mask is None else tuple(attn_mask.shape), is_causal))
+        return real_sdpa(q, k, v, attn_mask=attn_mask, dropout_p=dropout_p, is_causal=is_causal, **kwargs)
+
+    monkeypatch.setattr(layers.F, "scaled_dot_product_attention", spy)
+    torch.manual_seed(0)
+    layer = MultiHeadCausalAttention(8, 2, 16).eval()
+    x = torch.randn(1, 6, 8)
+    with torch.no_grad():
+        layer(x)  # full forward
+        _, kv = layer(x[:, :4], use_cache=True)  # prefill
+        _, kv = layer(x[:, 4:5], past_kv=kv, use_cache=True)  # one decoded token
+        layer(x[:, 5:6].repeat(1, 2, 1), past_kv=kv, use_cache=True)  # two tokens over a cache
+    assert calls == [(6, 6, None, True), (4, 4, None, True), (1, 5, None, False), (2, 7, (2, 7), False)]
