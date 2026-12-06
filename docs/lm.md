@@ -422,7 +422,10 @@ offline.
   `metrics["perplexity"]` — not `exp` of a smoothed or batch-averaged loss.
 - **Attention dropout and reduced precision** — with `attn_dropout=0` (or in
   eval mode), attention runs through `torch.nn.functional.scaled_dot_product_attention`.
-  A nonzero `attn_dropout` in train mode takes the manual, seed-deterministic
+  A full forward and a prefill pass `is_causal=True` and no mask tensor, so
+  PyTorch may choose FlashAttention on CUDA; a one-token decode step passes no
+  mask, and only several new tokens over a cache pass an explicit mask. A
+  nonzero `attn_dropout` in train mode takes the manual, seed-deterministic
   path.
 
     For FP16/BF16 layers, that path accumulates the scaled scores, additive
@@ -449,8 +452,8 @@ offline.
     checkpoint keys are unchanged.
 
     Double attention is covered too. For FP64 queries, the dropout-free SDPA
-    path upcasts the FP32 additive causal mask (and `PrefixTuner`'s
-    prefix/cache mask) to FP64. CPU `scaled_dot_product_attention` silently
+    path upcasts every explicit FP32 mask (several tokens over a cache, and
+    `PrefixTuner`'s prefix/cache mask) to FP64; the plain causal case passes no mask. CPU `scaled_dot_product_attention` silently
     mis-applies an FP32 mask to FP64 queries once the sequence reaches the
     kernel's vector width (8 tokens on AVX2, 16 on AVX512). FP16/BF16/FP32
     queries are unaffected and receive the mask unchanged.
