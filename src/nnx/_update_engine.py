@@ -100,8 +100,10 @@ class UpdateEvent:
         epoch_idx / batch_idx: where the window closed.
         microbatches: microbatches the update accumulated.
         losses: each term's window value (normalized terms divided by their
-            window-total denominator).
-        loss: the weighted total.
+            window-total denominator); empty for an update that reports no
+            loss terms (the default step and step functions).
+        loss: the weighted total, or ``None`` for an update that reports no
+            loss terms.
     """
 
     optimizer: str
@@ -110,7 +112,7 @@ class UpdateEvent:
     batch_idx: int
     microbatches: int
     losses: Mapping[str, float]
-    loss: float
+    loss: Optional[float]
 
 
 @dataclass

@@ -25,7 +25,7 @@ The diagram has eight layers, top-to-bottom:
 
     Note: the shared `finalize_step` helper lives under the **Specialization subpackages** layer (Layer 4, in `nnx._step_helpers`). Only paradigm, diffusion and embeddings step-fn factories invoke it — not the supervised loop, which has its own inline NaN+clip path.
 
-6. **Callback bus** (orange) — `on_train_begin / on_epoch_begin / on_epoch_end / on_train_end`, plus `on_optimizer_update` in objective runs (§5).
+6. **Callback bus** (orange) — `on_train_begin / on_epoch_begin / on_epoch_end / on_train_end`, plus `on_optimizer_update` once per committed update (§5).
 7. **Callback listeners** (orange) — `EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoardCallback`, `WandbCallback`.
 8. **Persistence** (violet) — `NNRun` writes `run.yaml + idps.csv + metadata.yaml` and `NNCheckpoint` writes `*.pt + *.opt.pt` into `runs/<id>/`.
 
@@ -628,7 +628,7 @@ Out of scope: concurrent writers to one run, mid-epoch recovery (an epoch is the
 
 ## 5. Callbacks
 
-`Callback` has five hooks, each receiving a `_CallbackContext`: `on_train_begin / on_epoch_begin / on_epoch_end / on_train_end`, plus `on_optimizer_update` in objective runs (§6.5):
+`Callback` has five hooks, each receiving a `_CallbackContext`: `on_train_begin / on_epoch_begin / on_epoch_end / on_train_end`, plus `on_optimizer_update` once per committed optimizer update on every training path:
 
 ```python
 ctx.model         # NNModel
@@ -643,7 +643,7 @@ ctx.should_stop   # writable — set True to break out of training
 ctx.failed_before_update  # True in on_train_end if the fit failed before its first update: undo on_train_begin changes
 ```
 
-Built-in callbacks: `EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoardCallback`, `WandbCallback`. Custom callbacks subclass `Callback` and override whichever hooks they need. Objective runs (§6.5) also call `on_optimizer_update(ctx, event)` once per committed optimizer update. Every optimizer's event of a commit fires before any `optimizer_update`-clock scheduler steps.
+Built-in callbacks: `EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoardCallback`, `WandbCallback`. Custom callbacks subclass `Callback` and override whichever hooks they need. Every training path calls `on_optimizer_update(ctx, event)` once per committed optimizer update: the default step, a step function that calls `ctx.report_update()`, an objective run and a `Trainer` step function (per `ctx.report_update(name)`). Outside an objective run the event's `loss` is `None` and `losses` is empty. Every optimizer's event of a commit fires before any `optimizer_update`-clock scheduler steps.
 
 `EarlyStopping` monitors one of four keys: `val_edp.error`, `val_edp.loss`, `train_edp.error`, `train_edp.loss` (or the automatic default, see §6). `mode` only sets the improvement direction for that key; `"min"` (lower is better) is the natural reading of a loss or error. Accuracy / F1 string keys are not accepted; a declared `accuracy` metric is monitored through `MonitorSpec` (§6.4). For example: `EarlyStopping(monitor="val_edp.loss", mode="min", patience=5)`.
 
@@ -711,10 +711,10 @@ also calls each function in `ctx.update_listeners`; a callback appends one in
 training right after that batch. Set in `on_epoch_end`, it stops at that epoch
 boundary.
 
-This is an `NNModel.train` feature. `Trainer.train` refuses a callback that
-registers an update listener; use `on_optimizer_update` there. `Trainer.train`
-dispatches `on_optimizer_update` only in an objective run (§6.5). In a
-step-function run, `report_update` only advances the scheduler clocks.
+`Trainer.train` calls update listeners after each committed update too (each
+`ctx.report_update(name)`, or each optimizer's event in an objective run), and
+refuses `ctx.stop_at_update`: it has no update-boundary stop. Set
+`ctx.should_stop` in `on_epoch_end` there.
 
 On an epoch's last batch, the epoch completes and commits as usual. Inside an
 epoch, the epoch in progress is **discarded, never committed**. LAST, its

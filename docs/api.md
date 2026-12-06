@@ -2764,7 +2764,7 @@ Knowledge distillation as an objective (see `KDObjective`) — the objective cou
 #### `nnx.objectives.UpdateEvent`
 
 ```python
-class nnx.objectives.UpdateEvent(optimizer: 'str', update_idx: 'int', epoch_idx: 'int', batch_idx: 'int', microbatches: 'int', losses: 'Mapping[str, float]', loss: 'float') -> 'None'
+class nnx.objectives.UpdateEvent(optimizer: 'str', update_idx: 'int', epoch_idx: 'int', batch_idx: 'int', microbatches: 'int', losses: 'Mapping[str, float]', loss: 'Optional[float]') -> 'None'
 ```
 
 One committed optimizer update (detached values only).
@@ -2779,8 +2779,10 @@ Attributes:
     epoch_idx / batch_idx: where the window closed.
     microbatches: microbatches the update accumulated.
     losses: each term's window value (normalized terms divided by their
-        window-total denominator).
-    loss: the weighted total.
+        window-total denominator); empty for an update that reports no
+        loss terms (the default step and step functions).
+    loss: the weighted total, or ``None`` for an update that reports no
+        loss terms.
 ```
 
 
@@ -13550,7 +13552,7 @@ No public description is currently available.
 nnx.nn.callbacks.Callback.on_optimizer_update(self, ctx: '_CallbackContext', event: 'Any') -> 'None'
 ```
 
-Called once per committed optimizer update of an objective run — never per microbatch, for an all-masked window or a skipped step. ``event`` is a detached ``nnx.objectives.UpdateEvent`` (optimizer name, its update index, epoch / batch, microbatches, loss values); ``ctx.update_count`` is the run's committed-update count.
+Called once per committed optimizer update, on every training path: the default step, a ``train_step_fn`` that calls ``ctx.report_update()``, an objective run, and ``Trainer`` step functions (once per ``ctx.report_update(name)``) — never per microbatch, for an all-masked window or a skipped step. ``event`` is a detached ``nnx.objectives.UpdateEvent`` (optimizer name, its update index, epoch / batch, microbatches, loss values; ``loss`` is ``None`` and ``losses`` empty outside an objective run); ``ctx.update_count`` is the event's ``update_idx``.
 
 ##### `nnx.nn.callbacks.Callback.checkpoint_transforms`
 

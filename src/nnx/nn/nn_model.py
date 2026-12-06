@@ -43,7 +43,7 @@ from .._scheduler_clock import (
     refuse_optimizer_name,
     uses_update_clock,
 )
-from .._update_engine import gradients_finite, scaler_step, warn_unowned_trainables
+from .._update_engine import UpdateEvent, gradients_finite, scaler_step, warn_unowned_trainables
 from .._validation import is_sha256_hex
 from .._warnings import _warn_at_user_frame
 from ..compilation import CompileSpec, _CompileHolder, _CompileSession
@@ -5788,6 +5788,21 @@ class NNModel(_HubMixinBase):
                         listener_errors.append(error)
                         break
 
+            # FEAT-153: the callbacks that override on_optimizer_update hear
+            # every committed update, not only an objective's.
+            from .callbacks import _hooks_updates
+
+            hooked = any(_hooks_updates(cb) for cb in normalized_callbacks)
+
+            def _deliver(event: UpdateEvent) -> None:
+                if not ddp_listening:
+                    _dispatch_update(normalized_callbacks, ctx, event)
+                    return
+                try:  # #540: held until the batch's stop gather, as a listener's error
+                    _dispatch_update(normalized_callbacks, ctx, event)
+                except Exception as error:
+                    listener_errors.append(error)
+
             class _ReportUpdate:
                 """The step's ``report_update``: the clock's (refusing an
                 optimizer name, as ever), then the update listeners. ``listening``
@@ -5797,21 +5812,47 @@ class NNModel(_HubMixinBase):
 
                 def __init__(self) -> None:
                     self.skipped_windows = 0
+                    self.epoch_idx = 0
+                    self.batch_idx = 0
+                    self.window_start = 0  # the open window's first batch
+
+                def at(self, epoch_idx: int, batch_idx: int) -> None:
+                    """Called before each batch's step (FEAT-153)."""
+                    if batch_idx == 0:
+                        self.window_start = 0
+                    self.epoch_idx, self.batch_idx = epoch_idx, batch_idx
 
                 def skip_window(self) -> None:
                     self.skipped_windows += 1
+                    self.window_start = self.batch_idx + 1
 
                 def __call__(self, *names: Any) -> None:
                     # A refused report is no update: refuse before the window
                     # closes, as Trainer checks its name first (#507).
                     refuse_optimizer_name(names)
                     resume_window.close()  # an update NNx sees: a resume's rollback window ends (#507)
+                    if hooked:
+                        # Before the clock steps the schedule: the callbacks see
+                        # the learning rate the update was taken with, as in an
+                        # objective run.
+                        _deliver(
+                            UpdateEvent(
+                                optimizer="default",
+                                update_idx=ctx.committed_updates + 1,
+                                epoch_idx=self.epoch_idx,
+                                batch_idx=self.batch_idx,
+                                microbatches=self.batch_idx - self.window_start + 1,
+                                losses={},
+                                loss=None,
+                            )
+                        )
+                    self.window_start = self.batch_idx + 1
                     clock_report(*names)
                     _announce_update()
 
                 @property
                 def listening(self) -> bool:
-                    return listens(clock_report) or bool(ctx.update_listeners)
+                    return listens(clock_report) or bool(ctx.update_listeners) or hooked
 
             update_reporter = _ReportUpdate()
             report_update: Callable[..., None] = update_reporter
@@ -5905,7 +5946,9 @@ class NNModel(_HubMixinBase):
                     except Exception as caught:
                         start_error = caught
                     ddp_listening = any(
-                        ddp.gather_agreed(bool(ctx.update_listeners), start_error, f"epoch {idx_epoch}'s start")
+                        ddp.gather_agreed(
+                            bool(ctx.update_listeners) or hooked, start_error, f"epoch {idx_epoch}'s start"
+                        )
                     )
                 warn_unowned_trainables(self.net, [optimizer], unowned_warned)  # unfrozen but never trained
 
@@ -5942,6 +5985,7 @@ class NNModel(_HubMixinBase):
                     lr_used = float(optimizer.param_groups[0]["lr"]) if clock is not None else None
                     if compile_session is not None:
                         compile_session.where = {"phase": "train", "epoch": idx_epoch, "batch": idx_batch}
+                    update_reporter.at(idx_epoch, idx_batch)
                     train_edp = step_fn(step_ctx)
                     if not updates_seen:
                         resume_window.close()  # a custom step returned: a later failure keeps its training

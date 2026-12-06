@@ -544,6 +544,36 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
         out["state"] = {k: v.clone() for k, v in m.net.state_dict().items()}
         out["validation_ids"] = validation.ids()
         out["last_keys"] = sorted(NNCheckpoint.load(run.id, Checkpoints.LAST).net_state)
+    elif name in ("update_hooks", "update_hooks_raises"):
+        # FEAT-153: every rank hears each committed update, in order; with the
+        # raising variant, rank 0's error in the hook reaches every rank.
+        seen: list[tuple[int, int]] = []
+
+        class Counting(Callback):
+            distributed = "all"  # rank behaviour under DDP (FEAT-030)
+
+            def on_optimizer_update(self, ctx, event) -> None:
+                seen.append((event.update_idx, event.microbatches))
+
+        class RefusesOnRankZero(Callback):
+            distributed = "all"  # rank behaviour under DDP (FEAT-030)
+
+            def on_optimizer_update(self, ctx, event) -> None:
+                if rank == 0 and event.update_idx == 2:
+                    raise RuntimeError("rank 0 refuses update 2")  # recorded for the test
+
+        callbacks = [Counting()] + ([RefusesOnRankZero()] if name == "update_hooks_raises" else [])
+        m = model()
+        try:
+            run = m.train(
+                params=params(nnx_dist.train_loader(train_set(), batch_size=2, seed=3)),
+                distributed=nnx_dist.DDP(),
+                callbacks=callbacks,
+            )
+            out.update(summary(run))
+        except RuntimeError as error:  # recorded for the test
+            out["error"] = str(error)
+        out["updates"] = seen
     elif name == "local_equivalent":
         # world 1 under torchrun vs. the local path on the same partition
         m = model()

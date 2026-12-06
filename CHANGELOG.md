@@ -31,6 +31,8 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **DPO packs prompts by default.** `dpo_train_step_factory` places each response directly after its valid prompt, so response log-probabilities no longer depend on prompt padding. This changes DPO results for padded prompts. A prompt row with no valid token is now refused at the first step that holds it. Pass `prompt_packing=False` to keep the previous layout, which trains on such rows.
 - **DPO refuses a response with no valid tokens.** `dpo_train_step_factory` raises `ValueError` at the step whose batch holds a chosen or rejected response that is empty or every position `pad_token_id`: its log-prob would be 0 with no gradient yet still count as a pair. Drop such rows before building `NNPreferenceDataset`.
 - **Classification records are scored from confusion counts.** `NNEvaluationDataPoint.of` computes `accuracy`, `f1`, `recall` and `precision` for integer class labels and 0/1 indicator rows from confusion counts instead of calling scikit-learn, so the default step's per-batch records, objectives' records and `evaluate()` no longer pay scikit-learn's input checks: scoring a 32-row, 3-class record takes about 40 µs instead of about 1.9 ms on a laptop CPU. The values are scikit-learn's bit for bit (with scikit-learn 1.3, `f1` can differ in the last bit). Run ids are unchanged; other labels still go through scikit-learn.
+- **`Trainer.train` calls update listeners.** A callback that appends to `ctx.update_listeners` is called after each committed update instead of being refused. `ctx.stop_at_update` stays refused under `Trainer`.
+- **`UpdateEvent.loss` is `Optional[float]`.** It is `None` for an update that reports no loss terms.
 
 ### Fixed
 
@@ -75,6 +77,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 - **Pruning takes several layer patterns.** `magnitude_prune(net, sparsity, *layer_patterns)` and `semi_structured_24(net, *layer_patterns)` accept fnmatch globs positionally, as `apply_lora_to` does; the `layer_pattern` keyword still works and joins them.
 - **`NoiseSchedule.q_sample(x_0, t, eps)`.** The DDPM forward process, shared by `diffusion_train_step_factory` and `diffusion_objective`; custom diffusion steps can call it too.
+- **`on_optimizer_update` fires on every training path.** The default step, a step function that calls `ctx.report_update()` and `Trainer` step functions now call `Callback.on_optimizer_update` once per committed update, as objective runs do. Outside an objective run the event's `loss` is `None` and `losses` is empty.
 
 ## [0.5.0](https://github.com/thekaveh/NNx/compare/v0.4.4...v0.5.0) (2026-11-26)
 

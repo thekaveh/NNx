@@ -1020,3 +1020,33 @@ def test_the_merged_step_agreement_raises_the_same_errors_in_the_same_order(tmp_
     assert set(_VERDICTS) == set(scenarios.VERDICT_CASES)
     for label, expected in _VERDICTS.items():
         assert [rank["cases"][label] for rank in ranks] == expected, label
+
+
+@pytest.fixture(scope="module")
+def update_hooks(tmp_path_factory):
+    ranks = tmp_path_factory.mktemp("ddp-update-hooks")
+    launch("update_hooks", ranks)
+    single = tmp_path_factory.mktemp("ddp-update-hooks-single")
+    launch("update_hooks", single, nproc=1)  # the single-process reference
+    return results(ranks), results(single, nproc=1)
+
+
+def test_every_rank_hears_each_committed_update(update_hooks):
+    """FEAT-153: each rank's on_optimizer_update sees the same update_idx sequence,
+    counted 1..n, as the single-process reference's events."""
+    ranks, (single,) = update_hooks
+    counts = [[idx for idx, _ in rank["updates"]] for rank in ranks]
+    assert counts[0] == counts[1]  # the ranks agree, update for update
+    assert counts[0] == list(range(1, len(counts[0]) + 1))
+    assert len(single["updates"]) > 0
+    assert [idx for idx, _ in single["updates"]] == list(range(1, len(single["updates"]) + 1))
+
+
+def test_a_rank_zero_error_in_the_hook_is_raised_on_every_rank(tmp_path_factory):
+    """FEAT-153: a hook that raises on rank 0 only makes every rank raise the
+    agreed error, with no timeout (#540)."""
+    out = tmp_path_factory.mktemp("ddp-update-hooks-raises")
+    launch("update_hooks_raises", out)
+    for rank in results(out):
+        # the agreed error carries rank 0's message (a listener-error wrapper, or the raw error on rank 0)
+        assert "rank 0 refuses update 2" in rank["error"]
