@@ -250,7 +250,7 @@ def _validate_new_run_id(run_id: str) -> str:
     return run_id
 
 
-def _atomic_write_text(path: str, content: str, *, plain_mode: bool = False) -> None:
+def _atomic_write_text(path: str, content: str, *, plain_mode: bool = False, full_flush: bool = False) -> None:
     """Write `content` to `path` atomically — fsync, rename. A
     KeyboardInterrupt during the rename either leaves the prior file
     intact OR the new file fully written; never a half-written file.
@@ -274,7 +274,11 @@ def _atomic_write_text(path: str, content: str, *, plain_mode: bool = False) -> 
     files stay private. ``plain_mode=True`` (a file the user exports) creates it
     as a plain write creates a file (masked by the umask in force at the write), the mode a plain
     ``open(path, "w")`` gives, and gives it an existing destination's permission
-    bits before the rename, so a re-export never widens them.
+    bits before the rename, so a re-export never widens them. The temporary
+    file is flushed with ``os.fsync``, the policy of run files, which a later
+    directory flush before LAST takes to stable storage (#552).
+    ``full_flush=True`` (a standalone artifact that no later flush covers)
+    flushes it with ``F_FULLFSYNC`` on macOS instead (``_full_fsync``).
     """
     directory = os.path.dirname(os.path.abspath(path))
     prefix = f".{os.path.basename(path)}."
@@ -300,14 +304,19 @@ def _atomic_write_text(path: str, content: str, *, plain_mode: bool = False) -> 
             try:
                 f.write(content)
                 f.flush()
-                try:
-                    os.fsync(raw.fileno())
-                except OSError as error:
-                    # fsync isn't supported on every filesystem (e.g., some
-                    # network mounts): the atomic rename is still useful
-                    # without it. Any other error is a failed write.
-                    if error.errno not in _UNSUPPORTED_FLUSH:
-                        raise
+                if full_flush:
+                    # A standalone artifact: no later flush covers it, so F_FULLFSYNC on macOS
+                    # (_full_fsync tolerates the same unsupported-flush errors and raises any other).
+                    _full_fsync(raw.fileno())
+                else:
+                    try:
+                        os.fsync(raw.fileno())
+                    except OSError as error:
+                        # fsync isn't supported on every filesystem (e.g., some
+                        # network mounts): the atomic rename is still useful
+                        # without it. Any other error is a failed write.
+                        if error.errno not in _UNSUPPORTED_FLUSH:
+                            raise
             except BaseException:
                 _quietly(f.close)
                 raise

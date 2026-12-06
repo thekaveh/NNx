@@ -72,7 +72,7 @@ def override_record(value: Any, *, error: type[Exception], what: str = "an overr
 def atomic_write(path: Union[str, os.PathLike[str]], text: str) -> None:
     from .nn.params.nn_run import _atomic_write_text
 
-    _atomic_write_text(os.fspath(path), text)
+    _atomic_write_text(os.fspath(path), text, full_flush=True)
 
 
 def read_text(path: Union[str, os.PathLike[str]], what: str, error: type[Exception]) -> str:

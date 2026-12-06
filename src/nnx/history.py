@@ -1382,7 +1382,7 @@ def export_history_csv(
     from .nn.params.nn_run import _atomic_write_text
 
     records = [record.state() for record in iter_history(run_id, root, lineage=lineage)]
-    _atomic_write_text(os.fspath(path), pd.json_normalize(data=records).to_csv())
+    _atomic_write_text(os.fspath(path), pd.json_normalize(data=records).to_csv(), full_flush=True)
     return len(records)
 
 

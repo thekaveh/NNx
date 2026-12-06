@@ -1422,6 +1422,7 @@ def _write_hub_manifest(save_dir: Path) -> None:
         str(save_dir / _HUB_MANIFEST_FILENAME),
         json.dumps(manifest, sort_keys=True, indent=2),
         plain_mode=True,
+        full_flush=True,
     )
 
 
@@ -5028,6 +5029,7 @@ class NNModel(_HubMixinBase):
             str(save_dir / _HUB_CONFIG_FILENAME),
             json.dumps(config, sort_keys=True, indent=2),
             plain_mode=True,  # the mode a plain write gives
+            full_flush=True,
         )
         # Last: the files it lists (weights, config, tokenizer) are all written.
         _write_hub_manifest(save_dir)

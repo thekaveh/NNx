@@ -69,6 +69,7 @@ class GenerativeNNModel(NNModel):
             str(Path(save_directory) / filename),
             self.tokenizer.tokenizer.to_str(pretty=True),  # type: ignore[union-attr]
             plain_mode=True,  # the mode a plain write gives
+            full_flush=True,
         )
         return {"tokenizer": {"filename": filename}}
 

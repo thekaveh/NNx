@@ -429,9 +429,9 @@ Every write inside `runs/<id>/` (`run.yaml`, `metadata.yaml`, `idps.csv`, every 
 
 The text writer creates its temp next to the resolved destination, also for a bare filename, so the rename never crosses filesystems. It owns the temp until the rename. A failure while opening, writing, flushing or closing it, or in the rename itself, releases the descriptor and unlinks that temp. The writer then re-raises the original exception; a cleanup error never masks it.
 
-The temp is flushed with `fsync` before the rename. A flush the filesystem does not support (`ENOTSUP`, `EINVAL`, ...) is tolerated. A real I/O error (`EIO`, a full disk) fails the write before the rename, so the destination keeps its previous content.
+The temp is flushed before the rename: a run file (`run.yaml`, `metadata.yaml`, `idps.csv`, the history marker and the journal's manifest) with `fsync`, because the directory flush before LAST takes it to stable storage (§14.3), and every other text artifact with `fcntl(F_FULLFSYNC)` on macOS and `fsync` elsewhere, because no later flush covers it. A flush the filesystem does not support (`ENOTSUP`, `EINVAL`, ...) is tolerated. A real I/O error (`EIO`, a full disk) fails the write before the rename, so the destination keeps its previous content.
 
-After a successful rename the temp name is never touched. The same writer, and so the same flush policy, also saves these other NNx text artifacts: split manifests, standardizers, calibration and abstention artifacts, provenance records, `export_history_csv` and the `runs/best` pointer.
+After a successful rename the temp name is never touched. The same writer also saves these other NNx text artifacts, flushed with `F_FULLFSYNC` on macOS: split manifests, standardizers, calibration and abstention artifacts, provenance records, `export_history_csv`, benchmark and comparison reports, the Hub `config.json`, manifest and `tokenizer.json`, and the Ollama `Modelfile`. The `runs/best` pointer file (`best/POINTER.txt`, where symlinks are unavailable) is flushed as a run file.
 
 This is per-file cleanup for ordinary exceptions, not a multi-file transaction. `run.yaml`, `metadata.yaml` and `idps.csv` are still written one after another. An interrupt during a run's first save, for example a Ctrl-C while the environment snapshot for `metadata.yaml` runs `git`, can leave `run.yaml` without `idps.csv`. Nothing is committed yet, so the run loads with an empty history, `NNRun.all()` lists it, and `iter_history` and `export_history_csv` read no records.
 
@@ -2254,12 +2254,17 @@ there.
 The same policy covers the run's other files and run bundles: an
 unsupported flush is tolerated, and a real I/O error raises.
 
-- **Run files.** `run.yaml`, `metadata.yaml`, `idps.csv` and the history
-  journal's manifest are flushed with `os.fsync` before their rename (§4.2).
-  The same text writer saves these other NNx text artifacts: split manifests,
-  standardizers, calibration and abstention artifacts, provenance,
-  `export_history_csv` and the `runs/best` pointer, so a real I/O error
-  fails those saves too.
+- **Run files.** `run.yaml`, `metadata.yaml`, `idps.csv`, the history
+  marker and the history journal's manifest are flushed with `os.fsync`
+  before their rename (§4.2); on macOS the directory flushes below, which
+  use `F_FULLFSYNC`, take them to stable storage before LAST. The same text
+  writer saves the other NNx text artifacts with `F_FULLFSYNC` on macOS
+  (`os.fsync` elsewhere), because no later flush covers them: split
+  manifests, standardizers, calibration and abstention artifacts,
+  provenance, `export_history_csv`, benchmark and comparison reports, the
+  Hub `config.json`, manifest and `tokenizer.json`, and the Ollama
+  `Modelfile`. The `runs/best` pointer file is flushed as a run file. A
+  real I/O error fails each of these saves.
 
     The run directories are flushed like a resume point's: `runs/<id>/` after
   an eager epoch's history and when the first checkpoint creates

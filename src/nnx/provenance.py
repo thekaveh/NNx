@@ -562,7 +562,7 @@ def _write_json(path: str, value: Mapping[str, Any]) -> None:
     from .nn.params.nn_run import _atomic_write_text
 
     # Atomic: an interrupted write leaves the previous file intact.
-    _atomic_write_text(path, canonical_bytes(value).decode("utf-8") + "\n")
+    _atomic_write_text(path, canonical_bytes(value).decode("utf-8") + "\n", full_flush=True)
 
 
 def load_provenance(run_id: str, root: Optional[str] = None) -> Optional[ProvenanceRecord]:
