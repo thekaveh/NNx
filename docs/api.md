@@ -4592,10 +4592,10 @@ Strict JSON: a non-finite bound is written as MetricValue writes it.
 #### `nnx.decisions.benchmark.compare_reports`
 
 ```python
-nnx.decisions.benchmark.compare_reports(a: 'Union[BenchmarkReport, Mapping[str, Any]]', b: 'Union[BenchmarkReport, Mapping[str, Any]]') -> 'dict[str, dict[str, Optional[float]]]'
+nnx.decisions.benchmark.compare_reports(a: 'Union[BenchmarkReport, Mapping[str, Any]]', b: 'Union[BenchmarkReport, Mapping[str, Any]]', *, same_records: 'bool' = True) -> 'dict[str, dict[str, Optional[float]]]'
 ```
 
-``b - a`` per slice and metric, for two reports of the same split and metric identity, the same model revisions and prompt identities, and — when both record it — the same sample set (a `BenchmarkReport` or a saved report's state); anything else raises `BenchmarkError`. A metric unavailable on either side has no delta.
+``b - a`` per slice and metric, for two reports of the same split and metric identity and — when both record it — the same sample set (a `BenchmarkReport` or a saved report's state). With ``same_records=True`` (the default) the scored records must also carry the same model revisions and prompt identities; ``same_records=False`` skips that check, to compare two models or two prompts on the same samples. Anything else raises `BenchmarkError`. A metric unavailable on either side has no delta.
 
 **Details**
 

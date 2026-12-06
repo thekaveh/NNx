@@ -1350,6 +1350,23 @@ def test_compare_refuses_records_differing_only_in_revision_or_prompt(field, val
         compare_reports(base, other)
 
 
+def test_compare_allows_other_revisions_when_asked():
+    samples, records = fixture()
+    first = evaluate(samples, [replace(r, revision="r@1", prompt_identity="sha256:feed") for r in records], split="x")
+    second = evaluate(samples, [replace(r, revision="r@2", prompt_identity="sha256:beef") for r in records], split="x")
+    deltas = compare_reports(first, second, same_records=False)
+    assert deltas["in_family"]["accuracy"] == 0.0
+    with pytest.raises(BenchmarkError, match="different model revisions"):
+        compare_reports(first, second)
+    reworded = [Sample(s.id, s.question, f"{s.input} (reworded)", s.label) for s in samples]
+    with pytest.raises(BenchmarkError, match="different samples"):
+        compare_reports(first, evaluate(reworded, records, split="x"), same_records=False)
+    with pytest.raises(BenchmarkError, match="different splits"):
+        compare_reports(first, evaluate(samples, records, split="y"), same_records=False)
+    with pytest.raises(BenchmarkError, match="same_records must be a bool, got 1"):
+        compare_reports(first, second, same_records=1)  # type: ignore[arg-type]
+
+
 def test_report_state_carries_revisions_only_when_records_record_them():
     samples, records = fixture()
     bare = evaluate(samples, records, split="x")
