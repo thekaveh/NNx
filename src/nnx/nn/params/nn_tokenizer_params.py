@@ -62,11 +62,10 @@ class NNTokenizerParams:
         """
         _require_tokenizers()
         # save() is the official HF Rust path — produces the same JSON
-        # blob that ``Tokenizer.from_file`` consumes. Write to a temp
-        # name and os.replace into place so an interrupt mid-save can't
-        # leave a truncated tokenizer.json that from_state can never
-        # load (matches the atomic-write convention of NNRun.save /
-        # NNCheckpoint.to_file).
+        # blob that ``Tokenizer.from_file`` consumes. Write to a unique
+        # partial file, flush it and rename it into place, so an interrupt
+        # mid-save can't leave a truncated tokenizer.json that from_state
+        # can never load (the convention of every NNx export).
         # Parent dir first: the Rust-side save otherwise fails from a
         # fresh cwd with a cryptic "No such file or directory (os error
         # 2)" for paths like "artifacts/tok.json" (parity with
@@ -74,13 +73,18 @@ class NNTokenizerParams:
         parent = os.path.dirname(path)
         if parent:
             os.makedirs(parent, exist_ok=True)
-        tmp = path + ".tmp"
+        # Lazy: the run module is heavy. A unique partial file beside ``path`` (never a fixed name another save or
+        # another program may own), flushed before the rename: an interrupt leaves the previous file, never a
+        # truncated or unflushed tokenizer.json under the final name.
+        from .nn_run import _commit_partial, _discard_partial, _reserve_partial
+
+        partial = _reserve_partial(path)
         try:
-            cast(Any, tokenizer).save(tmp)
-            os.replace(tmp, path)
-        finally:
-            if os.path.exists(tmp):  # a failed save leaves nothing behind
-                os.remove(tmp)
+            cast(Any, tokenizer).save(partial)
+            _commit_partial(partial, path)
+        except BaseException:
+            _discard_partial(partial)
+            raise
         return NNTokenizerParams(path=path, tokenizer=tokenizer)
 
     @staticmethod
