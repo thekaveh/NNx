@@ -1,0 +1,74 @@
+"""FEAT-071: nnx._atomic_io, the standard-library-only home of NNx's atomic writes."""
+
+from __future__ import annotations
+
+import ast
+import os
+import sys
+
+import pytest
+
+import nnx._atomic_io as atomic_io
+import nnx.history as history
+import nnx.nn.params.nn_checkpoint as nn_checkpoint
+import nnx.nn.params.nn_run as nn_run
+
+
+def test_atomic_io_imports_only_the_standard_library():
+    with open(atomic_io.__file__, encoding="utf-8") as handle:
+        tree = ast.parse(handle.read())
+    roots = {
+        alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names
+    }
+    roots |= {
+        node.module.split(".")[0]
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module and node.level == 0
+    }
+    assert not any(isinstance(node, ast.ImportFrom) and node.level for node in ast.walk(tree))
+    assert roots - {"__future__"} <= set(sys.stdlib_module_names), roots
+
+
+def test_every_old_name_reaches_the_one_flush_seam(tmp_path, monkeypatch):
+    flushed: list[int] = []
+    real = atomic_io.full_fsync
+    monkeypatch.setattr(atomic_io, "full_fsync", lambda fd: (flushed.append(fd), real(fd))[1])
+    target = tmp_path / "f.txt"
+    nn_run._atomic_write_text(str(target), "x", full_flush=True)  # a standalone artifact: full_fsync (FIX-115 (#872))
+    nn_run._fsync_file(str(target))
+    history._fsync_path(str(target))
+    nn_checkpoint._fsync_directory(str(tmp_path))
+    with open(target, "rb") as handle:
+        nn_checkpoint._full_fsync(handle.fileno())
+    assert len(flushed) == (5 if os.name != "nt" else 4)  # Windows cannot open a directory to flush it
+
+
+def test_atomic_write_bytes_replaces_or_keeps_the_previous_file(tmp_path, monkeypatch):
+    target = tmp_path / "chunk.bin"
+    atomic_io.atomic_write_bytes(target, b"one", durable=False)
+    assert target.read_bytes() == b"one" and os.listdir(tmp_path) == ["chunk.bin"]
+    if os.name != "nt":
+        assert target.stat().st_mode & 0o777 == 0o600
+
+    def refuse(*args):
+        raise OSError("rename refused")
+
+    monkeypatch.setattr(atomic_io.os, "replace", refuse)
+    with pytest.raises(OSError, match="rename refused"):
+        atomic_io.atomic_write_bytes(target, b"two")
+    assert target.read_bytes() == b"one" and os.listdir(tmp_path) == ["chunk.bin"]
+
+
+def test_partial_file_commits_on_success_and_discards_on_error(tmp_path):
+    target = tmp_path / "model.bin"
+    with atomic_io.partial_file(target) as partial:
+        assert os.path.dirname(partial) == str(tmp_path) and partial.endswith(".partial")
+        with open(partial, "wb") as handle:
+            handle.write(b"new")
+    assert target.read_bytes() == b"new" and os.listdir(tmp_path) == ["model.bin"]
+    with pytest.raises(RuntimeError, match="writer failed"):
+        with atomic_io.partial_file(target) as partial:
+            with open(partial, "wb") as handle:
+                handle.write(b"half")
+            raise RuntimeError("writer failed")
+    assert target.read_bytes() == b"new" and os.listdir(tmp_path) == ["model.bin"]

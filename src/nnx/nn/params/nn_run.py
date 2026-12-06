@@ -1,15 +1,12 @@
 from __future__ import annotations
 
-import contextlib
 import errno
 import hashlib
 import html
 import io
 import json
 import os
-import secrets
 import shutil
-import stat
 import tempfile
 import warnings
 from collections import defaultdict
@@ -24,6 +21,7 @@ import pandas as pd
 import yaml
 from filelock import FileLock
 
+from ... import _atomic_io
 from ..._metrics import _resolve_metric
 from ..._validation import plain_str
 from ..._warnings import _warn_at_user_frame
@@ -41,11 +39,9 @@ from ...precision import ResolvedPrecision
 from ...provenance import ATTEMPT_FILE, MANIFEST_FILE, ProvenanceRecord, load_provenance
 from ..enum.checkpoints import Checkpoints
 from ..params.nn_checkpoint import (
-    _UNSUPPORTED_FLUSH,
     NNCheckpoint,
     NNCheckpointTransform,
     _fsync_directory,
-    _full_fsync,
 )
 from ..params.nn_iteration_data_point import NNIterationDataPoint
 from ..params.nn_model_params import NNModelParams
@@ -250,163 +246,33 @@ def _validate_new_run_id(run_id: str) -> str:
     return run_id
 
 
+# Moved to nnx._atomic_io (FEAT-071): the old names forward through the module attribute.
 def _atomic_write_text(path: str, content: str, *, plain_mode: bool = False, full_flush: bool = False) -> None:
-    """Write `content` to `path` atomically — fsync, rename. A
-    KeyboardInterrupt during the rename either leaves the prior file
-    intact OR the new file fully written; never a half-written file.
-
-    The temporary file is created next to the resolved destination (also
-    for a bare filename, so the rename never crosses filesystems) and is
-    owned by this call until the rename: a failure while opening, writing,
-    flushing or closing it, or in the rename itself — a
-    ``KeyboardInterrupt`` included — releases the descriptor (through the
-    file object that owns it, never by a bare descriptor number that
-    another thread may have reused), unlinks that temp and re-raises the
-    original exception; a cleanup error never replaces it. An ``fsync``
-    the filesystem does not support (``ENOTSUP``, ``EINVAL``, ...) is
-    tolerated and does not abort the write; a real I/O error (``EIO``, a
-    full disk) is raised before the rename, so the destination keeps its
-    previous content (#552). Once the rename has returned, the temp name is
-    never touched again. (FIX-025; ordinary exceptions only — SIGKILL or
-    power loss can still leave a stale temp.) The rename itself is not
-    flushed: a caller that needs it durable flushes the directory. The temporary
-    file is ``mkstemp``'s, mode 0600, which the rename keeps: run and provenance
-    files stay private. ``plain_mode=True`` (a file the user exports) creates it
-    as a plain write creates a file (masked by the umask in force at the write), the mode a plain
-    ``open(path, "w")`` gives, and gives it an existing destination's permission
-    bits before the rename, so a re-export never widens them. The temporary
-    file is flushed with ``os.fsync``, the policy of run files, which a later
-    directory flush before LAST takes to stable storage (#552).
-    ``full_flush=True`` (a standalone artifact that no later flush covers)
-    flushes it with ``F_FULLFSYNC`` on macOS instead (``_full_fsync``).
-    """
-    directory = os.path.dirname(os.path.abspath(path))
-    prefix = f".{os.path.basename(path)}."
-    committed = False
-    tmp = ""
-    try:
-        if plain_mode:
-            raw, tmp = _create_exclusive(directory, prefix, "")
-        else:
-            fd, tmp = tempfile.mkstemp(prefix=prefix, dir=directory)
-            try:
-                raw = io.FileIO(fd, "w", closefd=True)
-            except BaseException:
-                _quietly(os.close, fd)  # FileIO never took ownership of the descriptor
-                raise
-        try:
-            # Explicit utf-8 — the default text encoding varies by platform
-            # locale (cp1252 on Windows pre-3.15 / PEP 686). yaml.safe_dump
-            # output is ASCII-safe today, but pinning utf-8 here makes the
-            # contract platform-independent if a future state() ever emits
-            # non-ASCII (e.g., a user-supplied tokenizer path with unicode).
-            f = io.TextIOWrapper(io.BufferedWriter(raw), encoding="utf-8")
-            try:
-                f.write(content)
-                f.flush()
-                if full_flush:
-                    # A standalone artifact: no later flush covers it, so F_FULLFSYNC on macOS
-                    # (_full_fsync tolerates the same unsupported-flush errors and raises any other).
-                    _full_fsync(raw.fileno())
-                else:
-                    try:
-                        os.fsync(raw.fileno())
-                    except OSError as error:
-                        # fsync isn't supported on every filesystem (e.g., some
-                        # network mounts): the atomic rename is still useful
-                        # without it. Any other error is a failed write.
-                        if error.errno not in _UNSUPPORTED_FLUSH:
-                            raise
-            except BaseException:
-                _quietly(f.close)
-                raise
-            f.close()
-        finally:
-            # Idempotent: FileIO releases the descriptor at most once, even
-            # when the text wrapper's close raised part-way.
-            _quietly(raw.close)
-        if plain_mode:
-            existing = _destination_mode(path)
-            if existing is not None:
-                os.chmod(tmp, existing)
-        os.replace(tmp, path)
-        committed = True
-    except BaseException:
-        if not committed:
-            # Still ours: the rename did not happen.
-            _quietly(os.unlink, tmp)
-        raise
+    _atomic_io.atomic_write_text(path, content, plain_mode=plain_mode, full_flush=full_flush)
 
 
 def _create_exclusive(directory: str, prefix: str, suffix: str) -> tuple[io.FileIO, str]:
-    """Create a new file ``<directory>/<prefix><16 hex digits><suffix>`` and
-    return it, open for writing, with its path. It is created as a plain
-    ``open(path, "w")`` creates a file, so the kernel masks it with the umask
-    in force now and nothing reads or changes the process umask. ``O_EXCL``
-    makes the name this call's own: an existing file or symlink of that name
-    is never opened, symlinks included. Raises ``FileExistsError`` when 100
-    names in a row are taken."""
-    for _ in range(100):
-        name = os.path.join(directory, f"{prefix}{secrets.token_hex(8)}{suffix}")
-        try:
-            return io.FileIO(name, "x"), name
-        except FileExistsError:
-            continue
-    raise FileExistsError(errno.EEXIST, "no unused temporary name", os.path.join(directory, f"{prefix}*{suffix}"))
+    return _atomic_io.create_exclusive(directory, prefix, suffix)
 
 
 def _destination_mode(path: str) -> Optional[int]:
-    """The permission bits of the regular file at ``path`` (followed through a
-    symlink), or ``None`` when there is none: a writer replacing it gives its
-    new file these bits, so a re-export never widens what the user set."""
-    try:
-        status = os.stat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    return stat.S_IMODE(status.st_mode) if stat.S_ISREG(status.st_mode) else None
+    return _atomic_io.destination_mode(path)
 
 
 def _reserve_partial(path: str) -> str:
-    """An empty, uniquely named file beside ``path``, for a writer to fill
-    before :func:`_commit_partial` renames it onto ``path`` (the same
-    filesystem, so the rename is atomic)."""
-    directory = os.path.dirname(os.path.abspath(path))
-    # Created as a plain write of ``path`` creates a file: the umask in force now applies.
-    raw, partial = _create_exclusive(directory, f".{os.path.basename(path)}.", ".partial")
-    raw.close()
-    return partial
+    return _atomic_io.reserve_partial(path)
 
 
 def _fsync_file(path: str) -> None:
-    """Flush the file at ``path`` to stable storage (through a writable
-    descriptor: Windows' fsync needs one, and fails a read-only handle with
-    ``EBADF``, which the flush would tolerate as unsupported). The file is one
-    NNx just wrote; an error opening it propagates."""
-    fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
-    try:
-        _full_fsync(fd)
-    finally:
-        os.close(fd)
+    _atomic_io.fsync_file(path)
 
 
 def _commit_partial(partial: str, path: str) -> None:
-    """Rename the finished ``partial`` onto ``path``, after flushing it to stable
-    storage. It keeps the mode it was created with (:func:`_reserve_partial`:
-    the umask in force at creation), unless ``path`` is an existing file: then
-    it takes that file's permission bits, so a re-export never widens them. A
-    failure before the rename leaves ``path`` untouched; the caller discards
-    ``partial`` (:func:`_discard_partial`)."""
-    existing = _destination_mode(path)
-    if existing is not None:
-        os.chmod(partial, existing)
-    _fsync_file(partial)
-    os.replace(partial, path)
+    _atomic_io.commit_partial(partial, path)
 
 
 def _discard_partial(partial: str) -> None:
-    """Remove a partial file a failed write left behind (if it still exists)."""
-    with contextlib.suppress(OSError):
-        os.unlink(partial)
+    _atomic_io.discard_partial(partial)
 
 
 def _reserve_export_dir(path: str) -> tuple[str, str]:
@@ -447,12 +313,7 @@ def _discard_export_dir(staging: str) -> None:
 
 
 def _quietly(fn, *args) -> None:
-    """Run a cleanup step without letting its failure replace the exception
-    that is already propagating."""
-    try:
-        fn(*args)
-    except BaseException:
-        pass
+    _atomic_io.quietly(fn, *args)
 
 
 def _release_empty_reservation(run_path: str) -> None:

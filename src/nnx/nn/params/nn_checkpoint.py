@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import contextlib
-import errno
 import hashlib
 import json
 import os
@@ -21,11 +20,7 @@ import numpy as np
 import torch
 from filelock import FileLock
 
-try:
-    import fcntl
-except ImportError:  # Windows
-    fcntl = None  # type: ignore[assignment]
-
+from ... import _atomic_io
 from ..._artifacts import file_sha256
 from ..._optional import require
 from ...monitors import MonitorRecord
@@ -225,48 +220,17 @@ def _tensor_state_dict(state: Any, *, operation: str) -> dict[str, torch.Tensor]
     return {key: value.detach().contiguous().clone() for key, value in state.items()}
 
 
-# A flush the filesystem or descriptor does not support (FIX-030): tolerated.
-# Anything else (EIO, ENOSPC, EDQUOT, ...) is a failed write and propagates.
-_UNSUPPORTED_FLUSH = frozenset(
-    code
-    for code in (errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", None), errno.EINVAL, errno.ENOTTY, errno.EBADF)
-    if code is not None
-)
+# Moved to nnx._atomic_io (FEAT-071). The old names stay importable and forward through the module
+# attribute, so patching nnx._atomic_io.full_fsync intercepts every caller.
+_UNSUPPORTED_FLUSH = _atomic_io.UNSUPPORTED_FLUSH
 
 
 def _full_fsync(fd: int) -> None:
-    """Flush ``fd`` to stable storage (FIX-030): ``fcntl(fd, F_FULLFSYNC)``
-    where the platform has it — on macOS ``fsync`` only reaches the drive's
-    cache, which a power loss can drop — else ``os.fsync``. A filesystem that
-    does not support ``F_FULLFSYNC`` falls back to ``os.fsync``, and one that
-    supports neither does not fail the save; a real I/O error (``EIO``,
-    ``ENOSPC``, ...) is raised, so a save never reports success over it."""
-    full = getattr(fcntl, "F_FULLFSYNC", None)
-    if fcntl is not None and full is not None:
-        try:
-            fcntl.fcntl(fd, full)
-            return
-        except OSError as error:
-            if error.errno not in _UNSUPPORTED_FLUSH:
-                raise
-    try:
-        os.fsync(fd)
-    except OSError as error:
-        if error.errno not in _UNSUPPORTED_FLUSH:
-            raise
+    _atomic_io.full_fsync(fd)
 
 
 def _fsync_directory(path: str) -> None:
-    """Persist a rename: flush the directory (a no-op where unsupported —
-    on Windows a directory cannot be opened); a real I/O error raises."""
-    try:
-        fd = os.open(path, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        _full_fsync(fd)
-    finally:
-        os.close(fd)
+    _atomic_io.fsync_directory(path)
 
 
 class _HashingWriter:

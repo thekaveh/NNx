@@ -74,6 +74,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, NamedTuple, Optional, Union
 
+from . import _atomic_io
 from ._json_depth import MAX_JSON_DEPTH, too_deep
 from ._warnings import _warn_at_user_frame
 
@@ -298,24 +299,8 @@ class _EpochStats:
 
 
 def _fsync_path(path: str) -> None:
-    """Flush a written file (or a directory entry) to stable storage as a
-    resume point's are (#552): a filesystem that cannot flush is tolerated,
-    a real I/O error (``EIO``, ...) raises before the epoch is published."""
-    from .nn.params.nn_checkpoint import _full_fsync
-
-    try:
-        # A file is opened for writing: Windows' fsync needs a writable handle.
-        fd = os.open(path, os.O_RDONLY if os.path.isdir(path) else os.O_RDWR)
-    except FileNotFoundError:
-        return  # never written (the index of a migration with no records): nothing to flush
-    except OSError:
-        if os.path.isdir(path):
-            return  # a directory is not openable on Windows: nothing to flush
-        raise  # a file that cannot be reopened (EACCES, EIO, ...) was never flushed
-    try:
-        _full_fsync(fd)
-    finally:
-        os.close(fd)
+    """:func:`nnx._atomic_io.fsync_path`, kept as this module's seam (tests patch it)."""
+    _atomic_io.fsync_path(path)
 
 
 def _unpublish(path: str, previous: Optional[str]) -> None:

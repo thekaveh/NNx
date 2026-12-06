@@ -137,11 +137,11 @@ class _RecordingTokenizer:
 
 
 def test_of_writes_through_a_unique_flushed_partial_file(tmp_path, monkeypatch):
-    import nnx.nn.params.nn_run as nn_run
+    import nnx._atomic_io as atomic_io
 
     flushed = []
-    real_fsync_file = nn_run._fsync_file
-    monkeypatch.setattr(nn_run, "_fsync_file", lambda path: flushed.append(path) or real_fsync_file(path))
+    real_fsync_file = atomic_io.fsync_file
+    monkeypatch.setattr(atomic_io, "fsync_file", lambda path: flushed.append(path) or real_fsync_file(path))
     tk = train_bpe(files=None, vocab_size=64, texts=_tiny_corpus())
     recording = _RecordingTokenizer(tk)
     target = tmp_path / "tok.json"

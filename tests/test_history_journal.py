@@ -22,8 +22,8 @@ import pytest
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 
+import nnx._atomic_io as atomic_io
 import nnx.history as history_module
-import nnx.nn.params.nn_checkpoint as nn_checkpoint_module
 import nnx.nn.params.nn_run as nn_run_module
 from nnx import Callback, EarlyStopping, LRMonitor
 from nnx.history import (
@@ -1620,7 +1620,7 @@ class _FailFlushesFrom(Callback):
                 raise OSError(code, os.strerror(code))
             return real_fsync(fd)
 
-        patch.setattr(nn_checkpoint_module, "fcntl", types.SimpleNamespace(F_FULLFSYNC=51, fcntl=fail_or_flush))
+        patch.setattr(atomic_io, "fcntl", types.SimpleNamespace(F_FULLFSYNC=51, fcntl=fail_or_flush))
         patch.setattr(os, "fsync", fail_or_flush)
 
     def on_epoch_end(self, ctx) -> None:
@@ -1715,7 +1715,7 @@ def test_every_journal_file_reaches_the_flush_primitive_before_last(monkeypatch)
     flushed through the resume points' primitive before the first LAST."""
     flushed: list[tuple[int, int]] = []
     at_last: list[tuple[int, int]] = []
-    real_flush, real_save = nn_checkpoint_module._full_fsync, NNCheckpoint.save
+    real_flush, real_save = atomic_io.full_fsync, NNCheckpoint.save
 
     def flush(fd):
         flushed.append(_key(os.fstat(fd)))
@@ -1726,7 +1726,7 @@ def test_every_journal_file_reaches_the_flush_primitive_before_last(monkeypatch)
             at_last.extend(flushed)
         return real_save(self, *args, **kwargs)
 
-    monkeypatch.setattr(nn_checkpoint_module, "_full_fsync", flush)
+    monkeypatch.setattr(atomic_io, "full_fsync", flush)
     monkeypatch.setattr(NNCheckpoint, "save", save)
     run = _fit("model", HistoryJournal(retention=3, chunk_size=2), n_epochs=1)
     names = sorted(os.listdir(run.history))

@@ -11,7 +11,7 @@ import pytest
 import torch
 from torch import nn
 
-import nnx.nn.params.nn_checkpoint as nn_checkpoint
+import nnx._atomic_io as atomic_io
 from nnx import apply_lora_to, save_lora_weights
 from nnx._artifacts import atomic_torch_save
 from nnx.nn.enum.activations import Activations
@@ -84,7 +84,7 @@ def _fake_full_fsync(monkeypatch, error=None):
             raise OSError(error, os.strerror(error))
         return 0
 
-    monkeypatch.setattr(nn_checkpoint, "fcntl", types.SimpleNamespace(F_FULLFSYNC=51, fcntl=fcntl))
+    monkeypatch.setattr(atomic_io, "fcntl", types.SimpleNamespace(F_FULLFSYNC=51, fcntl=fcntl))
     return flushed
 
 

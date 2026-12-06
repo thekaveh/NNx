@@ -19,7 +19,7 @@ import os
 import pytest
 import torch
 
-import nnx.nn.params.nn_checkpoint as nn_checkpoint
+import nnx._atomic_io as atomic_io
 from nnx import (
     Activations,
     Callback,
@@ -95,7 +95,7 @@ def _trace(patch) -> list[tuple[str, object]]:
     flushed inode) — flushes at the primitive every run directory flush
     goes through, ``_full_fsync``."""
     events: list[tuple[str, object]] = []
-    real_flush, real_replace, real_mkdir = nn_checkpoint._full_fsync, os.replace, os.mkdir
+    real_flush, real_replace, real_mkdir = atomic_io.full_fsync, os.replace, os.mkdir
 
     def flush(fd):
         events.append(("flush", _key(os.fstat(fd))))
@@ -109,7 +109,7 @@ def _trace(patch) -> list[tuple[str, object]]:
         real_mkdir(path, *args, **kwargs)
         events.append(("mkdir", os.path.relpath(os.path.abspath(path), os.path.abspath("runs"))))
 
-    patch.setattr(nn_checkpoint, "_full_fsync", flush)
+    patch.setattr(atomic_io, "full_fsync", flush)
     patch.setattr(os, "replace", replace)
     patch.setattr(os, "mkdir", mkdir)
     return events
@@ -228,7 +228,7 @@ class _FailTheRenameFlush(Callback):
     def __init__(self, patch, name: str, epoch: int) -> None:
         self.name, self.epoch, self.armed, self.renamed, self.raised = name, epoch, False, False, 0
         self.previous: bytes | None = None
-        real_flush, real_replace = nn_checkpoint._full_fsync, os.replace
+        real_flush, real_replace = atomic_io.full_fsync, os.replace
 
         def replace(src, dst, *args, **kwargs):
             real_replace(src, dst, *args, **kwargs)
@@ -242,7 +242,7 @@ class _FailTheRenameFlush(Callback):
             return real_flush(fd)
 
         patch.setattr(os, "replace", replace)
-        patch.setattr(nn_checkpoint, "_full_fsync", flush)
+        patch.setattr(atomic_io, "full_fsync", flush)
 
     @staticmethod
     def _path(name: str) -> str:
