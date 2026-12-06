@@ -608,6 +608,10 @@ class RankingObjective(Objective):
                 "and use a larger batch_size instead, so every query's candidates sit in one batch."
             )
 
+    def spec(self) -> dict[str, Any]:
+        """The task's state (its cutoffs, grades and weighting): part of the run id (FIX-161)."""
+        return {"task": self.task.state()}
+
     def __call__(self, ctx: ObjectiveContext) -> ObjectiveResult:
         _refuse_extra_metrics(ctx, error=RankingError, message=_EXTRA_METRICS_REFUSAL)
         if ctx.epoch_idx == 0 and ctx.batch_idx == 0:

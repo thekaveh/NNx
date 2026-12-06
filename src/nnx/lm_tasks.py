@@ -551,6 +551,10 @@ class CausalLMObjective(Objective):
         self.task = task
         self.tokens = 0  # valid target tokens scored in this run (restored on resume)
 
+    def spec(self) -> dict[str, Any]:
+        """The task's state (its vocabulary, alignment and smoothing): part of the run id (FIX-161)."""
+        return {"task": self.task.state()}
+
     def __call__(self, ctx: ObjectiveContext) -> ObjectiveResult:
         _refuse_extra_metrics(ctx, error=LMTaskError, message=_EXTRA_METRICS_REFUSAL)
         if ctx.epoch_idx == 0 and ctx.batch_idx == 0:

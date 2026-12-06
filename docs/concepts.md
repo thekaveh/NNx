@@ -360,7 +360,7 @@ Task adapters (§6.3) check the loss up front and the output width on the first 
 
 ## 4. What lands on disk
 
-Every `model.train(params)` creates a run directory under `runs/<id>/`. The `id` is the md5 of the pre-id `{model[, net], train[, trainer][, salt][, transforms]}` partial dict, where `transforms` is a recorded `nnx.transforms` recipe:
+Every `model.train(params)` creates a run directory under `runs/<id>/`. The `id` is the md5 of the pre-id `{model[, net], train[, trainer][, salt][, transforms][, objective]}` partial dict, where `transforms` is a recorded `nnx.transforms` recipe and `objective` is the identity of the `objective=` the run trains with:
 
 ```
 runs/<id>/
@@ -1239,6 +1239,7 @@ An objective may also define two hooks:
   window's step and before callbacks see the events. An optimizer without
   gradients in the window is not stepped. The JEPA EMA
   target advances there, never per microbatch or after a skipped window.
+- `spec()` — the configuration that changes what the objective trains, as a JSON-like mapping, or `None` (the default). The run id records the objective's class name (a plain function's name), a non-default `nonfinite`, and this mapping, so runs that differ only in their objective get different ids. A run without an objective keeps its id. Built-in objectives define it: `KDObjective` records `alpha` and `temperature` (not the teacher's weights; pass `salt=` to tell two teachers apart), the diffusion and JEPA objectives their schedule, seed and function names, and the task objectives their task's `state()`. Your own objective without `spec()` is recorded by name only, so two of its configurations still share an id until it defines one.
 
 Both adapters are checkpointable components, so a stateful resume continues
 where an uninterrupted run would be:

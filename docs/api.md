@@ -2660,6 +2660,14 @@ nnx.objectives.Objective.check_accumulation(self, accumulate_grad_batches: 'int'
 
 Refuse an update window this objective cannot train: called by ``NNModel.train`` and ``Trainer.train`` with the run's ``accumulate_grad_batches`` (microbatches per committed update), before any run is reserved. Raise to refuse; the default accepts every window.
 
+##### `nnx.objectives.Objective.spec`
+
+```python
+nnx.objectives.Objective.spec(self) -> 'Optional[Mapping[str, Any]]'
+```
+
+The configuration that changes what this objective trains, folded into the run id (FIX-161): a JSON-like mapping, or ``None`` (the default) when the class name says it all.
+
 ##### `nnx.objectives.Objective.after_update`
 
 ```python
@@ -2717,6 +2725,14 @@ at ``alpha=1``, so a placeholder label must then be the task's
 ``ignore_index`` (NaN for a multilabel task). A regression task is
 refused before any run is reserved.
 ```
+
+##### `nnx.objectives.KDObjective.spec`
+
+```python
+nnx.objectives.KDObjective.spec(self) -> 'dict[str, Any]'
+```
+
+``alpha`` and ``temperature``: part of the run id (FIX-161). The teacher's weights are not.
 
 ##### `nnx.objectives.KDObjective.check_run`
 
@@ -9507,6 +9523,14 @@ class nnx.lm_tasks.CausalLMObjective(task: 'CausalLMTask', *, nonfinite: 'str' =
 
 The task's training objective (see `CausalLMTask.objective`): a ``"token_ce"`` term per microbatch — the cross-entropy sum over valid positions (smoothed when the task smooths) over the valid count. Its record's ``loss`` is that microbatch's term value and ``metrics`` its unsmoothed ``nll`` and ``token_accuracy``. Checkpointed as component ``"lm.causal_task"``: the task configuration and the valid tokens the run's objective has scored (counted from 0 for each fresh run, restored on a stateful resume; a window the engine then skips — a non-finite loss, an AMP overflow — is still counted). Pass a fresh objective to a ``weights_only`` resume: it restores no component state, so a reused instance keeps its own count.
 
+##### `nnx.lm_tasks.CausalLMObjective.spec`
+
+```python
+nnx.lm_tasks.CausalLMObjective.spec(self) -> 'dict[str, Any]'
+```
+
+The task's state (its vocabulary, alignment and smoothing): part of the run id (FIX-161).
+
 ##### `nnx.lm_tasks.CausalLMObjective.component_spec`
 
 ```python
@@ -9743,6 +9767,14 @@ nnx.ranking.RankingObjective.check_accumulation(self, accumulate_grad_batches: '
 ```
 
 Refuse an update window of several microbatches, before any run is reserved: pairs are formed within one microbatch, so a query split across the microbatches of a window loses its cross-batch pairs and, under ``weighting="query"``, is counted twice in the denominator.
+
+##### `nnx.ranking.RankingObjective.spec`
+
+```python
+nnx.ranking.RankingObjective.spec(self) -> 'dict[str, Any]'
+```
+
+The task's state (its cutoffs, grades and weighting): part of the run id (FIX-161).
 
 ##### `nnx.ranking.RankingObjective.component_spec`
 
@@ -10342,6 +10374,14 @@ class nnx.link_tasks.LinkObjective(task: 'LinkTask', *, nonfinite: 'str' = 'fail
 ```
 
 The task's training objective: binary cross-entropy (or categorical cross-entropy) summed over a batch's candidates, over the candidate count, after `LinkTask.check_batch`. Checkpointed as component ``"link.task"`` with the manifest (topology policy, candidate ids, fixed negatives).
+
+##### `nnx.link_tasks.LinkObjective.spec`
+
+```python
+nnx.link_tasks.LinkObjective.spec(self) -> 'dict[str, Any]'
+```
+
+The task's state (its split, mode and negatives): part of the run id (FIX-161).
 
 ##### `nnx.link_tasks.LinkObjective.component_spec`
 
@@ -11565,7 +11605,7 @@ Returns:
 #### `nnx.nn.params.nn_run.NNRun`
 
 ```python
-class nnx.nn.params.nn_run.NNRun(*, net: 'Optional[NNParams]', train: 'NNTrainParams', model: 'NNModelParams', trainer: 'Optional[NNTrainerParams]' = None, salt: 'Optional[str]' = None, transforms: 'tuple[NNCheckpointTransform, ...]' = (), idps: 'Optional[list[NNIterationDataPoint]]' = None, resume_status: 'Optional[ResumeStatus]' = None, provenance: 'Optional[ProvenanceRecord]' = None, history: 'Optional[str]' = None, precision: 'Optional[ResolvedPrecision]' = None, compile: 'Optional[CompileRecord]' = None) -> 'None'
+class nnx.nn.params.nn_run.NNRun(*, net: 'Optional[NNParams]', train: 'NNTrainParams', model: 'NNModelParams', trainer: 'Optional[NNTrainerParams]' = None, salt: 'Optional[str]' = None, transforms: 'tuple[NNCheckpointTransform, ...]' = (), objective: 'Optional[Mapping[str, Any]]' = None, idps: 'Optional[list[NNIterationDataPoint]]' = None, resume_status: 'Optional[ResumeStatus]' = None, provenance: 'Optional[ProvenanceRecord]' = None, history: 'Optional[str]' = None, precision: 'Optional[ResolvedPrecision]' = None, compile: 'Optional[CompileRecord]' = None) -> 'None'
 ```
 
 A training run: its network, training and model parameters, its id and its persisted history and checkpoints under ``runs/<id>/``. Load one with `NNRun.load`.
@@ -15763,6 +15803,14 @@ nnx.diffusion.objective.DiffusionObjective.draw(self, x_0: 'torch.Tensor') -> 't
 
 This microbatch's timesteps and noise, on ``x_0``'s device.
 
+##### `nnx.diffusion.objective.DiffusionObjective.spec`
+
+```python
+nnx.diffusion.objective.DiffusionObjective.spec(self) -> 'dict[str, Any]'
+```
+
+The schedule, seed and function names: part of the run id (FIX-161).
+
 ##### `nnx.diffusion.objective.DiffusionObjective.component_spec`
 
 ```python
@@ -16249,6 +16297,14 @@ denominator): ``"teacher_kl"`` (weight ``alpha``, omitted when
 ``alpha == 0``) and ``"hard_ce"`` (weight ``1 − alpha``, omitted when
 ``alpha == 1``).
 ```
+
+##### `nnx.paradigms.offline_distillation.OfflineDistillationObjective.spec`
+
+```python
+nnx.paradigms.offline_distillation.OfflineDistillationObjective.spec(self) -> 'dict[str, Any]'
+```
+
+The objective's identity (its schema, ``alpha`` and candidates): part of the run id (FIX-161).
 
 ##### `nnx.paradigms.offline_distillation.OfflineDistillationObjective.identity`
 
@@ -16853,6 +16909,14 @@ nnx.paradigms.jepa_objective.JEPAObjective.after_update(self, events: 'tuple[Upd
 ```
 
 Advance the EMA target from the updated online weights — once per committed update, whatever the number of named optimizers.
+
+##### `nnx.paradigms.jepa_objective.JEPAObjective.spec`
+
+```python
+nnx.paradigms.jepa_objective.JEPAObjective.spec(self) -> 'dict[str, Any]'
+```
+
+The EMA momentum, mask function and predictor class: part of the run id (FIX-161).
 
 ##### `nnx.paradigms.jepa_objective.JEPAObjective.component_spec`
 

@@ -5377,7 +5377,7 @@ class NNModel(_HubMixinBase):
         The run lease prevents another process using ``overwrite_existing``
         from deleting or interleaving artifacts until final persistence ends.
         """
-        from ..objectives import _check_objective_run, _check_update_owner
+        from ..objectives import _check_objective_run, _check_update_owner, _objective_identity
 
         # Checked before anything else: one owner per optimizer update.
         _check_update_owner(train_step_fn, objective)
@@ -5498,6 +5498,7 @@ class NNModel(_HubMixinBase):
                 net=self.net_params,
                 salt=salt,
                 transforms=_recipe_transforms(self._topology_transforms),  # FEAT-016: part of the run id when present
+                objective=None if objective is None else _objective_identity(objective),  # FIX-161
             )
             if ddp_session is None:
                 stack.enter_context(run.writable_lease(overwrite=params.overwrite_existing))

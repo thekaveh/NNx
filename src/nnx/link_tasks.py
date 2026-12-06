@@ -1224,6 +1224,10 @@ class LinkObjective(Objective):
         self._expect: Optional[int] = None
         self._expect_epoch: Optional[int] = None
 
+    def spec(self) -> dict[str, Any]:
+        """The task's state (its split, mode and negatives): part of the run id (FIX-161)."""
+        return {"task": self.task.state()}
+
     def __call__(self, ctx: ObjectiveContext) -> ObjectiveResult:
         _refuse_extra_metrics(ctx, error=LinkTaskError, message=_EXTRA_METRICS_REFUSAL)
         batch = ctx.batch

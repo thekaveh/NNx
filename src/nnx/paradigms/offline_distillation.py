@@ -551,6 +551,10 @@ class OfflineDistillationObjective(Objective):
         self.candidates = _ids(candidates, "the objective's candidates")
         self.alpha = _check_alpha(alpha)
 
+    def spec(self) -> dict[str, Any]:
+        """The objective's identity (its schema, ``alpha`` and candidates): part of the run id (FIX-161)."""
+        return self.identity()
+
     def identity(self) -> dict[str, Any]:
         """The objective's identity: id, version, schema digest, ``alpha``
         and the candidate alignment — checkpointed as component state and

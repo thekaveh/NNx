@@ -940,6 +940,10 @@ class NNRun:
     # keeps its run id byte-for-byte; a recipe run gets its own id.
     transforms: tuple[NNCheckpointTransform, ...] = field(default=())
 
+    # FIX-161: the objective's identity (nnx.objectives._objective_identity: name, a non-default nonfinite policy,
+    # spec()). Omitted from state() when None, so every run without an objective keeps its run id.
+    objective: Optional[Mapping[str, Any]] = field(default=None)
+
     _id: str = field(init=False, repr=False)
     _state: dict[str, object] = field(init=False, repr=False)
     idps: Optional[list[NNIterationDataPoint]] = field(repr=False, default=None)
@@ -1025,6 +1029,10 @@ class NNRun:
             # Canonical key order: run.yaml round-trips sorted keys and the id
             # hashes the state, so a reloaded run keeps its id.
             state["transforms"] = json.loads(json.dumps([t.state() for t in self.transforms], sort_keys=True))
+        if self.objective is not None:
+            # Canonical key order, as for transforms: run.yaml sorts keys (FIX-161).
+            object.__setattr__(self, "objective", json.loads(json.dumps(dict(self.objective), sort_keys=True)))
+            state["objective"] = self.objective
 
         id = hashlib.md5(str(state).encode("utf-8")).hexdigest()
 
@@ -1496,6 +1504,7 @@ class NNRun:
                 trainer=trainer,
                 salt=rep.get("salt"),
                 transforms=tuple(NNCheckpointTransform.from_state(item) for item in rep.get("transforms") or ()),
+                objective=rep.get("objective"),
                 idps=idps,
                 resume_status=_load_resume_status(metadata),
                 precision=_load_precision(metadata),
