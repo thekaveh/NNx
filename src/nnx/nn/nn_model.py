@@ -104,6 +104,7 @@ from ..tasks import TaskAdapter, _bounded_extra_metrics_error, _check_step_task,
 from ..transforms import (
     _canonical_transforms,
     _is_qat_conversion,
+    _module_types,
     _recipe_transforms,
     _replay_on,
     _replayable,
@@ -4124,6 +4125,8 @@ class NNModel(_HubMixinBase):
             # for the reconstructibility checks (FEAT-016); a shape is None
             # where a rebuild leaves the tensor uninitialized (a lazy layer).
             self._reference_state = _state_shapes(self.net.state_dict())
+            # The class at every module path, for the module-type check (FIX-159).
+            self._reference_types = _module_types(self.net)
         # Built-in nets keep their own unpack_batch (the legacy path); other
         # modules see batches through an adapter (FEAT-006).
         self._batch_adapter: Optional[BatchAdapter] = (
@@ -4284,6 +4287,69 @@ class NNModel(_HubMixinBase):
             "surgery?): " + "; ".join(problems[:5])
         )
 
+    def _base_types(self) -> Optional[Mapping[str, type]]:
+        """``{registration path: class}`` of the modules the descriptor
+        builds, recorded when the model built its module; ``None`` for a
+        runtime module, and for an older factory model that recorded none."""
+        recorded = getattr(self, "_reference_types", None)
+        if recorded is None:
+            # An object that never ran this __init__ (an older pickle): a
+            # built-in net is rebuilt off the global random streams, once; a
+            # factory is never run twice (FEAT-006).
+            net, net_params = self.params.net, getattr(self, "net_params", None)
+            if not isinstance(net, Nets) or net_params is None:
+                return None
+            from ..seeding import _global_rng_kept
+
+            with _global_rng_kept():
+                recorded = _module_types(net(params=net_params))
+            self._reference_types = recorded
+        return MappingProxyType(recorded)
+
+    def _module_type_drift(self, *, untracked_peft: bool = False) -> Optional[str]:
+        """How the live module classes differ from a fresh build of the
+        descriptor plus its recorded recipe (FIX-159), as one message;
+        ``None`` when they match, or when nothing could tell: a runtime
+        module, a train-end transform that rebuilds its own topology, or a
+        whole-net replacement whose tensor names differ (loading refuses it
+        by name)."""
+        transforms = tuple(self._topology_transforms)
+        if not all(_replayable(t) for t in transforms):
+            return None
+        base_types, base_state = self._base_types(), self._base_state()
+        if base_types is None or base_state is None:
+            return None
+        from ..transforms import TransformOp, _expected_state, _expected_types, _module_type_problems
+
+        operations = [TransformOp.from_checkpoint_transform(t) for t in transforms]
+        expected = _expected_types(base_types, operations)
+        live = _module_types(self.net)
+        if live.get("") is not expected.get(""):
+            # model.net = OtherNet(...) (the GAN composite idiom): a different
+            # model, refused here only when its tensor names are the
+            # descriptor's, so that a reload would accept its weights.
+            expected_keys = set(_expected_state(base_state, operations)[0])
+            if _tensor_keys(self.net.state_dict()) != expected_keys:
+                return None
+        problems = _module_type_problems(live, expected, untracked_peft=untracked_peft)
+        if not problems:
+            return None
+        return (
+            "the model's module classes differ from a fresh build of its descriptor plus its recorded "
+            "transformation recipe, so a reload would load these weights into different code (an unrecorded "
+            "layer swap?): " + "; ".join(problems[:5])
+        )
+
+    def _refuse_module_type_drift(self) -> None:
+        # Untracked NNx PEFT wrappers keep training (examples/07): loading their checkpoints is refused by name.
+        drift = self._module_type_drift(untracked_peft=True)
+        if drift is not None:
+            raise ValueError(
+                drift
+                + "; apply topology changes through nnx.transforms.TransformRecipe so checkpoints can rebuild them, "
+                "or train the modified net as NNModel(module=...)"
+            )
+
     def _assert_reconstructible_topology(self) -> None:
         transforms = tuple(self._topology_transforms)
         if transforms and not all(_replayable(t) for t in transforms):
@@ -4301,6 +4367,7 @@ class NNModel(_HubMixinBase):
                     + "; apply topology changes through nnx.transforms.TransformRecipe so checkpoints can rebuild "
                     "them"
                 )
+            self._refuse_module_type_drift()
             return
         expected_keys = set(base_state)
         actual_keys = _tensor_keys(self.net.state_dict())
@@ -4350,6 +4417,7 @@ class NNModel(_HubMixinBase):
                 "(torch.nn.utils.parametrize.remove_parametrizations, or remove_weight_norm / remove_spectral_norm "
                 "for the legacy hooks), or train the net as NNModel(module=...)"
             )
+        self._refuse_module_type_drift()
 
     def to_onnx(
         self,
@@ -4860,6 +4928,10 @@ class NNModel(_HubMixinBase):
         # Last, as it was when _save_pretrained ran after these: a non-tensor entry must be refused before
         # create_repo (push_to_hub) or any file is written, and checking it copies no tensor.
         _refuse_non_tensor_state(state, operation="Hugging Face Hub export")
+        # FIX-159: the same tensor names in different code (a parameter-free layer swap) would reload silently.
+        types = self._module_type_drift()
+        if types is not None:
+            raise ValueError(f"{refused}: {types}")
 
     def _only_attached_submodules(self, state: Optional[Mapping[str, Any]] = None) -> bool:
         """The live state is the base exactly, plus tensors under top-level
