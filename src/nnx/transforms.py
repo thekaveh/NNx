@@ -744,6 +744,97 @@ def _state_shapes(state: Mapping[str, Any]) -> dict[str, Optional[tuple[int, ...
     }
 
 
+def _module_types(root: nn.Module) -> dict[str, type]:
+    """``{registration path: class}`` of every module under ``root`` (the root
+    is ``""``): a pending lazy module counts as the class it becomes, a
+    parametrized module as its class before parametrization, and the modules
+    a parametrization adds are left out."""
+    from torch.nn.utils import parametrize
+
+    types: dict[str, type] = {}
+    hidden: list[str] = []
+    for path, module in root.named_modules(remove_duplicate=False):
+        if any(path == prefix or path.startswith(f"{prefix}.") for prefix in hidden):
+            continue
+        if parametrize.is_parametrized(module):
+            hidden.append(f"{path}.parametrizations" if path else "parametrizations")
+        become: Optional[type] = getattr(module, "cls_to_become", None)  # set on a pending lazy module only
+        types[path] = become if become is not None else parametrize.type_before_parametrizations(module)
+    return types
+
+
+def _replacement_types(op: TransformOp, base: type) -> dict[str, type]:
+    """``{sub-path: class}`` of the module a replay of ``op`` puts at one of
+    its targets (``""`` is the target itself), whose base class is ``base``."""
+    if op.id == LORA:
+        from .peft.lora import LoRALinear
+
+        dropout = nn.Dropout if op.config["dropout"] > 0 else nn.Identity
+        return {"": LoRALinear, "base": base, "lora_dropout": dropout}
+    if op.id == LOW_RANK:
+        return {"": nn.Sequential, "0": nn.Linear, "1": nn.Linear}
+    raise ValueError(f"no module classes are known for recipe operation {op.id!r}")  # every replayable op has a branch
+
+
+def _expected_types(base: Mapping[str, type], operations: Sequence[TransformOp]) -> dict[str, type]:
+    """``{registration path: class}`` of a freshly built base after the
+    recorded recipe ``operations``."""
+    types = dict(base)
+    for op in operations:
+        for path in op.targets:
+            layer = types.get(path)
+            if layer is None:
+                continue  # _topology_problems reports a target the base does not have
+            for stale in [key for key in types if key.startswith(f"{path}.")]:
+                del types[stale]
+            for sub, cls in _replacement_types(op, layer).items():
+                types[f"{path}.{sub}" if sub else path] = cls
+    return types
+
+
+def _module_type_problems(
+    live: Mapping[str, type], expected: Mapping[str, type], *, untracked_peft: bool = False
+) -> list[str]:
+    """How the ``live`` module classes differ from the ``expected`` ones: a
+    swapped class, a missing module, or a module added below a top-level
+    module a fresh build has. A new top-level submodule (an attached
+    auxiliary, such as a JEPA predictor) is not a difference. With
+    ``untracked_peft``, neither is an NNx LoRA, DoRA or IA3 wrapper around
+    a layer of the expected class: loading its checkpoint is refused by
+    tensor name (``_refuse_unrecorded_recipe_state``)."""
+    from .peft.ia3 import IA3Linear
+    from .peft.lora import LoRALinear
+
+    wrapped = [
+        path
+        for path, cls in live.items()
+        if untracked_peft
+        and path
+        and issubclass(cls, (LoRALinear, IA3Linear))
+        and live.get(f"{path}.base") is expected.get(path)
+    ]
+
+    def exempt(path: str) -> bool:
+        return any(path == top or path.startswith(f"{top}.") for top in wrapped)
+
+    tops = {path.split(".", 1)[0] for path in expected if path}
+    problems: list[str] = []
+    for path, cls in expected.items():
+        if exempt(path):
+            continue
+        name = path or "the root module"
+        got = live.get(path)
+        if got is None:
+            problems.append(f"{name} is missing (a fresh build has a {cls.__qualname__})")
+        elif got is not cls:
+            problems.append(f"{name} is a {got.__qualname__}, a fresh build has a {cls.__qualname__}")
+    for path in sorted(set(live) - set(expected)):
+        if exempt(path) or path.split(".", 1)[0] not in tops:
+            continue
+        problems.append(f"{path} is a {live[path].__qualname__} a fresh build does not have")
+    return problems
+
+
 def _topology_problems(
     net: nn.Module, base_state: Mapping[str, Optional[_Shape]], transforms: Sequence[NNCheckpointTransform]
 ) -> list[str]:
