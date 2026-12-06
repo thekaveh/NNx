@@ -35,7 +35,7 @@ from torch import nn
 from .._step_helpers import adapter_output, first_input, freeze_module, full_precision, placement_in, submodule_path
 from ..components import ComponentSpec
 from ..nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
-from ..objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult, UpdateEvent
+from ..objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult, UpdateEvent, _callable_name
 from .jepa import _broadcast_mask, update_ema
 
 __all__ = ["JEPAObjective", "jepa_objective"]
@@ -285,6 +285,14 @@ class JEPAObjective(Objective):
         self.ema_updates += 1
 
     # ---------- checkpointable component (FEAT-005) ----------
+
+    def spec(self) -> dict[str, Any]:
+        """The EMA momentum, mask function and predictor class: part of the run id (FIX-161)."""
+        return {
+            **self._spec(),
+            "mask_fn": _callable_name(self.mask_fn),
+            "predictor": _callable_name(type(self.predictor)),
+        }
 
     def _spec(self) -> dict[str, Any]:
         return {"objective": "jepa", "loss": _TERM, "ema_momentum": self.ema_momentum}

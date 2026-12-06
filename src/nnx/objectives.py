@@ -231,6 +231,12 @@ class Objective:
         before any run is reserved. Raise to refuse; the default accepts
         every window."""
 
+    def spec(self) -> Optional[Mapping[str, Any]]:
+        """The configuration that changes what this objective trains, folded
+        into the run id (FIX-161): a JSON-like mapping, or ``None`` (the
+        default) when the class name says it all."""
+        return None
+
     def after_update(self, events: tuple[UpdateEvent, ...]) -> None:
         """Called once per committed update — after the window's step (an
         optimizer without gradients is not stepped), never for a microbatch
@@ -282,6 +288,45 @@ def _check_objective_run(
     check_window = getattr(objective, "check_accumulation", None)
     if callable(check_window):
         check_window(accumulate_grad_batches)
+
+
+def _callable_name(obj: Any) -> str:
+    """The name a run id records for a class, a function or a bound method
+    (for any other object, an instance or a ``functools.partial``: its
+    class): ``module.qualname``, or the bare ``qualname`` for NNx's own, so
+    moving one inside the package keeps every run id."""
+    import inspect
+
+    kind = obj if inspect.isclass(obj) or inspect.isfunction(obj) or inspect.ismethod(obj) else type(obj)
+    module = getattr(kind, "__module__", None) or ""
+    qualname = str(getattr(kind, "__qualname__", None) or type(kind).__qualname__)
+    return qualname if module == "nnx" or module.startswith("nnx.") else f"{module}.{qualname}"
+
+
+def _objective_identity(objective: Callable[[Any], Any]) -> dict[str, Any]:
+    """An objective's part of the run id (FIX-161): the qualified name of its
+    class (of the function, for a plain function), its ``nonfinite`` policy
+    when not ``"fail"``, and its ``spec()`` when it returns one."""
+    import json
+
+    name = _callable_name(objective)
+    identity: dict[str, Any] = {"name": name}
+    nonfinite = getattr(objective, "nonfinite", "fail")
+    if nonfinite != "fail":
+        identity["nonfinite"] = nonfinite
+    spec_fn = getattr(objective, "spec", None)
+    spec = spec_fn() if callable(spec_fn) else None
+    if spec is not None:
+        try:
+            if not isinstance(spec, Mapping):
+                raise TypeError
+            identity["spec"] = json.loads(json.dumps(dict(spec), sort_keys=True, allow_nan=False))
+        except (TypeError, ValueError):
+            raise TypeError(
+                f"{name}.spec() must return None or a JSON-like mapping (string keys; strings, finite numbers, "
+                f"booleans, None, and lists or mappings of them), got {spec!r}"
+            ) from None
+    return identity
 
 
 def _supervised_terms(model: Any, logits: torch.Tensor, target: torch.Tensor, name: str, weight: float) -> LossTerm:
@@ -389,6 +434,10 @@ class KDObjective(Objective):
         self.teacher = teacher
         self.alpha = float(alpha)
         self.temperature = float(temperature)
+
+    def spec(self) -> dict[str, Any]:
+        """``alpha`` and ``temperature``: part of the run id (FIX-161). The teacher's weights are not."""
+        return {"alpha": self.alpha, "temperature": self.temperature}
 
     def check_run(
         self, model: NNModel, *, optimizers: Mapping[str, torch.optim.Optimizer], callbacks: Sequence[Any]

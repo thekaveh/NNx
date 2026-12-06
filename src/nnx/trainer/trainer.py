@@ -92,7 +92,7 @@ from ..nn.params.nn_iteration_data_point import NNIterationDataPoint
 from ..nn.params.nn_run import NNRun, _print_run_saved
 from ..nn.params.nn_scheduler_params import NNSchedulerParams
 from ..nn.params.nn_train_params import NNTrainParams
-from ..objectives import _check_objective_run, _check_update_owner
+from ..objectives import _check_objective_run, _check_update_owner, _objective_identity
 from ..precision import (
     EVALUATE,
     PREDICT,
@@ -548,6 +548,7 @@ class Trainer:
             net=self.model.net_params,
             salt=salt,
             transforms=_recipe_transforms(self.model._topology_transforms),  # FEAT-016
+            objective=None if objective is None else _objective_identity(objective),  # FIX-161
         )
         with run.writable_lease(overwrite=params.overwrite_existing):
             return _with_attempt(

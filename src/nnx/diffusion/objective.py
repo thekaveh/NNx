@@ -48,7 +48,7 @@ from .._step_helpers import first_input, full_precision
 from .._validation import require_count
 from ..components import ComponentSpec
 from ..nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
-from ..objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult
+from ..objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult, _callable_name
 from .schedules import NoiseSchedule
 
 __all__ = ["DiffusionObjective", "diffusion_objective"]
@@ -189,6 +189,11 @@ class DiffusionObjective(Objective):
         return ObjectiveResult((term,), NNEvaluationDataPoint(loss=value, metrics={_TERM: value}))
 
     # ---------- checkpointable component (FEAT-005) ----------
+
+    def spec(self) -> dict[str, Any]:
+        """The schedule, seed and function names: part of the run id (FIX-161)."""
+        noise = self.noise_fn
+        return {**self._spec(), "seed": self.seed, "noise_fn": None if noise is None else _callable_name(noise)}
 
     def _spec(self) -> dict[str, Any]:
         return {"objective": "diffusion", "loss": _TERM, "T": int(self.schedule.T), "schedule": self._fingerprint}
