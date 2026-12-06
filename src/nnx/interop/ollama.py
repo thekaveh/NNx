@@ -169,6 +169,7 @@ def export_ollama_modelfile(
         str(modelfile_path),
         _render_modelfile(system=system, parameters=parameters, template=template),
         plain_mode=True,
+        full_flush=True,
     )
     return str(modelfile_path)
 
