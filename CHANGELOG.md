@@ -37,6 +37,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 ### Fixed
 
+- **A parameter-group pattern that matches no parameter raises instead of being silently empty.** `build_param_groups` (and so every optimizer built with `NNOptimParams(param_groups=...)`, registered optimizer factories included) skipped a `NNParamGroupSpec` whose `name_pattern` matched nothing, so a typo trained the intended parameters in the default group at the default learning rate. It now raises a `ValueError` naming the pattern and the three nearest parameter names, before any optimizer is built. A pattern whose parameters are all frozen is still allowed.
 - **PEFT adapter saves, `to_file` on the feed-forward and transformer nets, and the FAISS and safetensors fallback saves are atomic.** A failed save leaves the previous file intact instead of a truncated one under its final name.
 - A corrupted checkpoint can no longer become a verified run bundle: `export_bundle` verifies the resume point first.
 - A training-state id that is not the writer's 32-character hex form is refused before it becomes a path.
