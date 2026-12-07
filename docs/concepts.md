@@ -227,6 +227,8 @@ Adding a new option extends the enum and its `match` block. An `Optims` member a
 
 With `lr=0.1, weight_decay=0.2, betas=(0, 0)` and a zero gradient, a weight of `2.0` becomes `1.96` under AdamW but `1.9` under Adam. Per-group `NNParamGroupSpec` overrides apply to both exactly as for the other variants.
 
+**Fused kernels.** `Optims.ADAM`, `ADAM_AMSGRAD` and `ADAMW` pass `fused=True` to torch when every parameter is on a device type with fused optimizer kernels in the installed torch (CUDA and XPU; CPU from torch 2.4; MPS from torch 2.5) and has a float64, float32, float16 or bfloat16 dtype. Otherwise `fused` stays unset and torch uses its default (foreach on CUDA, a per-parameter loop on CPU). The fused kernel rounds differently, so weights can differ from an unfused build in the last bits; the run id does not change. `metadata.yaml` records the outcome under `fused_optimizers` (`{default: true}` for `NNModel.train`, one entry per named optimizer for the Trainer), and `NNRun.load(id).fused_optimizers` reads it back. A resumed run keeps the implementation its checkpoint was saved with, because `load_state_dict` restores each group's `fused` flag. SGD variants and registered factories are unchanged.
+
 **Registered optimizer factories.** An optimizer NNx does not ship joins a run through `nnx.optimizers` without borrowing a built-in name:
 
 ```python

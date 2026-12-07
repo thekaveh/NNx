@@ -3,7 +3,37 @@ from __future__ import annotations
 from enum import Enum
 from typing import Optional, Union
 
+import torch
 from torch import nn, optim
+
+# The parameter dtypes torch's fused Adam / AdamW kernels accept.
+_FUSED_DTYPES = (torch.float64, torch.float32, torch.float16, torch.bfloat16)
+
+
+def _fused_device_types() -> frozenset[str]:
+    """The device types this torch has fused optimizer kernels for: CUDA
+    and XPU, CPU from torch 2.4, MPS from torch 2.5. Empty when the torch
+    helper that lists them is missing (FEAT-146)."""
+    try:
+        from torch.utils._foreach_utils import _get_fused_kernels_supported_devices
+    except ImportError:
+        return frozenset()
+    return frozenset(_get_fused_kernels_supported_devices())
+
+
+def fused_adam_supported(params_or_groups: list[dict]) -> bool:
+    """Whether torch's fused Adam / AdamW kernel accepts every parameter in
+    ``params_or_groups``: each on a device type with fused kernels in this
+    torch, each of a float dtype the kernel takes (FEAT-146)."""
+    devices = _fused_device_types()
+    params = [param for group in params_or_groups for param in group["params"]]
+    return bool(params) and all(param.device.type in devices and param.dtype in _FUSED_DTYPES for param in params)
+
+
+def uses_fused(optimizer: optim.Optimizer) -> bool:
+    """Whether every parameter group of ``optimizer`` runs torch's fused
+    kernel — the value run metadata records (FEAT-146)."""
+    return bool(optimizer.param_groups) and all(group.get("fused") is True for group in optimizer.param_groups)
 
 
 def resolve_param_groups(
@@ -96,6 +126,11 @@ class Optims(Enum):
         default, so omitting it builds exactly what earlier versions did.
         ADAM / ADAM_AMSGRAD apply ``weight_decay`` as a coupled L2 term on
         the gradient; ADAMW applies it as decoupled weight decay.
+
+        The Adam family is built with ``fused=True`` when torch has a fused
+        kernel for every parameter's device and dtype
+        (:func:`fused_adam_supported`); otherwise ``fused`` stays unset and
+        torch picks its default implementation, as before (FEAT-146).
         """
         params_or_groups = resolve_param_groups(
             net,
@@ -117,6 +152,11 @@ class Optims(Enum):
             momentum = (float(momentum[0]), float(momentum[1]))
         else:
             momentum = float(momentum)
+        adam = self in (Optims.ADAM, Optims.ADAM_AMSGRAD, Optims.ADAMW)
+        # FEAT-146: torch's fused Adam / AdamW kernel where it exists for every
+        # parameter; None keeps torch's own choice (foreach on CUDA, the
+        # per-parameter loop on CPU), which is what every build used before.
+        fused = True if adam and fused_adam_supported(params_or_groups) else None
         match self:
             case Optims.SGD:
                 assert isinstance(momentum, float)
@@ -134,6 +174,7 @@ class Optims(Enum):
                     betas=momentum,
                     weight_decay=weight_decay,
                     eps=eps,
+                    fused=fused,
                 )
             case Optims.ADAMW:
                 assert isinstance(momentum, tuple)
@@ -143,6 +184,7 @@ class Optims(Enum):
                     betas=momentum,
                     weight_decay=weight_decay,
                     eps=eps,
+                    fused=fused,
                 )
             case Optims.ADAM_AMSGRAD:
                 assert isinstance(momentum, tuple)
@@ -153,6 +195,7 @@ class Optims(Enum):
                     betas=momentum,
                     weight_decay=weight_decay,
                     eps=eps,
+                    fused=fused,
                 )
             case Optims.SGD_NESTEROV:
                 assert isinstance(momentum, float)

@@ -2769,3 +2769,14 @@ def test_trainer_validates_link_batches_through_a_batch_adapter_that_reads_them(
         ),
         objective=task.objective(),
     )
+
+
+def test_trainer_run_metadata_records_the_fused_flag_per_optimizer(tmp_path, monkeypatch):
+    """FEAT-146: the Adam "body" optimizer runs fused on CPU, the SGD "head" does not."""
+    from nnx import NNRun
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
+    run = Trainer(_gan_like_model()).train(params=_two_optimizer_params(1), trainer_step_fn=_two_step)
+    assert run.fused_optimizers == {"body": True, "head": False}
+    assert NNRun.load(run.id).fused_optimizers == {"body": True, "head": False}

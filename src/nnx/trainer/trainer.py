@@ -57,6 +57,7 @@ from ..components import ComponentRegistry
 from ..history import HistoryJournal, _check_history, _dispatch_epoch_end, _training_history
 from ..monitors import MonitorRecord, MonitorSpec, MonitorTracker, _TrainEpochSummary
 from ..nn.enum.checkpoints import Checkpoints
+from ..nn.enum.optims import uses_fused
 from ..nn.nn_model import (
     _TRAINER_VALIDATION_SCORING,
     CallbackLike,
@@ -791,7 +792,11 @@ class Trainer:
             if engine is not None:
                 ctx.update_count = engine.commits  # continues after a stateful resume
                 resume_window.watch(engine)
-            run = run.with_resume_status(resume_status).with_precision(precision)
+            run = (
+                run.with_resume_status(resume_status)
+                .with_precision(precision)
+                .with_fused_optimizers({name: uses_fused(optimizer) for name, optimizer in optimizers.items()})
+            )
             ctx.run = run
             if resumed.rng_state is not None:
                 # #538: the resumed session's hooks have run; its first epoch
