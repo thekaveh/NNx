@@ -73,6 +73,7 @@ def test_specialized_public_facades_are_available_from_top_level():
         "interop",
         "link_tasks",
         "lm_tasks",
+        "loggers",
         "optimizers",
         "paradigms",
         "plans",

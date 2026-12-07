@@ -45,6 +45,7 @@ from . import (
     interop,
     link_tasks,
     lm_tasks,
+    loggers,
     models,
     monitors,
     objectives,
@@ -111,6 +112,7 @@ from .generation import (
     sample_next_token,
     unregister_logits_stage_codec,
 )
+from .loggers import CSVLogger
 from .lr_finder import LRFinderResult, lr_finder
 from .models import (
     KeywordInputs,
@@ -134,6 +136,7 @@ from .monitors import (
 from .nn.callbacks import (
     Callback,
     EarlyStopping,
+    Logger,
     LRMonitor,
     ModelCheckpoint,
     TensorBoardCallback,
@@ -381,6 +384,8 @@ __all__ = [
     "ModelCheckpoint",
     "TensorBoardCallback",
     "WandbCallback",
+    "Logger",
+    "CSVLogger",
     "EMACallback",
     # Params
     "NNParams",
@@ -497,6 +502,9 @@ __all__ = [
     "streaming_eval_step",
     # Causal language-model task with token-weighted evaluation (FEAT-034)
     "lm_tasks",
+    # Experiment loggers: the Logger base and CSVLogger (FEAT-161)
+    "loggers",
+    "loggers",
     # Exponential moving averages of weights: EMA callback and teacher (FEAT-160)
     "ema",
     "EMATeacher",

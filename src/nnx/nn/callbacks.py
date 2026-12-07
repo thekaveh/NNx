@@ -615,7 +615,77 @@ def _summary_metric_iter(idp):
         yield "monitor/improved", float(record.improved)
 
 
-class TensorBoardCallback(Callback):
+def _epoch_scalars(ctx: _CallbackContext) -> dict[str, float]:
+    """The epoch's scalars every logger writes, keyed by tag: ``train/<name>``
+    and ``val/<name>`` for the epoch records, the FEAT-003 summary tags
+    (:func:`_summary_metric_iter`) and ``lr``, the primary optimizer's
+    first-group learning rate, in that order."""
+    idp = ctx.idp
+    assert idp is not None
+    values: dict[str, float] = {}
+    for name, v in _edp_metric_iter(idp.train_edp):
+        values[f"train/{name}"] = v
+    for name, v in _edp_metric_iter(idp.val_edp):
+        values[f"val/{name}"] = v
+    for tag, v in _summary_metric_iter(idp):
+        values[tag] = v
+    values["lr"] = ctx.optimizer.param_groups[0]["lr"]
+    return values
+
+
+def _run_tags(run: Any) -> dict[str, str]:
+    """The NNx identity tags a logger attaches to its run: ``nnx.run_id``
+    always; ``nnx.provenance_fingerprint`` and ``nnx.attempt_id`` when the
+    fit records a provenance manifest (``train(provenance=...)``)."""
+    from .params.nn_run import _load_provenance_tolerantly
+
+    tags = {"nnx.run_id": run.id}
+    record = _load_provenance_tolerantly(run.id, None)  # unreadable files warn, as NNRun.load does
+    if record is not None:
+        tags["nnx.provenance_fingerprint"] = record.fingerprint
+        if record.attempt is not None:
+            tags["nnx.attempt_id"] = record.attempt.attempt_id
+    return tags
+
+
+class Logger(Callback):
+    """Base class for experiment loggers: one hparams record, one metrics record per epoch, one final status.
+
+    A subclass implements :meth:`log_metrics` and, when its backend
+    stores them, :meth:`log_hparams` and :meth:`finalize`. The hooks call
+    them: ``on_train_begin`` -> ``log_hparams(run_id, hparams, tags)`` with
+    the run's flattened ``NNRun.state()`` (dotted keys, as in ``run.yaml``)
+    and :func:`_run_tags`; ``on_epoch_end`` -> ``log_metrics(epoch_idx,
+    values)`` with the epoch's ``train/...``, ``val/...``, summary and
+    ``lr`` scalars; ``on_train_end`` -> ``finalize(status)``, where
+    ``status`` is ``"completed"``, ``"failed"`` or ``"cancelled"`` (a
+    ``KeyboardInterrupt``)."""
+
+    def log_hparams(self, run_id: str, hparams: Mapping[str, Any], tags: Mapping[str, str]) -> None:
+        """Record the run's configuration and identity tags. The default records nothing."""
+
+    def log_metrics(self, step: int, values: Mapping[str, float]) -> None:
+        """Record one epoch's scalars at ``step`` (the epoch index)."""
+        raise NotImplementedError(f"{type(self).__name__} must implement log_metrics(step, values)")
+
+    def finalize(self, status: str) -> None:
+        """Close the logger's run with ``status``. The default does nothing."""
+
+    def on_train_begin(self, ctx: _CallbackContext) -> None:
+        from ..utils import flatten_dict
+
+        self.log_hparams(ctx.run.id, flatten_dict(ctx.run.state()), _run_tags(ctx.run))
+
+    def on_epoch_end(self, ctx: _CallbackContext) -> None:
+        if ctx.idp is None:
+            return
+        self.log_metrics(ctx.idp.epoch_idx, _epoch_scalars(ctx))
+
+    def on_train_end(self, ctx: _CallbackContext) -> None:
+        self.finalize(ctx.train_status if ctx.train_status is not None else "completed")
+
+
+class TensorBoardCallback(Logger):
     """Stream train/val metrics + LR to a TensorBoard SummaryWriter.
 
     Requires `tensorboard` to be installed — imported lazily so users who
@@ -642,28 +712,19 @@ class TensorBoardCallback(Callback):
         self._writer = SummaryWriter(log_dir=log_dir)
         self._flush_each_epoch = flush_each_epoch
 
-    def on_epoch_end(self, ctx: _CallbackContext) -> None:
-        idp = ctx.idp
-        if idp is None:
-            return
-        step = idp.epoch_idx
-
-        for name, v in _edp_metric_iter(idp.train_edp):
-            self._writer.add_scalar(f"train/{name}", v, step)
-        for name, v in _edp_metric_iter(idp.val_edp):
-            self._writer.add_scalar(f"val/{name}", v, step)
-        for tag, v in _summary_metric_iter(idp):
+    def log_metrics(self, step: int, values: Mapping[str, float]) -> None:
+        """Write each scalar with ``add_scalar(tag, value, step)``; flush when ``flush_each_epoch``."""
+        for tag, v in values.items():
             self._writer.add_scalar(tag, v, step)
-        self._writer.add_scalar("lr", ctx.optimizer.param_groups[0]["lr"], step)
-
         if self._flush_each_epoch:
             self._writer.flush()
 
-    def on_train_end(self, ctx: _CallbackContext) -> None:
+    def finalize(self, status: str) -> None:
+        """Close the SummaryWriter."""
         self._writer.close()
 
 
-class WandbCallback(Callback):
+class WandbCallback(Logger):
     """Stream train/val metrics + LR to Weights & Biases.
 
     Requires `wandb` — lazily imported. Pass `project=` to start a new run,
@@ -686,21 +747,12 @@ class WandbCallback(Callback):
             self._run = wandb_run
             self._owns_run = False
 
-    def on_epoch_end(self, ctx: _CallbackContext) -> None:
-        idp = ctx.idp
-        if idp is None:
-            return
+    def log_metrics(self, step: int, values: Mapping[str, float]) -> None:
+        """Log ``{"epoch": step, **values}`` at ``step``."""
+        self._run.log({"epoch": step, **values}, step=step)
 
-        log: dict = {"epoch": idp.epoch_idx, "lr": ctx.optimizer.param_groups[0]["lr"]}
-        for name, v in _edp_metric_iter(idp.train_edp):
-            log[f"train/{name}"] = v
-        for name, v in _edp_metric_iter(idp.val_edp):
-            log[f"val/{name}"] = v
-        for tag, v in _summary_metric_iter(idp):
-            log[tag] = v
-        self._run.log(log, step=idp.epoch_idx)
-
-    def on_train_end(self, ctx: _CallbackContext) -> None:
+    def finalize(self, status: str) -> None:
+        """Finish the W&B run when this callback started it."""
         if self._owns_run:
             self._run.finish()
 
