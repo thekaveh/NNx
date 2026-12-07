@@ -37,6 +37,7 @@ hold fixed.
 from __future__ import annotations
 
 import math
+from collections import OrderedDict
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Union
@@ -266,6 +267,68 @@ def apply_lora_to(
 _LORA_OWNED = ("lora_A", "lora_B")
 
 
+_LORA_METADATA_ATTR = "nnx_lora"
+_LORA_METADATA_FORMAT = "nnx.lora"
+_LORA_METADATA_VERSION = 1
+
+
+def _lora_metadata(module: nn.Module) -> dict[str, Any]:
+    """The settings of every :class:`LoRALinear` in ``module`` (DoRA layers
+    included), keyed by wrapper path (``""`` for a root wrapper). Plain
+    ``int`` / ``float`` values, so ``torch.load(weights_only=True)`` reads
+    them back."""
+    layers = {
+        path: {"r": int(sub.r), "alpha": float(sub.alpha), "scaling": float(sub.scaling)}
+        for path, sub in module.named_modules()
+        if isinstance(sub, LoRALinear)
+    }
+    return {"format": _LORA_METADATA_FORMAT, "version": _LORA_METADATA_VERSION, "layers": layers}
+
+
+def _is_layer_record(record: object) -> bool:
+    return (
+        isinstance(record, dict)
+        and type(record.get("r")) is int
+        and type(record.get("alpha")) is float
+        and type(record.get("scaling")) is float
+    )
+
+
+def _refuse_lora_settings_mismatch(module: nn.Module, metadata: object, fn_name: str) -> None:
+    """Raise ``ValueError`` before anything is copied when the source's
+    recorded settings are malformed, newer than this NNx reads, or differ
+    (``r`` or ``scaling``) from a same-path layer of ``module``. Layers
+    present on one side only are not compared: their keys do not load."""
+    if (
+        not isinstance(metadata, dict)
+        or metadata.get("format") != _LORA_METADATA_FORMAT
+        or type(metadata.get("version")) is not int
+        or not isinstance(metadata.get("layers"), dict)
+        or not all(_is_layer_record(record) for record in metadata["layers"].values())
+    ):
+        raise ValueError(f"{fn_name}: the source's LoRA settings record is malformed, nothing was loaded")
+    if metadata["version"] > _LORA_METADATA_VERSION:
+        raise ValueError(
+            f"{fn_name}: the source records LoRA settings version {metadata['version']}; this NNx reads "
+            f"version {_LORA_METADATA_VERSION}, nothing was loaded. Upgrade NNx to load it."
+        )
+    mismatched = []
+    for path, sub in module.named_modules():
+        saved = metadata["layers"].get(path)
+        if not isinstance(sub, LoRALinear) or saved is None:
+            continue
+        if saved["r"] != sub.r or not math.isclose(saved["scaling"], sub.scaling, rel_tol=1e-6):
+            mismatched.append(
+                f"{path or '<root>'}: saved r={saved['r']}, alpha={saved['alpha']}, scaling={saved['scaling']}; "
+                f"here r={sub.r}, alpha={sub.alpha}, scaling={sub.scaling}"
+            )
+    if mismatched:
+        raise ValueError(
+            f"{fn_name}: the source was saved with other LoRA settings than this module's layers, nothing was "
+            f"loaded: {'; '.join(mismatched[:5])}. Wrap the module with the saved r and alpha before loading."
+        )
+
+
 def _lora_keys_only(module: nn.Module, state_dict: Mapping[str, Any]) -> dict:
     """Restrict ``state_dict`` to the ``lora_A`` / ``lora_B`` entries
     *owned* by :class:`LoRALinear` wrappers registered in ``module``
@@ -295,6 +358,12 @@ def save_lora_weights(module: nn.Module, path: Union[str, Path]) -> str:
     not saved; the call warns (``UserWarning``) and names those layers.
     Persist a DoRA adapter with the full ``state_dict()``.
 
+    The saved dict also records each wrapper's settings as its ``nnx_lora``
+    attribute: ``{"format": "nnx.lora", "version": 1, "layers": {path:
+    {"r": int, "alpha": float, "scaling": float}}}``. It is an attribute,
+    not a key, so every key stays a tensor; ``torch.load(path,
+    weights_only=True)`` returns it on the loaded ``OrderedDict``.
+
     Args:
         module: any module that has been processed by
             :func:`apply_lora_to`. If no LoRA params exist, an empty
@@ -314,7 +383,9 @@ def save_lora_weights(module: nn.Module, path: Union[str, Path]) -> str:
             "full module state_dict().",
             UserWarning,
         )
-    sd = _lora_keys_only(module, module.state_dict())
+    sd = OrderedDict(_lora_keys_only(module, module.state_dict()))
+    # Recorded as an attribute, not a key: every key stays a tensor and older readers load the file unchanged.
+    setattr(sd, _LORA_METADATA_ATTR, _lora_metadata(module))
     atomic_torch_save(sd, str(path))
     return str(path)
 
@@ -340,9 +411,27 @@ def load_lora_weights(module: nn.Module, source: Union[str, Path, dict]) -> int:
     a full checkpoint — or one carrying colliding ``*.base.*`` keys —
     can never overwrite a frozen base tensor. A wrong-shaped owned key
     raises a size-mismatch ``RuntimeError`` before anything is copied.
+
+    When the source carries the ``nnx_lora`` record that
+    :func:`save_lora_weights` writes, a layer whose recorded ``r`` or
+    ``scaling`` differs from the same-path :class:`LoRALinear` in ``module``
+    raises ``ValueError`` before anything is copied, as does a malformed
+    record or a newer record version. A file without the record (saved
+    before NNx wrote it) loads as before, with one ``UserWarning`` per call
+    site; a plain dict source is not warned about.
     """
-    sd = _resolve_source_to_state_dict(source, "load_lora_weights")
-    sd = _lora_keys_only(module, sd)
+    raw = _resolve_source_to_state_dict(source, "load_lora_weights")
+    metadata = getattr(raw, _LORA_METADATA_ATTR, None)
+    sd = _lora_keys_only(module, raw)
+    if metadata is not None:
+        _refuse_lora_settings_mismatch(module, metadata, "load_lora_weights")
+    elif sd and isinstance(source, (str, Path)):
+        _warn_at_user_frame(
+            f"load_lora_weights: {source} records no LoRA settings (r, alpha, scaling), so they cannot be "
+            "checked against this module's layers. Re-save it with save_lora_weights to record them.",
+            UserWarning,
+            once_per_location=True,
+        )
     _refuse_shape_mismatch(module, sd, "load_lora_weights")
     result = module.load_state_dict(sd, strict=False)
     # strict=False silently drops keys that don't exist on the module

@@ -14263,6 +14263,12 @@ A ``DoRALinear`` layer's learned ``magnitude`` is not LoRA state and is
 not saved; the call warns (``UserWarning``) and names those layers.
 Persist a DoRA adapter with the full ``state_dict()``.
 
+The saved dict also records each wrapper's settings as its ``nnx_lora``
+attribute: ``{"format": "nnx.lora", "version": 1, "layers": {path:
+{"r": int, "alpha": float, "scaling": float}}}``. It is an attribute,
+not a key, so every key stays a tensor; ``torch.load(path,
+weights_only=True)`` returns it on the loaded ``OrderedDict``.
+
 Args:
     module: any module that has been processed by
         :func:`apply_lora_to`. If no LoRA params exist, an empty
@@ -14303,6 +14309,14 @@ first restricted to the keys ``module``'s own LoRA wrappers register
 a full checkpoint — or one carrying colliding ``*.base.*`` keys —
 can never overwrite a frozen base tensor. A wrong-shaped owned key
 raises a size-mismatch ``RuntimeError`` before anything is copied.
+
+When the source carries the ``nnx_lora`` record that
+:func:`save_lora_weights` writes, a layer whose recorded ``r`` or
+``scaling`` differs from the same-path :class:`LoRALinear` in ``module``
+raises ``ValueError`` before anything is copied, as does a malformed
+record or a newer record version. A file without the record (saved
+before NNx wrote it) loads as before, with one ``UserWarning`` per call
+site; a plain dict source is not warned about.
 ```
 
 

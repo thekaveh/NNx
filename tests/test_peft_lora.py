@@ -959,3 +959,109 @@ def test_a_valid_lora_call_that_matches_nothing_returns_zero():
     assert apply_lora_to(net, "encoder.*", r=2, alpha=4.0, dropout=0.1) == 0
     assert apply_dora_to(net, "encoder.*", r=2, alpha=4.0, dropout=0.1) == 0
     assert [type(m) for m in net] == [nn.Linear, nn.ReLU, nn.Linear]
+
+
+# -------------------------------------------------------------------------
+# FIX-166: the adapter file records r, alpha and scaling
+# -------------------------------------------------------------------------
+
+
+def test_save_lora_weights_records_each_layers_settings(tmp_path):
+    """The file carries r, alpha and scaling per wrapper path, as an
+    attribute of the saved dict, so its keys stay tensor-only."""
+    net = _TinyNet()
+    apply_lora_to(net, "layers.0", r=2, alpha=4.0)
+    apply_lora_to(net, "layers.1", r=4, alpha=4.0)
+    saved = torch.load(save_lora_weights(net, tmp_path / "lora.pt"), weights_only=True)
+    assert set(saved) == {"layers.0.lora_A", "layers.0.lora_B", "layers.1.lora_A", "layers.1.lora_B"}
+    assert saved.nnx_lora == {
+        "format": "nnx.lora",
+        "version": 1,
+        "layers": {
+            "layers.0": {"r": 2, "alpha": 4.0, "scaling": 2.0},
+            "layers.1": {"r": 4, "alpha": 4.0, "scaling": 1.0},
+        },
+    }
+
+
+def test_load_lora_weights_refuses_another_alpha_before_loading(tmp_path):
+    torch.manual_seed(0)
+    source = _TinyNet()
+    apply_lora_to(source, "layers.*", r=2, alpha=4.0)
+    path = save_lora_weights(source, tmp_path / "lora.pt")
+    target = _TinyNet()
+    apply_lora_to(target, "layers.*", r=2, alpha=16.0)
+    before = {k: v.clone() for k, v in target.state_dict().items()}
+    with pytest.raises(ValueError) as caught:
+        load_lora_weights(target, path)
+    assert str(caught.value).startswith(
+        "load_lora_weights: the source was saved with other LoRA settings than this module's layers, "
+        "nothing was loaded: layers.0: saved r=2, alpha=4.0, scaling=2.0; here r=2, alpha=16.0, scaling=8.0"
+    )
+    assert all(torch.equal(v, before[k]) for k, v in target.state_dict().items())
+
+
+def test_load_lora_weights_refuses_another_rank_with_the_settings_message(tmp_path):
+    source = _TinyNet()
+    apply_lora_to(source, "layers.*", r=4, alpha=8.0)
+    path = save_lora_weights(source, tmp_path / "lora.pt")
+    target = _TinyNet()
+    apply_lora_to(target, "layers.*", r=2, alpha=8.0)
+    with pytest.raises(ValueError, match=r"saved r=4, alpha=8\.0, scaling=2\.0; here r=2, alpha=8\.0, scaling=4\.0"):
+        load_lora_weights(target, path)
+
+
+def test_load_lora_weights_checks_a_dict_that_carries_the_record(tmp_path):
+    source = _TinyNet()
+    apply_lora_to(source, "layers.*", r=2, alpha=4.0)
+    loaded = torch.load(save_lora_weights(source, tmp_path / "lora.pt"), weights_only=True)
+    target = _TinyNet()
+    apply_lora_to(target, "layers.*", r=2, alpha=8.0)
+    with pytest.raises(ValueError, match="other LoRA settings"):
+        load_lora_weights(target, loaded)
+
+
+@pytest.mark.parametrize(
+    ("record", "message"),
+    [
+        ({"format": "other", "version": 1, "layers": {}}, "record is malformed"),
+        (
+            {"format": "nnx.lora", "version": 1, "layers": {"layers.0": {"r": 2.0, "alpha": 4.0, "scaling": 2.0}}},
+            "record is malformed",
+        ),
+        ({"format": "nnx.lora", "version": 2, "layers": {}}, "settings version 2; this NNx reads version 1"),
+    ],
+)
+def test_load_lora_weights_refuses_a_malformed_or_newer_record(record, message):
+    from collections import OrderedDict
+
+    net = _TinyNet()
+    apply_lora_to(net, "layers.*", r=2, alpha=4.0)
+    source = OrderedDict((k, v.clone()) for k, v in net.state_dict().items() if k.endswith(("lora_A", "lora_B")))
+    source.nnx_lora = record
+    with pytest.raises(ValueError, match=message):
+        load_lora_weights(net, source)
+
+
+def test_load_lora_weights_warns_once_for_a_file_without_settings(tmp_path):
+    """A file written before FIX-166 still loads, with one UserWarning per call site."""
+    import warnings
+
+    net = _TinyNet()
+    apply_lora_to(net, "layers.*", r=2, alpha=4.0)
+    path = tmp_path / "old.pt"
+    torch.save({k: v for k, v in net.state_dict().items() if k.endswith(("lora_A", "lora_B"))}, path)
+    with pytest.warns(UserWarning, match=r"records no LoRA settings \(r, alpha, scaling\)"):
+        assert load_lora_weights(net, path) == 6
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("default")
+        for _ in range(3):
+            load_lora_weights(net, path)
+    assert len([w for w in seen if "records no LoRA settings" in str(w.message)]) == 1
+
+
+def test_load_lora_weights_does_not_warn_for_a_plain_dict(recwarn):
+    net = _TinyNet()
+    apply_lora_to(net, "layers.*", r=2, alpha=4.0)
+    assert load_lora_weights(net, {k: v for k, v in net.state_dict().items() if k.endswith("lora_A")}) == 3
+    assert not [w for w in recwarn if "records no LoRA settings" in str(w.message)]
