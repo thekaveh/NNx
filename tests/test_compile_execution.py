@@ -24,7 +24,6 @@ from nnx import (
     NNOptimParams,
     NNParams,
     NNTrainParams,
-    PrecisionPolicy,
 )
 from nnx.compilation import _CompileSession
 from nnx.distributed import writer_only
@@ -453,7 +452,6 @@ def test_out_of_scope_requests_are_refused_up_front():
         _feed_fwd(), ValueError, "built-in train step", compile=FAST, train_step_fn=lambda ctx: default_train_step(ctx)
     )
     _refused(_feed_fwd(), ValueError, "not a torch.compile backend", compile=CompileSpec(backend="no-such-backend"))
-    _refused(_feed_fwd(precision=PrecisionPolicy("bf16")), ValueError, "fp32", compile=FAST)
     custom = NNModel(
         module=torch.nn.Linear(4, 3),
         params=NNModelParams(device=Devices.CPU, loss=Losses.CROSS_ENTROPY),

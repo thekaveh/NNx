@@ -3669,8 +3669,7 @@ and [`examples/result_boundaries.py`](https://github.com/thekaveh/NNx/blob/main/
 through `torch.compile`, and the fit's validation too. It is opt-in,
 deliberately narrow and **guarantees no speedup**:
 
-- **Scope.** Compilation requires built-in non-graph nets, the default train
-  step (no `train_step_fn` or `objective`) and full precision (FP32). It also
+- **Scope.** Compilation requires built-in non-graph nets, the default train step or an objective (no `train_step_fn`), and FP32 or BF16 (FP16 is refused). An objective must call the net through `ctx.forward(...)`; an objective that calls `model.net` directly trains eager, and the fit warns after its first epoch. It also
   requires no topology-changing callback: `QATLifecycleCallback`, or anything
   else that declares `checkpoint_transforms`. Anything else is refused before
   a run is reserved. DDP, quantization and the KV-cache generation path are

@@ -431,7 +431,9 @@ class CausalLMTask:
 
     def logits(self, model: Any, inputs: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
         """The model's logits ``(B, T, V)`` for ``inputs``, checked."""
-        raw = model.net(inputs.to(model.device))
+        inputs = inputs.to(model.device)
+        session = getattr(model, "_compile_session", None)  # FEAT-152: a compiled fit's forward
+        raw = model.net(inputs) if session is None else session.forward(inputs)
         logits = getattr(raw, "logits", None)
         if logits is None:
             adapter = getattr(model, "_batch_adapter", None)  # a registered module's own output rule (FEAT-006)

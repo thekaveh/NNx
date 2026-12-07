@@ -2607,6 +2607,14 @@ reduced run's forward outputs are float16 / bfloat16:
 bookkeeping and the records (bf16 has no NumPy dtype).
 ```
 
+##### `nnx.objectives.ObjectiveContext.forward`
+
+```python
+nnx.objectives.ObjectiveContext.forward(self, *args: 'Any', **kwargs: 'Any') -> 'torch.Tensor'
+```
+
+``model.net``'s output for ``args`` — through the compiled forward under ``train(compile=...)`` — after the model's batch adapter, if any. Use it instead of calling ``model.net`` directly.
+
 ##### `nnx.objectives.ObjectiveContext.full_precision`
 
 ```python

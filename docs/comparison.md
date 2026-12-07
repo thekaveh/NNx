@@ -63,7 +63,7 @@ Each row: what NNx ships today, the credible competitor on that axis, and the sc
 | DDP | Opt-in, single node: `train(distributed=DDP())` under `torchrun`; FP32, default steps, one optimizer | Built-in |
 | FSDP | Not shipped | Built-in |
 | DeepSpeed | Not shipped | Integrated |
-| `torch.compile` | Opt-in, scoped: `train(compile=CompileSpec())` for the built-in step's FP32 forward on built-in non-graph nets; not with DDP or quantization; no speedup guaranteed | Per-strategy opt-in |
+| `torch.compile` | Opt-in, scoped: `train(compile=CompileSpec())` for the built-in step's or an objective's FP32 or BF16 forward on built-in non-graph nets; not with DDP or quantization; no speedup guaranteed | Per-strategy opt-in |
 
 If you need multi-node, elastic or sharded training, NNx is the wrong tool today.
 
@@ -231,7 +231,7 @@ not cover:
 - an undeclared callback.
 
 `torch.compile` is opt-in and deliberately narrow (`nnx.compilation`). It
-covers the built-in train step's full-precision (FP32) forward on built-in
+covers the built-in train step's and objectives' FP32 or BF16 forward on built-in
 non-graph nets. It is refused with custom steps, reduced precision or
 topology-changing callbacks (QAT), and is not combined with DDP or
 quantization. It guarantees no speedup; `nnx.benchmarking` measures compile
