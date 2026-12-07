@@ -828,6 +828,12 @@ Through Optuna (extra `optuna`); see Concepts §29.
 
 @api nnx.nn.callbacks.WandbCallback
 
+@api nnx.ema.EMACallback
+
+@api nnx.ema.EMATeacher
+
+@api nnx.ema.MomentumSchedule
+
 ## 8. Fine-tuning (`nnx.finetune`)
 
 ### 8.1. Freezing and transfer learning

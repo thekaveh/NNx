@@ -32,8 +32,9 @@ from typing import Any, Optional, cast
 import torch
 from torch import nn
 
-from .._step_helpers import adapter_output, first_input, freeze_module, full_precision, placement_in, submodule_path
+from .._step_helpers import adapter_output, first_input, freeze_module, full_precision, submodule_path
 from ..components import ComponentSpec
+from ..ema import _check_ema_placement, _check_ema_target, _TargetWording
 from ..nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
 from ..objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult, UpdateEvent, _callable_name
 from .jepa import _broadcast_mask, update_ema
@@ -69,28 +70,21 @@ def _check_masks(context: torch.Tensor, target: torch.Tensor, n_patches: int) ->
         raise ValueError("the context mask is empty: there is nothing to predict from (every patch is a target)")
 
 
+_JEPA_WORDING = _TargetWording(
+    the="the JEPA target encoder",
+    params="JEPA target-encoder parameters",
+    outside_fix="pass a build_target_encoder(model.net) copy kept outside the net",
+    shared_fix="build it with build_target_encoder(model.net)",
+)
+
+
 def _check_target_placement(net: nn.Module, target_encoder: nn.Module) -> None:
     """The EMA target's placement, shared by the imperative step and the
     objective and checked before either freezes the target or changes a mode:
     outside ``net`` (``model.net``) and sharing none of its parameters. Under
     the net, ``net.train()`` would put the target's dropout and BatchNorm in
     train mode; a target sharing the net's parameters would freeze them."""
-    path, shared = placement_in(net, target_encoder)
-    if path is not None:
-        if path == "":  # the online network itself, which the optimizer already trains
-            where, cost = "model.net itself", "freezing it would freeze the online network"
-        else:  # a copy registered under the net, so among the optimizer's parameters
-            where, cost = f"model.net.{path}", "the optimizer would train it once unfrozen"
-        raise ValueError(
-            f"the JEPA target encoder must not be part of model.net (it is {where}): model.net.train() would put "
-            f"its dropout and BatchNorm in train mode, and {cost}; pass a build_target_encoder(model.net) copy "
-            "kept outside the net"
-        )
-    if shared is not None:
-        raise ValueError(
-            f"the JEPA target encoder shares parameters with model.net (e.g. {shared}), so freezing it would "
-            "freeze the online network; build it with build_target_encoder(model.net)"
-        )
+    _check_ema_placement(net, target_encoder, _JEPA_WORDING)
 
 
 class JEPAObjective(Objective):
@@ -190,14 +184,12 @@ class JEPAObjective(Objective):
                 "the JEPA predictor must be a submodule of model.net (e.g. model.net.add_module('_jepa_predictor', "
                 "predictor)) so the run's optimizer owns its parameters and checkpoints save them once, with the net"
             )
-        _check_target_placement(net, self.target_encoder)
+        _check_ema_target(net, self.target_encoder, optimizers, _JEPA_WORDING)
         owned: dict[int, int] = {}
         for optimizer in optimizers.values():
             for group in optimizer.param_groups:
                 for param in group["params"]:
                     owned[id(param)] = owned.get(id(param), 0) + 1
-        if any(id(p) in owned for p in self.target_encoder.parameters()):
-            raise ValueError("an optimizer owns JEPA target-encoder parameters; the target is updated only by its EMA")
         unowned = [n for n, p in self.predictor.named_parameters() if p.requires_grad and id(p) not in owned]
         if unowned:
             raise ValueError(
@@ -207,25 +199,6 @@ class JEPAObjective(Objective):
         twice = [n for n, p in self.predictor.named_parameters() if owned.get(id(p), 0) > 1]
         if twice:
             raise ValueError(f"the JEPA predictor parameters {twice} are owned by more than one optimizer")
-        sources = dict(net.named_parameters())
-        unmatched = [
-            n for n, p in self.target_encoder.named_parameters() if n not in sources or sources[n].shape != p.shape
-        ]
-        if unmatched:
-            raise ValueError(
-                f"JEPA target-encoder parameters {unmatched} have no same-named, same-shaped counterpart in "
-                "model.net, so the EMA cannot track them; rebuild the target from the current net"
-            )
-        moved = [
-            n
-            for n, p in self.target_encoder.named_parameters()
-            if sources[n].device != p.device or sources[n].dtype != p.dtype
-        ]
-        if moved:
-            raise ValueError(
-                f"JEPA target-encoder parameters {moved} are on another device or dtype than model.net's; move the "
-                "target with the net (target.to(...)) or rebuild it from the current net"
-            )
         changing = [type(cb).__name__ for cb in callbacks if _changes_topology(cb)]
         if changing:
             raise ValueError(

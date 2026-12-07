@@ -38,6 +38,7 @@ from . import (
     components,
     data_splits,
     distributed,
+    ema,
     embeddings,
     graph_tasks,
     history,
@@ -73,6 +74,7 @@ from .diffusion import (
     diffusion_train_step_factory,
     sample,
 )
+from .ema import EMACallback, EMATeacher, MomentumSchedule
 
 # Lower-level NNModel.train compatible factory for the embeddings path,
 # promoted alongside the other 10 *_train_step_factory functions for
@@ -379,6 +381,7 @@ __all__ = [
     "ModelCheckpoint",
     "TensorBoardCallback",
     "WandbCallback",
+    "EMACallback",
     # Params
     "NNParams",
     "NNConvParams",
@@ -494,6 +497,10 @@ __all__ = [
     "streaming_eval_step",
     # Causal language-model task with token-weighted evaluation (FEAT-034)
     "lm_tasks",
+    # Exponential moving averages of weights: EMA callback and teacher (FEAT-160)
+    "ema",
+    "EMATeacher",
+    "MomentumSchedule",
     # Query-grouped ranking and retrieval evaluation (FEAT-035)
     "ranking",
     # Arbitrary modules and registered model factories (FEAT-006)
