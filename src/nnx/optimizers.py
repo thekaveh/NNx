@@ -54,7 +54,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional, Union
 
@@ -86,6 +86,39 @@ OptimizerFactory = Callable[[list[dict[str, Any]], Mapping[str, Any]], torch.opt
 
 _FACTORY_ID = _SLUG
 _REGISTRY: dict[tuple[str, int], OptimizerFactory] = {}
+
+
+class _OptimizerModes:
+    """Switches the optimizers that keep separate training and evaluation
+    weights (Schedule-Free, FEAT-156) between them: ``train()`` before an
+    epoch's batches, ``eval()`` once they are done, so validation, the
+    epoch's callbacks and checkpoints and the end of training see the
+    evaluation weights. Only an optimizer whose type defines callable
+    ``train`` and ``eval`` is switched, and only when the mode changes."""
+
+    def __init__(self, optimizers: Iterable[torch.optim.Optimizer]) -> None:
+        self._optimizers = [optimizer for optimizer in optimizers if _has_modes(optimizer)]
+        self._mode: Optional[str] = None  # unknown at first: a resumed optimizer may be in either
+
+    def train(self) -> None:
+        self._switch("train")
+
+    def eval(self) -> None:
+        self._switch("eval")
+
+    def _switch(self, mode: str) -> None:
+        if mode == self._mode:
+            return
+        for optimizer in self._optimizers:
+            getattr(optimizer, mode)()
+        self._mode = mode
+
+
+def _has_modes(optimizer: object) -> bool:
+    """Whether ``optimizer``'s type defines callable ``train`` and ``eval``
+    methods (``torch.optim.Optimizer`` defines neither)."""
+    kind = type(optimizer)
+    return callable(getattr(kind, "train", None)) and callable(getattr(kind, "eval", None))
 
 
 def _require_factory_id(value: object, *, owner: str) -> str:

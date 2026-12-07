@@ -98,6 +98,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **`ObjectiveContext.forward(*args, **kwargs)`** calls the model's net the way NNx does (compiled under `train(compile=...)`), so an objective's forward is compiled with the rest of the run.
 - **`Callback.on_batch_end(ctx, batch_idx, record)`.** Fires after every training batch in `NNModel.train` and `Trainer.train`, on every training path, with the batch's recorded values.
 - **Optimizer factories receive parameter names.** Every param group a registered factory gets carries `param_names` and `nnx_spec` (the owning spec's pattern), and `NNParamGroupSpec(options={...})` adds per-group settings for the factory, so a factory can route parameters by name (Muon for hidden matrices, AdamW for the rest). Built-in optimizers refuse `options`; configurations without options keep their run ids.
+- **Optimizer train and eval modes.** `NNModel.train` and `Trainer.train` call `optimizer.train()` before each epoch's batches and `optimizer.eval()` after them, for optimizers that define both (Schedule-Free). Validation, checkpoints and the returned model use the evaluation weights.
 ## [0.5.0](https://github.com/thekaveh/NNx/compare/v0.4.4...v0.5.0) (2026-11-26)
 
 ### Changed
