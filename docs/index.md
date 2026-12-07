@@ -44,6 +44,8 @@
 NNx is a lightweight PyTorch toolkit for repeatable training, evaluation and visualization. It provides frozen configuration objects, a supervised train, evaluate and predict loop, callbacks, metrics, and content-addressed checkpoints that support resume. Your models and per-step logic stay replaceable, so one loop serves standard, graph and transformer networks and other training methods. NNx is for researchers and engineers who want transparent PyTorch code without a larger training platform.
 <!-- executive-summary:end -->
 
+NNx is a PyTorch library. It is unrelated to Flax NNX (`flax.nnx`), Google's neural-network API for JAX, and to the `nnx` package on PyPI: install NNx with `pip install thekaveh-nnx`, not `pip install nnx`.
+
 ## 1. Why NNx
 
 NNx owns the code that repeats across training projects: the loop, checkpoint handling and metric reporting. You write the model and, when you need to, the per-step logic.
