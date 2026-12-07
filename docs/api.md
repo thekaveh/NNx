@@ -12904,7 +12904,7 @@ No public description is currently available.
 #### `nnx.nn.dataset.nn_dataset.NNDataset`
 
 ```python
-class nnx.nn.dataset.nn_dataset.NNDataset(*, ds_class: 'type[VisionDataset]', root_dir: 'str' = './data', download: 'bool' = True, transform: 'Optional[Callable]' = None, batch_sizes: 'tuple[Optional[int], Optional[int], Optional[int]]' = (None, None, None), val_proportion: 'float' = 0.1, seed: 'Optional[int]' = None, train_transform: 'Optional[Callable]' = None, eval_transform: 'Optional[Callable]' = None) -> 'None'
+class nnx.nn.dataset.nn_dataset.NNDataset(*, ds_class: 'type[VisionDataset]', root_dir: 'str' = './data', download: 'bool' = True, transform: 'Optional[Callable]' = None, batch_sizes: 'tuple[Optional[int], Optional[int], Optional[int]]' = (None, None, None), val_proportion: 'float' = 0.1, seed: 'Optional[int]' = None, train_transform: 'Optional[Callable]' = None, eval_transform: 'Optional[Callable]' = None, n_workers: 'int' = 0, pin_memory: 'bool' = False, persistent_workers: 'bool' = False) -> 'None'
 ```
 
 Vision dataset wrapper (the ``vision`` extra: ``pip install "thekaveh-nnx[vision]"``). `val_proportion` carves a validation slice out of the source `train=True` split (NOT out of the test split, which stays untouched for final evaluation).
@@ -12942,6 +12942,13 @@ existing single-transform behavior, plain ``Subset`` splits); ``state()``
 gains ``train_transform`` / ``eval_transform`` descriptions only when
 set — runtime callables are recorded by name and must be passed again
 to rebuild the dataset.
+
+``n_workers``, ``pin_memory`` and ``persistent_workers`` go to all
+three ``DataLoader``s (FEAT-148). The defaults (``0``, ``False``,
+``False``) load in the training process, unpinned, as before;
+``persistent_workers=True`` needs ``n_workers > 0``. Workers are seeded
+with :func:`nnx.seeding.dataloader_worker_init_fn`. ``state()`` records
+an option only when it differs from its default.
 ```
 
 
@@ -12991,7 +12998,7 @@ raises ``ValueError`` at construction. The caller's masks are only read.
 #### `nnx.nn.dataset.nn_tabular_dataset.NNTabularDataset`
 
 ```python
-class nnx.nn.dataset.nn_tabular_dataset.NNTabularDataset(*, df: 'pd.DataFrame', feature_cols: 'list[str]', target_col: 'str', batch_sizes: 'tuple[Optional[int], Optional[int], Optional[int]]' = (None, None, None), val_proportion: 'float' = 0.15, test_proportion: 'float' = 0.15, name_override: 'Optional[str]' = None, feature_dtype: 'torch.dtype' = torch.float32, target_dtype: 'Optional[torch.dtype]' = None, seed: 'Optional[int]' = None, split: 'Optional[SplitManifest]' = None, id_col: 'Optional[str]' = None, source_identity: 'Optional[Union[IdentityRef, str]]' = None, standardize: 'Union[bool, Standardizer]' = False) -> 'None'
+class nnx.nn.dataset.nn_tabular_dataset.NNTabularDataset(*, df: 'pd.DataFrame', feature_cols: 'list[str]', target_col: 'str', batch_sizes: 'tuple[Optional[int], Optional[int], Optional[int]]' = (None, None, None), val_proportion: 'float' = 0.15, test_proportion: 'float' = 0.15, name_override: 'Optional[str]' = None, feature_dtype: 'torch.dtype' = torch.float32, target_dtype: 'Optional[torch.dtype]' = None, seed: 'Optional[int]' = None, split: 'Optional[SplitManifest]' = None, id_col: 'Optional[str]' = None, source_identity: 'Optional[Union[IdentityRef, str]]' = None, standardize: 'Union[bool, Standardizer]' = False, n_workers: 'int' = 0, pin_memory: 'bool' = False, persistent_workers: 'bool' = False) -> 'None'
 ```
 
 Wrap a pandas DataFrame as train/val/test DataLoaders.
@@ -13066,13 +13073,20 @@ Standardizing needs a floating ``feature_dtype`` and unique
 transformed, and the split membership (and RNG draw) is the same as
 without standardization. ``state()`` gains ``standardizer`` (its digest)
 only then.
+
+``n_workers``, ``pin_memory`` and ``persistent_workers`` go to all
+three ``DataLoader``s (FEAT-148). The defaults (``0``, ``False``,
+``False``) load in the training process, unpinned, as before;
+``persistent_workers=True`` needs ``n_workers > 0``. Workers are seeded
+with :func:`nnx.seeding.dataloader_worker_init_fn`. ``state()`` records
+an option only when it differs from its default.
 ```
 
 
 #### `nnx.nn.dataset.nn_preference_dataset.NNPreferenceDataset`
 
 ```python
-class nnx.nn.dataset.nn_preference_dataset.NNPreferenceDataset(*, prompts: 'list[str]', chosen: 'list[str]', rejected: 'list[str]', tokenizer: 'object', max_prompt_len: 'int' = 64, max_response_len: 'int' = 64, pad_token_id: 'int' = 0, batch_sizes: 'tuple[Optional[int], Optional[int], Optional[int]]' = (None, None, None), val_proportion: 'float' = 0.1, test_proportion: 'float' = 0.1, name_override: 'Optional[str]' = None, seed: 'Optional[int]' = None) -> 'None'
+class nnx.nn.dataset.nn_preference_dataset.NNPreferenceDataset(*, prompts: 'list[str]', chosen: 'list[str]', rejected: 'list[str]', tokenizer: 'object', max_prompt_len: 'int' = 64, max_response_len: 'int' = 64, pad_token_id: 'int' = 0, batch_sizes: 'tuple[Optional[int], Optional[int], Optional[int]]' = (None, None, None), val_proportion: 'float' = 0.1, test_proportion: 'float' = 0.1, name_override: 'Optional[str]' = None, seed: 'Optional[int]' = None, n_workers: 'int' = 0, pin_memory: 'bool' = False, persistent_workers: 'bool' = False) -> 'None'
 ```
 
 Wrap parallel lists of (prompt, chosen, rejected) strings as DPO loaders.
@@ -13106,6 +13120,13 @@ is called. Zero never disables a split: `val_proportion=0.0` /
 `test_proportion=0.0` do (that loader is then ``None``; its resolved
 ``batch_sizes`` slot is a placeholder ``1`` when requested as ``None``,
 and an explicit size is kept).
+
+``n_workers``, ``pin_memory`` and ``persistent_workers`` go to all
+three ``DataLoader``s (FEAT-148). The defaults (``0``, ``False``,
+``False``) load in the training process, unpinned, as before;
+``persistent_workers=True`` needs ``n_workers > 0``. Workers are seeded
+with :func:`nnx.seeding.dataloader_worker_init_fn`. ``state()`` records
+an option only when it differs from its default.
 ```
 
 

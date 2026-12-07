@@ -92,6 +92,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **`NoiseSchedule.q_sample(x_0, t, eps)`.** The DDPM forward process, shared by `diffusion_train_step_factory` and `diffusion_objective`; custom diffusion steps can call it too.
 - **`on_optimizer_update` fires on every training path.** The default step, a step function that calls `ctx.report_update()` and `Trainer` step functions now call `Callback.on_optimizer_update` once per committed update, as objective runs do. Outside an objective run the event's `loss` is `None` and `losses` is empty.
 
+- **Dataset loaders can use workers and pinned memory.** `NNDataset`, `NNTabularDataset` and `NNPreferenceDataset` take `n_workers`, `pin_memory` and `persistent_workers` (defaults `0`, `False`, `False`: the loaders they built before) and pass them to their train, validation and test `DataLoader`s, seeding workers with `dataloader_worker_init_fn`. Training copies a pinned batch to an accelerator with `non_blocking=True`. Run ids do not change.
 ## [0.5.0](https://github.com/thekaveh/NNx/compare/v0.4.4...v0.5.0) (2026-11-26)
 
 ### Changed

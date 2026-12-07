@@ -345,3 +345,175 @@ def test_a_preference_pad_id_is_checked_against_the_full_tokenizer_length():
         NNPreferenceDataset(**kwargs, pad_token_id=3)
         with pytest.raises(ValueError, match="outside the vocabulary"):
             NNPreferenceDataset(**kwargs, pad_token_id=4)
+
+
+# --- FEAT-148: loader workers, pinned memory, persistent workers -------------------
+
+LOADER_KINDS = ["vision", "tabular", "preference"]
+_LOADER_OPTIONS = ("n_workers", "pin_memory", "persistent_workers")
+
+
+def _with_options(kind: str, tmp_path, tokenizer=None, **options):
+    if kind == "vision":
+        return NNDataset(
+            ds_class=_CountingVision,
+            root_dir=str(tmp_path),
+            download=False,
+            batch_sizes=(8, None, None),
+            seed=0,
+            **options,
+        )
+    if kind == "tabular":
+        frame = pd.DataFrame({"x": np.arange(20, dtype=float), "y": np.arange(20) % 2})
+        return NNTabularDataset(
+            df=frame, feature_cols=["x"], target_col="y", batch_sizes=(4, None, None), seed=0, **options
+        )
+    return NNPreferenceDataset(
+        prompts=["p"] * _TRIPLES,
+        chosen=["c"] * _TRIPLES,
+        rejected=["r"] * _TRIPLES,
+        tokenizer=tokenizer or _CountingTokenizer(),
+        batch_sizes=(4, None, None),
+        seed=0,
+        **options,
+    )
+
+
+def _loaders(ds) -> list:
+    return [loader for loader in (ds.train_loader, ds.val_loader, ds.test_loader) if loader is not None]
+
+
+@pytest.mark.parametrize("kind", LOADER_KINDS)
+def test_default_loader_options_build_todays_loaders_and_state(kind, tmp_path):
+    ds = _with_options(kind, tmp_path)
+    for loader in _loaders(ds):
+        assert (loader.num_workers, loader.pin_memory, loader.persistent_workers) == (0, False, False)
+        assert loader.worker_init_fn is None
+    assert not set(_LOADER_OPTIONS) & set(ds.state())
+
+
+@pytest.mark.parametrize("kind", LOADER_KINDS)
+def test_loader_options_reach_every_loader_and_the_state(kind, tmp_path):
+    from nnx.seeding import dataloader_worker_init_fn
+
+    ds = _with_options(kind, tmp_path, n_workers=np.int64(2), pin_memory=True, persistent_workers=True)
+    assert ds.n_workers == 2 and type(ds.n_workers) is int
+    for loader in _loaders(ds):
+        assert (loader.num_workers, loader.pin_memory, loader.persistent_workers) == (2, True, True)
+        assert loader.worker_init_fn is dataloader_worker_init_fn
+    assert {name: ds.state()[name] for name in _LOADER_OPTIONS} == {
+        "n_workers": 2,
+        "pin_memory": True,
+        "persistent_workers": True,
+    }
+
+
+@pytest.mark.parametrize("kind", LOADER_KINDS)
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        (dict(n_workers=-1), r"requires n_workers >= 0, got -1"),
+        (dict(n_workers=1.0), r"requires n_workers to be an integer >= 0"),
+        (dict(pin_memory="yes"), r"\.pin_memory must be a bool, got 'yes'"),
+        (dict(persistent_workers=True), r"\.persistent_workers=True needs n_workers > 0, got n_workers=0"),
+    ],
+)
+def test_bad_loader_options_fail_before_any_dataset_work(kind, options, message, tmp_path):
+    _CountingVision.calls = 0
+    tok = _CountingTokenizer()
+    with pytest.raises(ValueError, match=message):
+        _with_options(kind, tmp_path, tokenizer=tok, **options)
+    assert _CountingVision.calls == 0 and tok.calls == 0
+
+
+def _seeded_fit(tmp_path, **options):
+    from nnx import set_seed
+
+    generator = np.random.default_rng(0)
+    frame = pd.DataFrame({"a": generator.normal(size=120), "b": generator.normal(size=120), "y": np.arange(120) % 3})
+    ds = NNTabularDataset(
+        df=frame, feature_cols=["a", "b"], target_col="y", batch_sizes=(16, None, None), seed=0, **options
+    )
+    set_seed(0)
+    model = NNModel(
+        net_params=NNParams(input_dim=2, output_dim=3, hidden_dims=[8], dropout_prob=0.0, activation=Activations.RELU),
+        params=NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
+    )
+    run = model.train(
+        params=NNTrainParams(
+            n_epochs=2,
+            seed=0,
+            train_loader=ds.train_loader,
+            val_loader=ds.val_loader,
+            optim=NNOptimParams.builder().adam(max_lr=1e-2).build(),
+            overwrite_existing=True,
+        )
+    )
+    return run.id, [param.detach().clone() for param in model.net.parameters()]
+
+
+def test_worker_processes_train_the_same_weights_under_the_same_run_id(tmp_path, monkeypatch):
+    """Two workers serve the same shuffled batches as in-process loading (the
+    shuffle and the workers' base seed are drawn in the main process either
+    way), so a seeded fit trains identical weights; loaders never enter the
+    run id."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
+    in_process_id, in_process = _seeded_fit(tmp_path)
+    workers_id, workers = _seeded_fit(tmp_path, n_workers=2)
+    assert workers_id == in_process_id
+    assert all(torch.equal(a, b) for a, b in zip(workers, in_process, strict=True))
+
+
+def test_a_pinned_batch_is_copied_without_blocking(monkeypatch):
+    from nnx.nn.nn_model import _to_device
+
+    calls = []
+    real_to = torch.Tensor.to
+
+    def spy(self, *args, **kwargs):
+        calls.append(kwargs.get("non_blocking", False))
+        return real_to(self, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "to", spy)
+    batch = torch.ones(2)
+    _to_device(batch, torch.device("meta"))  # not pinned
+    monkeypatch.setattr(torch.Tensor, "is_pinned", lambda self, *args: True)
+    _to_device(batch, torch.device("cpu"))  # pinned, but a CPU model needs no copy
+    moved = _to_device(batch, torch.device("meta"))  # pinned, to another device
+    assert calls == [False, False, True]
+    assert moved.device.type == "meta"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_a_pinned_loader_trains_on_cuda_like_an_unpinned_one(tmp_path, monkeypatch):
+    from nnx import set_seed
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
+
+    def fit(pin_memory: bool) -> list:
+        frame = pd.DataFrame({"a": np.linspace(-1, 1, 64), "y": np.arange(64) % 2})
+        ds = NNTabularDataset(
+            df=frame, feature_cols=["a"], target_col="y", batch_sizes=(8, None, None), seed=0, pin_memory=pin_memory
+        )
+        set_seed(0)
+        model = NNModel(
+            net_params=NNParams(
+                input_dim=1, output_dim=2, hidden_dims=[8], dropout_prob=0.0, activation=Activations.RELU
+            ),
+            params=NNModelParams(net=Nets.FEED_FWD, device=Devices.CUDA, loss=Losses.CROSS_ENTROPY),
+        )
+        model.train(
+            params=NNTrainParams(
+                n_epochs=2,
+                seed=0,
+                train_loader=ds.train_loader,
+                optim=NNOptimParams.builder().adam(max_lr=1e-2).build(),
+                overwrite_existing=True,
+            )
+        )
+        return [param.detach().cpu() for param in model.net.parameters()]
+
+    for pinned, unpinned in zip(fit(True), fit(False), strict=True):
+        torch.testing.assert_close(pinned, unpinned, atol=1e-6, rtol=1e-6)
