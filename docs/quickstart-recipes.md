@@ -294,6 +294,21 @@ resolved `batch_sizes` slot is a placeholder `1` when you requested it as
 `NNGraphDataset(sampler="full")` rejects every explicit size, since the whole
 graph is always one batch.
 
+**Loader workers and pinned memory.** `NNDataset`, `NNTabularDataset` and
+`NNPreferenceDataset` also take `n_workers` (default `0`: load in the
+training process), `pin_memory` (default `False`) and `persistent_workers`
+(default `False`; needs `n_workers > 0`), and pass them to all three of
+their `DataLoader`s. Workers are seeded with
+`nnx.seeding.dataloader_worker_init_fn`. `pin_memory=True` helps a CUDA
+model only: training then copies each pinned batch with
+`non_blocking=True`. The shuffle order does not depend on `n_workers`, so
+a dataset without random transforms yields the same batches. Random
+transforms in workers draw from per-worker streams, `persistent_workers=True`
+draws fewer numbers from the global stream, and an exact warm resume needs
+`n_workers=0` (NNx warns otherwise). `NNGraphDataset` keeps its own
+`n_workers` (default `4`) for the neighbor sampler. `state()` records an
+option only when it differs from its default; loaders never enter a run id.
+
 ### 2.6. Custom metrics
 
 Declared, registered metrics receive the input they declare: decoded labels,

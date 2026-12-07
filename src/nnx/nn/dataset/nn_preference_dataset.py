@@ -25,7 +25,7 @@ import torch
 from torch.utils.data import DataLoader, Dataset, random_split
 
 from ..._validation import require_batch_sizes, require_count
-from .nn_dataset_base import NNDatasetBase
+from .nn_dataset_base import NNDatasetBase, _loader_options, _loader_state
 
 
 class _PreferenceCorpus(Dataset):
@@ -111,6 +111,13 @@ class NNPreferenceDataset(NNDatasetBase):
     `test_proportion=0.0` do (that loader is then ``None``; its resolved
     ``batch_sizes`` slot is a placeholder ``1`` when requested as ``None``,
     and an explicit size is kept).
+
+    ``n_workers``, ``pin_memory`` and ``persistent_workers`` go to all
+    three ``DataLoader``s (FEAT-148). The defaults (``0``, ``False``,
+    ``False``) load in the training process, unpinned, as before;
+    ``persistent_workers=True`` needs ``n_workers > 0``. Workers are seeded
+    with :func:`nnx.seeding.dataloader_worker_init_fn`. ``state()`` records
+    an option only when it differs from its default.
     """
 
     prompts: list[str]
@@ -127,6 +134,12 @@ class NNPreferenceDataset(NNDatasetBase):
     test_proportion: float = 0.1
     name_override: Optional[str] = None
     seed: Optional[int] = field(default=None)
+    # FEAT-148: DataLoader workers, pinned host memory and persistent
+    # workers for all three loaders. The defaults build today's loaders
+    # (in-process, unpinned); state() records only a non-default value.
+    n_workers: int = 0
+    pin_memory: bool = False
+    persistent_workers: bool = False
 
     def __post_init__(self):
         # Counts and the pad id before a single tokenizer call: a bool, float
@@ -159,6 +172,7 @@ class NNPreferenceDataset(NNDatasetBase):
         # Validate the batch-size request before a single tokenizer call
         # (FIX-022): `None` is the only full-split sentinel.
         requested = require_batch_sizes(self.batch_sizes, owner="NNPreferenceDataset")
+        options = _loader_options(self, "NNPreferenceDataset")
 
         # len() counts added tokens (a Hugging Face tokenizer's vocab_size does not).
         vocab = len(cast(Sized, self.tokenizer)) if callable(getattr(type(self.tokenizer), "__len__", None)) else None
@@ -218,17 +232,17 @@ class NNPreferenceDataset(NNDatasetBase):
         object.__setattr__(
             self,
             "train_loader",
-            DataLoader(train_ds, batch_size=train_batch_size, shuffle=True),
+            DataLoader(train_ds, batch_size=train_batch_size, shuffle=True, **options),
         )
         object.__setattr__(
             self,
             "val_loader",
-            DataLoader(val_ds, batch_size=val_batch_size, shuffle=False) if n_val > 0 else None,
+            DataLoader(val_ds, batch_size=val_batch_size, shuffle=False, **options) if n_val > 0 else None,
         )
         object.__setattr__(
             self,
             "test_loader",
-            DataLoader(test_ds, batch_size=test_batch_size, shuffle=False) if n_test > 0 else None,
+            DataLoader(test_ds, batch_size=test_batch_size, shuffle=False, **options) if n_test > 0 else None,
         )
 
         # input_dim / output_dim: there's no "feature dimension" for a
@@ -251,5 +265,6 @@ class NNPreferenceDataset(NNDatasetBase):
                 max_prompt_len=self.max_prompt_len,
                 max_response_len=self.max_response_len,
                 pad_token_id=self.pad_token_id,
+                **_loader_state(self),
             ),
         )

@@ -2687,11 +2687,21 @@ def _unread_state_keys(net: torch.nn.Module, example_input: tuple[torch.Tensor, 
     ]
 
 
+def _copies_async(value: Any, device: torch.device) -> bool:
+    """Whether ``value``'s copy to ``device`` may run without blocking the
+    host: a pinned CPU tensor going to an accelerator (FEAT-148). The copy
+    is queued on the current stream, before the kernels that read it."""
+    return device.type != "cpu" and isinstance(value, torch.Tensor) and value.device.type == "cpu" and value.is_pinned()
+
+
 def _to_device(value: Any, device: torch.device) -> Any:
     """Move a tensor (or anything with ``.to``, e.g. a graph batch) to the
-    device; other values pass through."""
+    device; other values pass through. A pinned CPU tensor is copied with
+    ``non_blocking=True`` (FEAT-148)."""
     to = getattr(value, "to", None)
-    return to(device) if callable(to) else value
+    if not callable(to):
+        return value
+    return to(device, non_blocking=True) if _copies_async(value, device) else to(device)
 
 
 def _set_loader_epoch(loader: Any, epoch: int) -> None:
@@ -6715,7 +6725,7 @@ class NNModel(_HubMixinBase):
 
         X = tuple(_to_device(x, self.device) for x in args)
         inputs = {name: _to_device(value, self.device) for name, value in kwargs.items()}
-        Y = Y.to(self.device)
+        Y = Y.to(self.device, non_blocking=_copies_async(Y, self.device))
 
         Y_hat_logits = self._net_forward(X, inputs)
         X = (*X, *inputs.values())

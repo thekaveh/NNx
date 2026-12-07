@@ -43,7 +43,7 @@ from ..._validation import require_batch_sizes, require_count
 from ...data_splits import SplitIndices, SplitManifest
 from ...preprocessing import PreprocessingError, Standardizer, check_frame, dtype_name
 from ...provenance import IdentityRef
-from .nn_dataset_base import NNDatasetBase
+from .nn_dataset_base import NNDatasetBase, _loader_options, _loader_state
 
 
 def _feature_problem(column, dtype: torch.dtype) -> Optional[str]:
@@ -154,6 +154,13 @@ class NNTabularDataset(NNDatasetBase):
     transformed, and the split membership (and RNG draw) is the same as
     without standardization. ``state()`` gains ``standardizer`` (its digest)
     only then.
+
+    ``n_workers``, ``pin_memory`` and ``persistent_workers`` go to all
+    three ``DataLoader``s (FEAT-148). The defaults (``0``, ``False``,
+    ``False``) load in the training process, unpinned, as before;
+    ``persistent_workers=True`` needs ``n_workers > 0``. Workers are seeded
+    with :func:`nnx.seeding.dataloader_worker_init_fn`. ``state()`` records
+    an option only when it differs from its default.
     """
 
     df: pd.DataFrame
@@ -196,6 +203,12 @@ class NNTabularDataset(NNDatasetBase):
     standardize: Union[bool, Standardizer] = False
     # The standardizer in use after construction (None for raw features).
     standardizer: Optional[Standardizer] = field(init=False, default=None)
+    # FEAT-148: DataLoader workers, pinned host memory and persistent
+    # workers for all three loaders. The defaults build today's loaders
+    # (in-process, unpinned); state() records only a non-default value.
+    n_workers: int = 0
+    pin_memory: bool = False
+    persistent_workers: bool = False
 
     def __post_init__(self):
         if self.seed is not None:  # the split generator's seed domain
@@ -213,6 +226,7 @@ class NNTabularDataset(NNDatasetBase):
         # Validate the batch-size request before any tensor conversion or
         # split (FIX-022): `None` is the only full-split sentinel.
         requested = require_batch_sizes(self.batch_sizes, owner="NNTabularDataset")
+        options = _loader_options(self, "NNTabularDataset")
         # FEAT-018: every standardization check that needs no statistics runs
         # here, before any conversion or split.
         if not isinstance(self.standardize, (bool, Standardizer)):
@@ -462,7 +476,7 @@ class NNTabularDataset(NNDatasetBase):
         object.__setattr__(
             self,
             "train_loader",
-            DataLoader(train_ds, batch_size=resolved_batch_sizes[0], shuffle=True),
+            DataLoader(train_ds, batch_size=resolved_batch_sizes[0], shuffle=True, **options),
         )
         # Val/test loaders default to size 0 when the proportion is zero;
         # skip constructing them in that case and use None so callers can
@@ -470,12 +484,12 @@ class NNTabularDataset(NNDatasetBase):
         object.__setattr__(
             self,
             "val_loader",
-            DataLoader(val_ds, batch_size=resolved_batch_sizes[1], shuffle=False) if n_val > 0 else None,
+            DataLoader(val_ds, batch_size=resolved_batch_sizes[1], shuffle=False, **options) if n_val > 0 else None,
         )
         object.__setattr__(
             self,
             "test_loader",
-            DataLoader(test_ds, batch_size=resolved_batch_sizes[2], shuffle=False) if n_test > 0 else None,
+            DataLoader(test_ds, batch_size=resolved_batch_sizes[2], shuffle=False, **options) if n_test > 0 else None,
         )
 
         object.__setattr__(self, "input_dim", len(self.feature_cols))
@@ -500,6 +514,7 @@ class NNTabularDataset(NNDatasetBase):
             state["split"] = self.split.digest()  # omitted for the default random split
         if self.standardizer is not None:
             state["standardizer"] = self.standardizer.digest()  # omitted for raw features
+        state.update(_loader_state(self))
         object.__setattr__(self, "_state", state)
 
     def _resolve_split(self) -> Optional[SplitIndices]:
