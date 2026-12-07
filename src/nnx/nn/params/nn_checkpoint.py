@@ -580,7 +580,7 @@ class NNCheckpoint:
                   ``longdouble`` or ``timedelta64``, an arbitrary object)
                   raises ``TypeError`` naming its type before any file is
                   written. Safe to mmap, readable by
-                  ComfyUI/vLLM/AutoGPTQ/HF tools, and proof against
+                  any safetensors reader, and proof against
                   arbitrary-code-execution on load. Requires the
                   ``thekaveh-nnx[hub]`` extra. Portable, so a runtime-only
                   module (``reconstructible=False``) is rejected
