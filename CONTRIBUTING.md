@@ -201,7 +201,10 @@ evidence: a run of that job (or the manual run) with no failure or skip.
 - Fill in the PR template (Summary / Test plan).
 - Wait for every CI job to go green. The jobs are lint, format, tests and
   mkdocs on Python 3.11–3.14. They also include the feature-composition,
-  export-conformance, installed-profile and `floor-deps` lanes.
+  train-step-overhead, export-conformance, installed-profile and `floor-deps`
+  lanes. `train-step-overhead` fails when NNx's training step on a tiny MLP
+  costs more than 3x a plain PyTorch loop; reproduce it locally with
+  `uv run python -m scripts.bench.train_step_overhead`.
 - The branch ruleset requires `lint-and-test` on 3.11–3.14, `pip-audit` on
   3.11–3.12, and `floor-deps` (torch 2.4.1, Python 3.11). Check the other lanes
   before you arm auto-merge.
