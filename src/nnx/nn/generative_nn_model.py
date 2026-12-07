@@ -14,6 +14,7 @@ from typing import Any, Optional, cast
 
 import torch
 
+from .. import _atomic_io
 from .._validation import require_count
 from ..generation.logits_chain import LogitsChain
 from ..generation.logits_processors import (
@@ -30,7 +31,6 @@ from ..utils import _capture_training_modes, _restore_training_modes
 from .nn_model import _HUB_TOKENIZER_FILENAME, NNModel
 from .params.nn_model_params import NNModelParams
 from .params.nn_params import NNParams
-from .params.nn_run import _atomic_write_text
 from .params.nn_tokenizer_params import NNTokenizerParams
 
 
@@ -65,7 +65,7 @@ class GenerativeNNModel(NNModel):
         # Written by the atomic writer, not tokenizers' save(): save() writes through a symlink at
         # tokenizer.json, which could land outside the artifact directory. to_str(pretty=True) is the
         # exact text save() writes.
-        _atomic_write_text(
+        _atomic_io.atomic_write_text(
             str(Path(save_directory) / filename),
             self.tokenizer.tokenizer.to_str(pretty=True),  # type: ignore[union-attr]
             plain_mode=True,  # the mode a plain write gives

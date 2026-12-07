@@ -27,6 +27,7 @@ from torch.optim import lr_scheduler
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
+from .. import _atomic_io
 from .._artifacts import file_digest, parse_json
 from .._confusion import LabelCounts, label_counts, label_kind, record_scores
 from .._json_depth import MAX_JSON_DEPTH
@@ -132,19 +133,14 @@ from .params.nn_optim_params import NNOptimParams, _validate_step_knobs
 from .params.nn_params import NNParams
 from .params.nn_run import (
     NNRun,
-    _atomic_write_text,
     _best_err,
     _commit_export_dir,
-    _commit_partial,
     _destination_mode,
     _discard_export_dir,
-    _discard_partial,
-    _fsync_file,
     _may_name_best_pointer,
     _print_run_saved,
     _recorded_attempt_token,
     _reserve_export_dir,
-    _reserve_partial,
     _resolve_run_id,
     _runs_root,
     _validate_run_id,
@@ -1418,7 +1414,7 @@ def _write_hub_manifest(save_dir: Path) -> None:
             digest, size = _file_digest(str(save_dir / name))
             files[name] = {"sha256": digest, "size": size}
     manifest = {"files": files, "format": _HUB_MANIFEST_FORMAT, "version": _HUB_MANIFEST_VERSION}
-    _atomic_write_text(
+    _atomic_io.atomic_write_text(
         str(save_dir / _HUB_MANIFEST_FILENAME),
         json.dumps(manifest, sort_keys=True, indent=2),
         plain_mode=True,
@@ -5002,15 +4998,8 @@ class NNModel(_HubMixinBase):
         # The weights are written to a partial file and renamed into place, so an
         # interrupted export never leaves a truncated weights file under the final name.
         weights_path = save_dir / _HUB_MODEL_FILENAME
-        partial_path = save_dir / (_HUB_MODEL_FILENAME + ".partial")
-        try:
-            save_file(tensors, str(partial_path))
-            _fsync_file(str(partial_path))
-            os.replace(partial_path, weights_path)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(partial_path)
-            raise
+        with _atomic_io.partial_file(weights_path) as partial:
+            save_file(tensors, partial)
 
         config: dict[str, Any] = {
             "params": self.params.state(),
@@ -5025,7 +5014,7 @@ class NNModel(_HubMixinBase):
         # the host locale's default encoding could mis-encode unicode
         # paths or non-ASCII tokenizer names round-tripped via
         # `params.state()`.
-        _atomic_write_text(
+        _atomic_io.atomic_write_text(
             str(save_dir / _HUB_CONFIG_FILENAME),
             json.dumps(config, sort_keys=True, indent=2),
             plain_mode=True,  # the mode a plain write gives
@@ -5269,13 +5258,8 @@ class NNModel(_HubMixinBase):
         """
         # Written beside ``path`` and renamed onto it only once complete: torch.save opens its target with "wb",
         # so a failed export would otherwise truncate an earlier export at the same path.
-        partial = _reserve_partial(path)
-        try:
+        with _atomic_io.partial_file(path) as partial:
             torch.save(self.net.state_dict(), partial)
-            _commit_partial(partial, path)
-        except BaseException:
-            _discard_partial(partial)
-            raise
         return path
 
     def train(

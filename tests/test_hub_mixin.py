@@ -852,7 +852,11 @@ def test_hub_weights_are_flushed_before_they_are_renamed_into_place(tmp_path, mo
     monkeypatch.setattr(os, "replace", recording_replace)
     _tiny_model().save_pretrained(str(tmp_path))
 
-    weights_renamed = events.index(("replace", "model.safetensors.partial"))
+    weights_renamed = next(
+        index
+        for index, event in enumerate(events)
+        if isinstance(event, tuple) and event[1].startswith(".model.safetensors.") and event[1].endswith(".partial")
+    )
     assert "fsync" in events[:weights_renamed]
 
 

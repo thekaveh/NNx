@@ -26,9 +26,9 @@ from typing import Any, Optional, Union
 
 import torch
 
+from .. import _atomic_io
 from .._optional import require
 from ..bundles import _CODES, _save_tensors
-from ..nn.params.nn_run import _commit_partial, _discard_partial, _reserve_partial
 from .contrastive_trainer import embed_texts
 
 
@@ -211,12 +211,6 @@ def export_to_safetensors(backbone: Any, out_path: Union[str, Path]) -> str:
     data = _save_tensors({str(k): v for k, v in sd.items()}, {})
     # Written beside out_path and renamed onto it only once complete: a failed
     # export leaves an earlier file at out_path intact.
-    partial = _reserve_partial(out_path)
-    try:
-        with open(partial, "wb") as handle:
-            handle.write(data)
-        _commit_partial(partial, out_path)
-    except BaseException:
-        _discard_partial(partial)
-        raise
+    with _atomic_io.partial_file(out_path) as partial, open(partial, "wb") as handle:
+        handle.write(data)
     return out_path

@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, Optional, cast
 import torch
 from torch import nn
 
+from ... import _atomic_io
 from ..._optional import require
 from .tensor_name_map import map_tensors
 
@@ -238,10 +239,7 @@ def write_gguf(
     # The file is written beside the destination and renamed onto it only once
     # complete and fsynced: a failed write leaves the previous file intact and
     # never a truncated model.gguf under the final name.
-    from nnx.nn.params.nn_run import _commit_partial, _discard_partial, _reserve_partial
-
-    partial = _reserve_partial(out_path)
-    try:
+    with _atomic_io.partial_file(out_path) as partial:
         writer = gguf.GGUFWriter(partial, arch=architecture)
 
         # try/finally: GGUFWriter opens the file lazily inside
@@ -303,10 +301,6 @@ def write_gguf(
             writer.write_tensors_to_file()
         finally:
             writer.close()
-        _commit_partial(partial, out_path)
-    except BaseException:
-        _discard_partial(partial)
-        raise
 
     return out_path
 

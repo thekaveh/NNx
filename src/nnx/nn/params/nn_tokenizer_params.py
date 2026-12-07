@@ -22,6 +22,8 @@ import os
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional, cast
 
+from ... import _atomic_io
+
 if TYPE_CHECKING:
     from tokenizers import Tokenizer as TokenizerType
 
@@ -73,18 +75,11 @@ class NNTokenizerParams:
         parent = os.path.dirname(path)
         if parent:
             os.makedirs(parent, exist_ok=True)
-        # Lazy: the run module is heavy. A unique partial file beside ``path`` (never a fixed name another save or
-        # another program may own), flushed before the rename: an interrupt leaves the previous file, never a
-        # truncated or unflushed tokenizer.json under the final name.
-        from .nn_run import _commit_partial, _discard_partial, _reserve_partial
-
-        partial = _reserve_partial(path)
-        try:
+        # A unique partial file beside ``path`` (never a fixed name another save or another program may own),
+        # flushed before the rename: an interrupt leaves the previous file, never a truncated or unflushed
+        # tokenizer.json under the final name.
+        with _atomic_io.partial_file(path) as partial:
             cast(Any, tokenizer).save(partial)
-            _commit_partial(partial, path)
-        except BaseException:
-            _discard_partial(partial)
-            raise
         return NNTokenizerParams(path=path, tokenizer=tokenizer)
 
     @staticmethod
