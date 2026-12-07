@@ -10643,7 +10643,7 @@ No public description is currently available.
 #### `nnx.nn.params.nn_train_params.NNTrainParams`
 
 ```python
-class nnx.nn.params.nn_train_params.NNTrainParams(*, n_epochs: 'int', scheduler: 'NNSchedulerParams' = NNSchedulerParams(min_lr=1e-07, factor=0.95, patience=8, cooldown=2, threshold=0.001, kind=None, step_size=None, T_max=None, max_lr=None, total_steps=None, warmup_steps=None, clock='epoch'), optim: 'Union[NNOptimParams, NNOptimFactoryParams]' = NNOptimParams(name=adam, max_lr=0.01, weight_decay=5e-05, momentum=(0.9, 0.999), grad_clip_norm=None, accumulate_grad_batches=1, param_groups=None, eps=1e-08), seed: 'Optional[int]' = None, data_id: 'Optional[str]' = None, save_phase_checkpoints: 'bool' = True, train_loader: 'Optional[Iterable[Any]]' = None, val_loader: 'Optional[Iterable[Any]]' = None, metrics: 'tuple[MetricSpec, ...]' = (), monitor: 'Optional[MonitorSpec]' = None, extra_metrics: 'Optional[Mapping[str, Callable]]' = None, resume_from_run_id: 'Optional[str]' = None, resume_from_checkpoint: 'Optional[str]' = 'last', parent_run_id: 'Optional[str]' = None, overwrite_existing: 'bool' = False, resume_mode: 'str' = 'auto', resume_epochs: 'str' = 'additional') -> 'None'
+class nnx.nn.params.nn_train_params.NNTrainParams(*, n_epochs: 'int', scheduler: 'NNSchedulerParams' = NNSchedulerParams(min_lr=1e-07, factor=0.95, patience=8, cooldown=2, threshold=0.001, kind=None, step_size=None, T_max=None, max_lr=None, total_steps=None, warmup_steps=None, decay_fraction=None, decay_shape=None, clock='epoch'), optim: 'Union[NNOptimParams, NNOptimFactoryParams]' = NNOptimParams(name=adam, max_lr=0.01, weight_decay=5e-05, momentum=(0.9, 0.999), grad_clip_norm=None, accumulate_grad_batches=1, param_groups=None, eps=1e-08), seed: 'Optional[int]' = None, data_id: 'Optional[str]' = None, save_phase_checkpoints: 'bool' = True, train_loader: 'Optional[Iterable[Any]]' = None, val_loader: 'Optional[Iterable[Any]]' = None, metrics: 'tuple[MetricSpec, ...]' = (), monitor: 'Optional[MonitorSpec]' = None, extra_metrics: 'Optional[Mapping[str, Callable]]' = None, resume_from_run_id: 'Optional[str]' = None, resume_from_checkpoint: 'Optional[str]' = 'last', parent_run_id: 'Optional[str]' = None, overwrite_existing: 'bool' = False, resume_mode: 'str' = 'auto', resume_epochs: 'str' = 'additional') -> 'None'
 ```
 
 Training configuration.
@@ -11001,7 +11001,7 @@ No public description is currently available.
 #### `nnx.nn.params.nn_scheduler_params.NNSchedulerParams`
 
 ```python
-class nnx.nn.params.nn_scheduler_params.NNSchedulerParams(*, min_lr: 'float', factor: 'float', patience: 'int', cooldown: 'int', threshold: 'float', kind: 'Optional[Schedulers]' = None, step_size: 'Optional[int]' = None, T_max: 'Optional[int]' = None, max_lr: 'Optional[float]' = None, total_steps: 'Optional[int]' = None, warmup_steps: 'Optional[int]' = None, clock: 'SchedulerClockUnit' = 'epoch') -> 'None'
+class nnx.nn.params.nn_scheduler_params.NNSchedulerParams(*, min_lr: 'float', factor: 'float', patience: 'int', cooldown: 'int', threshold: 'float', kind: 'Optional[Schedulers]' = None, step_size: 'Optional[int]' = None, T_max: 'Optional[int]' = None, max_lr: 'Optional[float]' = None, total_steps: 'Optional[int]' = None, warmup_steps: 'Optional[int]' = None, decay_fraction: 'Optional[float]' = None, decay_shape: 'Optional[str]' = None, clock: 'SchedulerClockUnit' = 'epoch') -> 'None'
 ```
 
 A learning-rate scheduler: its kind (``ReduceLROnPlateau`` when ``kind`` is ``None``), the plateau fields, the kind-specific horizons and the clock that one step counts (an epoch or an optimizer update).
@@ -11146,6 +11146,22 @@ nnx.nn.params.nn_scheduler_params_builder.NNSchedulerParamsBuilder.linear_warmup
 ```
 
 Linear warm-up to the optimizer's LR over `warmup_steps`, linear decay to 0 over the remaining `total_steps - warmup_steps`. Used by most transformer training recipes.
+
+##### `nnx.nn.params.nn_scheduler_params_builder.NNSchedulerParamsBuilder.wsd`
+
+```python
+nnx.nn.params.nn_scheduler_params_builder.NNSchedulerParamsBuilder.wsd(self, *, warmup_steps: 'int', total_steps: 'int', decay_fraction: 'float', decay_shape: 'str', min_lr: 'float', factor: 'float', patience: 'int', cooldown: 'int', threshold: 'float') -> 'NNSchedulerParamsBuilder'
+```
+
+Warmup-stable-decay: linear warm-up over `warmup_steps`, the optimizer's LR until the last `int(decay_fraction * total_steps)` steps, then a `decay_shape` ("linear", "cosine" or "1-sqrt") decay to 0 at `total_steps`.
+
+##### `nnx.nn.params.nn_scheduler_params_builder.NNSchedulerParamsBuilder.constant`
+
+```python
+nnx.nn.params.nn_scheduler_params_builder.NNSchedulerParamsBuilder.constant(self, *, min_lr: 'float', factor: 'float', patience: 'int', cooldown: 'int', threshold: 'float') -> 'NNSchedulerParamsBuilder'
+```
+
+The optimizer's LR at every step (an explicit no-op schedule).
 
 ##### `nnx.nn.params.nn_scheduler_params_builder.NNSchedulerParamsBuilder.build`
 
@@ -13498,7 +13514,7 @@ Enum value `adamw`.
 class nnx.nn.enum.schedulers.Schedulers(Enum)
 ```
 
-Enum values: `REDUCE_LR_ON_PLATEAU`, `STEP`, `COSINE_ANNEALING`, `ONE_CYCLE`, `LINEAR_WARMUP_DECAY`.
+Enum values: `REDUCE_LR_ON_PLATEAU`, `STEP`, `COSINE_ANNEALING`, `ONE_CYCLE`, `WSD`, `CONSTANT`, `LINEAR_WARMUP_DECAY`.
 
 ##### `nnx.nn.enum.schedulers.Schedulers.REDUCE_LR_ON_PLATEAU`
 
@@ -13531,6 +13547,22 @@ nnx.nn.enum.schedulers.Schedulers.ONE_CYCLE = 'one_cycle'
 ```
 
 Enum value `one_cycle`.
+
+##### `nnx.nn.enum.schedulers.Schedulers.WSD`
+
+```python
+nnx.nn.enum.schedulers.Schedulers.WSD = 'wsd'
+```
+
+Enum value `wsd`.
+
+##### `nnx.nn.enum.schedulers.Schedulers.CONSTANT`
+
+```python
+nnx.nn.enum.schedulers.Schedulers.CONSTANT = 'constant'
+```
+
+Enum value `constant`.
 
 ##### `nnx.nn.enum.schedulers.Schedulers.LINEAR_WARMUP_DECAY`
 

@@ -1330,6 +1330,7 @@ def _update_budget_problem(scheduler: Any, train_step_fn: Any, loader: Any) -> O
         Schedulers.COSINE_ANNEALING: "T_max",
         Schedulers.ONE_CYCLE: "total_steps",
         Schedulers.LINEAR_WARMUP_DECAY: "total_steps",
+        Schedulers.WSD: "total_steps",
     }.get(scheduler.kind)
     if field is None or getattr(scheduler, field) is not None:
         return None

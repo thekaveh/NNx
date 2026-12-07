@@ -321,7 +321,7 @@ def _check_resume_horizon(
     # A planned resume (resume_epochs="planned") passes the whole plan's
     # n_epochs, so the default warm-up is the original session's.
     if (
-        str(kind) == "linear_warmup_decay"
+        str(kind) in ("linear_warmup_decay", "wsd")
         and not planned
         and not uses_update_clock(scheduler_params)
         and getattr(scheduler_params, "warmup_steps", None) is None

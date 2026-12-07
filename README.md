@@ -292,7 +292,7 @@ By default the scheduler is `ReduceLROnPlateau` driven by the params dataclass. 
 ```python
 from nnx import Schedulers
 NNSchedulerParams(..., kind=Schedulers.COSINE_ANNEALING, T_max=100)
-# Or: STEP, ONE_CYCLE, LINEAR_WARMUP_DECAY
+# Or: STEP, ONE_CYCLE, LINEAR_WARMUP_DECAY, WSD, CONSTANT
 ```
 
 ### 4.10. Loading a run
