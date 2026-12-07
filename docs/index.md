@@ -82,7 +82,7 @@ The [Capability reference](capabilities.md) describes each item with its entry p
 - [HuggingFace Hub](hub.md) — safetensors + Hub publish/load.
 - [Experimental GGUF export](gguf.md) — container inspection, quantization notes, and runtime limits.
 - [Typed decisions](decisions.md) — provider-neutral `Choice` / `Boolean` / `Score` questions, decision jobs and the benchmark.
-- [Comparison vs Lightning / HF / fastai / Composer](comparison.md) — scope-explicit decision matrix for picking the right PyTorch training toolkit.
+- [Comparison vs Lightning / HF / fastai](comparison.md) — scope-explicit decision matrix for picking the right PyTorch training toolkit.
 - [Architecture](architecture.md) — package relationships plus exact callback and durable-commit ordering.
 - [External dependency contracts](external-contracts.md) — frozen integrations, release publication, and intentionally gated external checks.
 
