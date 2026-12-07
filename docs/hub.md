@@ -3,8 +3,10 @@
 NNx ships first-class interop with the HuggingFace ecosystem:
 
 1. **safetensors** as an opt-in checkpoint format on `NNCheckpoint` —
-   safe (no arbitrary-code unpickling), mmap-friendly, and readable by
-   ComfyUI / vLLM / AutoGPTQ / `transformers` tools.
+safe (no arbitrary-code unpickling), mmap-friendly, and readable by
+any safetensors reader. The tensors keep NNx's own parameter names and
+NNx's `config.json` has no `architectures` field, so loading the file as
+a model in vLLM or `transformers` is not supported today.
 2. **`PyTorchModelHubMixin`** on `NNModel` — free `save_pretrained` /
    `push_to_hub` / `from_pretrained` for distributing models via the
    Hub.
@@ -33,8 +35,8 @@ Use safetensors when **any** of the following is true:
   outside your machine. Pickle checkpoints can execute arbitrary code
   on load (see the security note on `NNCheckpoint.from_file`);
   safetensors cannot.
-- You need to load weights into a non-Python tool (ComfyUI, vLLM,
-  AutoGPTQ, `transformers`-aware loaders).
+- You need to read the tensors outside NNx, or outside Python, with a
+safetensors reader.
 - You care about mmap-based zero-copy loads — safetensors files are
   laid out so the underlying tensors can be mapped directly from disk.
 

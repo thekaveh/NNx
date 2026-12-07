@@ -11842,7 +11842,7 @@ Args:
           ``longdouble`` or ``timedelta64``, an arbitrary object)
           raises ``TypeError`` naming its type before any file is
           written. Safe to mmap, readable by
-          ComfyUI/vLLM/AutoGPTQ/HF tools, and proof against
+          any safetensors reader, and proof against
           arbitrary-code-execution on load. Requires the
           ``thekaveh-nnx[hub]`` extra. Portable, so a runtime-only
           module (``reconstructible=False``) is rejected
@@ -18051,7 +18051,7 @@ A malformed conformance record, or artifacts that do not match it.
 
 Opt-in via `pip install "thekaveh-nnx[hub]"`. Two integration surfaces:
 
-- **safetensors checkpoints** — `NNCheckpoint.to_file(..., format="safetensors")` writes the safetensors format alongside the default pickle path, and `NNCheckpoint.from_file(path)` reads either (detected from the file; see §3 `NNCheckpoint`). Loadable by outside-Python tools (ComfyUI, vLLM, AutoGPTQ).
+- **safetensors checkpoints** — `NNCheckpoint.to_file(..., format="safetensors")` writes the safetensors format alongside the default pickle path, and `NNCheckpoint.from_file(path)` reads either (detected from the file; see §3 `NNCheckpoint`). Any safetensors reader opens it, including outside Python; loading it as a model in vLLM or `transformers` is not supported today.
 - **Hub publish / load** — `NNModel` mixes in `huggingface_hub.PyTorchModelHubMixin`, so `save_pretrained(local_dir)`, `push_to_hub(repo_id)`, and `NNModel.from_pretrained(repo_id)` work directly on a trained model. The mixin methods are inherited and live on `NNModel` itself. The NNx keywords of `from_pretrained` (`precision=`, `exclude_submodules=`, `map_location=`, `strict=`) are documented in [Hub](hub.md).
 
 Walkthrough at [HuggingFace Hub](hub.md).
