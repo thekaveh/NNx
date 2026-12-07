@@ -247,9 +247,11 @@ optim = NNOptimFactoryParams(
 The factory lifecycle:
 
 1. **Resolve** — `train()` looks the spec's `(id, version)` up in the process-local registry before any run directory exists. An unknown id or version fails up front; resolution never imports a module or evaluates a string.
-2. **Construct** — the factory is called **once** per optimizer with two arguments. The first is the *resolved* parameter groups, each carrying explicit `params`, `lr` and `weight_decay`. The second is the spec's read-only `config` (lists arrive as tuples, NumPy scalars as plain numbers).
+2. **Construct** — the factory is called **once** per optimizer with two arguments. The first is the *resolved* parameter groups, each carrying explicit `params`, `lr` and `weight_decay`, plus `param_names` (the dotted names of `params`, in order), `nnx_spec` (the `name_pattern` of the `NNParamGroupSpec` that produced the group, `None` for the default group) and the entries of that spec's `options` mapping. On torch 2.6 and later `param_names` is torch's own key: an optimizer built from these groups keeps it, and refuses a mix of groups with and without it. Keep the key on every group you build, or drop it from all of them. The second is the spec's read-only `config` (lists arrive as tuples, NumPy scalars as plain numbers).
 
     The groups are exactly what a built-in optimizer would receive: every parameter in one group when `param_groups` is `None`. Otherwise they are the `NNParamGroupSpec` buckets, with frozen parameters dropped and the Trainer's strict ownership applied.
+
+    `NNParamGroupSpec(options={...})` passes per-group settings to a factory: a JSON-like mapping copied into each group the spec produces. It is part of the run id and of the resume check, and a built-in `NNOptimParams` refuses it. For example, a factory that sends hidden weight matrices to Muon and everything else to AdamW reads `group["param_names"]`; one that routes by spec reads `group.get("use_muon")` from `NNParamGroupSpec(name_pattern="blocks.*.weight", options={"use_muon": True})`.
 
     The factory must return a `torch.optim.Optimizer` holding exactly those parameters. A missing, duplicated or foreign parameter, or any other return type, raises before the first epoch. Construction happens before the run is reserved, so keep factories side-effect-free constructors. A factory may be called for a run that is then refused, for example an existing run without `overwrite_existing`.
 

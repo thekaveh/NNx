@@ -14034,7 +14034,7 @@ confirming the load did what you intended.
 #### `nnx.finetune.param_groups.NNParamGroupSpec`
 
 ```python
-class nnx.finetune.param_groups.NNParamGroupSpec(*, name_pattern: 'str', lr: 'Optional[float]' = None, lr_multiplier: 'Optional[float]' = None, weight_decay: 'Optional[float]' = None) -> 'None'
+class nnx.finetune.param_groups.NNParamGroupSpec(*, name_pattern: 'str', lr: 'Optional[float]' = None, lr_multiplier: 'Optional[float]' = None, weight_decay: 'Optional[float]' = None, options: 'Optional[Mapping[str, Any]]' = None) -> 'None'
 ```
 
 One row in `NNOptimParams.param_groups`.
@@ -14073,6 +14073,8 @@ Example:
     )
     # encoder.bias: lr 1e-5, wd 0     encoder.weight: lr 1e-5, wd 5e-4
     # head.bias:    lr 1e-3, wd 0     head.weight:    lr 1e-3, wd 5e-4
+
+``options`` (registered optimizer factories only): a JSON-like mapping whose entries are copied into each param group this spec produces, for the factory to read (for example ``{"use_muon": True}``). Its keys may not be ``params``, ``param_names``, ``nnx_spec``, ``lr``, ``weight_decay`` or ``initial_lr``.
 ```
 
 ##### `nnx.finetune.param_groups.NNParamGroupSpec.state`
