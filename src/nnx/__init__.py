@@ -112,7 +112,7 @@ from .generation import (
     sample_next_token,
     unregister_logits_stage_codec,
 )
-from .loggers import CSVLogger
+from .loggers import CSVLogger, MLflowLogger
 from .lr_finder import LRFinderResult, lr_finder
 from .models import (
     KeywordInputs,
@@ -386,6 +386,7 @@ __all__ = [
     "WandbCallback",
     "Logger",
     "CSVLogger",
+    "MLflowLogger",
     "EMACallback",
     # Params
     "NNParams",
