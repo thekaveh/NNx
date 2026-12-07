@@ -23,6 +23,7 @@ import torch
 # shipped sdist's suite must not hard-fail without them).
 pytest.importorskip("safetensors")
 
+import nnx._atomic_io as atomic_io
 import nnx.nn.params.nn_checkpoint as nn_checkpoint  # noqa: E402
 from nnx import (  # noqa: E402
     Activations,
@@ -776,8 +777,8 @@ def test_safetensors_export_refuses_unserializable_record_values(tmp_path, value
 
 
 def test_a_safetensors_checkpoint_is_flushed_before_it_is_renamed(tmp_path, monkeypatch):
-    events, real_flush, real_replace = [], nn_checkpoint._full_fsync, os.replace
-    monkeypatch.setattr(nn_checkpoint, "_full_fsync", lambda fd: (events.append("flush"), real_flush(fd))[1])
+    events, real_flush, real_replace = [], atomic_io.full_fsync, os.replace
+    monkeypatch.setattr(atomic_io, "full_fsync", lambda fd: (events.append("flush"), real_flush(fd))[1])
     monkeypatch.setattr(
         nn_checkpoint.os, "replace", lambda src, dst: (events.append("rename"), real_replace(src, dst))[1]
     )
@@ -789,7 +790,7 @@ def test_a_real_io_error_fails_a_safetensors_save_and_leaves_no_file(tmp_path, m
     def eio(fd):
         raise OSError(errno.EIO, "Input/output error")
 
-    monkeypatch.setattr(nn_checkpoint, "_full_fsync", eio)
+    monkeypatch.setattr(atomic_io, "full_fsync", eio)
     with pytest.raises(OSError):
         _build_checkpoint(_tiny_model()).to_file(str(tmp_path / "model.safetensors"), format="safetensors")
     assert os.listdir(tmp_path) == []

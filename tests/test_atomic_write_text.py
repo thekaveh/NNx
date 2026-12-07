@@ -19,7 +19,7 @@ from unittest import mock
 
 import pytest
 
-import nnx.nn.params.nn_checkpoint as nn_checkpoint
+import nnx._atomic_io as atomic_io
 import nnx.nn.params.nn_run as nn_run
 from nnx.nn.params.nn_run import _atomic_write_text
 
@@ -90,9 +90,9 @@ def _inject(monkeypatch, fail, record, error=None):
             raise Injected("replace")
         return real_replace(src, dst)
 
-    monkeypatch.setattr(nn_run.tempfile, "mkstemp", mkstemp)
+    monkeypatch.setattr(atomic_io.tempfile, "mkstemp", mkstemp)
     monkeypatch.setattr(
-        nn_run, "io", SimpleNamespace(FileIO=file_io, TextIOWrapper=text_wrapper, BufferedWriter=io.BufferedWriter)
+        atomic_io, "io", SimpleNamespace(FileIO=file_io, TextIOWrapper=text_wrapper, BufferedWriter=io.BufferedWriter)
     )
     monkeypatch.setattr(nn_run.os, "replace", replace)
 
@@ -424,7 +424,7 @@ def test_a_failed_plain_mode_write_leaves_no_temp(tmp_path, monkeypatch):
 
 def test_create_exclusive_never_opens_a_taken_name(tmp_path, monkeypatch):
     names = iter(["taken", "free"])
-    monkeypatch.setattr(nn_run.secrets, "token_hex", lambda nbytes: next(names))
+    monkeypatch.setattr(atomic_io.secrets, "token_hex", lambda nbytes: next(names))
     (tmp_path / ".x.taken.partial").write_text("someone else's", encoding="utf-8")
     raw, path = nn_run._create_exclusive(str(tmp_path), ".x.", ".partial")
     raw.close()
@@ -440,7 +440,7 @@ def _fake_full_fsync(monkeypatch, command=None):
         calls.append(cmd)
         return command(fd, cmd) if command is not None else 0
 
-    monkeypatch.setattr(nn_checkpoint, "fcntl", types.SimpleNamespace(F_FULLFSYNC=51, fcntl=fcntl))
+    monkeypatch.setattr(atomic_io, "fcntl", types.SimpleNamespace(F_FULLFSYNC=51, fcntl=fcntl))
     return calls
 
 

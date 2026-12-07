@@ -22,6 +22,7 @@ import torch
 pytest.importorskip("huggingface_hub")
 pytest.importorskip("safetensors")
 
+import nnx._atomic_io as atomic_io
 from nnx import (  # noqa: E402
     Activations,
     Devices,
@@ -836,7 +837,6 @@ def test_an_existing_model_card_is_kept(tmp_path):
 def test_hub_weights_are_flushed_before_they_are_renamed_into_place(tmp_path, monkeypatch):
     """The weights partial file is fsynced before its rename, so a power loss cannot leave
     an unflushed weights file under the final name."""
-    import nnx.nn.params.nn_run as nn_run
 
     events: list[object] = []
     real_replace = os.replace
@@ -848,7 +848,7 @@ def test_hub_weights_are_flushed_before_they_are_renamed_into_place(tmp_path, mo
         events.append(("replace", os.path.basename(os.fspath(src))))
         real_replace(src, dst)
 
-    monkeypatch.setattr(nn_run, "_full_fsync", recording_flush, raising=False)
+    monkeypatch.setattr(atomic_io, "full_fsync", recording_flush)
     monkeypatch.setattr(os, "replace", recording_replace)
     _tiny_model().save_pretrained(str(tmp_path))
 
