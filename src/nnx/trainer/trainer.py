@@ -711,6 +711,9 @@ class Trainer:
             # or ctx.trainer for the multi-optim view.
             ctx.optimizers = optimizers
             ctx.trainer = self
+            from ..optimizers import _OptimizerModes
+
+            optimizer_modes = _OptimizerModes(optimizers.values())
             if engine is not None:
 
                 def _dispatch_and_refuse(event: Any) -> None:
@@ -837,6 +840,7 @@ class Trainer:
                     if engine is not None
                     else ((idx, batch, False) for idx, batch in enumerate(params.train_loader))
                 )
+                optimizer_modes.train()  # FEAT-156: train at the training weights
                 for idx_batch, batch, is_last_batch in batches:
                     # The rate this batch trains with, for an update clock
                     # NNx steps (read before the step, which may step it).
@@ -899,6 +903,7 @@ class Trainer:
                     idx_iter += 1
                     tqdm_bar.update(1)
 
+                optimizer_modes.eval()  # FEAT-156: validate, call back and checkpoint at the evaluation weights
                 _require_epoch_batches(records, idx_epoch)
                 # #541: as NNModel.train, a tensor learning rate's copies are
                 # read back as floats once, before the callbacks and the commit.

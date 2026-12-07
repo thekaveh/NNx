@@ -287,6 +287,8 @@ The returned `PredictionResult` carries the same raw `logits` as `predict()`, `p
 
 It runs through the same inference path as `predict()`: the same inputs, graph seed-row slicing, `no_grad`, and non-destructive mode handling (§13.2). It never touches parameters or gradients. `class_indices` exists only for categorical results. So Bernoulli indicators cannot be fed to class-index consumers such as `VisUtils.confusion_matrix` by mistake. `prediction_from_logits(logits, spec)` exposes the same computation for logits obtained elsewhere.
 
+**Optimizers with train and eval modes.** An optimizer whose class defines both `train()` and `eval()` (Schedule-Free, for example) is switched by both training loops: `train()` before each epoch's batches, `eval()` right after them. Validation, `on_epoch_end`, the epoch's checkpoints and the model `train()` returns therefore use the optimizer's evaluation weights, and a stateful resume trains on from its training weights. Other optimizers are never called.
+
 ### 3.2. Arbitrary modules and registered model factories
 
 `NNModelParams.net` is not limited to the `Nets` enum. It holds one of three **descriptors** (`nnx.models`), and every artifact records the descriptor, never code:

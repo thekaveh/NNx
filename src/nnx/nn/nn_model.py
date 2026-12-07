@@ -5774,6 +5774,9 @@ class NNModel(_HubMixinBase):
 
             ctx = _CallbackContext(model=self, run=run, optimizer=optimizer)
             ctx.scheduler = scheduler  # read-only view for callbacks (#394)
+            from ..optimizers import _OptimizerModes
+
+            optimizer_modes = _OptimizerModes([optimizer])
             ctx.history_retention = history.retention if history is not None else None
             ctx.history_records = records
             # Default to the standard supervised step when the caller doesn't
@@ -5989,6 +5992,7 @@ class NNModel(_HubMixinBase):
                     if summarize
                     else None
                 )
+                optimizer_modes.train()  # FEAT-156: train at the training weights
                 for idx_batch, batch, is_last_batch in _enumerate_with_last(train_loader):
                     step_ctx = TrainStepContext(
                         model=self,
@@ -6057,6 +6061,8 @@ class NNModel(_HubMixinBase):
                             records.discard_epoch()
                             break
 
+                # FEAT-156: validate, call back, checkpoint and finish at the evaluation weights (a mid-epoch stop included).
+                optimizer_modes.eval()
                 if stopped_mid_epoch:
                     break
 
