@@ -71,6 +71,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Optional, Union
 import numpy as np
 import torch
 
+from . import _atomic_io
 from ._artifacts import parse_json
 from ._config import _freeze_config
 from ._validation import is_sha256_hex
@@ -1117,8 +1118,6 @@ def _fingerprint_problems(
 
 def _write(path: str, chunks: Iterable[bytes]) -> dict[str, Any]:
     """Write ``chunks`` to a new file at ``path``; its manifest entry."""
-    from .nn.params.nn_checkpoint import _full_fsync
-
     digest = hashlib.sha256()
     size = 0
     with open(path, "xb") as handle:
@@ -1130,16 +1129,14 @@ def _write(path: str, chunks: Iterable[bytes]) -> dict[str, Any]:
         # The resume points' flush (#552): only one the filesystem does not
         # support is tolerated; a real I/O error (EIO, ...) fails the export
         # before bundle.json names the generation or anything is pruned.
-        _full_fsync(handle.fileno())
+        _atomic_io.full_fsync(handle.fileno())
     return {"sha256": digest.hexdigest(), "size": size}
 
 
 def _fsync_directory(path: str) -> None:
-    """:func:`nnx.nn.params.nn_checkpoint._fsync_directory`, kept as this
-    module's seam (tests intercept the export's directory flushes here)."""
-    from .nn.params.nn_checkpoint import _fsync_directory as fsync_directory
-
-    fsync_directory(path)
+    """:func:`nnx._atomic_io.fsync_directory`, kept as this module's seam
+    (tests intercept the export's directory flushes here)."""
+    _atomic_io.fsync_directory(path)
 
 
 def export_bundle(

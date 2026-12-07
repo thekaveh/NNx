@@ -72,3 +72,24 @@ def test_partial_file_commits_on_success_and_discards_on_error(tmp_path):
                 handle.write(b"half")
             raise RuntimeError("writer failed")
     assert target.read_bytes() == b"new" and os.listdir(tmp_path) == ["model.bin"]
+
+
+def test_the_core_writers_call_atomic_io_through_its_module(tmp_path, monkeypatch):
+    """FEAT-072: nn_checkpoint, nn_run, history and bundles write through
+    nnx._atomic_io, and history imports no atomic helper in a function."""
+    import inspect
+
+    import nnx.bundles as bundles
+
+    source = inspect.getsource(history)
+    assert "import _atomic_write_text" not in source and "import _quietly" not in source
+    assert "import _fsync_directory" not in source and "import _full_fsync" not in source
+    assert "import _full_fsync" not in inspect.getsource(bundles)
+    written = []
+    real = atomic_io.atomic_write_text
+    monkeypatch.setattr(
+        atomic_io, "atomic_write_text", lambda path, text, **kw: (written.append(path), real(path, text, **kw))[1]
+    )
+    nn_checkpoint._write_manifest(str(tmp_path / "LAST.pt"), {"format": "nnx.resume-point/1"})
+    assert written == [str(tmp_path / "LAST.pt.manifest.json")]
+    assert (tmp_path / "LAST.pt.manifest.json").read_text(encoding="utf-8") == '{\n "format": "nnx.resume-point/1"\n}'

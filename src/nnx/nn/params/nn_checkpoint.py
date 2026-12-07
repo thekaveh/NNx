@@ -300,7 +300,7 @@ def _atomic_torch_save(obj, path: str, *, durable: bool = True) -> str:
                 raise
             handle.flush()
             if durable:
-                _full_fsync(handle.fileno())
+                _atomic_io.full_fsync(handle.fileno())
         os.replace(tmp, path)
         return writer.hexdigest()
     finally:
@@ -348,16 +348,7 @@ def _read_manifest(checkpoint_path: str) -> Optional[dict[str, Any]]:
 
 def _write_manifest(checkpoint_path: str, manifest: dict[str, Any], *, staged: bool = False) -> None:
     path = _staged_manifest_path(checkpoint_path) if staged else _manifest_path(checkpoint_path)
-    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", dir=os.path.dirname(os.path.abspath(path)))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(manifest, handle, sort_keys=True, indent=1)
-            handle.flush()
-            _full_fsync(handle.fileno())
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+    _atomic_io.atomic_write_text(path, json.dumps(manifest, sort_keys=True, indent=1), full_flush=True)
 
 
 @contextlib.contextmanager
@@ -408,7 +399,7 @@ def _publish(checkpoint_path: str, written: str, manifest: dict[str, Any]) -> No
         _write_manifest(checkpoint_path, manifest)
         with contextlib.suppress(FileNotFoundError):
             os.remove(_staged_manifest_path(checkpoint_path))
-    _fsync_directory(os.path.dirname(checkpoint_path))
+    _atomic_io.fsync_directory(os.path.dirname(checkpoint_path))
 
 
 def _manifest_problem(directory: str, checkpoint_name: str, manifest: Mapping[str, Any]) -> Optional[str]:
@@ -667,7 +658,7 @@ class NNCheckpoint:
         try:
             save_file(tensors, tmp, metadata=metadata)
             with open(tmp, "rb+") as handle:  # durable before the rename, like the pickle path
-                _full_fsync(handle.fileno())
+                _atomic_io.full_fsync(handle.fileno())
             os.replace(tmp, path)
         finally:
             if os.path.exists(tmp):
@@ -750,7 +741,7 @@ class NNCheckpoint:
             os.makedirs(checkpoints_dir, exist_ok=True)
             # The new checkpoints/ entry is durable before the first point is
             # published there: the run's first LAST stays reachable (#552).
-            _fsync_directory(os.path.dirname(checkpoints_dir))
+            _atomic_io.fsync_directory(os.path.dirname(checkpoints_dir))
         sidecar_path = ckpt_path + ".opt.pt"
         with FileLock(ckpt_path + ".lock"):
             ordinal = _next_generation(ckpt_path)
