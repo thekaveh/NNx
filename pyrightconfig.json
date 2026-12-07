@@ -2,6 +2,7 @@
   "include": [
     "src",
     "scripts/docs",
+    "scripts/bench",
     "scripts/check_feature_composition.py",
     "scripts/composition_plugin.py",
     "scripts/check_export_conformance.py",

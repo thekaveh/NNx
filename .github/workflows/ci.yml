@@ -151,6 +151,48 @@ jobs:
           path: feature-composition-report.json
           retention-days: 30
 
+  train-step-overhead:
+    # The train-step overhead gate (FEAT-149): a tiny MLP's step through
+    # NNModel.train (no task, a categorical task, and that task through
+    # supervised_objective()) must cost at most 3x a plain PyTorch loop,
+    # measured on one thread in process CPU time (lowest of 7 interleaved
+    # runs). Not a required check; the JSON report is kept as an artifact.
+    name: train-step-overhead
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+          version: "0.13.9"
+
+      - name: Sync package from the frozen lock
+        run: uv sync --frozen --all-extras --python "3.12"
+
+      - name: Measure and gate the train-step overhead
+        env:
+          NNX_TQDM_DISABLE: "1"
+        run: uv run --frozen python -m scripts.bench.train_step_overhead --output train-step-overhead.json
+
+      - name: Upload the overhead report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: train-step-overhead
+          path: train-step-overhead.json
+          retention-days: 30
+
   export-conformance:
     # Executable ONNX export conformance (FEAT-038): both exporters' FP32
     # feed-forward profiles run in ONNX Runtime on CPU and every raw logit
