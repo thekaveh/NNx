@@ -771,6 +771,17 @@ def _load_compile(metadata: Optional[Mapping[str, Any]]) -> Optional[CompileReco
     return _metadata_record(metadata, "compile", CompileRecord.from_record)
 
 
+def _load_fused_optimizers(metadata: Optional[Mapping[str, Any]]) -> Optional[dict[str, bool]]:
+    """Which optimizers ran torch's fused kernel, from ``metadata.yaml``
+    (FEAT-146); ``None`` for runs written before it or when unreadable."""
+    record = metadata.get("fused_optimizers") if metadata is not None else None
+    if not isinstance(record, dict) or not all(
+        isinstance(name, str) and isinstance(fused, bool) for name, fused in record.items()
+    ):
+        return None
+    return dict(record)
+
+
 def _load_precision(metadata: Optional[Mapping[str, Any]]) -> Optional[ResolvedPrecision]:
     """The resolved precision recorded in ``metadata.yaml`` (FEAT-028);
     ``None`` for runs written before it or when unreadable."""
@@ -835,6 +846,10 @@ class NNRun:
     # ``None`` for an eager run. Runtime/provenance only — never part of
     # state() or the run id; written to metadata.yaml.
     compile: Optional[CompileRecord] = field(repr=False, compare=False, default=None)
+    # Whether each optimizer ran torch's fused kernel (FEAT-146), by name
+    # ("default" for NNModel.train). Runtime only — never part of state()
+    # or the run id; written to metadata.yaml.
+    fused_optimizers: Optional[dict[str, bool]] = field(repr=False, compare=False, default=None)
 
     def __str__(self):
         # Delegate to NNSchedulerParams.__str__ for the scheduler block —
@@ -1077,6 +1092,9 @@ class NNRun:
     def with_compile(self, value: Optional[CompileRecord]) -> NNRun:
         return replace(self, compile=value)
 
+    def with_fused_optimizers(self, value: Optional[dict[str, bool]]) -> NNRun:
+        return replace(self, fused_optimizers=value)
+
     def with_idps(self, value: list[NNIterationDataPoint]) -> NNRun:
         return replace(self, idps=value)
 
@@ -1213,6 +1231,8 @@ class NNRun:
             metadata["precision"] = self.precision.record()
         if self.compile is not None:
             metadata["compile"] = self.compile.record()
+        if self.fused_optimizers is not None:
+            metadata["fused_optimizers"] = dict(self.fused_optimizers)
         _atomic_io.atomic_write_text(metadata_path, yaml.safe_dump(metadata, sort_keys=True))
 
         if self.history is None:
@@ -1375,6 +1395,7 @@ class NNRun:
                 resume_status=_load_resume_status(metadata),
                 precision=_load_precision(metadata),
                 compile=_load_compile(metadata),
+                fused_optimizers=_load_fused_optimizers(metadata),
                 provenance=_load_provenance_tolerantly(id, root) if sidecars else None,
                 # realpath: a run loaded through runs/best keeps its own journal.
                 history=os.path.realpath(journal.directory) if journal is not None else None,

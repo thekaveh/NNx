@@ -117,6 +117,7 @@ from ..utils import Utils, _capture_training_modes, _restore_training_modes, _wr
 from .enum.checkpoints import Checkpoints, phase_tag
 from .enum.devices import Devices
 from .enum.nets import Nets
+from .enum.optims import uses_fused
 from .params.nn_checkpoint import (
     _MODEL_CHECKPOINT_TAG,
     NNCheckpoint,
@@ -5904,6 +5905,7 @@ class NNModel(_HubMixinBase):
                 run.with_resume_status(resume_status)
                 .with_precision(precision)
                 .with_compile(_record_of(compile_session))
+                .with_fused_optimizers({"default": uses_fused(optimizer)})  # after a resume restored its state
             )
             ctx.run = run
             if resumed.rng_state is not None:

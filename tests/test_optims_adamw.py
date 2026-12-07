@@ -58,6 +58,7 @@ def test_adamw_matches_native_adamw_with_param_group_overrides():
         betas=(0.8, 0.95),
         weight_decay=0.1,
         eps=1e-6,
+        fused=optimizer.param_groups[0]["fused"],  # FEAT-146: the same kernel NNx chose
     )
     assert type(optimizer) is torch.optim.AdamW
     assert [(g["lr"], g["weight_decay"]) for g in optimizer.param_groups] == [
