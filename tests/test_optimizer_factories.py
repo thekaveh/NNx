@@ -10,6 +10,8 @@ of built-in configurations.
 
 from __future__ import annotations
 
+import inspect
+import math
 import sys
 
 import pytest
@@ -537,3 +539,223 @@ def test_builtin_run_ids_are_unchanged():
         net=_net_params(),
     )
     assert trainer_run.id == "25fa561cf7227484a896c5bf32ef5eb2"
+
+
+# --- FEAT-155: parameter names, the owning spec and its options ---------------------------------
+
+
+class _MuonWithAuxAdamW(torch.optim.Optimizer):
+    """Stands in for Muon with AdamW auxiliaries. The routing is what these
+    tests check, so every group takes a plain SGD step at its own rate."""
+
+    def __init__(self, groups):
+        super().__init__(groups, defaults={"lr": 1e-3})
+
+    def step(self, closure=None):
+        loss = None
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
+        with torch.no_grad():
+            for group in self.param_groups:
+                for param in group["params"]:
+                    if param.grad is not None:
+                        param.add_(param.grad, alpha=-group["lr"])
+        return loss
+
+
+def _muon_by_name(param_groups, config):
+    """Muon for 2-D weights outside the first and last layer; AdamW (no weight decay) for the rest."""
+    edge = tuple(config["adamw_prefixes"])
+    out = []
+    for group in param_groups:
+        for muon in (True, False):
+            pairs = [
+                (name, param)
+                for name, param in zip(group["param_names"], group["params"], strict=True)
+                if (param.ndim == 2 and not name.startswith(edge)) == muon
+            ]
+            if pairs:
+                out.append(
+                    {
+                        "params": [param for _, param in pairs],
+                        "param_names": [name for name, _ in pairs],
+                        "lr": group["lr"] if muon else config["adamw_lr"],
+                        "weight_decay": group["weight_decay"] if muon else 0.0,
+                        "use_muon": muon,
+                    }
+                )
+    return _MuonWithAuxAdamW(out)
+
+
+def test_factory_groups_carry_param_names_and_name_pattern(counting_sgd):
+    net = nn.Sequential(nn.Linear(3, 4), nn.Linear(4, 2))
+    net[0].bias.requires_grad_(False)
+    build_optimizer(net, _factory_params(param_groups=[NNParamGroupSpec(name_pattern="1.*", lr=0.2)]))
+    groups, _ = counting_sgd.calls[-1]
+    assert [(g["param_names"], g["nnx_spec"]) for g in groups] == [
+        (["1.weight", "1.bias"], "1.*"),
+        (["0.weight"], None),
+    ]
+    for group in groups:
+        assert len(group["param_names"]) == len(group["params"])
+    build_optimizer(net, _factory_params())
+    groups, _ = counting_sgd.calls[-1]
+    assert [(g["param_names"], g["nnx_spec"]) for g in groups] == [(["0.weight", "0.bias", "1.weight", "1.bias"], None)]
+
+
+def test_factory_groups_carry_the_owning_specs_options(counting_sgd):
+    net = nn.Sequential(nn.Linear(3, 4), nn.Linear(4, 2))
+    specs = [
+        NNParamGroupSpec(name_pattern="*.bias", weight_decay=0.0, options={"kind": "adamw", "betas": [0.9, 0.95]}),
+        NNParamGroupSpec(name_pattern="0.*", options={"kind": "muon"}),
+    ]
+    optimizer = build_optimizer(net, _factory_params(param_groups=specs))
+    groups, _ = counting_sgd.calls[-1]
+    assert [(g["nnx_spec"], g.get("kind"), g.get("betas")) for g in groups] == [
+        ("*.bias", "adamw", [0.9, 0.95]),
+        ("0.*", "muon", None),
+        (None, None, None),
+    ]
+    assert [g.get("kind") for g in optimizer.param_groups] == ["adamw", "muon", None]
+
+
+def test_param_group_spec_options_are_validated_and_omitted_when_unset():
+    spec = NNParamGroupSpec(name_pattern="*.weight", options={"b": 1, "a": [1, 2]})
+    assert spec.state() == {"name_pattern": "*.weight", "options": {"a": [1, 2], "b": 1}}
+    assert NNParamGroupSpec.from_state(spec.state()) == spec
+    assert NNParamGroupSpec(name_pattern="*").state() == {"name_pattern": "*"}
+    assert NNParamGroupSpec(name_pattern="*", options={}).options is None
+    with pytest.raises(TypeError, match="options must be a mapping, got list"):
+        NNParamGroupSpec(name_pattern="*", options=[("a", 1)])
+    with pytest.raises(ValueError, match=r"options may not set \['lr', 'params'\]"):
+        NNParamGroupSpec(name_pattern="*", options={"lr": 0.1, "params": [], "ok": 1})
+    with pytest.raises(TypeError, match=r"options config\['fn'\] must be JSON-like"):
+        NNParamGroupSpec(name_pattern="*", options={"fn": print})
+    with pytest.raises(ValueError, match=r"NNOptimParams param_groups\[0\] \(name_pattern='\*'\) sets options"):
+        NNOptimParams(
+            name=Optims.SGD,
+            max_lr=0.1,
+            momentum=0.0,
+            weight_decay=0.0,
+            param_groups=[NNParamGroupSpec(name_pattern="*", options={"kind": "muon"})],
+        )
+
+
+MUON_ID = "tests.muon_by_name"
+
+
+def test_a_factory_routes_hidden_matrices_by_name_and_resumes(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
+    register_optimizer_factory(MUON_ID, 1, _muon_by_name)
+    try:
+        model = NNModel(
+            net_params=NNParams(
+                input_dim=4, output_dim=2, hidden_dims=[8, 8], dropout_prob=0.0, activation=Activations.RELU
+            ),
+            params=NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
+        )
+        factory_params = NNOptimFactoryParams(
+            factory=OptimizerFactorySpec(
+                id=MUON_ID, version=1, config={"adamw_prefixes": ["layers.0.", "layers.2."], "adamw_lr": 1e-3}
+            ),
+            max_lr=0.05,
+            weight_decay=0.0,
+        )
+        optimizer = build_optimizer(model.net, factory_params)
+        routing = {name: g["use_muon"] for g in optimizer.param_groups for name in g["param_names"]}
+        assert {name for name, muon in routing.items() if muon} == {"layers.1.weight"}
+        generator = torch.Generator().manual_seed(0)
+        loader = DataLoader(
+            TensorDataset(torch.randn(16, 4, generator=generator), torch.randint(0, 2, (16,), generator=generator)),
+            batch_size=4,
+        )
+        run = model.train(
+            params=NNTrainParams(n_epochs=2, seed=0, train_loader=loader, optim=factory_params, overwrite_existing=True)
+        )
+        assert all(math.isfinite(idp.train_edp.loss) for idp in run.idps)
+        resumed = model.train(
+            params=NNTrainParams(
+                n_epochs=3,
+                seed=0,
+                train_loader=loader,
+                optim=factory_params,
+                overwrite_existing=True,
+                resume_from_run_id=run.id,
+            )
+        )
+        assert resumed.resume_status.mode == "stateful"
+    finally:
+        unregister_optimizer_factory(MUON_ID, 1)
+
+
+@pytest.mark.skipif(
+    "param_names" not in inspect.getsource(torch.optim.Optimizer.add_param_group),
+    reason="torch < 2.6 does not key param groups by name",
+)
+def test_a_factory_mixing_named_and_unnamed_groups_gets_the_nnx_hint():
+    def mixed(param_groups, config):
+        first, *rest = param_groups
+        return torch.optim.SGD([first] + [{"params": g["params"], "lr": g["lr"]} for g in rest], lr=0.1)
+
+    net = nn.Sequential(nn.Linear(3, 4), nn.Linear(4, 2))
+    register_optimizer_factory(FACTORY_ID, 1, mixed)
+    try:
+        with pytest.raises(ValueError, match="NNx passes 'param_names' on every group; keep the key"):
+            build_optimizer(
+                net,
+                _factory_params(param_groups=[NNParamGroupSpec(name_pattern="1.*", lr=0.2)]),
+            )
+    finally:
+        unregister_optimizer_factory(FACTORY_ID, 1)
+
+
+def test_resume_keeps_spec_options_and_refuses_a_changed_option(counting_sgd, tmp_path, monkeypatch):
+    """FEAT-155: a spec's options are part of the resume check; the same options resume statefully."""
+    from nnx import NNRun
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
+
+    def optim(kind: str) -> NNOptimFactoryParams:
+        return _factory_params(
+            param_groups=[NNParamGroupSpec(name_pattern="*.bias", weight_decay=0.0, options={"kind": kind})]
+        )
+
+    torch.manual_seed(0)
+    model = NNModel(
+        net_params=NNParams(input_dim=4, output_dim=2, hidden_dims=[8], dropout_prob=0.0, activation=Activations.RELU),
+        params=NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
+    )
+    generator = torch.Generator().manual_seed(0)
+    loader = DataLoader(
+        TensorDataset(torch.randn(16, 4, generator=generator), torch.randint(0, 2, (16,), generator=generator)),
+        batch_size=4,
+    )
+    run = model.train(
+        params=NNTrainParams(n_epochs=1, seed=0, train_loader=loader, optim=optim("adamw"), overwrite_existing=True)
+    )
+    assert NNRun.load(run.id).state() == run.state()
+    with pytest.raises(ValueError, match="resume hyperparameter mismatch"):
+        model.train(
+            params=NNTrainParams(
+                n_epochs=2,
+                seed=0,
+                train_loader=loader,
+                optim=optim("lion"),
+                overwrite_existing=True,
+                resume_from_run_id=run.id,
+            )
+        )
+    resumed = model.train(
+        params=NNTrainParams(
+            n_epochs=2,
+            seed=0,
+            train_loader=loader,
+            optim=optim("adamw"),
+            overwrite_existing=True,
+            resume_from_run_id=run.id,
+        )
+    )
+    assert resumed.resume_status.mode == "stateful"

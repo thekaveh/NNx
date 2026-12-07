@@ -20,12 +20,18 @@ from __future__ import annotations
 
 import difflib
 import fnmatch
-from dataclasses import dataclass
-from typing import Optional
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any, Optional
 
 from torch import nn
 
+from .._config import _freeze_config, _thaw_config
 from .._validation import plain_real, plain_str, require_finite_real
+
+# Keys NNx itself sets on a factory's param group (FEAT-155), plus the
+# ``initial_lr`` an LR scheduler adds: an option may not shadow them.
+_RESERVED_OPTION_KEYS = frozenset({"params", "param_names", "nnx_spec", "lr", "weight_decay", "initial_lr"})
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -63,12 +69,15 @@ class NNParamGroupSpec:
         )
         # encoder.bias: lr 1e-5, wd 0     encoder.weight: lr 1e-5, wd 5e-4
         # head.bias:    lr 1e-3, wd 0     head.weight:    lr 1e-3, wd 5e-4
+
+    ``options`` (registered optimizer factories only): a JSON-like mapping whose entries are copied into each param group this spec produces, for the factory to read (for example ``{"use_muon": True}``). Its keys may not be ``params``, ``param_names``, ``nnx_spec``, ``lr``, ``weight_decay`` or ``initial_lr``.
     """
 
     name_pattern: str
     lr: Optional[float] = None
     lr_multiplier: Optional[float] = None
     weight_decay: Optional[float] = None
+    options: Optional[Mapping[str, Any]] = field(default=None, hash=False)
 
     def __post_init__(self) -> None:
         # A non-string pattern otherwise failed only at optimizer build
@@ -128,6 +137,17 @@ class NNParamGroupSpec:
         for name in ("lr", "lr_multiplier", "weight_decay"):
             if getattr(self, name) is not None:
                 object.__setattr__(self, name, plain_real(getattr(self, name)))
+        if self.options is not None:
+            if not isinstance(self.options, Mapping):
+                raise TypeError(f"{owner}: options must be a mapping, got {type(self.options).__name__}")
+            reserved = sorted(_RESERVED_OPTION_KEYS.intersection(map(str, self.options)))
+            if reserved:
+                raise ValueError(
+                    f"{owner}: options may not set {reserved}; NNx sets these keys on every group "
+                    "(set lr / weight_decay through the spec's own fields)"
+                )
+            frozen = _freeze_config(self.options, "", owner=f"{owner} options")
+            object.__setattr__(self, "options", frozen if len(frozen) else None)
 
     def state(self) -> dict:
         d: dict = dict(name_pattern=self.name_pattern)
@@ -137,6 +157,8 @@ class NNParamGroupSpec:
             d["lr_multiplier"] = self.lr_multiplier
         if self.weight_decay is not None:
             d["weight_decay"] = self.weight_decay
+        if self.options is not None:
+            d["options"] = _thaw_config(self.options)
         return d
 
     @staticmethod
@@ -146,6 +168,7 @@ class NNParamGroupSpec:
             lr=state.get("lr"),
             lr_multiplier=state.get("lr_multiplier"),
             weight_decay=state.get("weight_decay"),
+            options=state.get("options"),
         )
 
 

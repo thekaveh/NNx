@@ -31,8 +31,7 @@ Lifecycle and guarantees:
   version fails ``train()`` up front. Resolution is a registry lookup —
   NNx never imports a module or evaluates a string to find a factory.
 * **Construction.** The factory is called exactly once per optimizer
-  with the *resolved* parameter groups — each a dict with ``"params"``,
-  ``"lr"`` and ``"weight_decay"``, holding exactly the parameters a
+  with the *resolved* parameter groups — each a dict with ``"params"``, ``"lr"``, ``"weight_decay"``, ``"param_names"`` (the dotted parameter names, aligned with ``"params"``), ``"nnx_spec"`` (the owning ``NNParamGroupSpec.name_pattern``, ``None`` for the default group) and the owning spec's ``options`` entries, holding exactly the parameters a
   built-in optimizer would receive (every parameter in one group when
   ``param_groups`` is None; otherwise the ``build_param_groups`` buckets,
   frozen parameters dropped and ``strict_param_groups`` ownership
@@ -53,6 +52,7 @@ Lifecycle and guarantees:
 
 from __future__ import annotations
 
+import fnmatch
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -313,26 +313,49 @@ def optim_params_from_state(state: Mapping[str, Any]) -> AnyOptimParams:
     return NNOptimParams.from_state(dict(state))
 
 
+def _owning_spec(specs: Optional[list[NNParamGroupSpec]], param_names: list[str]) -> Optional[NNParamGroupSpec]:
+    """The spec whose bucket a resolved group is: the first spec matching
+    the group's first parameter name (first match wins, as in
+    ``build_param_groups``); ``None`` for the default group, an empty
+    group, or ``param_groups=None``."""
+    if specs is None or not param_names:
+        return None
+    return next((spec for spec in specs if fnmatch.fnmatchcase(param_names[0], spec.name_pattern)), None)
+
+
 def _resolved_groups(net: nn.Module, params: NNOptimFactoryParams, *, strict: bool) -> list[dict[str, Any]]:
     """The groups a built-in optimizer would receive (the shared
     :func:`~nnx.nn.enum.optims.resolve_param_groups` rule), each with an
-    explicit ``lr`` / ``weight_decay`` and its own ``params`` list."""
+    explicit ``lr`` / ``weight_decay``, its own ``params`` list, the
+    matching ``param_names`` (dotted ``named_parameters()`` names, in
+    ``params`` order), the owning spec's ``name_pattern`` under ``nnx_spec``
+    (``None`` for the default group) and the owning spec's ``options`` entries."""
+    specs = None if params.param_groups is None else list(params.param_groups)
     groups = resolve_param_groups(
         net,
-        None if params.param_groups is None else list(params.param_groups),
+        specs,
         lr_start=params.max_lr,
         weight_decay=params.weight_decay,
         strict_param_groups=strict,
     )
-    return [
-        {
-            **group,
-            "params": list(group["params"]),
-            "lr": group.get("lr", params.max_lr),
-            "weight_decay": group.get("weight_decay", params.weight_decay),
-        }
-        for group in groups
-    ]
+    names = {id(param): name for name, param in net.named_parameters()}
+    resolved: list[dict[str, Any]] = []
+    for group in groups:
+        param_names = [names[id(param)] for param in group["params"]]
+        spec = _owning_spec(specs, param_names)
+        options = _thaw_config(spec.options) if spec is not None and spec.options is not None else {}
+        resolved.append(
+            {
+                **options,
+                **group,
+                "params": list(group["params"]),
+                "param_names": param_names,
+                "nnx_spec": None if spec is None else spec.name_pattern,
+                "lr": group.get("lr", params.max_lr),
+                "weight_decay": group.get("weight_decay", params.weight_decay),
+            }
+        )
+    return resolved
 
 
 def _check_factory_result(
@@ -414,7 +437,17 @@ def build_optimizer(
     # Snapshot the ownership before the call: the factory gets fresh lists
     # it may consume or mutate freely.
     expected = {id(param) for group in groups for param in group["params"]}
-    result = factory(groups, params.factory.config)
+    try:
+        result = factory(groups, params.factory.config)
+    except ValueError as error:
+        # torch >= 2.6 keeps a group's "param_names" and refuses groups with and
+        # without it in one optimizer; every resolved group carries the key.
+        if "param groups should be with/without names" not in str(error):
+            raise
+        raise ValueError(
+            f"optimizer factory {params.factory}: {error}. NNx passes 'param_names' on every group; keep the key "
+            "on every group you build (dict(g, ...)) or drop it from all of them"
+        ) from error
     return _with_base_lr(_check_factory_result(result, expected, net, params.factory), params.max_lr)
 
 
