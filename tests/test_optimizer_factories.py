@@ -269,7 +269,7 @@ def test_unmatched_parameters_still_fail_under_strict_ownership(counting_sgd):
     scoped = [NNParamGroupSpec(name_pattern="nothing.*")]
     builtin = NNOptimParams(name=Optims.SGD, max_lr=0.1, momentum=0.0, weight_decay=0.0, param_groups=scoped)
     for params in (_factory_params(param_groups=scoped), builtin):
-        with pytest.raises(ValueError, match="no parameter groups"):
+        with pytest.raises(ValueError, match="matches no parameter of the module"):
             build_optimizer(net, params, strict_param_groups=True)
     assert counting_sgd.calls == []
 

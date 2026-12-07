@@ -762,7 +762,7 @@ Load external pretrained weights, freeze layers by glob pattern, and (optionally
 
 ```python
 # For a net with `encoder` / `head` submodules (FeedFwdNN uses `layers.0`, `layers.1`, ...;
-# check `named_parameters()` — a pattern that matches nothing is silently empty).
+# a pattern that matches no name in `named_parameters()` raises a ValueError).
 param_groups=[
     NNParamGroupSpec(name_pattern="encoder.*bias", lr_multiplier=0.01, weight_decay=0.0),
     NNParamGroupSpec(name_pattern="encoder.*",     lr_multiplier=0.01),
