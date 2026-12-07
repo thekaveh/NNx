@@ -944,7 +944,7 @@ configuration on disk.
 ##### `nnx.trainer.trainer.Trainer.train`
 
 ```python
-nnx.trainer.trainer.Trainer.train(self, params: 'NNTrainerParams', trainer_step_fn: 'Optional[TrainerStepFn]' = None, callbacks: 'Optional[list[CallbackLike]]' = None, salt: 'Optional[str]' = None, components: 'Optional[list[Any]]' = None, objective: 'Optional[Callable[[Any], Any]]' = None, provenance: 'Optional[ExperimentManifest]' = None, history: 'Optional[HistoryJournal]' = None) -> 'NNRun'
+nnx.trainer.trainer.Trainer.train(self, params: 'NNTrainerParams', trainer_step_fn: 'Optional[TrainerStepFn]' = None, callbacks: 'Optional[list[CallbackLike]]' = None, salt: 'Optional[str]' = None, components: 'Optional[list[Any]]' = None, objective: 'Optional[Callable[[Any], Any]]' = None, provenance: 'Optional[ExperimentManifest]' = None, history: 'Optional[HistoryJournal]' = None, eval_step_fn: 'Optional[EvalStepFn]' = None) -> 'NNRun'
 ```
 
 Run the multi-optimizer training loop and return the resulting NNRun.
@@ -992,6 +992,10 @@ Args:
     components: extra checkpointable components;
         callbacks and a step function that implement
         :class:`~nnx.StatefulComponent` register automatically.
+
+    eval_step_fn: optional once-per-epoch validation override that receives the complete validation
+        loader, as NNModel.train's: called as ``eval_step_fn(EvalStepContext(...))`` under no-grad in
+        eval mode, each module's training mode restored after.
 
 Returns:
     NNRun with per-iteration idps, persisted under runs/<run.id>/

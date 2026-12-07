@@ -1804,7 +1804,7 @@ _DISTRIBUTED_STEP_SCORING = _Scoring("the default steps score", _DECLARE_TASK)
 _DISTRIBUTED_VALIDATION_SCORING = _Scoring("distributed validation without a task scores", _DECLARE_TASK)
 _EVALUATE_SCORING = _Scoring("evaluate() without a task scores", _DECLARE_TASK)
 _TRAIN_VALIDATION_SCORING = _Scoring("validation without a task scores", f"{_DECLARE_TASK}, or pass eval_step_fn")
-_TRAINER_VALIDATION_SCORING = _Scoring("validation without a task scores", _DECLARE_TASK)  # Trainer: no eval_step_fn
+_TRAINER_VALIDATION_SCORING = _TRAIN_VALIDATION_SCORING  # Trainer.train takes eval_step_fn too (FEAT-159)
 _STREAMING_EVAL_SCORING = _Scoring(
     "streaming_eval_step() without a task scores", f"{_DECLARE_TASK}, or pass your own eval_step_fn"
 )
@@ -1857,6 +1857,31 @@ def _default_validation(model: Any, params: Any, scoring: _Scoring) -> NNEvaluat
         return model.evaluate(loader=params.val_loader, extra_metrics=params.extra_metrics)
     finally:
         _VALIDATION_SCORING.reset(token)
+
+
+def _eval_step_validation(model: Any, params: Any, eval_step_fn: EvalStepFn, epoch_idx: int) -> NNEvaluationDataPoint:
+    """One epoch's validation through ``eval_step_fn`` (#86), shared by
+    ``NNModel.train`` and ``Trainer.train`` (FEAT-159): LM / DPO /
+    regression validation metrics computed inside the loop, so they persist
+    through the incremental run save. Eval mode, as ``evaluate()`` scores:
+    dropout off, no batch-norm statistics from validation batches; the
+    modes come back after."""
+    assert params.val_loader is not None
+    training_modes = _capture_training_modes(model.net)
+    model.net.eval()
+    try:
+        with torch.no_grad():
+            return eval_step_fn(
+                EvalStepContext(
+                    model=model,
+                    val_loader=params.val_loader,
+                    extra_metrics=params.extra_metrics,
+                    epoch_idx=epoch_idx,
+                    metrics=params.metrics,
+                )
+            )
+    finally:
+        _restore_training_modes(training_modes)
 
 
 def _classification_edp_for_loss(
@@ -6080,27 +6105,7 @@ class NNModel(_HubMixinBase):
                     # gives every rank the same global record.
                     val_edp = _distributed_validation(self, ddp, params)
                 elif validate and eval_step_fn is not None:
-                    assert params.val_loader is not None
-                    # #86: pluggable validation step (mirrors train_step_fn) —
-                    # LM/DPO/regression val metrics computed INSIDE the loop so
-                    # they persist through the incremental run save below.
-                    # Eval mode, as evaluate() scores: dropout off, no batch-norm
-                    # statistics from validation batches; the modes come back after.
-                    eval_training_modes = _capture_training_modes(self.net)
-                    self.net.eval()
-                    try:
-                        with torch.no_grad():
-                            val_edp = eval_step_fn(
-                                EvalStepContext(
-                                    model=self,
-                                    val_loader=params.val_loader,
-                                    extra_metrics=params.extra_metrics,
-                                    epoch_idx=idx_epoch,
-                                    metrics=params.metrics,
-                                )
-                            )
-                    finally:
-                        _restore_training_modes(eval_training_modes)
+                    val_edp = _eval_step_validation(self, params, eval_step_fn, idx_epoch)
                 elif validate:
                     assert params.val_loader is not None
                     val_edp = _default_validation(self, params, _TRAIN_VALIDATION_SCORING)
