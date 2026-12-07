@@ -574,6 +574,36 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
         except RuntimeError as error:  # recorded for the test
             out["error"] = str(error)
         out["updates"] = seen
+    elif name in ("batch_end", "batch_end_raises"):
+        # FEAT-154: every rank hears each batch's record, identical on every rank; with the
+        # raising variant, the writer's error in the hook reaches every rank.
+        batches: list[tuple[int, int, float]] = []
+
+        class Recording(Callback):
+            distributed = "all"  # rank behaviour under DDP (FEAT-030)
+
+            def on_batch_end(self, ctx, batch_idx, record) -> None:
+                batches.append((ctx.epoch, batch_idx, record.loss))
+
+        class RefusesAtBatchTwo(Callback):
+            distributed = "writer"  # rank behaviour under DDP (FEAT-030)
+
+            def on_batch_end(self, ctx, batch_idx, record) -> None:
+                if batch_idx == 2:
+                    raise RuntimeError("writer refuses batch 2")  # recorded for the test
+
+        callbacks = [Recording()] + ([RefusesAtBatchTwo()] if name == "batch_end_raises" else [])
+        m = model()
+        try:
+            run = m.train(
+                params=params(nnx_dist.train_loader(train_set(), batch_size=2, seed=3)),
+                distributed=nnx_dist.DDP(),
+                callbacks=callbacks,
+            )
+            out.update(summary(run))
+        except RuntimeError as error:  # recorded for the test
+            out["error"] = str(error)
+        out["batches"] = batches
     elif name == "local_equivalent":
         # world 1 under torchrun vs. the local path on the same partition
         m = model()

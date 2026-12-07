@@ -630,7 +630,9 @@ Out of scope: concurrent writers to one run, mid-epoch recovery (an epoch is the
 
 ## 5. Callbacks
 
-`Callback` has five hooks, each receiving a `_CallbackContext`: `on_train_begin / on_epoch_begin / on_epoch_end / on_train_end`, plus `on_optimizer_update` once per committed optimizer update on every training path:
+`Callback` has six hooks, each receiving a `_CallbackContext`: `on_train_begin / on_epoch_begin / on_batch_end(ctx, batch_idx, record) / on_epoch_end / on_train_end`, plus `on_optimizer_update` once per committed optimizer update on every training path:
+
+`on_batch_end` fires after every training batch (each microbatch under gradient accumulation) on every training path, with the batch's record; it adds no device sync. Under DDP an `"all"` callback sees the global record on every rank, and an error from any rank's hook is agreed at that batch, as an update listener's is.
 
 ```python
 ctx.model         # NNModel

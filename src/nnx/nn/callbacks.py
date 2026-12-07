@@ -1,7 +1,6 @@
 """Callback protocol and standard callbacks for NNModel.train().
 
-The protocol gives `train()` discrete lifecycle hooks (on_train_begin,
-on_epoch_begin, on_epoch_end, on_train_end) and lets a callback signal
+The protocol gives `train()` discrete lifecycle hooks (on_train_begin, on_epoch_begin, on_batch_end, on_epoch_end, on_train_end, on_optimizer_update) and lets a callback signal
 early termination by setting `ctx.should_stop = True`.
 
 The legacy callable signature `Callable[[List[NNIterationDataPoint]], None]`
@@ -29,6 +28,7 @@ from .params.nn_iteration_data_point import NNIterationDataPoint
 
 if TYPE_CHECKING:
     from .nn_model import _CallbackContext
+    from .params.nn_evaluation_data_point import NNEvaluationDataPoint
 
 
 class Callback:
@@ -54,6 +54,16 @@ class Callback:
     def on_epoch_end(self, ctx: _CallbackContext) -> None:
         pass
 
+    def on_batch_end(self, ctx: _CallbackContext, batch_idx: int, record: NNEvaluationDataPoint) -> None:
+        """Called after every training batch (microbatch) of every training
+        path — the default step, a ``train_step_fn``, an objective run and
+        ``Trainer`` — with the batch's index in its epoch and the record the
+        step returned (detached values; under ``distributed=DDP()`` the
+        global batch's, identical on every rank). ``ctx.epoch`` is the
+        epoch. It runs after the record is appended and before a mid-epoch
+        stop is decided."""
+        pass
+
     def on_train_end(self, ctx: _CallbackContext) -> None:
         pass
 
@@ -71,6 +81,12 @@ class Callback:
     def checkpoint_transforms(self) -> tuple[NNCheckpointTransform, ...]:
         """Completed topology transforms to persist on the final checkpoint."""
         return ()
+
+
+def _hooks_batches(callback: Any) -> bool:
+    """Whether ``callback``'s type overrides ``Callback.on_batch_end`` (FEAT-154)."""
+    hook = getattr(type(callback), "on_batch_end", None)
+    return callable(hook) and hook is not Callback.on_batch_end
 
 
 def _hooks_updates(callback: Any) -> bool:

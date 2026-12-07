@@ -96,6 +96,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **Dataset loaders can use workers and pinned memory.** `NNDataset`, `NNTabularDataset` and `NNPreferenceDataset` take `n_workers`, `pin_memory` and `persistent_workers` (defaults `0`, `False`, `False`: the loaders they built before) and pass them to their train, validation and test `DataLoader`s, seeding workers with `dataloader_worker_init_fn`. Training copies a pinned batch to an accelerator with `non_blocking=True`. Run ids do not change.
 - **`compile=` covers objective runs and bf16.** `train(compile=CompileSpec(), objective=...)` compiles the objective's forward (through `ObjectiveContext.forward` and the causal-LM task) and its backward, and bf16 runs compile too. Custom `train_step_fn`, fp16, custom and graph nets and topology-changing callbacks stay refused.
 - **`ObjectiveContext.forward(*args, **kwargs)`** calls the model's net the way NNx does (compiled under `train(compile=...)`), so an objective's forward is compiled with the rest of the run.
+- **`Callback.on_batch_end(ctx, batch_idx, record)`.** Fires after every training batch in `NNModel.train` and `Trainer.train`, on every training path, with the batch's recorded values.
 ## [0.5.0](https://github.com/thekaveh/NNx/compare/v0.4.4...v0.5.0) (2026-11-26)
 
 ### Changed
