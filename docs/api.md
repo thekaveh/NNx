@@ -14048,6 +14048,11 @@ frozen, the optimizer doesn't need to see them. (Without this, the
 optimizer would still hold them in its state but they'd never
 update; harmless but wasteful and confusing in `optimizer.param_groups`.)
 
+A spec whose ``name_pattern`` matches no parameter name (frozen ones
+included) raises ``ValueError`` naming the pattern and the three
+nearest parameter names: it is a typo, never an empty group. A
+pattern whose parameters are all frozen is allowed and makes no group.
+
 Args:
     module: source of parameters to bucket.
     specs: list of :class:`NNParamGroupSpec` in priority order.

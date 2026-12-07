@@ -18,6 +18,7 @@ with ``lr=NNOptimParams.max_lr``.
 
 from __future__ import annotations
 
+import difflib
 import fnmatch
 from dataclasses import dataclass
 from typing import Optional
@@ -165,6 +166,11 @@ def build_param_groups(
     optimizer would still hold them in its state but they'd never
     update; harmless but wasteful and confusing in `optimizer.param_groups`.)
 
+    A spec whose ``name_pattern`` matches no parameter name (frozen ones
+    included) raises ``ValueError`` naming the pattern and the three
+    nearest parameter names: it is a typo, never an empty group. A
+    pattern whose parameters are all frozen is allowed and makes no group.
+
     Args:
         module: source of parameters to bucket.
         specs: list of :class:`NNParamGroupSpec` in priority order.
@@ -189,6 +195,18 @@ def build_param_groups(
         A list of dicts suitable for ``torch.optim.Optimizer(
         params, ...)`` — each entry has ``"params"`` plus any overrides.
     """
+    # A pattern that matches no parameter name (frozen ones included) is a
+    # typo, not an empty group: refuse it before any group is built (FIX-162).
+    names = [name for name, _ in module.named_parameters()]
+    for spec in specs:
+        if not any(fnmatch.fnmatchcase(name, spec.name_pattern) for name in names):
+            nearest = difflib.get_close_matches(spec.name_pattern, names, n=3, cutoff=0.0)
+            raise ValueError(
+                f"NNParamGroupSpec(name_pattern={spec.name_pattern!r}) matches no parameter of the module; "
+                f"the nearest parameter names are {nearest}. name_pattern is an fnmatch glob over the names "
+                "module.named_parameters() yields (a tied parameter is listed once, under its first name)."
+            )
+
     # One bucket per spec, in priority order. Each parameter goes into
     # the FIRST matching spec's bucket (break on hit, below); anything
     # unmatched falls through to default_bucket.

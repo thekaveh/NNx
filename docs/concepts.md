@@ -1335,7 +1335,7 @@ Rules are evaluated in list order and the first match wins; rules never merge. T
 2. `encoder.*` (`lr_multiplier=0.01`);
 3. `*.bias` (`weight_decay=0.0`).
 
-This gives `encoder.bias` lr 1e-5 / wd 0, `encoder.weight` 1e-5 / 5e-4, `head.bias` 1e-3 / 0 and `head.weight` 1e-3 / 5e-4. Listing `encoder.*` before `*.bias` would leave every encoder bias with weight decay, because the bias rule is never reached for those parameters. In fine-tuning (non-strict) mode a pattern that matches nothing is silently empty, so check the names against `named_parameters()`.
+This gives `encoder.bias` lr 1e-5 / wd 0, `encoder.weight` 1e-5 / 5e-4, `head.bias` 1e-3 / 0 and `head.weight` 1e-3 / 5e-4. Listing `encoder.*` before `*.bias` would leave every encoder bias with weight decay, because the bias rule is never reached for those parameters. A pattern that matches no parameter name raises a `ValueError` naming it and the three nearest names from `named_parameters()`. A pattern whose parameters are all frozen is allowed and makes no group.
 
 `NNModel.export_state_dict(path)` saves the inverse: `self.net.state_dict()` only, with no `NNCheckpoint` wrapper. It is for users who want to share weights with non-nnx consumers.
 
