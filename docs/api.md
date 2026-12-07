@@ -17318,6 +17318,10 @@ Returns:
     — typically from :class:`nnx.NNPreferenceDataset`. All three
     tensors must be right-padded (content left-aligned) to fixed
     lengths, as ``NNPreferenceDataset`` yields them.
+    Each step refuses, with ``ValueError`` and before anything is
+    frozen or run, a batch whose entries are not 2-D ``torch.long``
+    tensors with the same number of rows (an unpaired
+    ``(prompt, completion, label)`` batch is one).
 
 Raises:
     ValueError: if ``beta`` is not a finite positive number, if
