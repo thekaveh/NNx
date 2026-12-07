@@ -80,6 +80,8 @@ def test_without_keep_mask_the_zeros_regrow(tmp_path, monkeypatch):
 
 
 def test_checkpoint_and_hub_reload_keep_the_mask(tmp_path, monkeypatch):
+    pytest.importorskip("huggingface_hub")
+    pytest.importorskip("safetensors")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
     model = _model()
