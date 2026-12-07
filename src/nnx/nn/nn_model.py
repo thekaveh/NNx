@@ -44,7 +44,7 @@ from .._scheduler_clock import (
     refuse_optimizer_name,
     uses_update_clock,
 )
-from .._update_engine import UpdateEvent, gradients_finite, scaler_step, warn_unowned_trainables
+from .._update_engine import UpdateEvent, gradients_finite, scale_in_place, scaler_step, warn_unowned_trainables
 from .._validation import is_sha256_hex
 from .._warnings import _warn_at_user_frame
 from ..compilation import CompileSpec, _CompileHolder, _CompileSession
@@ -1950,9 +1950,10 @@ def _check_finite_gradients(module: torch.nn.Module) -> None:
 
 
 def _scale_gradients(module: torch.nn.Module, factor: float) -> None:
-    for parameter in module.parameters():
-        if parameter.grad is not None:
-            parameter.grad.mul_(factor)
+    """Multiply every gradient of ``module`` by ``factor`` in place (one
+    multi-tensor multiply per device and dtype; nothing when ``factor`` is
+    exactly 1, FEAT-147)."""
+    scale_in_place([parameter.grad for parameter in module.parameters() if parameter.grad is not None], factor)
 
 
 @dataclass(frozen=True, slots=True)

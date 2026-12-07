@@ -2063,3 +2063,140 @@ def test_supervised_objective_with_a_declared_regression_task_trains(tmp_path, m
     monkeypatch.chdir(tmp_path)
     run = _fit(_task_free_mse(TaskSpec.regression(2)), _continuous_batches(), supervised_objective(), optim=_sgd(1))
     assert run.idps[-1].train_edp.kind == "regression"
+
+
+# --- FEAT-147: multi-tensor gradient scaling ---------------------------------------
+
+
+_BITS = {
+    torch.float64: torch.int64,
+    torch.float32: torch.int32,
+    torch.float16: torch.int16,
+    torch.bfloat16: torch.int16,
+}
+
+
+def _same_bits(actual: torch.Tensor, expected: torch.Tensor) -> bool:
+    if actual.is_sparse:
+        actual, expected = actual.coalesce().to_dense(), expected.coalesce().to_dense()
+    return torch.equal(actual.view(_BITS[actual.dtype]), expected.view(_BITS[expected.dtype]))
+
+
+def _one_mul_each(tensors, factor):
+    """The rescale before FEAT-147: one ``mul_`` per gradient, a factor of 1 included."""
+    for tensor in tensors:
+        tensor.mul_(factor)
+
+
+_CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=_CUDA)])
+@pytest.mark.parametrize("factor", [1 / 3, 0.1, 7.5, 1 / 2048])
+def test_scale_in_place_gives_the_products_of_one_mul_each(monkeypatch, factor, device):
+    """FEAT-147: float32 and float64 tensors go through one torch._foreach_mul_
+    per device and dtype, half, bfloat16 and sparse ones through mul_; every
+    result has the bits of tensor.mul_(factor), NaN, inf and -0.0 included."""
+    from nnx._update_engine import scale_in_place
+
+    generator = torch.Generator().manual_seed(147)
+    dtypes = (torch.float32, torch.float64, torch.float16, torch.bfloat16)
+    tensors = [torch.randn(n, generator=generator).to(device, dtype) for dtype in dtypes for n in (1, 33, 1025)]
+    tensors.append(torch.tensor([float("nan"), float("inf"), -0.0, 1e-45], device=device))
+    tensors.append(torch.sparse_coo_tensor([[0, 2]], [1.5, -2.0], (4,)).to(device))
+    expected = [tensor.clone().mul_(factor) for tensor in tensors]
+    calls = []
+    real = torch._foreach_mul_
+
+    def spy(group, scalar):
+        calls.append((group[0].dtype, len(group)))
+        return real(group, scalar)
+
+    monkeypatch.setattr(torch, "_foreach_mul_", spy)
+    scale_in_place(tensors, factor)
+    assert all(_same_bits(actual, wanted) for actual, wanted in zip(tensors, expected, strict=True))
+    assert sorted(calls, key=str) == [(torch.float32, 4), (torch.float64, 3)]
+
+
+def test_scale_in_place_by_exactly_one_runs_nothing(monkeypatch):
+    from nnx._update_engine import scale_in_place
+
+    monkeypatch.setattr(torch, "_foreach_mul_", lambda *args: pytest.fail("a factor of 1 launched a multiply"))
+    tensor = torch.tensor([1.5, float("nan"), -0.0])
+    before = tensor.clone()
+    scale_in_place([tensor], 1.0)
+    assert _same_bits(tensor, before)
+
+
+def _engine_window(scale) -> list[torch.Tensor]:
+    """Three microbatches of a normalized and a summed term (weights 1 and 0.5)
+    over three parameters, one of them frozen, then one SGD step."""
+    import nnx._update_engine as engine_module
+
+    torch.manual_seed(147)
+    params = [
+        torch.nn.Parameter(torch.randn(5, 4)),
+        torch.nn.Parameter(torch.randn(4)),
+        torch.nn.Parameter(torch.randn(3)),
+    ]
+    params[2].requires_grad_(False)
+    engine = UpdateEngine(optimizers={"default": torch.optim.SGD(params, lr=0.1)})
+    generator = torch.Generator().manual_seed(7)
+    real = engine_module.scale_in_place
+    engine_module.scale_in_place = scale
+    try:
+        for index in range(3):
+            x = torch.randn(6, 5, generator=generator)
+            hidden = x @ params[0] + params[1]
+            count = 6 - index  # unequal denominators
+            engine.accumulate(
+                [
+                    LossTerm("fit", (hidden[:count] ** 2).sum(), count),
+                    LossTerm("l1", hidden.abs().sum(), reduction="sum", weight=0.5),
+                ],
+                closes_window=index == 2,
+            )
+        engine.commit(epoch_idx=0, batch_idx=2)
+    finally:
+        engine_module.scale_in_place = real
+    return [param.detach().clone() for param in params]
+
+
+def test_an_accumulated_window_updates_bit_for_bit_as_with_one_mul_each():
+    """FEAT-147: the engine scales each term's buffers with one multi-tensor
+    multiply; the committed weights equal those of one mul_ per buffer."""
+    from nnx._update_engine import scale_in_place
+
+    for mine, theirs in zip(_engine_window(scale_in_place), _engine_window(_one_mul_each), strict=True):
+        assert _same_bits(mine, theirs)
+
+
+@pytest.mark.parametrize("accumulate", [1, 3])
+def test_the_default_step_updates_bit_for_bit_as_with_one_mul_each(tmp_path, monkeypatch, accumulate):
+    """FEAT-147: the default step's window rescale (1 / W with ignored targets,
+    a short last window) leaves the weights of one mul_ per gradient."""
+    import nnx.nn.nn_model as nn_model_module
+
+    def fit(scale, where):
+        monkeypatch.setattr(nn_model_module, "scale_in_place", scale)
+        monkeypatch.chdir(tmp_path)
+        generator = torch.Generator().manual_seed(147)
+        X = torch.randn(70, 6, generator=generator)
+        Y = torch.randint(0, 4, (70,), generator=generator)
+        Y[::5] = -100
+        set_seed(0)
+        model = NNModel(
+            net_params=NNParams(
+                input_dim=6, output_dim=4, hidden_dims=[8], dropout_prob=0.0, activation=Activations.RELU
+            ),
+            params=NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
+        )
+        optim = NNOptimParams.builder().sgd(max_lr=0.1).accumulate_grad(accumulate).build()
+        loader = torch.utils.data.DataLoader(torch.utils.data.TensorDataset(X, Y), batch_size=16)
+        model.train(params=NNTrainParams(n_epochs=2, seed=0, train_loader=loader, optim=optim), salt=where)
+        return [p.detach().clone() for p in model.net.parameters()]
+
+    from nnx._update_engine import scale_in_place
+
+    for mine, theirs in zip(fit(scale_in_place, "foreach"), fit(_one_mul_each, "one-mul-each"), strict=True):
+        assert _same_bits(mine, theirs)

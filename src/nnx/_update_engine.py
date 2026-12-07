@@ -426,7 +426,20 @@ class UpdateEngine:
         the same order, as out of place). Every buffer is released here,
         before any optimizer steps, so the update holds one gradient set
         (#576). An out-of-place window sums out of place: its buffers may
-        share memory, as ``torch.autograd.grad``'s gradients can."""
+        share memory, as ``torch.autograd.grad``'s gradients can. In place,
+        each term's buffers are scaled first, with one multi-tensor multiply
+        per device and dtype (FEAT-147)."""
+        if self._fused is None and not self._out_of_place:
+            for window in self._terms.values():
+                if not window.grads:
+                    continue
+                buffers = [
+                    grad
+                    for grad, param in zip(window.grads, self._params, strict=True)
+                    if grad is not None and param.requires_grad
+                ]
+                if buffers:
+                    scale_in_place(buffers, _term_scale(window.reduction, window.weight, window.denominator))
         for j, param in enumerate(self._params):
             combined: Optional[torch.Tensor] = None
             if self._fused is not None:
@@ -439,8 +452,10 @@ class UpdateEngine:
                     window.grads[j] = None
                     if not param.requires_grad:
                         continue
-                    scale = _term_scale(window.reduction, window.weight, window.denominator)
-                    contribution = grad * scale if self._out_of_place else grad.mul_(scale)
+                    if self._out_of_place:
+                        contribution = grad * _term_scale(window.reduction, window.weight, window.denominator)
+                    else:
+                        contribution = grad  # scaled in place above
                     if combined is None:
                         combined = contribution
                     elif not self._out_of_place and _alike(combined, contribution):
@@ -519,6 +534,29 @@ def check_scaler_ownership(
                         f"optimizers {first!r} and {name!r} share a parameter, {consequence}; "
                         "give each parameter to one optimizer (non-overlapping param_groups)"
                     )
+
+
+# The dtypes whose ``torch._foreach_mul_`` products equal one ``mul_`` each,
+# bit for bit: on CPU, half and bfloat16 foreach round the scalar to the
+# tensor's dtype first, which ``mul_`` does not.
+_FOREACH_SCALE_DTYPES = (torch.float32, torch.float64)
+
+
+def scale_in_place(tensors: Iterable[torch.Tensor], factor: float) -> None:
+    """Multiply each tensor by ``factor`` in place, with exactly the products
+    one ``mul_`` each gives: one ``torch._foreach_mul_`` per device and dtype
+    for dense float32 / float64 tensors, ``mul_`` for any other (FEAT-147).
+    A factor of exactly 1 changes nothing, so nothing runs."""
+    if factor == 1.0:
+        return
+    groups: dict[tuple[torch.device, torch.dtype], list[torch.Tensor]] = {}
+    for tensor in tensors:
+        if tensor.dtype in _FOREACH_SCALE_DTYPES and tensor.layout == torch.strided:
+            groups.setdefault((tensor.device, tensor.dtype), []).append(tensor)
+        else:
+            tensor.mul_(factor)
+    for group in groups.values():
+        torch._foreach_mul_(group, factor)
 
 
 def gradients_finite(params: Iterable[torch.Tensor]) -> bool:
