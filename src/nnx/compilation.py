@@ -11,9 +11,7 @@ built-in step runs (and validation inside the fit), and nothing else:
   wrapper is dropped when the fit ends — prediction, evaluation and
   generation after training are eager (a ``predict`` / ``evaluate`` a
   callback runs *during* the fit goes through the wrapper).
-- **Scope.** Built-in nets (not graph nets or custom modules), full
-  precision (FP32: no autocast), the default train step (no
-  ``train_step_fn`` or ``objective``), and no topology-changing callback
+- **Scope.** Built-in nets (not graph nets or custom modules), FP32 or BF16 (FP16 is refused), the default train step or an objective (no ``train_step_fn``; an objective calls the net through ``ObjectiveContext.forward``), and no topology-changing callback
   (``QATLifecycleCallback`` and anything else declaring
   ``checkpoint_transforms``):
   each is refused before any run is reserved. Distributed (DDP) and

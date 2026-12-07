@@ -94,6 +94,8 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **`on_optimizer_update` fires on every training path.** The default step, a step function that calls `ctx.report_update()` and `Trainer` step functions now call `Callback.on_optimizer_update` once per committed update, as objective runs do. Outside an objective run the event's `loss` is `None` and `losses` is empty.
 
 - **Dataset loaders can use workers and pinned memory.** `NNDataset`, `NNTabularDataset` and `NNPreferenceDataset` take `n_workers`, `pin_memory` and `persistent_workers` (defaults `0`, `False`, `False`: the loaders they built before) and pass them to their train, validation and test `DataLoader`s, seeding workers with `dataloader_worker_init_fn`. Training copies a pinned batch to an accelerator with `non_blocking=True`. Run ids do not change.
+- **`compile=` covers objective runs and bf16.** `train(compile=CompileSpec(), objective=...)` compiles the objective's forward (through `ObjectiveContext.forward` and the causal-LM task) and its backward, and bf16 runs compile too. Custom `train_step_fn`, fp16, custom and graph nets and topology-changing callbacks stay refused.
+- **`ObjectiveContext.forward(*args, **kwargs)`** calls the model's net the way NNx does (compiled under `train(compile=...)`), so an objective's forward is compiled with the rest of the run.
 ## [0.5.0](https://github.com/thekaveh/NNx/compare/v0.4.4...v0.5.0) (2026-11-26)
 
 ### Changed

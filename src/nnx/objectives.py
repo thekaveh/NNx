@@ -170,6 +170,12 @@ class ObjectiveContext:
     extra_metrics: Optional[Mapping[str, Callable]] = None
     precision: Optional[ResolvedPrecision] = None
 
+    def forward(self, *args: Any, **kwargs: Any) -> torch.Tensor:
+        """``model.net``'s output for ``args`` — through the compiled
+        forward under ``train(compile=...)`` — after the model's batch
+        adapter, if any. Use it instead of calling ``model.net`` directly."""
+        return self.model._net_forward(args, kwargs)
+
     def full_precision(self, tensor: torch.Tensor) -> torch.Tensor:
         """``tensor`` in full precision: a reduced run's float16 / bfloat16
         output as float32 (differentiable), anything else unchanged."""

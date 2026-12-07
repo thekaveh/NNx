@@ -2238,27 +2238,26 @@ def _compile_session(
     model: Any,
     spec: Optional[CompileSpec],
     train_step_fn: Any,
-    objective: Any,
     callbacks: Optional[list[Any]],
     precision: ResolvedPrecision,
 ) -> Optional[_CompileSession]:
     """A fit's compile session (FEAT-029), or ``None`` — the scope is
-    checked here, before any run is reserved: built-in non-graph nets, the
-    default step, full precision and no topology-changing callback."""
+    checked here, before any run is reserved: built-in non-graph nets, the default step or an objective, FP32 or BF16, and no topology-changing callback."""
     if spec is None:
         return None
     if not isinstance(spec, CompileSpec):
         raise TypeError(f"compile must be an nnx.compilation.CompileSpec or None, got {type(spec).__name__}")
-    if objective is not None or train_step_fn not in (None, default_train_step):
+    if train_step_fn not in (None, default_train_step):
         raise ValueError(
-            "compile= covers the built-in train step only; drop train_step_fn / objective, or compile inside your own step"
+            "compile= covers the built-in train step and objectives only; drop train_step_fn, or compile inside your own step"
         )
     net = model.params.net
     if not isinstance(net, Nets) or net in _GRAPH_NETS:
         raise ValueError(f"compile= covers the built-in non-graph nets only, got {net!r}")
-    if precision.effective != "fp32":
+    if precision.effective not in ("fp32", "bf16"):
         raise ValueError(
-            f"compile= covers full-precision (fp32) forwards only; this run trains in {precision.effective}"
+            f"compile= covers fp32 and bf16 forwards only; this run trains in {precision.effective}: train in "
+            "bf16 or fp32, or without compile="
         )
     from .callbacks import _changes_topology
 
@@ -2269,6 +2268,18 @@ def _compile_session(
             "not see; train without compile=, or without them"
         )
     return _CompileSession(model.net, spec)
+
+
+def _warn_uncompiled(session: _CompileSession) -> None:
+    """Warn when a compiled fit's first epoch ran no forward through the
+    compile session (FEAT-152): an objective that calls ``model.net``
+    directly trains eager while the run records ``compile=``."""
+    if session.record.effective != "pending":
+        return
+    _warn_at_user_frame(
+        "compile= compiled no forward in the first epoch: the objective calls model.net directly, so the run "
+        "trains eager; call ctx.forward(...) in the objective instead"
+    )
 
 
 def _record_of(session: Optional[_CompileSession]) -> Any:
@@ -3147,7 +3158,11 @@ def _objective_microbatch(
         )
     if not isinstance(result, ObjectiveResult):
         raise TypeError(f"an objective must return an ObjectiveResult, got {type(result).__name__}")
-    engine.accumulate(result.terms, closes_window=close_window)
+    # FEAT-152: a compiled fit's backward may compile on first use; its
+    # failure is recorded honestly (never retried), as in the default step.
+    session = getattr(model, "_compile_session", None)
+    with contextlib.nullcontext() if session is None else session.backward():
+        engine.accumulate(result.terms, closes_window=close_window)
     record = result.record
     loss = result.loss()
     if (
@@ -5477,7 +5492,7 @@ class NNModel(_HubMixinBase):
         _check_scaler_hook(precision, scaler, self.device.type)
         # FEAT-029: a compile request is checked (scope, backend) before any
         # run is reserved; the wrapper itself compiles lazily, on first use.
-        compile_holder = _CompileHolder(_compile_session(self, compile, train_step_fn, objective, callbacks, precision))
+        compile_holder = _CompileHolder(_compile_session(self, compile, train_step_fn, callbacks, precision))
         # FEAT-030: a DDP request is checked on every rank together (scope,
         # partitions, callbacks), then the DDP wrapper is built collectively.
         ddp_session, callbacks = _distributed_session(
@@ -6036,6 +6051,8 @@ class NNModel(_HubMixinBase):
                     break
 
                 _require_epoch_batches(records, idx_epoch)
+                if compile_session is not None and idx_epoch == start_epoch:
+                    _warn_uncompiled(compile_session)
                 # #541: a tensor learning rate's per-batch copies, read back as
                 # floats once, before validation, the callbacks and the commit.
                 records.settle_lrs()
