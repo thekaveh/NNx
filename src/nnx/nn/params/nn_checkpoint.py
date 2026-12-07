@@ -308,6 +308,26 @@ def _atomic_torch_save(obj, path: str, *, durable: bool = True) -> str:
             os.remove(tmp)
 
 
+def _publish_alias(source: str, path: str, obj) -> None:
+    """Publish ``path`` as a hard link to the file ``source`` (FIX-165), so
+    the bytes are written once; where the filesystem refuses hard links,
+    write ``obj`` to ``path`` again without flushing it (a compatibility
+    copy nothing resumes from). Either way ``path`` is replaced atomically."""
+    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", dir=os.path.dirname(os.path.abspath(path)))
+    os.close(fd)
+    os.remove(tmp)
+    try:
+        os.link(source, tmp)
+    except OSError:
+        _atomic_torch_save(obj, path, durable=False)
+        return
+    try:
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 # --- resume points (#394) ------------------------------------------------------------------------
 
 _RESUME_POINT_FORMAT = "nnx.resume-point/1"
@@ -726,7 +746,7 @@ class NNCheckpoint:
         ``run.yaml``.
 
         When `optimizer_state` is supplied, a generation-addressed sibling
-        file holds the training state, plus a fixed-name compatibility copy.
+        file holds the training state, plus a fixed-name compatibility alias (a hard link to it; a copy where the filesystem refuses hard links).
         This sidecar is used by NNModel.train when NNTrainParams'
         resume_from_run_id / resume_from_checkpoint name this checkpoint, to
         warm-resume with the prior optimizer momentum / Adam state.
@@ -828,8 +848,9 @@ class NNCheckpoint:
                     ),
                 }
                 _publish(ckpt_path, checkpoint_tmp, _manifest(ordinal, generation, completed, counters, files))
-                # the legacy alias: a resume reads the generation sidecar, so no flush (FIX-030)
-                _atomic_torch_save(training_state, sidecar_path, durable=False)
+                # the legacy alias: a hard link to the generation sidecar, so its bytes are written once (FIX-165);
+                # a resume reads the generation sidecar, so the alias is never flushed (FIX-030)
+                _publish_alias(generation_sidecar_path, sidecar_path, training_state)
                 for old_sidecar in _generation_sidecar_paths(ckpt_path):
                     if old_sidecar != generation_sidecar_path:
                         os.remove(old_sidecar)

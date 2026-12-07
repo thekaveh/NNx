@@ -376,12 +376,12 @@ runs/<id>/
 │   ├── last.pt       # most recent committed epoch
 │   ├── last.pt.manifest.json        # its SHA-256 manifest (§14.3)
 │   ├── last.pt.opt.<generation>.pt  # immutable matching training state
-│   ├── last.pt.opt.pt    # compatibility copy of the current bundle
+│   ├── last.pt.opt.pt    # compatibility alias: a hard link to the current bundle
 │   ├── last.pt.lock      # serializes this checkpoint's writers
 │   └── best.pt       # lowest-error checkpoint so far
 ```
 
-Every checkpoint tag `<tag>.pt` (first, q1–q3, last, best) has its own `.manifest.json` and `.lock`. A checkpoint that carries training state also has `.opt.<generation>.pt` and `.opt.pt`.
+Every checkpoint tag `<tag>.pt` (first, q1–q3, last, best) has its own `.manifest.json` and `.lock`. A checkpoint that carries training state also has `.opt.<generation>.pt` and `.opt.pt`. The `.opt.pt` alias is a hard link to the current `.opt.<generation>.pt`, so the training state is written once. Where the filesystem refuses hard links (FAT, some network mounts), it is a second copy with the same bytes.
 
 The runs root holds shared locks too: `runs/.admission.lock`, `runs/.best.lock` and `runs/.leases/<id>.lock`. §4.1 describes their order.
 
@@ -461,7 +461,7 @@ The versioned sidecar restores:
 - completed epoch, Python and NumPy state, PyTorch CPU/CUDA/MPS state;
 - loader/sampler generators matched by stable seed identity.
 
-The fixed `.opt.pt` compatibility copy and legacy optimizer-only sidecars remain readable. Exact continuation requires `num_workers=0`; worker-local RNG state is outside the recoverable boundary.
+The fixed `.opt.pt` compatibility alias and legacy optimizer-only sidecars remain readable. Exact continuation requires `num_workers=0`; worker-local RNG state is outside the recoverable boundary.
 
 Resume accepts every batch source ordinary training accepts. These are a `DataLoader`, a plain re-iterable list of `(X, Y)` batches, or the one-element full-batch list `NNGraphDataset(sampler="full")` produces. Worker capability is read safely (absent metadata means no worker RNG). The worker warning only fires for a real loader with `num_workers > 0`. A consumed one-shot iterator cannot be replayed: only the supplied re-iterable source is restored.
 

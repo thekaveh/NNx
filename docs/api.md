@@ -11900,7 +11900,7 @@ written before them) leaves the comparison to the source
 ``run.yaml``.
 
 When `optimizer_state` is supplied, a generation-addressed sibling
-file holds the training state, plus a fixed-name compatibility copy.
+file holds the training state, plus a fixed-name compatibility alias (a hard link to it; a copy where the filesystem refuses hard links).
 This sidecar is used by NNModel.train when NNTrainParams'
 resume_from_run_id / resume_from_checkpoint name this checkpoint, to
 warm-resume with the prior optimizer momentum / Adam state.
