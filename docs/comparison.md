@@ -1,11 +1,11 @@
-# 16. NNx vs Lightning / HF / fastai / Composer
+# 16. NNx vs Lightning / HF / fastai
 
 An evidence-oriented, scope-explicit comparison of NNx against nearby PyTorch
 training and specialization toolkits. Comparing your own runs (repeated
 seeds, paired configurations) is `nnx.comparison`, described in
 [`docs/concepts.md` §23](concepts.md#23-multi-seed-summaries-and-paired-comparisons-nnxcomparison). Competitor behavior was last checked
-against official documentation on **2026-08-08**. Follow the linked sources
-before making a version-sensitive platform decision.
+against official documentation and released packages on **2026-12-03**.
+Follow the linked sources before making a version-sensitive platform decision.
 
 NNx's own claims about **combinations** of its features live in the
 [feature-composition matrix](feature-composition.md). It records which
@@ -22,7 +22,6 @@ rows below describe single capabilities.
 | Single-node data parallelism (DDP under `torchrun`) | NNx `nnx.distributed` (FP32, default steps), or **Lightning** / **Accelerate** for more |
 | Production-grade LM fine-tuning + Hub model zoo | **HF Transformers + PEFT + TRL** |
 | Production-scale diffusion (SD, SDXL, ControlNet) | **HF diffusers** |
-| Algorithmic-methods benchmarking (SAM / BlurPool / SqueezeExcite) | **MosaicML Composer** |
 | Opinionated high-level API + tabular / vision / collab stacks | **fastai** |
 | GNN training/checkpoint integration | **NNx** when a PyG-backed model should share the same NNx training and checkpoint contracts |
 | Single-package breadth (graph + LM + diffusion + PEFT + surgery in one package, each domain an opt-in extra) | **NNx** |
@@ -37,7 +36,12 @@ rows below describe single capabilities.
 | [**PyTorch Lightning + Fabric**](https://lightning.ai/docs/pytorch/stable/) | Generic training-loop toolkit | Distributed strategies, accelerator abstraction, callback integrations, and `LightningCLI` | Functional `train_step_fn` hook, content-addressed runs, and NNx's combined specialization modules |
 | [**HF Transformers + Accelerate + PEFT + TRL**](https://huggingface.co/docs) | LM / PEFT / preference fine-tuning | Model and dataset ecosystem, distributed integrations, broad PEFT coverage, generation strategies, and production-oriented preference tooling | One NNx package combines its smaller LM surface with graph, diffusion, surgery, and experiment persistence |
 | [**fastai**](https://docs.fast.ai/) | High-level opinionated training and notebook UX | Built-in application stacks, learning-rate finder, data blocks, and teaching ecosystem | Direct NNx/PyTorch configuration, graph/LM/diffusion/PEFT modules, and content-addressed runs |
-| [**MosaicML Composer**](https://docs.mosaicml.com/projects/composer/en/stable/) | Algorithmic training methods and efficient training | A larger algorithm catalog, distributed training, and benchmark-oriented workflows | A smaller notebook-oriented core plus NNx-specific PEFT, surgery, GNN, embeddings, and LM modules |
+
+MosaicML Composer and LLM Foundry were archived on 2026-10-23 and are
+read-only on GitHub ([composer](https://github.com/mosaicml/composer),
+[llm-foundry](https://github.com/mosaicml/llm-foundry)). Their last PyPI
+releases are `composer` 0.32.1 and `llm-foundry` 0.22.0 (July 2025), so this
+page no longer compares NNx with them.
 
 ## 3. Capability-axis comparison
 
@@ -48,7 +52,7 @@ Each row: what NNx ships today, the credible competitor on that axis, and the sc
 | Aspect | NNx | Lightning |
 |---|---|---|
 | Loop abstraction | `NNModel.train(params, train_step_fn=...)` — functional injection hook | `LightningModule.training_step(self, batch, batch_idx)` — class method override |
-| Callback bus | `Callback.on_{train,epoch}_{begin,end}` and `on_optimizer_update` — 5 hooks | `Callback.on_*` — ~30 hooks |
+| Callback bus | `Callback.on_{train,epoch}_{begin,end}` and `on_optimizer_update` — 5 hooks | `Callback.on_*` — 35 hooks in Lightning 2.6.6 |
 | Auto-resume | Content-addressed: `resume_from_run_id=run.id` + `resume_from_checkpoint="last"` | `Trainer.fit(..., ckpt_path=path_or_last)` restores full training state |
 | Custom step | `train_step_fn=...` kwarg | Subclass override |
 
@@ -72,11 +76,15 @@ If you need multi-node, elastic or sharded training, NNx is the wrong tool today
 | IA3 | Yes | Yes |
 | Prefix-Tuning | Yes | Yes |
 | Prompt-Tuning | Yes | Yes |
-| Adapters | Yes | Yes |
+| Bottleneck adapters (Houlsby / Pfeiffer) | Yes | No (PEFT's `adaption_prompt` is LLaMA-Adapter, a prompt method) |
 | QLoRA (4-bit base) | Not shipped | Yes |
 | AdaLoRA | Not shipped | Yes |
 | LoHA / LoKr / OFT / BOFT / VeRA | Not shipped | Yes |
 | `merge_lora` (bake adapter into base) | Not shipped | Yes |
+
+HF PEFT 0.22 defines 46 method types (its `PeftType` enum), including X-LoRA,
+FourierFT, VB-LoRA and HRA. The rows above compare NNx's methods with a
+sample of PEFT's, not its full list.
 
 ### 3.4. LM / generation
 
@@ -85,8 +93,8 @@ If you need multi-node, elastic or sharded training, NNx is the wrong tool today
 | Greedy / top-k / top-p / temperature / repetition penalty | Yes | Yes |
 | KV cache | Yes (default-on; regression-tested at ≥1.2× CPU for the fixed 256-token workload) | Yes |
 | Beam search | Not shipped | Yes |
-| Contrastive search | Not shipped | Yes |
-| Constrained generation (vocab / regex / grammar) | Not shipped | Yes |
+| Contrastive search | Not shipped | Outside the core library: the Hub repo `transformers-community/contrastive-search`, loaded with `trust_remote_code=True` |
+| Constrained generation (vocab / regex / grammar) | Not shipped | Token-level constraints in core (`bad_words_ids`, `prefix_allowed_tokens_fn`); constrained beam search from the Hub repo `transformers-community/constrained-beam-search`; no regex or grammar constraints in core |
 | Streaming | Token-ID callback via `generate(on_token=...)` | Text-oriented streamer objects such as `TextStreamer` |
 
 ### 3.5. Diffusion
@@ -131,7 +139,8 @@ NNx keeps these surgery operations in one namespace and makes their results imme
 |---|---|---|
 | TensorBoard | Yes (basic) | Yes (rich) |
 | Weights & Biases | Yes (basic) | Yes (rich) |
-| MLflow / Comet / Neptune / Aim | Not shipped | Yes |
+| MLflow / Comet | Not shipped | Yes |
+| Neptune / Aim | Not shipped | No: Lightning 2.6.6's `NeptuneLogger` always raises `RuntimeError` (Neptune was sunset), and core Lightning has no Aim logger |
 | Custom Logger API | Partial (Callback subclass) | Yes (Logger protocol) |
 
 ### 3.9. Hub / model sharing
@@ -203,8 +212,6 @@ no superiority claim.
 
 **Use fastai when** you want strongly-opinionated defaults and built-in tabular / vision / collab-filtering stacks.
 
-**Use Composer when** you need production-scale algorithmic-method benchmarking (BlurPool, SAM, SqueezeExcite) with sharded distributed.
-
 ## 5. Scope explicit
 
 This page documents NNx's current coverage as of `main`. Multi-node, elastic
@@ -244,4 +251,3 @@ issue.
   [PEFT](https://huggingface.co/docs/peft), and [TRL](https://huggingface.co/docs/trl)
 - [PyTorch Geometric documentation](https://pytorch-geometric.readthedocs.io/en/latest/)
 - [fastai documentation](https://docs.fast.ai/)
-- [Composer documentation](https://docs.mosaicml.com/projects/composer/en/stable/)

@@ -339,7 +339,7 @@ The documentation below covers the public API, architecture, extension contracts
 - [Embeddings + FAISS export](docs/embeddings.md) — train a text embedder with contrastive learning and export a FAISS index.
 - [Model surgery](docs/surgery.md) — the `nnx.surgery` primitives, their function-preservation contract, and the load, edit, refine and save workflow.
 - [API reference](docs/api.md) — signatures and docstrings for public symbols.
-- [Comparison vs Lightning / HF / fastai / Composer](docs/comparison.md) — when to use NNx or another PyTorch training toolkit, compared axis by axis.
+- [Comparison vs Lightning / HF / fastai](docs/comparison.md) — when to use NNx or another PyTorch training toolkit, compared axis by axis.
 - [Architecture](docs/architecture.md) — the system overview and exact training lifecycle, including callback, scheduler, history, and checkpoint ordering.
 - [External dependency contracts](docs/external-contracts.md) — optional integrations, version sources and verification coverage; read it before changing dependency ranges or publish workflows.
 - [Export conformance](docs/export-conformance.md) — what an ONNX export record proves, profile by profile.

@@ -50,9 +50,11 @@ first trained model, see the [README](../README.md#2-install) and the
   stores only the factory's id, version and config, so runs reload offline. See
   [Concepts §3.1](concepts.md#31-optimizers-adamw-registered-factories-and-the-shared-build-hook).
 - **Callbacks.** The `Callback` base class has `on_{train,epoch}_{begin,end}`
-  hooks. Built in: `EarlyStopping`, `LRMonitor`, `ModelCheckpoint` (custom
-  epoch tags), `TensorBoardCallback` (`tensorboard` extra) and `WandbCallback`
-  (`wandb` extra). A legacy `Callable[[List[IDP]], None]` is still accepted.
+  hooks, plus `on_optimizer_update`, which objective runs call once per
+  committed optimizer update. Built in: `EarlyStopping`, `LRMonitor`,
+  `ModelCheckpoint` (custom epoch tags), `TensorBoardCallback` (`tensorboard`
+  extra) and `WandbCallback` (`wandb` extra). A legacy
+  `Callable[[List[IDP]], None]` is still accepted.
 - **Data-parallel training.** `model.train(params, distributed=nnx.distributed.DDP())` runs
   one process per device under `torchrun` on one machine. NNx partitions the
   data and keeps every update equal to the union batch's, and one rank writes
