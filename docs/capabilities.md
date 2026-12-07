@@ -15,7 +15,7 @@ first trained model, see the [README](../README.md#2-install) and the
   stopping, gradient clipping, gradient accumulation and seeded reproducibility
   are built in.
 - **Schedulers.** The `Schedulers` enum provides `REDUCE_LR_ON_PLATEAU`,
-  `STEP`, `COSINE_ANNEALING`, `ONE_CYCLE` and `LINEAR_WARMUP_DECAY`. A
+  `STEP`, `COSINE_ANNEALING`, `ONE_CYCLE` and `LINEAR_WARMUP_DECAY`, `WSD` (warmup-stable-decay with a linear, cosine or 1-sqrt decay) and `CONSTANT`. A
   scheduler steps once per epoch by default, or once per committed optimizer
   update with `NNSchedulerParams(clock="optimizer_update")`.
 - **Precision.** `PrecisionPolicy` selects FP32, FP16 or BF16 explicitly.

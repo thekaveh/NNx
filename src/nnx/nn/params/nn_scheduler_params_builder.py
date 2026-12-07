@@ -48,6 +48,8 @@ class NNSchedulerParamsBuilder:
         "max_lr",
         "total_steps",
         "warmup_steps",
+        "decay_fraction",
+        "decay_shape",
         "clock",
     )
 
@@ -242,6 +244,62 @@ class NNSchedulerParamsBuilder:
         )
         return self
 
+    def wsd(
+        self,
+        *,
+        warmup_steps: int,
+        total_steps: int,
+        decay_fraction: float,
+        decay_shape: str,
+        min_lr: float,
+        factor: float,
+        patience: int,
+        cooldown: int,
+        threshold: float,
+    ) -> NNSchedulerParamsBuilder:
+        """Warmup-stable-decay: linear warm-up over `warmup_steps`, the
+        optimizer's LR until the last `int(decay_fraction * total_steps)`
+        steps, then a `decay_shape` ("linear", "cosine" or "1-sqrt") decay
+        to 0 at `total_steps`.
+        """
+        self._set_variant(
+            {
+                "kind": Schedulers.WSD,
+                "warmup_steps": warmup_steps,
+                "total_steps": total_steps,
+                "decay_fraction": decay_fraction,
+                "decay_shape": decay_shape,
+                "min_lr": min_lr,
+                "factor": factor,
+                "patience": patience,
+                "cooldown": cooldown,
+                "threshold": threshold,
+            }
+        )
+        return self
+
+    def constant(
+        self,
+        *,
+        min_lr: float,
+        factor: float,
+        patience: int,
+        cooldown: int,
+        threshold: float,
+    ) -> NNSchedulerParamsBuilder:
+        """The optimizer's LR at every step (an explicit no-op schedule)."""
+        self._set_variant(
+            {
+                "kind": Schedulers.CONSTANT,
+                "min_lr": min_lr,
+                "factor": factor,
+                "patience": patience,
+                "cooldown": cooldown,
+                "threshold": threshold,
+            }
+        )
+        return self
+
     def build(self) -> NNSchedulerParams:
         """Construct the dataclass from the fields the user touched.
 
@@ -267,8 +325,8 @@ class NNSchedulerParamsBuilder:
         if "min_lr" not in self._fields:
             raise ValueError(
                 "NNSchedulerParamsBuilder: call one of .reduce_on_plateau(...), "
-                ".step(...), .cosine_annealing(...), .one_cycle(...), or "
-                ".linear_warmup_decay(...) before .build() — a variant selects "
+                ".step(...), .cosine_annealing(...), .one_cycle(...), "
+                ".linear_warmup_decay(...), .wsd(...), or .constant(...) before .build() — a variant selects "
                 "the scheduler kind and sets the required plateau-shape fields."
             )
         return NNSchedulerParams(**self._fields)

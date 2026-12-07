@@ -7,6 +7,8 @@ carries variant-specific config like T_max, step_size, max_lr).
 
 from __future__ import annotations
 
+import math
+from collections.abc import Callable
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -23,6 +25,8 @@ class Schedulers(Enum):
     STEP = "step"
     COSINE_ANNEALING = "cosine_annealing"
     ONE_CYCLE = "one_cycle"
+    WSD = "wsd"
+    CONSTANT = "constant"
     LINEAR_WARMUP_DECAY = "linear_warmup_decay"
 
     def __str__(self) -> str:
@@ -122,6 +126,79 @@ class Schedulers(Enum):
                     return max(0.0, 1.0 - progress)
 
                 return lr_scheduler.LambdaLR(optimizer, lr_lambda=_lr_lambda)
+            case Schedulers.WSD:
+                total_steps = budget(params.total_steps, "total_steps")
+                _refuse(_horizon_problem(self, params, n_epochs=n_epochs, n_updates=n_updates))
+                warmup_steps = _warmup_steps(params, total_steps, n_epochs=n_epochs)
+                assert params.decay_fraction is not None and params.decay_shape is not None
+                decay_steps = _decay_steps(params.decay_fraction, total_steps)
+                decay_shape = params.decay_shape
+
+                def _wsd_lambda(step: int) -> float:
+                    return wsd_factor(
+                        step,
+                        warmup_steps=warmup_steps,
+                        total_steps=total_steps,
+                        decay_steps=decay_steps,
+                        decay_shape=decay_shape,
+                    )
+
+                return lr_scheduler.LambdaLR(optimizer, lr_lambda=_wsd_lambda)
+            case Schedulers.CONSTANT:
+                return lr_scheduler.LambdaLR(optimizer, lr_lambda=_constant_factor)
+
+
+# WSD cooldown shapes (Hägele et al. 2024, arXiv:2405.18392): the LR factor
+# at decay progress p in [0, 1], from 1 at p = 0 to 0 at p = 1.
+WSD_DECAY_SHAPES: dict[str, Callable[[float], float]] = {
+    "linear": lambda p: 1.0 - p,
+    "cosine": lambda p: 0.5 * (1.0 + math.cos(math.pi * p)),
+    "1-sqrt": lambda p: 1.0 - math.sqrt(p),
+}
+
+
+def wsd_factor(step: int, *, warmup_steps: int, total_steps: int, decay_steps: int, decay_shape: str) -> float:
+    """The warmup-stable-decay LR multiplier at scheduler step ``step``.
+
+    ``(step + 1) / warmup_steps`` during the warm-up (``step < warmup_steps``);
+    ``1.0`` while ``step < total_steps - decay_steps``; then
+    ``WSD_DECAY_SHAPES[decay_shape](p)`` with
+    ``p = min(1, (step - (total_steps - decay_steps)) / decay_steps)``.
+    """
+    if step < warmup_steps:
+        return float(step + 1) / float(warmup_steps)
+    stable_end = total_steps - decay_steps
+    if step < stable_end:
+        return 1.0
+    return WSD_DECAY_SHAPES[decay_shape](min(1.0, (step - stable_end) / decay_steps))
+
+
+def _constant_factor(step: int) -> float:
+    """CONSTANT's LR multiplier: the optimizer's own LR at every step."""
+    return 1.0
+
+
+def _decay_steps(decay_fraction: float, total_steps: int) -> int:
+    """A WSD schedule's decay length: ``int(decay_fraction * total_steps)``
+    (floor), as in Hägele et al.'s reference ``wsd_schedule``."""
+    return int(decay_fraction * total_steps)
+
+
+def _wsd_problem(warmup_steps: int, total_steps: int, decay_fraction: float) -> Optional[str]:
+    """Why a WSD schedule over ``total_steps`` has no decay step or a
+    warm-up that runs into its decay, or ``None``."""
+    decay_steps = _decay_steps(decay_fraction, total_steps)
+    if decay_steps < 1:
+        return (
+            f"decay_fraction ({decay_fraction}) leaves the wsd schedule no decay step: "
+            f"int({decay_fraction} * total_steps {total_steps}) = 0"
+        )
+    if warmup_steps + decay_steps > total_steps:
+        return (
+            f"warmup_steps ({warmup_steps}) + decay steps ({decay_steps}) must be <= the wsd schedule's "
+            f"total_steps ({total_steps}): the warm-up would run into the decay"
+        )
+    return None
 
 
 def _horizon_problem(
@@ -145,7 +222,7 @@ def _horizon_problem(
     - A warm-up longer than the resolved ``total_steps`` (a default one
       too): the schedule would never reach the optimizer's LR, nor decay.
     """
-    if kind not in (Schedulers.ONE_CYCLE, Schedulers.LINEAR_WARMUP_DECAY):
+    if kind not in (Schedulers.ONE_CYCLE, Schedulers.LINEAR_WARMUP_DECAY, Schedulers.WSD):
         return None
     updates = uses_update_clock(params)
     horizon = n_updates if updates else n_epochs
@@ -168,6 +245,8 @@ def _horizon_problem(
         warmup_steps = _warmup_steps(params, total_steps, n_epochs=n_epochs)
         if warmup_steps > total_steps:
             return f"warmup_steps ({warmup_steps}) must be <= the schedule's total_steps ({total_steps})"
+    if kind is Schedulers.WSD and params.decay_fraction is not None:
+        return _wsd_problem(_warmup_steps(params, total_steps, n_epochs=n_epochs), total_steps, params.decay_fraction)
     return None
 
 

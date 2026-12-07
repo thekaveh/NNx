@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+
+import pytest
 import torch
 from torch.optim import SGD, lr_scheduler
 
@@ -218,3 +221,178 @@ def test_one_cycle_single_group_peaks_at_exactly_the_configured_max_lr():
         if opt.param_groups[0]["max_lr"] != scheduler_max_lr:
             off.append((optimizer_max_lr, scheduler_max_lr, opt.param_groups[0]["max_lr"]))
     assert off == []
+
+
+# --- FEAT-157: warmup-stable-decay and constant -------------------------------------------------------
+
+
+def _reference_wsd(step: int, *, warmup: int, total: int, fraction: float, shape: str) -> float:
+    """Hägele et al.'s WSD with NNx's linear warm-up ((step + 1) / warmup) and a zero final factor."""
+    n_anneal = int(fraction * total)
+    n_hold = total - n_anneal
+    if step < warmup:
+        return (step + 1) / warmup
+    if step < n_hold:
+        return 1.0
+    p = min(1.0, (step - n_hold) / n_anneal)
+    return {"linear": 1 - p, "cosine": 0.5 * (1 + math.cos(math.pi * p)), "1-sqrt": 1 - math.sqrt(p)}[shape]
+
+
+@pytest.mark.parametrize("shape", ["linear", "cosine", "1-sqrt"])
+def test_wsd_follows_the_reference_formula(shape):
+    opt = _make_optimizer()
+    params = _base_params(kind=Schedulers.WSD, warmup_steps=3, total_steps=20, decay_fraction=0.25, decay_shape=shape)
+    sched = Schedulers.WSD(opt, params, n_epochs=20)
+    assert isinstance(sched, lr_scheduler.LambdaLR)
+    lrs = [opt.param_groups[0]["lr"]]
+    for _ in range(20):
+        opt.step()
+        sched.step()
+        lrs.append(opt.param_groups[0]["lr"])
+    for step, lr in enumerate(lrs):
+        assert lr == pytest.approx(
+            1e-2 * _reference_wsd(step, warmup=3, total=20, fraction=0.25, shape=shape), abs=1e-12
+        )
+    assert lrs[0] == pytest.approx(1e-2 / 3)
+    assert lrs[2] == lrs[14] == lrs[15] == pytest.approx(1e-2)
+    assert lrs[16] < 1e-2
+    assert lrs[20] == 0.0
+
+
+def test_constant_keeps_the_optimizer_lr():
+    opt = _make_optimizer()
+    sched = Schedulers.CONSTANT(opt, _base_params(kind=Schedulers.CONSTANT), n_epochs=5)
+    for _ in range(5):
+        opt.step()
+        sched.step()
+        assert opt.param_groups[0]["lr"] == pytest.approx(1e-2)
+
+
+def _wsd(**overrides):
+    return NNSchedulerParams(
+        min_lr=1e-7, factor=0.5, patience=5, cooldown=2, threshold=1e-3, kind=Schedulers.WSD, **overrides
+    )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"decay_fraction": 0.25}, "kind=wsd requires decay_fraction and decay_shape"),
+        ({"decay_fraction": 0.0, "decay_shape": "linear"}, r"0 < decay_fraction <= 1 when set, got 0\.0"),
+        ({"decay_fraction": 1.5, "decay_shape": "linear"}, r"0 < decay_fraction <= 1 when set, got 1\.5"),
+        (
+            {"decay_fraction": 0.25, "decay_shape": "exp"},
+            r"decay_shape must be one of \['1-sqrt', 'cosine', 'linear'\]",
+        ),
+        (
+            {"decay_fraction": 0.01, "decay_shape": "linear", "warmup_steps": 2, "total_steps": 20},
+            r"decay_fraction \(0\.01\) leaves the wsd schedule no decay step: int\(0\.01 \* total_steps 20\) = 0",
+        ),
+        (
+            {"decay_fraction": 0.5, "decay_shape": "linear", "warmup_steps": 11, "total_steps": 20},
+            r"warmup_steps \(11\) \+ decay steps \(10\) must be <= the wsd schedule's total_steps \(20\)",
+        ),
+    ],
+)
+def test_wsd_refuses_an_incomplete_or_impossible_schedule(overrides, message):
+    with pytest.raises(ValueError, match=message):
+        _wsd(**overrides)
+
+
+def test_wsd_default_horizon_is_checked_at_build():
+    params = _wsd(decay_fraction=0.5, decay_shape="linear", warmup_steps=4)
+    with pytest.raises(ValueError, match=r"warmup_steps \(4\) \+ decay steps \(3\)"):
+        Schedulers.WSD(_make_optimizer(), params, n_epochs=6)
+
+
+def test_wsd_and_constant_state_round_trip_and_builder():
+    built = (
+        NNSchedulerParams.builder()
+        .wsd(
+            warmup_steps=2,
+            total_steps=10,
+            decay_fraction=0.2,
+            decay_shape="1-sqrt",
+            min_lr=0.0,
+            factor=0.5,
+            patience=0,
+            cooldown=0,
+            threshold=0.0,
+        )
+        .build()
+    )
+    assert built.state() == {
+        "min_lr": 0.0,
+        "factor": 0.5,
+        "cooldown": 0,
+        "patience": 0,
+        "threshold": 0.0,
+        "kind": "wsd",
+        "total_steps": 10,
+        "warmup_steps": 2,
+        "decay_fraction": 0.2,
+        "decay_shape": "1-sqrt",
+    }
+    assert NNSchedulerParams.from_state(built.state()) == built
+    constant = (
+        NNSchedulerParams.builder().constant(min_lr=0.0, factor=0.5, patience=0, cooldown=0, threshold=0.0).build()
+    )
+    assert constant.kind == Schedulers.CONSTANT
+    assert constant.decay_fraction is None
+    assert NNSchedulerParams.from_state(constant.state()) == constant
+
+
+def test_wsd_trains_on_the_update_clock(tmp_path, monkeypatch):
+    from torch.utils.data import DataLoader, TensorDataset
+
+    from nnx import (
+        Activations,
+        Devices,
+        Losses,
+        LRMonitor,
+        Nets,
+        NNModel,
+        NNModelParams,
+        NNOptimParams,
+        NNParams,
+        NNTrainParams,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
+    torch.manual_seed(0)
+    model = NNModel(
+        net_params=NNParams(input_dim=4, output_dim=2, hidden_dims=[8], dropout_prob=0.0, activation=Activations.RELU),
+        params=NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
+    )
+    loader = DataLoader(TensorDataset(torch.randn(16, 4), torch.randint(0, 2, (16,))), batch_size=4, shuffle=False)
+    scheduler = (
+        NNSchedulerParams.builder()
+        .wsd(
+            warmup_steps=2,
+            total_steps=8,
+            decay_fraction=0.25,
+            decay_shape="linear",
+            min_lr=0.0,
+            factor=0.5,
+            patience=0,
+            cooldown=0,
+            threshold=0.0,
+        )
+        .clock("optimizer_update")
+        .build()
+    )
+    monitor = LRMonitor()
+    model.train(
+        params=NNTrainParams(
+            n_epochs=2,
+            seed=0,
+            train_loader=loader,
+            optim=NNOptimParams.builder().sgd(max_lr=0.1).build(),
+            scheduler=scheduler,
+            overwrite_existing=True,
+        ),
+        callbacks=[monitor],
+    )
+    expected = [0.1 * _reference_wsd(s, warmup=2, total=8, fraction=0.25, shape="linear") for s in range(1, 9)]
+    assert [lr for _, lr in monitor.update_history] == pytest.approx(expected)

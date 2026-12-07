@@ -46,7 +46,7 @@ from ._warnings import _warn_at_user_frame
 CLOCK = "optimizer_update"
 # Scheduler kinds with a hard ``total_steps`` budget (shared with the
 # resume-horizon check in ``nn_model``).
-HORIZON_KINDS = frozenset({"one_cycle", "linear_warmup_decay"})
+HORIZON_KINDS = frozenset({"one_cycle", "linear_warmup_decay", "wsd"})
 
 
 def refuse_optimizer_name(names: tuple[Any, ...]) -> None:
