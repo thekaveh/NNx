@@ -1493,6 +1493,12 @@ class _CallbackFinalizer:
         cleanup_errors: list[BaseException] = []
         if exc is not None and self._window is not None and not self._window.updated:
             self._ctx.failed_before_update = True
+        if exc is None:
+            self._ctx.train_status = "completed"
+        elif isinstance(exc, KeyboardInterrupt):
+            self._ctx.train_status = "cancelled"
+        else:
+            self._ctx.train_status = "failed"
         # FEAT-036: a journal run lends history_access="full" callbacks the
         # whole history (read back once); everyone else sees ctx.idps as is.
         history = getattr(self._ctx, "history_records", None)
@@ -7162,3 +7168,6 @@ class _CallbackContext:
         # trained: a callback that changed the net in on_train_begin (QAT's
         # prepare) can hand it back instead of finishing its transform.
         self.failed_before_update: bool = False
+        # FEAT-161: how the fit ended, set before on_train_end: "completed",
+        # "failed", or "cancelled" (a KeyboardInterrupt). None until then.
+        self.train_status: Optional[str] = None

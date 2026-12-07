@@ -53,7 +53,7 @@ first trained model, see the [README](../README.md#2-install) and the
   hooks, plus `on_optimizer_update`, which objective runs call once per
   committed optimizer update. Built in: `EarlyStopping`, `LRMonitor`,
   `ModelCheckpoint` (custom epoch tags), `TensorBoardCallback` (`tensorboard`
-  extra) and `WandbCallback` (`wandb` extra), and `EMACallback` (weight averaging, `nnx.ema`, with the shared `EMATeacher`). A legacy
+  extra) and `WandbCallback` (`wandb` extra), and `EMACallback` (weight averaging, `nnx.ema`, with the shared `EMATeacher`); `TensorBoardCallback` and `WandbCallback` are `Logger`s, the base of NNx's experiment loggers, with `CSVLogger`. A legacy
   `Callable[[List[IDP]], None]` is still accepted.
 - **Data-parallel training.** `model.train(params, distributed=nnx.distributed.DDP())` runs
   one process per device under `torchrun` on one machine. NNx partitions the

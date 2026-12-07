@@ -828,6 +828,10 @@ Through Optuna (extra `optuna`); see Concepts §29.
 
 @api nnx.nn.callbacks.WandbCallback
 
+@api nnx.nn.callbacks.Logger
+
+@api nnx.loggers.CSVLogger
+
 @api nnx.ema.EMACallback
 
 @api nnx.ema.EMATeacher

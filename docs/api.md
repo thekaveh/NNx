@@ -13889,21 +13889,21 @@ Args:
         partial training is visible in TB even if the process crashes.
 ```
 
-##### `nnx.nn.callbacks.TensorBoardCallback.on_epoch_end`
+##### `nnx.nn.callbacks.TensorBoardCallback.log_metrics`
 
 ```python
-nnx.nn.callbacks.TensorBoardCallback.on_epoch_end(self, ctx: '_CallbackContext') -> 'None'
+nnx.nn.callbacks.TensorBoardCallback.log_metrics(self, step: 'int', values: 'Mapping[str, float]') -> 'None'
 ```
 
-No public description is currently available.
+Write each scalar with ``add_scalar(tag, value, step)``; flush when ``flush_each_epoch``.
 
-##### `nnx.nn.callbacks.TensorBoardCallback.on_train_end`
+##### `nnx.nn.callbacks.TensorBoardCallback.finalize`
 
 ```python
-nnx.nn.callbacks.TensorBoardCallback.on_train_end(self, ctx: '_CallbackContext') -> 'None'
+nnx.nn.callbacks.TensorBoardCallback.finalize(self, status: 'str') -> 'None'
 ```
 
-No public description is currently available.
+Close the SummaryWriter.
 
 
 #### `nnx.nn.callbacks.WandbCallback`
@@ -13921,21 +13921,138 @@ Requires `wandb` — lazily imported. Pass `project=` to start a new run,
 or `wandb_run=` to attach to an externally-managed run.
 ```
 
-##### `nnx.nn.callbacks.WandbCallback.on_epoch_end`
+##### `nnx.nn.callbacks.WandbCallback.log_metrics`
 
 ```python
-nnx.nn.callbacks.WandbCallback.on_epoch_end(self, ctx: '_CallbackContext') -> 'None'
+nnx.nn.callbacks.WandbCallback.log_metrics(self, step: 'int', values: 'Mapping[str, float]') -> 'None'
+```
+
+Log ``{"epoch": step, **values}`` at ``step``.
+
+##### `nnx.nn.callbacks.WandbCallback.finalize`
+
+```python
+nnx.nn.callbacks.WandbCallback.finalize(self, status: 'str') -> 'None'
+```
+
+Finish the W&B run when this callback started it.
+
+
+#### `nnx.nn.callbacks.Logger`
+
+```python
+class nnx.nn.callbacks.Logger()
+```
+
+Base class for experiment loggers: one hparams record, one metrics record per epoch, one final status.
+
+**Details**
+
+```text
+A subclass implements :meth:`log_metrics` and, when its backend
+stores them, :meth:`log_hparams` and :meth:`finalize`. The hooks call
+them: ``on_train_begin`` -> ``log_hparams(run_id, hparams, tags)`` with
+the run's flattened ``NNRun.state()`` (dotted keys, as in ``run.yaml``)
+and :func:`_run_tags`; ``on_epoch_end`` -> ``log_metrics(epoch_idx,
+values)`` with the epoch's ``train/...``, ``val/...``, summary and
+``lr`` scalars; ``on_train_end`` -> ``finalize(status)``, where
+``status`` is ``"completed"``, ``"failed"`` or ``"cancelled"`` (a
+``KeyboardInterrupt``).
+```
+
+##### `nnx.nn.callbacks.Logger.log_hparams`
+
+```python
+nnx.nn.callbacks.Logger.log_hparams(self, run_id: 'str', hparams: 'Mapping[str, Any]', tags: 'Mapping[str, str]') -> 'None'
+```
+
+Record the run's configuration and identity tags. The default records nothing.
+
+##### `nnx.nn.callbacks.Logger.log_metrics`
+
+```python
+nnx.nn.callbacks.Logger.log_metrics(self, step: 'int', values: 'Mapping[str, float]') -> 'None'
+```
+
+Record one epoch's scalars at ``step`` (the epoch index).
+
+##### `nnx.nn.callbacks.Logger.finalize`
+
+```python
+nnx.nn.callbacks.Logger.finalize(self, status: 'str') -> 'None'
+```
+
+Close the logger's run with ``status``. The default does nothing.
+
+##### `nnx.nn.callbacks.Logger.on_train_begin`
+
+```python
+nnx.nn.callbacks.Logger.on_train_begin(self, ctx: '_CallbackContext') -> 'None'
 ```
 
 No public description is currently available.
 
-##### `nnx.nn.callbacks.WandbCallback.on_train_end`
+##### `nnx.nn.callbacks.Logger.on_epoch_end`
 
 ```python
-nnx.nn.callbacks.WandbCallback.on_train_end(self, ctx: '_CallbackContext') -> 'None'
+nnx.nn.callbacks.Logger.on_epoch_end(self, ctx: '_CallbackContext') -> 'None'
 ```
 
 No public description is currently available.
+
+##### `nnx.nn.callbacks.Logger.on_train_end`
+
+```python
+nnx.nn.callbacks.Logger.on_train_end(self, ctx: '_CallbackContext') -> 'None'
+```
+
+No public description is currently available.
+
+
+#### `nnx.loggers.CSVLogger`
+
+```python
+class nnx.loggers.CSVLogger(path: 'Union[str, os.PathLike[str]]') -> 'None'
+```
+
+Write every epoch's scalars to a CSV file, one ``step,name,value`` row per scalar.
+
+**Details**
+
+```text
+Args:
+    path: the CSV file. Its directory is created when missing; each fit
+        overwrites the file (a resumed fit starts a new file).
+
+The file is opened at ``on_train_begin``, flushed after every epoch and
+closed at ``on_train_end`` whatever the fit's outcome. Values are written
+as Python floats. The run's configuration is not written: it is in
+``runs/<id>/run.yaml``.
+```
+
+##### `nnx.loggers.CSVLogger.log_hparams`
+
+```python
+nnx.loggers.CSVLogger.log_hparams(self, run_id: 'str', hparams: 'Mapping[str, Any]', tags: 'Mapping[str, str]') -> 'None'
+```
+
+Open (truncate) the CSV file and write its ``step,name,value`` header.
+
+##### `nnx.loggers.CSVLogger.log_metrics`
+
+```python
+nnx.loggers.CSVLogger.log_metrics(self, step: 'int', values: 'Mapping[str, float]') -> 'None'
+```
+
+Append one row per scalar and flush.
+
+##### `nnx.loggers.CSVLogger.finalize`
+
+```python
+nnx.loggers.CSVLogger.finalize(self, status: 'str') -> 'None'
+```
+
+Close the file.
 
 
 #### `nnx.ema.EMACallback`
