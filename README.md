@@ -99,6 +99,7 @@ pip install "thekaveh-nnx[plots]"               # VisUtils, nnx.lr_finder, the N
 pip install "thekaveh-nnx[domains]"             # vision + graph + plots
 pip install "thekaveh-nnx[tensorboard]"         # TensorBoardCallback
 pip install "thekaveh-nnx[wandb]"               # WandbCallback
+pip install "thekaveh-nnx[mlflow]"              # MLflowLogger (mlflow-skinny)
 pip install "thekaveh-nnx[onnx]"                # NNModel.to_onnx (legacy exporter)
 pip install "thekaveh-nnx[onnx-dynamo]"         # NNModel.to_onnx(dynamo=True): adds onnxscript
 pip install "thekaveh-nnx[onnx-runtime]"        # ONNX Runtime CPU execution: nnx.export_conformance parity profiles
@@ -317,7 +318,7 @@ The architecture separates user-facing orchestration, per-batch extension hooks,
 1. **User code** instantiates **`NNModel`** (supervised) or **`Trainer`** (multi-optimizer for GAN / actor-critic).
 2. The **`train_step_fn` / `eval_step_fn` / `trainer_step_fn`** hooks are the training extension bus. `diffusion`, `paradigms`, `quantize`, and `embeddings` provide hook-compatible factories; the diffusion, paradigm and embeddings steps share one step-finalization helper. The other specialization packages compose around the loop without hooks: model transforms (`finetune`, `peft`, `prune`, `surgery`), exchange formats (`interop`), inference utilities (`generation`) and diagnostics (`viz`).
 3. The **training-loop internals** run the per-batch step hook inside the data loop and save checkpoints once per completed epoch. Each scheduler steps once per completed epoch by default (`clock="epoch"`), or once per committed optimizer update with `NNSchedulerParams(clock="optimizer_update")`. Paradigm and diffusion step factories also apply a NaN guard and gradient clipping.
-4. The **Callback bus** fires `on_train_begin / on_epoch_begin / on_epoch_end / on_train_end` to every registered listener (`EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoardCallback`, `WandbCallback`, `EMACallback`, `Logger`, `CSVLogger`).
+4. The **Callback bus** fires `on_train_begin / on_epoch_begin / on_epoch_end / on_train_end` to every registered listener (`EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoardCallback`, `WandbCallback`, `EMACallback`, `Logger`, `CSVLogger`, `MLflowLogger`).
 5. After `on_epoch_end`, **`NNRun`** and **`NNCheckpoint`** commit durable state in order: history → LAST → phase/BEST → deferred callback checkpoints.
 
 [Concepts §1](docs/concepts.md#1-architecture) gives the full 8-layer breakdown, and [Architecture](docs/architecture.md) gives the exact callback and commit ordering.

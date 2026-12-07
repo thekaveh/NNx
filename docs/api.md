@@ -14055,6 +14055,63 @@ nnx.loggers.CSVLogger.finalize(self, status: 'str') -> 'None'
 Close the file.
 
 
+#### `nnx.loggers.MLflowLogger`
+
+```python
+class nnx.loggers.MLflowLogger(experiment: 'str', run_name: 'Optional[str]' = None, tracking_uri: 'Optional[str]' = None) -> 'None'
+```
+
+Log a fit's configuration, per-epoch scalars and NNx identity to an MLflow run.
+
+**Details**
+
+```text
+Args:
+    experiment: the MLflow experiment's name; created when it does not exist.
+    run_name: the MLflow run's name. ``None`` lets MLflow generate one.
+    tracking_uri: where MLflow stores the run, e.g. ``"file:///path/mlruns"``
+        or ``"http://host:5000"``. ``None`` uses MLflow's own resolution
+        (``MLFLOW_TRACKING_URI``, then its default store).
+
+Each fit starts one MLflow run at ``on_train_begin``. Its params are the
+NNx run's flattened ``NNRun.state()`` (values as ``str``; a value longer
+than 6000 characters, MLflow's limit, is cut to 6000); its tags are
+``nnx.run_id`` and, with a provenance manifest,
+``nnx.provenance_fingerprint`` and ``nnx.attempt_id``. Each epoch logs
+every scalar at ``step=epoch_idx``. ``on_train_end`` ends the run as
+``FINISHED``, ``FAILED`` or ``KILLED`` (a ``KeyboardInterrupt``).
+
+Raises:
+    ImportError: ``mlflow`` is not installed; the message names the
+        ``mlflow`` extra.
+    ValueError: ``experiment`` is empty.
+```
+
+##### `nnx.loggers.MLflowLogger.log_hparams`
+
+```python
+nnx.loggers.MLflowLogger.log_hparams(self, run_id: 'str', hparams: 'Mapping[str, Any]', tags: 'Mapping[str, str]') -> 'None'
+```
+
+Start the MLflow run with ``tags`` and log ``hparams`` as its params.
+
+##### `nnx.loggers.MLflowLogger.log_metrics`
+
+```python
+nnx.loggers.MLflowLogger.log_metrics(self, step: 'int', values: 'Mapping[str, float]') -> 'None'
+```
+
+Log every scalar at ``step``.
+
+##### `nnx.loggers.MLflowLogger.finalize`
+
+```python
+nnx.loggers.MLflowLogger.finalize(self, status: 'str') -> 'None'
+```
+
+End the MLflow run with the status matching ``status``.
+
+
 #### `nnx.ema.EMACallback`
 
 ```python

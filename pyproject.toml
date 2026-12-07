@@ -130,6 +130,9 @@ dev = [
 tensorboard = ["tensorboard>=2.15"]
 notebook = ["ipython>=8.0"]
 wandb = ["wandb>=0.16"]
+# `mlflow` backs nnx.loggers.MLflowLogger (FEAT-162). The skinny package is
+# the tracking client without the server, UI and ML-library extras.
+mlflow = ["mlflow-skinny>=3.0"]
 onnx = ["onnx>=1.15"]
 # `onnx-dynamo` pulls `onnxscript`, required only when calling
 # `NNModel.to_onnx(..., dynamo=True)` to dispatch through PyTorch's new

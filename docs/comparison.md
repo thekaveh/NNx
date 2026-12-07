@@ -140,7 +140,8 @@ NNx keeps these surgery operations in one namespace and makes their results imme
 | TensorBoard | Yes (basic) | Yes (rich) |
 | Weights & Biases | Yes (basic) | Yes (rich) |
 | CSV | Yes (`CSVLogger`) | Yes |
-| MLflow / Comet | Not shipped | Yes |
+| MLflow | Yes (`MLflowLogger`, `mlflow` extra) | Yes |
+| Comet / Neptune / Aim | Not shipped | Yes |
 | Neptune / Aim | Not shipped | No: Lightning 2.6.6's `NeptuneLogger` always raises `RuntimeError` (Neptune was sunset), and core Lightning has no Aim logger |
 | Custom Logger API | Yes (`Logger`: `log_hparams`, `log_metrics`, `finalize`) | Yes (Logger protocol) |
 

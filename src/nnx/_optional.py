@@ -5,7 +5,7 @@ with the extra that installs it: the graph (``torch_geometric``), vision
 (``torchvision``) and plotting (``plotly``) stacks, and the packages behind
 the ``quantize``, ``gguf-write``, ``jev``, ``embeddings``, ``viz``,
 ``viz-interactive``, ``optuna``, ``hub``, ``onnx``, ``onnx-dynamo``,
-``onnx-runtime``, ``lm``, ``tensorboard``, ``wandb`` and ``notebook``
+``onnx-runtime``, ``lm``, ``tensorboard``, ``wandb``, ``mlflow`` and ``notebook``
 extras. ``tests/test_optional_extras.py`` derives that set from the imports
 in ``src/nnx``, so a new optional import cannot skip the registry.
 ``import nnx`` loads none of them except ``huggingface_hub`` (``NNModel``
@@ -48,6 +48,7 @@ DOMAIN_EXTRAS: dict[str, tuple[str, str]] = {
     "tokenizers": ("lm", "'tokenizers>=0.20'"),
     "tensorboard": ("tensorboard", "tensorboard"),
     "wandb": ("wandb", "wandb"),
+    "mlflow": ("mlflow", "'mlflow-skinny>=3.0'"),
     "IPython": ("notebook", "ipython"),
 }
 

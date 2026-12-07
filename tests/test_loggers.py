@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import sys
 
 import pytest
 import torch
@@ -14,6 +15,7 @@ from nnx import (
     Devices,
     Logger,
     Losses,
+    MLflowLogger,
     Nets,
     NNModel,
     NNModelParams,
@@ -158,3 +160,12 @@ def test_a_logger_without_log_metrics_is_refused_at_the_first_epoch():
 
     with pytest.raises(NotImplementedError, match=r"Incomplete must implement log_metrics\(step, values\)"):
         _model().train(params=_params(), objective=supervised_objective(), callbacks=[Incomplete()])
+
+
+def test_mlflow_logger_names_the_extra_when_mlflow_is_missing(monkeypatch):
+    monkeypatch.setitem(sys.modules, "mlflow", None)
+    with pytest.raises(ImportError) as caught:
+        MLflowLogger("nnx-test")
+    assert str(caught.value) == (
+        "MLflowLogger needs mlflow: pip install \"thekaveh-nnx[mlflow]\" (or pip install 'mlflow-skinny>=3.0')"
+    )

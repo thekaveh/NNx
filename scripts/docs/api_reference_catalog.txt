@@ -832,6 +832,8 @@ Through Optuna (extra `optuna`); see Concepts §29.
 
 @api nnx.loggers.CSVLogger
 
+@api nnx.loggers.MLflowLogger
+
 @api nnx.ema.EMACallback
 
 @api nnx.ema.EMATeacher
