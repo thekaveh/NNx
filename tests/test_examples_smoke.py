@@ -120,6 +120,7 @@ def test_example_imports_without_running_main(example):
         "calibration_offline.py",
         "compare_seeds.py",
         "10_knowledge_distillation.py",
+        "19_prune_synthetic_classifier.py",
         "custom_module.py",
         "decision_benchmark_offline.py",
         "decision_fixed_head.py",

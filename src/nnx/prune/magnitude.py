@@ -16,32 +16,40 @@ additions on top of the raw PyTorch API:
      ``strict=True``. The trade-off is that the mask is gone: nothing
      enforces the zeros afterward, so any SUBSEQUENT training
      (fine-tuning included) immediately regrows the pruned entries and
-     sparsity decays toward dense. Prune-then-finetune and iterative
-     schedules must use ``bake=False`` (mask enforced through the
-     reparameterization) and bake once at the very end. ``NNModel.train``
-     refuses a registered net that still carries the reparameterization,
-     because its checkpoints could not rebuild it: fine-tune such a net
-     as ``NNModel(module=net)`` or with a custom loop.
+     sparsity decays toward dense. To fine-tune a pruned model, pass the
+     ``NNModel`` with ``keep_mask=True``: each pruned layer becomes a
+     :class:`~nnx.prune.MaskedLinear` whose fixed mask keeps the zeros,
+     recorded on the model so ``NNModel.train`` accepts it and checkpoints
+     rebuild it. ``bake=False`` keeps torch's own reparameterization
+     instead, which ``NNModel.train`` refuses on a registered net because
+     its checkpoints could not rebuild it: use that only on
+     ``NNModel(module=net)`` or in a custom loop.
 """
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import TYPE_CHECKING, Optional, Union
 
+import torch
 import torch.nn.utils.prune as torch_prune
 from torch import nn
 
 from .._reparameterization import weight_reparameterization
 from .._validation import require_finite_real, shown
 from ._select import _matched_linears, _patterns
+from .masked import MaskedLinear
+
+if TYPE_CHECKING:
+    from ..nn.nn_model import NNModel
 
 
 def magnitude_prune(
-    net: nn.Module,
+    net: Union[nn.Module, NNModel],
     sparsity: float,
     *layer_patterns: str,
     layer_pattern: Optional[str] = None,
     bake: bool = True,
+    keep_mask: bool = False,
 ) -> int:
     """Zero the smallest-magnitude entries of every matched layer's weight.
 
@@ -53,7 +61,8 @@ def magnitude_prune(
     smallest absolute value — per layer.
 
     Args:
-        net: root module to walk. The function mutates ``net`` in place.
+        net: root module to walk, or an :class:`~nnx.NNModel`, whose
+            ``model.net`` is walked. The function mutates it in place.
         sparsity: fraction of weights to zero, in ``[0, 1)``. ``0.0``
             is a valid no-op; ``1.0`` is rejected here — a fully-zeroed
             Linear is never useful (torch itself would accept
@@ -77,7 +86,14 @@ def magnitude_prune(
             epoch for N epochs) where successive ``magnitude_prune``
             calls need to compose with the existing mask. ``NNModel.train``
             refuses a registered net that still carries the masks: run
-            such a schedule on ``NNModel(module=net)`` or a custom loop.
+            such a schedule on ``NNModel(module=net)`` or a custom loop,
+            or use ``keep_mask=True``, which composes too.
+        keep_mask: when ``True``, keep the zeros through later training:
+            after the baked prune, each matched Linear becomes a
+            :class:`~nnx.prune.MaskedLinear`, recorded on the model as one
+            ``nnx.transforms.prune_mask`` operation (see
+            :func:`~nnx.prune.keep_masks`; a layer that already is one has
+            its mask narrowed). Needs an ``NNModel`` and ``bake=True``.
 
     Returns:
         The number of :class:`nn.Linear` submodules that were pruned.
@@ -93,9 +109,14 @@ def magnitude_prune(
             (the message lists every such Linear); or if ``bake=False``
             selects a Linear whose parent reads its weight directly
             (``nn.MultiheadAttention``'s ``out_proj``, or the ``base`` of
-            a :class:`~nnx.peft.DoRALinear`). Every check runs before any
+            a :class:`~nnx.peft.DoRALinear`); or if ``keep_mask=True`` is
+            combined with ``bake=False``. Every check runs before any
             layer is pruned, so a refused call modifies nothing.
-        TypeError: if a layer pattern is not a string.
+        TypeError: if a layer pattern is not a string, if ``keep_mask`` is
+            not a bool, or if ``keep_mask=True`` is given a bare module.
+        nnx.transforms.RecipeError: with ``keep_mask=True``, everything
+            :func:`~nnx.prune.keep_masks` refuses, before any layer is
+            pruned.
 
     **Idempotency note:** with ``bake=True``, calling ``magnitude_prune``
     twice at the same ``sparsity`` is a no-op for the second call —
@@ -115,9 +136,27 @@ def magnitude_prune(
         domain_message=f"magnitude_prune sparsity must be in [0, 1), got {shown(sparsity, real=True)}",
     )
 
+    from ..nn.nn_model import NNModel
+
+    model = net if isinstance(net, NNModel) else None
+    if keep_mask is not True and keep_mask is not False:
+        raise TypeError(f"magnitude_prune keep_mask must be a bool, got {keep_mask!r}")
+    if keep_mask and model is None:
+        raise TypeError(
+            f"magnitude_prune(keep_mask=True) records the masks on an NNModel, got {type(net).__name__}; pass the "
+            "model, not its net"
+        )
+    if keep_mask and not bake:
+        raise ValueError(
+            "magnitude_prune: keep_mask=True keeps the baked zeros with a MaskedLinear; it cannot be combined with "
+            "bake=False"
+        )
+    root = model.net if model is not None else net
+    assert isinstance(root, nn.Module)
+    patterns = _patterns(layer_patterns, layer_pattern, "magnitude_prune")
     # Two-phase: collect targets first (on every registration path, each Linear
     # once), then mutate, so no refusal below can leave the net half pruned.
-    targets = _matched_linears(net, _patterns(layer_patterns, layer_pattern, "magnitude_prune"))
+    targets = _matched_linears(root, patterns)
     # A parametrized weight is computed, not a registered Parameter, so torch's
     # pruning fails on it mid-loop, after earlier matches were already pruned
     # (FIX-086). Refuse every such target before touching any of them.
@@ -147,7 +186,7 @@ def magnitude_prune(
 
         read_directly = [
             f"{name}.{child_name}" if name else child_name
-            for name, parent in net.named_modules()
+            for name, parent in root.named_modules()
             if isinstance(parent, WEIGHT_READING_PARENTS)
             for child_name, child in parent.named_children()
             if any(child is mod for _, mod in targets)
@@ -165,7 +204,7 @@ def magnitude_prune(
 
         dora_bases = [
             f"{name}.base" if name else "base"
-            for name, parent in net.named_modules()
+            for name, parent in root.named_modules()
             if isinstance(parent, DoRALinear) and any(parent.base is mod for _, mod in targets)
         ]
         if dora_bases:
@@ -175,7 +214,20 @@ def magnitude_prune(
                 "or adapt them with LoRA, which calls the base layer. Nothing was modified."
             )
 
+    # keep_mask: the recipe check runs before any weight changes (FIX-163).
+    plan = None
+    if keep_mask:
+        from .masked import _plan_masks
+
+        assert model is not None
+        plan = _plan_masks(model, patterns)
+
     for _, mod in targets:
+        if isinstance(mod, MaskedLinear):
+            # Rank the weight the forward uses: an entry the mask already
+            # removed counts as zero, even if an optimizer moved it.
+            with torch.no_grad():
+                mod.weight.mul_(mod.mask)
         # l1_unstructured at amount=0.0 is a valid no-op — torch still
         # registers the reparameterization but the mask is all-ones.
         # Calling remove afterwards (bake=True) restores the original
@@ -188,4 +240,9 @@ def magnitude_prune(
             # shape-compatible with unpruned-network code.
             torch_prune.remove(mod, "weight")
 
+    if plan is not None:
+        from .masked import _apply_masks
+
+        assert model is not None
+        _apply_masks(model, plan)
     return len(targets)

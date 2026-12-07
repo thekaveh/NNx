@@ -26,14 +26,23 @@ weight matrix shape) is deferred — it breaks ``state_dict``
 shape-compat invariants the same way changing :class:`nn.Linear`
 in_features would, and needs a per-architecture surgery API that
 the existing checkpoint format doesn't yet support.
+
+A baked prune leaves zeros that later training regrows. To keep them,
+``magnitude_prune(model, ..., keep_mask=True)`` or :func:`keep_masks`
+swaps each pruned layer for a :class:`MaskedLinear` recorded on the
+model; :func:`bake_masks` folds the masks back into plain Linears.
 """
 
 from __future__ import annotations
 
 from .magnitude import magnitude_prune
+from .masked import MaskedLinear, bake_masks, keep_masks
 from .semi_structured import semi_structured_24
 
 __all__ = [
+    "MaskedLinear",
+    "bake_masks",
+    "keep_masks",
     "magnitude_prune",
     "semi_structured_24",
 ]

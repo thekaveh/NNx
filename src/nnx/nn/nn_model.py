@@ -4387,7 +4387,8 @@ class NNModel(_HubMixinBase):
             raise ValueError(
                 f"{', '.join(reparameterized[:5])} carry a pruning reparameterization (weight_orig + weight_mask, "
                 "e.g. magnitude_prune(bake=False)) that the checkpoints could not rebuild; bake the masks first "
-                "(torch.nn.utils.prune.remove), or train the pruned net as NNModel(module=...)"
+                "(torch.nn.utils.prune.remove) and keep the zeros with nnx.prune.keep_masks(model, ...), or train the "
+                "pruned net as NNModel(module=...)"
             )
         low_rank_layers = _replaced_layers(actual_keys, expected_keys)[1]
         if low_rank_layers:

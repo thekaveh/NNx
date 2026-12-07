@@ -242,7 +242,7 @@ The primitives above edit a module and record nothing, so a model they changed c
 
 The check covers only reparameterized or replaced versions of the descriptor's own tensors, so a composite net substituted into `model.net` still trains. A custom step (`NNModel.train(train_step_fn=...)`, `Trainer.train(trainer_step_fn=...)`) owns its topology and is not checked, which keeps the GAN composite idiom working. A recipe model is checked in both loops, custom step included (see **Training** below).
 
-Remove masks with `torch.nn.utils.prune.remove` and parametrizations with `torch.nn.utils.parametrize.remove_parametrizations` (`remove_weight_norm` / `remove_spectral_norm` for the legacy hooks). Alternatively, train the net as `NNModel(module=...)`. NNx can replay two topology changes: LoRA on explicit `nn.Linear` targets and SVD low-rank replacement. For these, use a **recipe** (`nnx.transforms`):
+Remove masks with `torch.nn.utils.prune.remove` and parametrizations with `torch.nn.utils.parametrize.remove_parametrizations` (`remove_weight_norm` / `remove_spectral_norm` for the legacy hooks). Alternatively, train the net as `NNModel(module=...)`. NNx can replay three topology changes: LoRA on explicit `nn.Linear` targets, SVD low-rank replacement, and a kept prune mask (`prune_mask`, which `nnx.prune.keep_masks` and `magnitude_prune(model, ..., keep_mask=True)` build). For these, use a **recipe** (`nnx.transforms`):
 
 ```python
 from nnx.optimizers import build_optimizer
@@ -258,7 +258,7 @@ optimizer = build_optimizer(model.net, optim_params)  # optim_params is your NNO
 check_optimizer(model, optimizer)
 ```
 
-- **What is recorded.** Each operation's `id` (`"lora"` / `"low_rank"`), `version`, explicit `targets` and `config`, in order.
+- **What is recorded.** Each operation's `id` (`"lora"` / `"low_rank"` / `"prune_mask"`), `version`, explicit `targets` and `config`, in order.
     - Targets are dotted path strings under `model.net`, any module name included. Glob characters `*?[]`, empty segments and non-string targets are refused.
     - The recipe copies its operations: changing the list they came from changes nothing. Its configs are read-only.
     - Operations and recipes hash, compare and pickle by value.
@@ -269,7 +269,7 @@ check_optimizer(model, optimizer)
 - **Validation.** Before anything changes, `validate` / `materialize` reject each of these, named by operation index and target:
     - a missing target, or a target that is not exactly an `nn.Linear`;
     - a target registered under more than one name;
-    - a `low_rank` target with a hook of its own (forward, forward pre-, backward or backward pre-), a legacy `weight_norm` / `spectral_norm` or an unbaked prune mask, which the factors would drop. The model keeps its module identities, hooks and weights.
+    - a `low_rank` or `prune_mask` target with a hook of its own (forward, forward pre-, backward or backward pre-), a legacy `weight_norm` / `spectral_norm` or an unbaked prune mask, which the replacement would drop. The model keeps its module identities, hooks and weights.
 
     - two targets of one operation that are the same or nested;
     - a target inside a subtree another operation (or an earlier recipe) transforms;

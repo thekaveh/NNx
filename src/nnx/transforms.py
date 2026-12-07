@@ -6,7 +6,9 @@ operations on explicit ``nn.Linear`` targets of ``model.net``:
 - :func:`lora` — wrap each target in a :class:`~nnx.peft.LoRALinear`
   (base frozen, ``lora_A`` / ``lora_B`` trainable);
 - :func:`low_rank` — replace each target by its rank-``k`` SVD factors
-  ``nn.Sequential(Linear(in, k, bias=False), Linear(k, out))``.
+  ``nn.Sequential(Linear(in, k, bias=False), Linear(k, out))``;
+- :func:`prune_mask` — replace each target by a :class:`~nnx.prune.MaskedLinear` that keeps
+  its weight's current zeros through training.
 
 Each operation records its ``id``, ``version``, ``targets`` and ``config``
 and their order. A recipe needs a model NNx can rebuild — built-in
@@ -14,7 +16,7 @@ and their order. A recipe needs a model NNx can rebuild — built-in
 refused. :meth:`TransformRecipe.validate` checks a model against
 the whole recipe — every target present, an ``nn.Linear``, registered once,
 no target inside another operation's subtree, no hook of its own on a
-``low_rank`` target (the factors would drop it; a LoRA wrapper calls its
+``low_rank`` or ``prune_mask`` target (the replacement would drop it; a LoRA wrapper calls its
 base, so a ``lora`` target keeps its hooks), no version this NNx does not
 know, no optimizer holding a parameter the recipe replaces — and mutates
 nothing; :meth:`TransformRecipe.materialize` then either changes the given
@@ -68,11 +70,15 @@ __all__ = [
     "check_optimizer",
     "lora",
     "low_rank",
+    "prune_mask",
 ]
 
 LORA = "lora"
 LOW_RANK = "low_rank"
-_VERSIONS = {LORA: (1,), LOW_RANK: (1,)}
+PRUNE_MASK = "prune_mask"
+_VERSIONS = {LORA: (1,), LOW_RANK: (1,), PRUNE_MASK: (1,)}
+# The config keys each operation records.
+_CONFIG_KEYS = {LORA: {"r", "alpha", "dropout"}, LOW_RANK: {"rank", "method"}, PRUNE_MASK: set()}
 # The torchao QAT conversion QATLifecycleCallback records (nnx.quantize.qat): not a recipe
 # operation, but replayed by NNModel.from_checkpoint / from_pretrained as well.
 QAT_TRANSFORM = ("torchao_qat", 1)
@@ -219,6 +225,17 @@ def low_rank(*targets: str, rank: int, method: str = "svd") -> TransformOp:
     return TransformOp(id=LOW_RANK, targets=tuple(targets), config={"rank": rank, "method": method})
 
 
+def prune_mask(*targets: str) -> TransformOp:
+    """Replace each ``nn.Linear`` at ``targets`` by a
+    :class:`~nnx.prune.MaskedLinear` that keeps its weight's current zeros:
+    the mask is ``weight != 0`` when the operation is materialized, and a
+    reload restores the saved mask. Targets are explicit module paths, not
+    globs; :func:`nnx.prune.keep_masks` builds this operation from globs. A
+    target with a hook of its own, an unbaked prune mask or a
+    parametrization is refused, as for :func:`low_rank`."""
+    return TransformOp(id=PRUNE_MASK, targets=tuple(targets), config={})
+
+
 def _finite(number: Any) -> bool:
     """A finite real a float can hold (a huge int cannot)."""
     try:
@@ -250,7 +267,7 @@ def _config_problems(index: Optional[int], op: TransformOp) -> list[_Problem]:
     paths = [target for target in op.targets if isinstance(target, str)]
     if len(set(paths)) != len(paths):
         problem("names a target twice")
-    expected = {"r", "alpha", "dropout"} if op.id == LORA else {"rank", "method"}
+    expected = _CONFIG_KEYS[op.id]
     if set(op.config) != expected:
         problem(f"config must have exactly {sorted(expected)}, got {sorted(op.config)}")
         return problems
@@ -262,7 +279,7 @@ def _config_problems(index: Optional[int], op: TransformOp) -> list[_Problem]:
             problem(f"alpha must be a finite positive number, got {alpha!r}")
         if isinstance(dropout, bool) or not isinstance(dropout, (int, float)) or not 0 <= dropout < 1:
             problem(f"dropout must be in [0, 1), got {dropout!r}")
-    else:
+    elif op.id == LOW_RANK:
         rank, method = op.config["rank"], op.config["method"]
         if isinstance(rank, bool) or not isinstance(rank, int) or rank < 1:
             problem(f"rank must be a positive integer, got {rank!r}")
@@ -296,7 +313,9 @@ class TransformRecipe:
         problems: list[_Problem] = []
         for index, op in enumerate(operations):
             if not isinstance(op, TransformOp):
-                problems.append((index, type(op).__name__, None, "is not a TransformOp (build one with lora/low_rank)"))
+                problems.append(
+                    (index, type(op).__name__, None, "is not a TransformOp (build one with lora/low_rank/prune_mask)")
+                )
             else:
                 problems.extend(_config_problems(index, op))
         if self.materialization not in ("fresh", "in_place"):
@@ -552,12 +571,13 @@ def _validate(
             aliases = paths.get(id(module), [])
             if len(aliases) > 1:
                 problems.append((index, op.id, path, f"the same nn.Linear is registered under {aliases}"))
-            if op.id == LOW_RANK and not replay:  # a LoRA wrapper calls its base, so its hooks still run
+            if op.id in (LOW_RANK, PRUNE_MASK) and not replay:  # a LoRA wrapper calls its base, so its hooks still run
                 from .surgery._utils import refuse_hooked, refuse_parametrized
 
+                replacement = "the materialized factors" if op.id == LOW_RANK else "the MaskedLinear"
                 try:
                     refuse_parametrized(module, "the nn.Linear")
-                    refuse_hooked(module, "the nn.Linear", "the materialized factors")
+                    refuse_hooked(module, "the nn.Linear", replacement)
                 except ValueError as refused:
                     problems.append((index, op.id, path, str(refused)))
             if op.id == LOW_RANK and isinstance(op.config.get("rank"), int):
@@ -588,6 +608,13 @@ def _build(op: TransformOp, linear: nn.Module, *, allocate_only: bool) -> nn.Mod
     rebuilding a saved model whose tensors are loaded next — just the
     recorded topology (no SVD, no meaningful values)."""
     assert isinstance(linear, nn.Linear)  # validated: only nn.Linear targets
+
+    if op.id == PRUNE_MASK:
+        from .prune.masked import MaskedLinear
+
+        # The mask is the weight's zeros; on a rebuild the saved mask is loaded next.
+        return MaskedLinear.from_linear(linear)
+
     if op.id == LORA:
         from .peft.lora import LoRALinear
 
@@ -713,7 +740,12 @@ def _expected_state(
             has_bias = f"{path}.bias" in state
             bias = state.pop(f"{path}.bias", None)
             out_features, in_features = weight if weight is not None else (None, None)
-            if op.id == LORA:
+            if op.id == PRUNE_MASK:
+                state[f"{path}.weight"] = weight
+                if has_bias:
+                    state[f"{path}.bias"] = bias
+                state[f"{path}.mask"] = weight
+            elif op.id == LORA:
                 r = op.config["r"]
                 state[f"{path}.lora_A"] = (r, in_features)
                 state[f"{path}.lora_B"] = (out_features, r)
@@ -773,6 +805,10 @@ def _replacement_types(op: TransformOp, base: type) -> dict[str, type]:
         return {"": LoRALinear, "base": base, "lora_dropout": dropout}
     if op.id == LOW_RANK:
         return {"": nn.Sequential, "0": nn.Linear, "1": nn.Linear}
+    if op.id == PRUNE_MASK:
+        from .prune.masked import MaskedLinear
+
+        return {"": MaskedLinear}
     raise ValueError(f"no module classes are known for recipe operation {op.id!r}")  # every replayable op has a branch
 
 
@@ -842,6 +878,7 @@ def _topology_problems(
     names, the shapes the recipe and the base fix, and each target's
     module and configuration."""
     from .peft.lora import LoRALinear
+    from .prune.masked import MaskedLinear
 
     if not all(_replayable(t) for t in transforms):
         return []  # a train-end transform (QAT) rebuilds its own topology
@@ -876,6 +913,9 @@ def _topology_problems(
                     op.config["dropout"],
                 ):
                     problems.append(f"{path} is not the LoRA wrapper its recipe records ({dict(op.config)})")
+            elif op.id == PRUNE_MASK:
+                if type(module) is not MaskedLinear:
+                    problems.append(f"{path} is not the MaskedLinear its recipe records")
             elif not (isinstance(module, nn.Sequential) and len(module) == 2):
                 problems.append(f"{path} is not the low-rank factor pair its recipe records")
     return problems
