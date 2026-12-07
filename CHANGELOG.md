@@ -101,6 +101,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **Optimizer train and eval modes.** `NNModel.train` and `Trainer.train` call `optimizer.train()` before each epoch's batches and `optimizer.eval()` after them, for optimizers that define both (Schedule-Free). Validation, checkpoints and the returned model use the evaluation weights.
 - **`Trainer.train(eval_step_fn=...)`.** Trainer validates through a custom eval step with the same contract as `NNModel.train`; the task-free scoring and link-task refusals name it as a remedy.
 - **Warmup-stable-decay and constant schedulers.** `Schedulers.WSD` (builder `.wsd(...)`) warms up linearly, holds the LR, and decays over the last `decay_fraction` of `total_steps` to 0 with a linear, cosine or 1-sqrt shape; `Schedulers.CONSTANT` (`.constant(...)`) keeps the optimizer's LR. Both work on the epoch and optimizer-update clocks; existing configurations keep their run ids.
+- **EMA weight averaging and a shared EMA teacher.** `nnx.EMACallback(decay=0.999, every=1, eval_with_ema=True)` averages `model.net`'s weights once per committed update and is checkpointed, so a resume continues the average; `nnx.EMATeacher` with `MomentumSchedule.constant/linear/cosine` is a frozen EMA teacher with the JEPA target's safety checks, which JEPA now shares. JEPA results are unchanged.
 ## [0.5.0](https://github.com/thekaveh/NNx/compare/v0.4.4...v0.5.0) (2026-11-26)
 
 ### Changed

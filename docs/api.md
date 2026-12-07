@@ -13938,6 +13938,232 @@ nnx.nn.callbacks.WandbCallback.on_train_end(self, ctx: '_CallbackContext') -> 'N
 No public description is currently available.
 
 
+#### `nnx.ema.EMACallback`
+
+```python
+class nnx.ema.EMACallback(decay: 'float' = 0.999, *, every: 'int' = 1, eval_with_ema: 'bool' = True) -> 'None'
+```
+
+Average ``model.net``'s parameters over training with an exponential moving average.
+
+**Details**
+
+```text
+Args:
+    decay: the EMA momentum, in ``[0, 1)``.
+    every: average after every ``every``-th committed optimizer update.
+    eval_with_ema: when True, ``on_train_end`` copies the averaged
+        parameters into ``model.net``, so evaluation, prediction, export
+        and the run's final LAST checkpoint (re-saved after
+        ``on_train_end``) hold them. The trained (online) parameters are
+        kept in this callback's component state, and a stateful resume
+        from that LAST puts them back before training continues.
+
+Raises:
+    ValueError: ``decay`` outside ``[0, 1)``; ``every`` < 1; at
+        ``on_train_begin``, a run with more than one optimizer.
+
+Checkpointed as component ``"ema.weights"``: ``decay``, ``every``, the
+averaged parameters, the counts and, after ``eval_with_ema`` swapped
+them out, the online parameters, so a stateful resume continues both.
+```
+
+##### `nnx.ema.EMACallback.on_train_begin`
+
+```python
+nnx.ema.EMACallback.on_train_begin(self, ctx: 'Any') -> 'None'
+```
+
+No public description is currently available.
+
+##### `nnx.ema.EMACallback.on_optimizer_update`
+
+```python
+nnx.ema.EMACallback.on_optimizer_update(self, ctx: 'Any', event: 'Any') -> 'None'
+```
+
+Called once per committed optimizer update, on every training path: the default step, a ``train_step_fn`` that calls ``ctx.report_update()``, an objective run, and ``Trainer`` step functions (once per ``ctx.report_update(name)``) — never per microbatch, for an all-masked window or a skipped step. ``event`` is a detached ``nnx.objectives.UpdateEvent`` (optimizer name, its update index, epoch / batch, microbatches, loss values; ``loss`` is ``None`` and ``losses`` empty outside an objective run); ``ctx.update_count`` is the event's ``update_idx``.
+
+##### `nnx.ema.EMACallback.on_train_end`
+
+```python
+nnx.ema.EMACallback.on_train_end(self, ctx: 'Any') -> 'None'
+```
+
+No public description is currently available.
+
+##### `nnx.ema.EMACallback.component_spec`
+
+```python
+nnx.ema.EMACallback.component_spec(self) -> 'ComponentSpec'
+```
+
+No public description is currently available.
+
+##### `nnx.ema.EMACallback.component_state`
+
+```python
+nnx.ema.EMACallback.component_state(self) -> 'dict[str, Any]'
+```
+
+No public description is currently available.
+
+##### `nnx.ema.EMACallback.check_component_state`
+
+```python
+nnx.ema.EMACallback.check_component_state(self, state: 'Mapping[str, Any]', *, version: 'int') -> 'list[str]'
+```
+
+No public description is currently available.
+
+##### `nnx.ema.EMACallback.load_component_state`
+
+```python
+nnx.ema.EMACallback.load_component_state(self, state: 'Mapping[str, Any]', *, version: 'int') -> 'None'
+```
+
+No public description is currently available.
+
+
+#### `nnx.ema.EMATeacher`
+
+```python
+class nnx.ema.EMATeacher(source: 'nn.Module', *, schedule: 'Optional[MomentumSchedule]' = None, total_updates: 'Optional[int]' = None) -> 'None'
+```
+
+A frozen, eval-mode EMA copy of a module, advanced by `update` once per optimizer update.
+
+**Details**
+
+```text
+Args:
+    source: the module to copy (``model.net``, or the encoder inside it).
+    schedule: the momentum per update; ``MomentumSchedule.constant(0.996)`` by default.
+    total_updates: the run's number of updates, required by a linear or
+        cosine schedule (past it, the schedule's ``end`` holds).
+
+Raises:
+    TypeError: ``source`` is not an ``nn.Module``, or ``schedule`` not a ``MomentumSchedule``.
+    ValueError: a linear or cosine schedule without ``total_updates``.
+
+Checkpointed as component ``"ema.teacher"`` (pass it in ``components=[...]``):
+the schedule, ``total_updates``, the copy's weights and the update count.
+```
+
+##### `nnx.ema.EMATeacher.momentum`
+
+```python
+property nnx.ema.EMATeacher.momentum
+```
+
+The momentum the next `update` applies.
+
+##### `nnx.ema.EMATeacher.update`
+
+```python
+nnx.ema.EMATeacher.update(self, source: 'nn.Module') -> 'None'
+```
+
+One EMA step from ``source``'s current parameters, then count it.
+
+##### `nnx.ema.EMATeacher.check`
+
+```python
+nnx.ema.EMATeacher.check(self, net: 'nn.Module', optimizers: 'Mapping[str, torch.optim.Optimizer]') -> 'None'
+```
+
+Refuse a teacher inside or sharing ``net``, owned by an optimizer, or out of step with ``net``'s parameter names, shapes, devices and dtypes.
+
+##### `nnx.ema.EMATeacher.component_spec`
+
+```python
+nnx.ema.EMATeacher.component_spec(self) -> 'ComponentSpec'
+```
+
+No public description is currently available.
+
+##### `nnx.ema.EMATeacher.component_state`
+
+```python
+nnx.ema.EMATeacher.component_state(self) -> 'dict[str, Any]'
+```
+
+No public description is currently available.
+
+##### `nnx.ema.EMATeacher.check_component_state`
+
+```python
+nnx.ema.EMATeacher.check_component_state(self, state: 'Mapping[str, Any]', *, version: 'int') -> 'list[str]'
+```
+
+No public description is currently available.
+
+##### `nnx.ema.EMATeacher.load_component_state`
+
+```python
+nnx.ema.EMATeacher.load_component_state(self, state: 'Mapping[str, Any]', *, version: 'int') -> 'None'
+```
+
+No public description is currently available.
+
+
+#### `nnx.ema.MomentumSchedule`
+
+```python
+class nnx.ema.MomentumSchedule(kind: 'str', start: 'float', end: 'float') -> 'None'
+```
+
+An EMA momentum per update: constant, or from ``start`` to ``end`` linearly or along a half cosine.
+
+##### `nnx.ema.MomentumSchedule.constant`
+
+```python
+nnx.ema.MomentumSchedule.constant(momentum: 'float') -> 'MomentumSchedule'
+```
+
+The same momentum at every update.
+
+##### `nnx.ema.MomentumSchedule.linear`
+
+```python
+nnx.ema.MomentumSchedule.linear(start: 'float', end: 'float') -> 'MomentumSchedule'
+```
+
+``start + (end - start) * k / K`` at update ``k`` of ``K``.
+
+##### `nnx.ema.MomentumSchedule.cosine`
+
+```python
+nnx.ema.MomentumSchedule.cosine(start: 'float', end: 'float') -> 'MomentumSchedule'
+```
+
+``end - (end - start) * (1 + cos(pi * k / K)) / 2`` at update ``k`` of ``K`` (BYOL / I-JEPA).
+
+##### `nnx.ema.MomentumSchedule.at`
+
+```python
+nnx.ema.MomentumSchedule.at(self, update: 'int', total: 'Optional[int]') -> 'float'
+```
+
+The momentum of update ``update`` (0-based) of ``total``; past ``total``, ``end``.
+
+##### `nnx.ema.MomentumSchedule.state`
+
+```python
+nnx.ema.MomentumSchedule.state(self) -> 'dict[str, Any]'
+```
+
+No public description is currently available.
+
+##### `nnx.ema.MomentumSchedule.from_state`
+
+```python
+nnx.ema.MomentumSchedule.from_state(state: 'Mapping[str, Any]') -> 'MomentumSchedule'
+```
+
+No public description is currently available.
+
+
 ## 8. Fine-tuning (`nnx.finetune`)
 
 ### 8.1. Freezing and transfer learning

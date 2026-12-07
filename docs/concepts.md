@@ -26,7 +26,7 @@ The diagram has eight layers, top-to-bottom:
     Note: the shared `finalize_step` helper lives under the **Specialization subpackages** layer (Layer 4, in `nnx._step_helpers`). Only paradigm, diffusion and embeddings step-fn factories invoke it — not the supervised loop, which has its own inline NaN+clip path.
 
 6. **Callback bus** (orange) — `on_train_begin / on_epoch_begin / on_epoch_end / on_train_end`, plus `on_optimizer_update` once per committed update (§5).
-7. **Callback listeners** (orange) — `EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoardCallback`, `WandbCallback`.
+7. **Callback listeners** (orange) — `EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoardCallback`, `WandbCallback`, `EMACallback`.
 8. **Persistence** (violet) — `NNRun` writes `run.yaml + idps.csv + metadata.yaml` and `NNCheckpoint` writes `*.pt + *.opt.pt` into `runs/<id>/`.
 
 ### 1.1. Threads and processes
@@ -652,7 +652,7 @@ ctx.should_stop   # writable — set True to break out of training
 ctx.failed_before_update  # True in on_train_end if the fit failed before its first update: undo on_train_begin changes
 ```
 
-Built-in callbacks: `EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoardCallback`, `WandbCallback`. Custom callbacks subclass `Callback` and override whichever hooks they need. Every training path calls `on_optimizer_update(ctx, event)` once per committed optimizer update: the default step, a step function that calls `ctx.report_update()`, an objective run and a `Trainer` step function (per `ctx.report_update(name)`). Outside an objective run the event's `loss` is `None` and `losses` is empty. Every optimizer's event of a commit fires before any `optimizer_update`-clock scheduler steps.
+Built-in callbacks: `EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoardCallback`, `WandbCallback`, `EMACallback`. Custom callbacks subclass `Callback` and override whichever hooks they need. Every training path calls `on_optimizer_update(ctx, event)` once per committed optimizer update: the default step, a step function that calls `ctx.report_update()`, an objective run and a `Trainer` step function (per `ctx.report_update(name)`). Outside an objective run the event's `loss` is `None` and `losses` is empty. Every optimizer's event of a commit fires before any `optimizer_update`-clock scheduler steps.
 
 `EarlyStopping` monitors one of four keys: `val_edp.error`, `val_edp.loss`, `train_edp.error`, `train_edp.loss` (or the automatic default, see §6). `mode` only sets the improvement direction for that key; `"min"` (lower is better) is the natural reading of a loss or error. Accuracy / F1 string keys are not accepted; a declared `accuracy` metric is monitored through `MonitorSpec` (§6.4). For example: `EarlyStopping(monitor="val_edp.loss", mode="min", patience=5)`.
 
@@ -665,6 +665,8 @@ Built-in callbacks: `EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoar
 Its best value, patience counter and selected monitor are written into every checkpoint's training state. A stateful warm resume restores them after `on_train_begin` has reset the callback. So a run split at an epoch boundary stops at the same epoch as the uninterrupted run.
 
 The component is optional: resuming from a checkpoint without it keeps the fresh patience. A resumed callback configured with a different `monitor` or `mode` is reported before anything is restored. `ModelCheckpoint` files are weights-only and record `training_state_present: false`. Pass a file's `<tag>_e<epoch>` stem (e.g. `"custom_e3"`) as `resume_from_checkpoint` to warm-start from its weights. `resume_mode="stateful"` rejects such a file before anything is restored.
+
+`EMACallback(decay=0.999, *, every=1, eval_with_ema=True)` (`nnx.ema`) keeps an exponential moving average of `model.net`'s parameters: after every `every`-th committed optimizer update, `ema ← decay · ema + (1 − decay) · online`. With `eval_with_ema=True` it copies the average into `model.net` when training ends, so `evaluate`, `predict`, export and the final LAST checkpoint use it; validation during training, BEST and the LAST files written during training use the online weights. The average (and, in the final LAST, the online weights) is component `ema.weights` (§14.1): a stateful resume continues the average from the online weights, and a resume with another `decay` or `every` is refused. A run with several optimizers is refused. `EMATeacher(source, *, schedule=MomentumSchedule.cosine(0.996, 1.0), total_updates=K)` is the same average as a frozen, eval-mode teacher module for self-distillation objectives; `teacher.check(model.net, optimizers)` refuses a teacher inside or sharing the net, owned by an optimizer, or out of step with the net's parameter names, shapes, devices and dtypes.
 
 ## 6. Custom training paradigms
 

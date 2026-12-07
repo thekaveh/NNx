@@ -62,6 +62,7 @@ def test_specialized_public_facades_are_available_from_top_level():
         "data_splits",
         "decisions",
         "distributed",
+        "ema",
         "diffusion",
         "embeddings",
         "export_conformance",

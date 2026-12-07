@@ -95,24 +95,9 @@ def update_ema(source: nn.Module, target: nn.Module, momentum: float | torch.Ten
     momentum = require_real_or_scalar_tensor(
         momentum, "momentum", owner="update_ema", minimum=0, maximum=1, exclusive_max=True
     )
-    # Walk by named-parameter so the EMA continues to work when the
-    # *source* has been augmented with extra submodules (typical
-    # idiom: register the JEPA predictor under ``model.net`` so a
-    # single optimizer picks it up). The target encoder is a frozen
-    # snapshot of the original encoder; any source param whose name
-    # is absent from the target is something the EMA was never
-    # responsible for and is silently skipped.
-    src_by_name = dict(source.named_parameters())
-    with torch.no_grad():
-        for name, pt in target.named_parameters():
-            ps = src_by_name.get(name)
-            if ps is None:
-                raise KeyError(
-                    f"EMA target param {name!r} has no counterpart in the source; "
-                    "did you swap the source network's structure after building "
-                    "the target encoder?"
-                )
-            pt.mul_(momentum).add_(ps, alpha=1.0 - momentum)
+    from ..ema import _ema_step
+
+    _ema_step(source, target, momentum)
 
 
 def random_block_mask(
