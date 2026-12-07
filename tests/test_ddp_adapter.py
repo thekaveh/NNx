@@ -1050,3 +1050,20 @@ def test_a_rank_zero_error_in_the_hook_is_raised_on_every_rank(tmp_path_factory)
     for rank in results(out):
         # the agreed error carries rank 0's message (a listener-error wrapper, or the raw error on rank 0)
         assert "rank 0 refuses update 2" in rank["error"]
+
+
+def test_on_batch_end_is_global_and_agreed(tmp_path_factory):
+    """FEAT-154: each rank's on_batch_end sees the same batches and the same global
+    record, and a writer's error in the hook is raised on every rank."""
+    out = tmp_path_factory.mktemp("ddp-batch-end")
+    launch("batch_end", out)
+    ranks = results(out)
+    batches = [[(epoch, batch) for epoch, batch, _ in rank["batches"]] for rank in ranks]
+    assert batches[0] == batches[1]
+    assert batches[0] and batches[0] == sorted(batches[0])
+    losses = [[loss for _, _, loss in rank["batches"]] for rank in ranks]
+    assert losses[0] == losses[1]
+    raised = tmp_path_factory.mktemp("ddp-batch-end-raises")
+    launch("batch_end_raises", raised)
+    for rank in results(raised):
+        assert "writer refuses batch 2" in rank["error"]

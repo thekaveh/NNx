@@ -5813,6 +5813,9 @@ class NNModel(_HubMixinBase):
             from .callbacks import _hooks_updates
 
             hooked = any(_hooks_updates(cb) for cb in normalized_callbacks)
+            from .callbacks import _hooks_batches
+
+            batch_hooked = any(_hooks_batches(cb) for cb in normalized_callbacks)
 
             def _deliver(event: UpdateEvent) -> None:
                 if not ddp_listening:
@@ -5968,7 +5971,9 @@ class NNModel(_HubMixinBase):
                         start_error = caught
                     ddp_listening = any(
                         ddp.gather_agreed(
-                            bool(ctx.update_listeners) or hooked, start_error, f"epoch {idx_epoch}'s start"
+                            bool(ctx.update_listeners) or hooked or batch_hooked,
+                            start_error,
+                            f"epoch {idx_epoch}'s start",
                         )
                     )
                 warn_unowned_trainables(self.net, [optimizer], unowned_warned)  # unfrozen but never trained
@@ -6026,6 +6031,11 @@ class NNModel(_HubMixinBase):
 
                     idx_iter += 1
                     tqdm_bar.update(1)
+
+                    if batch_hooked:
+                        _dispatch_batch_end(
+                            normalized_callbacks, ctx, idx_batch, train_edp, listener_errors if ddp_listening else None
+                        )
 
                     if ddp is not None and ddp_listening:
                         # FEAT-030: a stop request is decided on every rank alike
@@ -7065,6 +7075,26 @@ class NNModel(_HubMixinBase):
             else:
                 out.append(_LegacyCallback(cb))
         return out
+
+
+def _dispatch_batch_end(
+    callbacks: Sequence[Any], ctx: Any, batch_idx: int, record: Any, held: Optional[list[BaseException]]
+) -> None:
+    """Deliver one training batch's record to every ``on_batch_end``
+    (FEAT-154). With ``held`` (under DDP), the first error is appended
+    there for the batch's stop gather (#540) and the rest are skipped."""
+    for callback in callbacks:
+        hook = getattr(callback, "on_batch_end", None)
+        if not callable(hook):
+            continue
+        if held is None:
+            hook(ctx, batch_idx, record)
+            continue
+        try:
+            hook(ctx, batch_idx, record)
+        except Exception as error:
+            held.append(error)
+            return
 
 
 def _dispatch_update(callbacks: Sequence[Any], ctx: Any, event: Any) -> None:

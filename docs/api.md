@@ -13590,6 +13590,14 @@ nnx.nn.callbacks.Callback.on_epoch_end(self, ctx: '_CallbackContext') -> 'None'
 
 No public description is currently available.
 
+##### `nnx.nn.callbacks.Callback.on_batch_end`
+
+```python
+nnx.nn.callbacks.Callback.on_batch_end(self, ctx: '_CallbackContext', batch_idx: 'int', record: 'NNEvaluationDataPoint') -> 'None'
+```
+
+Called after every training batch (microbatch) of every training path — the default step, a ``train_step_fn``, an objective run and ``Trainer`` — with the batch's index in its epoch and the record the step returned (detached values; under ``distributed=DDP()`` the global batch's, identical on every rank). ``ctx.epoch`` is the epoch. It runs after the record is appended and before a mid-epoch stop is decided.
+
 ##### `nnx.nn.callbacks.Callback.on_train_end`
 
 ```python

@@ -70,6 +70,7 @@ from ..nn.nn_model import (
     _check_scaler_hook,
     _close_epoch_records,
     _default_validation,
+    _dispatch_batch_end,
     _dispatch_update,
     _enumerate_with_last,
     _monitored_plateau,
@@ -641,6 +642,9 @@ class Trainer:
 
         # nnx.distributed.writer_only(...) outside DDP: simply built (FEAT-030).
         normalized_callbacks = NNModel._normalize_callbacks(_writer_owned_callbacks(callbacks))
+        from ..nn.callbacks import _hooks_batches
+
+        batch_hooked = any(_hooks_batches(cb) for cb in normalized_callbacks)
         summarize = (
             bool(params.metrics)
             or monitor is not None
@@ -889,6 +893,9 @@ class Trainer:
                             update_count=engine.commits if engine is not None else None,
                         )
                     )
+                    if batch_hooked:
+                        _dispatch_batch_end(normalized_callbacks, ctx, idx_batch, train_edp, None)
+                        _refuse_update_stop(ctx)  # Trainer has no update-boundary stop
                     idx_iter += 1
                     tqdm_bar.update(1)
 
