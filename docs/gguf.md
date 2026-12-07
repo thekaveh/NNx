@@ -154,10 +154,14 @@ external binary implicitly.
 ## 5. Architecture compatibility
 
 Do not relabel an NNx artifact as `architecture="llama"` merely to get past a
-consumer's architecture check. `TransformerNN` uses an interleaved RoPE layout,
-while stock LLaMA loaders expect the LLaMA split-half convention; metadata and
-tensor-shape similarity do not make those computations equivalent. A relabeled
-file can load yet produce incorrect output.
+consumer's architecture check. The RoPE layout is not what stands in the way:
+`TransformerNN` rotates consecutive channel pairs `(x[2k], x[2k+1])`, the
+layout llama.cpp computes for its `llama` architecture
+(`LLAMA_ROPE_TYPE_NORM`). Hugging Face `transformers` Llama uses the
+split-half layout instead, which is why llama.cpp's converter permutes the
+query and key weights of a `transformers` checkpoint. No NNx test runs a
+relabeled file in llama.cpp and compares its output with `TransformerNN`, so
+a relabeled file is unverified: it can load yet produce incorrect output.
 
 Use the default `nnx_transformer` tag and one of these supported purposes:
 
