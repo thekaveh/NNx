@@ -1504,6 +1504,8 @@ A copy of those loaded params (`with_*_loader`, `dataclasses.replace`, a builder
 
 A checkpoint written by `NNModel.train` (one optimizer) resumes only through `NNModel.train`. A Trainer checkpoint resumes only through `Trainer.train`. The exception is `resume_mode="weights_only"`, which warm-starts from the weights alone.
 
+`Trainer.train(..., eval_step_fn=fn)` validates through `fn` exactly as `NNModel.train(eval_step_fn=fn)` does (§6): once per epoch, with the whole validation loader, under no-grad in eval mode, and each module's training mode is restored after. Without it, Trainer validates through the default evaluate path.
+
 ## 9. Diffusion (DDPM)
 
 Diffusion lives entirely on top of the `train_step_fn` hook (§6) — no Trainer, no NNModel changes, no new params dataclass. The pieces are under `nnx.diffusion`:

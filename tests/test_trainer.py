@@ -1256,7 +1256,7 @@ def test_task_free_evaluate_and_trainer_validation_advise_only_a_task_declaratio
             trainer_step_fn=_mse_step,
         )
     assert str(from_trainer.value) == (
-        f"validation without a task scores classification and cannot score MSELoss targets: {_DECLARE_TASK}"
+        f"validation without a task scores classification and cannot score MSELoss targets: {_DECLARE_TASK}, or pass eval_step_fn"
     )
 
 
@@ -2681,7 +2681,7 @@ def test_trainer_refuses_kd_objective_for_a_regression_task_before_any_run(tmp_p
 def test_trainer_refuses_a_link_val_loader_before_the_first_update(tmp_path, monkeypatch):
     """#548: Trainer validates through the default evaluate path, which
     refuses every link batch: refused before any update or run, with
-    remedies Trainer can follow (it takes no eval_step_fn)."""
+    remedies Trainer can follow (it takes eval_step_fn=task.eval_step())."""
     from nnx import Callback
     from nnx.link_tasks import LinkTask, LinkTaskError, link_predictor_spec, split_links
 
@@ -2717,8 +2717,8 @@ def test_trainer_refuses_a_link_val_loader_before_the_first_update(tmp_path, mon
         assert counter.updates == 0
         assert all(torch.equal(before[k], v) for k, v in model.net.state_dict().items())
         assert task_steps.no_run_left(tmp_path)
-        caught.match("Trainer.train\\(\\) validates through the default evaluate path")
-        assert "eval_step_fn" not in str(caught.value)  # Trainer.train takes none
+        caught.match("Trainer.train\\(\\) without eval_step_fn validates through the default evaluate path")
+        assert "eval_step_fn=task.eval_step()" in str(caught.value)
         assert "task.predict() and link_metrics()" in str(caught.value)
     # Train-only, the same Trainer fit runs.
     Trainer(NNModel(params=NNModelParams(net=link_predictor_spec(input_dim=2), loss=Losses.MEAN_SQUARED_ERROR))).train(
@@ -2730,6 +2730,21 @@ def test_trainer_refuses_a_link_val_loader_before_the_first_update(tmp_path, mon
         ),
         objective=task.objective(),
     )
+    # With the task's evaluator, Trainer validates the same loader each epoch (FEAT-159).
+    evaluated = Trainer(
+        NNModel(params=NNModelParams(net=link_predictor_spec(input_dim=2), loss=Losses.MEAN_SQUARED_ERROR))
+    ).train(
+        params=NNTrainerParams(
+            n_epochs=2,
+            train_loader=task.loader("train", x, batch_size=8, seed=0),
+            val_loader=task.loader("val", x, batch_size=8),
+            optims={"main": NNOptimParams.builder().adam(max_lr=1e-2).build()},
+            save_phase_checkpoints=False,
+        ),
+        objective=task.objective(),
+        eval_step_fn=task.eval_step(),
+    )
+    assert sum(record.val_edp is not None for record in evaluated.idps) == 2  # one per epoch
 
 
 def test_trainer_validates_link_batches_through_a_batch_adapter_that_reads_them(tmp_path, monkeypatch):

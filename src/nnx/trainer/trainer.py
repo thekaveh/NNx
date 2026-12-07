@@ -61,6 +61,7 @@ from ..nn.enum.optims import uses_fused
 from ..nn.nn_model import (
     _TRAINER_VALIDATION_SCORING,
     CallbackLike,
+    EvalStepFn,
     NNModel,
     _batch_sample_count,
     _CallbackContext,
@@ -73,6 +74,7 @@ from ..nn.nn_model import (
     _dispatch_batch_end,
     _dispatch_update,
     _enumerate_with_last,
+    _eval_step_validation,
     _monitored_plateau,
     _monitoring_preflight,
     _objective_engine,
@@ -325,6 +327,7 @@ class Trainer:
         objective: Optional[Callable[[Any], Any]] = None,
         provenance: Optional[ExperimentManifest] = None,
         history: Optional[HistoryJournal] = None,
+        eval_step_fn: Optional[EvalStepFn] = None,
     ) -> NNRun:
         """Run the multi-optimizer training loop and return the resulting NNRun.
 
@@ -368,6 +371,10 @@ class Trainer:
             components: extra checkpointable components;
                 callbacks and a step function that implement
                 :class:`~nnx.StatefulComponent` register automatically.
+
+            eval_step_fn: optional once-per-epoch validation override that receives the complete validation
+                loader, as NNModel.train's: called as ``eval_step_fn(EvalStepContext(...))`` under no-grad in
+                eval mode, each module's training mode restored after.
 
         Returns:
             NNRun with per-iteration idps, persisted under runs/<run.id>/
@@ -504,17 +511,17 @@ class Trainer:
             monitor=params.monitor,
             callbacks=callbacks,
             default_train_step=False,
-            default_eval_step=True,
+            default_eval_step=eval_step_fn is None,
             has_val_loader=params.val_loader is not None,
             owner="NNTrainerParams",
         )
         if params.val_loader is not None:
             from ..link_tasks import _link_eval_preflight
 
-            # Validation runs the default evaluate path, which refuses every
-            # batch of a link predictor: refused here, not after the first
-            # epoch (#548).
-            _link_eval_preflight(self.model, params.val_loader, None, trainer=True)
+            # Without eval_step_fn, validation runs the default evaluate path, which refuses
+            # every batch of a link predictor; a link task's evaluator is checked as NNModel.train
+            # checks it. Refused here, not after the first epoch (#548).
+            _link_eval_preflight(self.model, params.val_loader, eval_step_fn, trainer=eval_step_fn is None)
 
         optimizers = {
             name: build_optimizer(self.model.net, opt_params, strict_param_groups=True)
@@ -569,6 +576,7 @@ class Trainer:
                     history=history,
                     precision=precision,
                     scaler=scaler,
+                    eval_step_fn=eval_step_fn,
                 ),
             )
 
@@ -586,6 +594,7 @@ class Trainer:
         history: Optional[HistoryJournal] = None,
         precision: ResolvedPrecision,
         scaler: Optional[Any],
+        eval_step_fn: Optional[EvalStepFn] = None,
     ) -> NNRun:
         """Execute a validated multi-optimizer training session."""
         assert params.train_loader is not None
@@ -651,7 +660,7 @@ class Trainer:
             or any(isinstance(getattr(cb, "monitor", None), MonitorSpec) for cb in normalized_callbacks)
         )
         registry = ComponentRegistry.discover(
-            normalized_callbacks, trainer_step_fn, objective, explicit=list(components or [])
+            normalized_callbacks, trainer_step_fn, eval_step_fn, objective, explicit=list(components or [])
         )
         if tracker is not None:
             registry.register(tracker)  # its best continues across a stateful resume
@@ -909,7 +918,9 @@ class Trainer:
                 # read back as floats once, before the callbacks and the commit.
                 records.settle_lrs()
 
-                if validate:
+                if validate and eval_step_fn is not None:
+                    val_edp = _eval_step_validation(self.model, params, eval_step_fn, idx_epoch)
+                elif validate:
                     assert params.val_loader is not None
                     val_edp = _default_validation(self.model, params, _TRAINER_VALIDATION_SCORING)
                 else:

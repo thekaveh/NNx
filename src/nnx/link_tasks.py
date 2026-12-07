@@ -1385,8 +1385,8 @@ def _link_eval_problems(
     :class:`LinkPredictor` reading batches through its own
     ``unpack_batch``, so the default evaluate path refuses every batch
     (another net, or a user batch adapter, may validate link batches
-    there); ``trainer``: ``Trainer.train``, which validates through the
-    default path only; ``default_train_step``: NNx's default training
+    there); ``trainer``: ``Trainer.train`` without ``eval_step_fn``, which
+    validates through the default path only; ``default_train_step``: NNx's default training
     step runs, which refuses link batches too, so the hint names the
     objective as well. A generic iterable keeps the checks
     :class:`LinkEval` makes when it reads it."""
@@ -1399,9 +1399,9 @@ def _link_eval_problems(
         return [
             (
                 "val_loader",
-                "Trainer.train() validates through the default evaluate path, which cannot check link batches "
-                "against their split: drop val_loader and score with task.predict() and link_metrics() after "
-                "training, or train with NNModel.train() and the task's evaluator (task.eval_step())",
+                "Trainer.train() without eval_step_fn validates through the default evaluate path, which cannot "
+                "check link batches against their split: pass eval_step_fn=task.eval_step(), or drop val_loader "
+                "and score with task.predict() and link_metrics() after training",
             )
         ]
     if eval_step_fn is None:
