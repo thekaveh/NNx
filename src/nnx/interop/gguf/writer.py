@@ -153,8 +153,9 @@ def write_gguf(
             to ``"nnx_transformer"``. Stock llama.cpp/Ollama do not
             implement this architecture; the artifact is intended for
             GGUF inspection or a reader that explicitly supports NNx.
-            Do not relabel it ``"llama"``: NNx uses interleaved RoPE,
-            which is not LLaMA's split-half layout.
+            Do not relabel it ``"llama"``: NNx's consecutive-pair RoPE
+            matches llama.cpp's ``llama`` layout, but no test runs an
+            NNx file in llama.cpp, so a relabeled file is unverified.
         quantization: One of ``"F32"``, ``"F16"``, ``"BF16"``. Sub-F16
             quantizations require the C++ ``llama-quantize`` binary —
             see the ``ImportError`` message for the shell-out recipe.
