@@ -684,22 +684,32 @@ def test_single_microbatch_windows_take_one_backward_pass_and_zero_weights_none(
 
 
 def test_each_term_is_read_from_the_device_once(monkeypatch):
+    """FEAT-151: the terms of a microbatch come off the device in one ``tolist``
+    transfer, and no term is read with ``float()``."""
     param = torch.nn.Parameter(torch.tensor(1.0))
     engine = _engine(param)
     result = ObjectiveResult((LossTerm("a", param * 2, 1), LossTerm("b", param * 3, reduction="sum")))
     reads = []
+    transfers = []
     to_float = torch.Tensor.__float__
+    to_list = torch.Tensor.tolist
 
     def counting_float(self):
         reads.append(1)
         return to_float(self)
 
+    def counting_tolist(self):
+        transfers.append(tuple(self.shape))
+        return to_list(self)
+
     monkeypatch.setattr(torch.Tensor, "__float__", counting_float)
+    monkeypatch.setattr(torch.Tensor, "tolist", counting_tolist)
     result.loss()
     [term.value for term in result.terms]
     engine.accumulate(result.terms)
     result.loss()
-    assert len(reads) == 2
+    assert len(reads) == 0
+    assert transfers == [(2,)]
 
 
 # --- term buffers in place (#576) ------------------------------------------------

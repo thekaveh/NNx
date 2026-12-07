@@ -82,6 +82,23 @@ def warn_unowned_trainables(net: torch.nn.Module, optimizers: Iterable[torch.opt
         )
 
 
+def read_numerators(terms: Sequence[Any]) -> None:
+    """Read every unread ``LossTerm`` numerator in ``terms`` from its device
+    in one transfer per (device, dtype), and cache each value on its term
+    as ``_numerator_value`` (FEAT-151). The values equal ``float()`` of each
+    numerator bit for bit: the stack keeps the dtype, and ``tolist()``
+    converts each element exactly as ``float()`` does."""
+    groups: dict[tuple[torch.device, torch.dtype], list[Any]] = {}
+    for term in terms:
+        if "_numerator_value" not in term.__dict__:
+            numerator = term.numerator
+            groups.setdefault((numerator.device, numerator.dtype), []).append(term)
+    for group in groups.values():
+        values = torch.stack([term.numerator.detach().reshape(()) for term in group]).tolist()
+        for term, value in zip(group, values, strict=True):
+            term.__dict__["_numerator_value"] = float(value)
+
+
 def check_nonfinite_policy(nonfinite: str) -> str:
     """Validate a non-finite policy (shared by the engine and objectives)."""
     if nonfinite not in NONFINITE_POLICIES:
@@ -216,8 +233,9 @@ class UpdateEngine:
         self._microbatches += 1
         live: list[Any] = []
         detached: list[str] = []  # weighted, unmasked terms no gradient can flow through
+        read_numerators(terms)  # one host sync per microbatch, cached on the terms (FEAT-151)
         for term in terms:
-            value = term._numerator_value  # one host sync per term, cached on the term
+            value = term._numerator_value
             if not math.isfinite(value):
                 if self.nonfinite == "fail":
                     raise FloatingPointError(

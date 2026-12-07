@@ -56,7 +56,7 @@ from typing import TYPE_CHECKING, Any, Optional, Union
 
 import torch
 
-from ._update_engine import REDUCTIONS, UpdateEvent, check_nonfinite_policy
+from ._update_engine import REDUCTIONS, UpdateEvent, check_nonfinite_policy, read_numerators
 from ._validation import require_finite_real, shown
 from .tasks import _StepTasks
 
@@ -139,7 +139,8 @@ class LossTerm:
     @cached_property
     def _numerator_value(self) -> float:
         # Read from the device once per term: the engine, ``value`` and
-        # ``ObjectiveResult.loss`` all reuse it.
+        # ``ObjectiveResult.loss`` all reuse it. ``read_numerators`` fills it for a
+        # microbatch's terms in one transfer (FEAT-151).
         return float(self.numerator.detach())
 
     @property
@@ -194,6 +195,7 @@ class ObjectiveResult:
         """The microbatch's weighted loss over the terms that train (a
         nonzero weight and samples); ``None`` when none does — every term
         masked or of weight ``0``."""
+        read_numerators(self.terms)  # one host sync for every term (FEAT-151)
         values = [(term.weight, term.value) for term in self.terms if term.weight]
         present = [(w, v) for w, v in values if v is not None]
         return sum(w * v for w, v in present) if present else None
