@@ -248,14 +248,20 @@ Args:
         the exported model accepts any batch size at inference.
     opset_version: ONNX opset to target. 17 is broadly supported
         by current runtimes.
-    dynamo: when False (default), uses the legacy TorchScript-based
-        `torch.onnx.export` path, which needs the `onnx` package
-        (`pip install thekaveh-nnx[onnx]`). When True, dispatches
-        to PyTorch's new `torch.export`-based exporter (default in
-        torch>=2.9, supports >2 GB models via external data,
-        faster). The
-        dynamo path requires `onnxscript`; install via
-        `pip install thekaveh-nnx[onnx-dynamo]`.
+    dynamo: when False (the default on every torch version), uses
+        PyTorch's legacy TorchScript-based exporter, which needs the
+        `onnx` package (`pip install thekaveh-nnx[onnx]`). NNx passes
+        ``dynamo`` to `torch.onnx.export` explicitly, so it keeps this
+        default although `torch.onnx.export` itself defaults to the
+        `torch.export`-based exporter from torch 2.9. From torch 2.8
+        the legacy path emits a ``DeprecationWarning`` ("You are
+        using the legacy TorchScript-based ONNX export"). When True,
+        uses the `torch.export`-based exporter (torch>=2.5; supports
+        >2 GB models via external data), which requires `onnxscript`
+        (`pip install thekaveh-nnx[onnx-dynamo]`). Executed ONNX
+        Runtime parity is tested only for a 4-8-2 ``FeedFwdNN`` under
+        each exporter (``nnx.export_conformance``); other networks
+        have no executed-parity test.
 
 Returns the path written. Network is put in eval mode for tracing.
 A network that declares ``onnx_export_unsupported`` (a graph
