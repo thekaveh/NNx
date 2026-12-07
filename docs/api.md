@@ -822,7 +822,7 @@ Public type alias.
 #### `nnx.nn.generative_nn_model.GenerativeNNModel`
 
 ```python
-class nnx.nn.generative_nn_model.GenerativeNNModel(net_params: 'NNParams', params: 'NNModelParams', tokenizer: 'Optional[NNTokenizerParams]' = None)
+class nnx.nn.generative_nn_model.GenerativeNNModel(net_params: 'Optional[NNParams]' = None, params: 'Optional[NNModelParams]' = None, tokenizer: 'Optional[NNTokenizerParams]' = None)
 ```
 
 Language model with an autoregressive ``generate()`` method.
@@ -830,6 +830,9 @@ Language model with an autoregressive ``generate()`` method.
 **Details**
 
 ```text
+It hosts a built-in ``Nets.TRANSFORMER`` or a registered net (``NNModelParams(net=ModelSpec(...))``)
+whose module has ``forward_with_cache(tokens, past_kvs=None)`` and an integer ``max_seq_len``.
+
 ``tokenizer`` is held as a regular instance attribute (not a
 constructor-arg of NNModel) so existing NNModel callers don't
 have to know about it. It's required for ``generate()`` but
@@ -915,6 +918,36 @@ exception path via ``try/finally``). Matches the convention
 used by ``NNModel.predict`` / ``NNModel.evaluate``,
 ``nnx.diffusion.sample``, ``nnx.embeddings.embed_texts``,
 ``nnx.viz.activation_map``, and ``nnx.lr_finder``.
+```
+
+##### `nnx.nn.generative_nn_model.GenerativeNNModel.generate_ids`
+
+```python
+nnx.nn.generative_nn_model.GenerativeNNModel.generate_ids(self, prompt_ids: 'Union[Sequence[int], torch.Tensor]', *, max_new_tokens: 'int' = 64, temperature: 'float' = 1.0, top_k: 'Optional[int]' = None, top_p: 'Optional[float]' = None, repetition_penalty: 'float' = 1.0, stop_token_ids: 'Optional[Sequence[int]]' = None, seed: 'Optional[int]' = None, use_cache: 'bool' = True, logits_chain: 'Optional[LogitsChain]' = None, logits_pipeline: 'Optional[OrderedLogitsPipeline]' = None, on_token: 'Optional[Callable[[int], None]]' = None) -> 'list[int]'
+```
+
+Autoregressive decode from token ids; returns the generated ids only.
+
+**Details**
+
+```text
+The decoding loop, the processor chain, seeding, the KV cache and the
+sliding window are those of :meth:`generate`, so the same seed and
+prompt ids give the same tokens ``generate`` emits (its ``on_token``
+ids). No tokenizer is needed.
+
+Args:
+    prompt_ids: one prompt: a non-empty sequence of token ids or a 1-D
+        integer tensor.
+    stop_token_ids: generation stops right after any of these ids is
+        emitted; the stop id is the last returned id. ``None`` (default)
+        stops only at ``max_new_tokens``.
+    max_new_tokens, temperature, top_k, top_p, repetition_penalty,
+        seed, use_cache, logits_chain, logits_pipeline, on_token: as
+        for :meth:`generate`.
+
+Returns:
+    The generated token ids, without the prompt.
 ```
 
 
@@ -12636,6 +12669,14 @@ class nnx.nn.net.transformer_nn.TransformerNN(params: 'NNTransformerParams')
 ```
 
 Decoder-only language model built from `NNTransformerParams`. ``forward(tokens)`` maps ``(B, T)`` token ids to ``(B, T, vocab)`` logits; ``forward_with_cache`` decodes with a per-layer KV cache.
+
+##### `nnx.nn.net.transformer_nn.TransformerNN.max_seq_len`
+
+```python
+property nnx.nn.net.transformer_nn.TransformerNN.max_seq_len
+```
+
+The context window: the most tokens ``forward`` and the KV cache hold.
 
 ##### `nnx.nn.net.transformer_nn.TransformerNN.forward`
 

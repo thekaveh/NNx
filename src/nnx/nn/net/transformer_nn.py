@@ -83,6 +83,11 @@ class TransformerNN(nn.Module):
         if "_max_seq_len" not in self.__dict__:  # a whole-module pickle from 0.3.x (FIX-065)
             self._max_seq_len = self.params.max_seq_len
 
+    @property
+    def max_seq_len(self) -> int:
+        """The context window: the most tokens ``forward`` and the KV cache hold."""
+        return self._max_seq_len
+
     def forward(self, tokens: torch.Tensor) -> torch.Tensor:
         """Args:
             tokens: (batch, seq) long tensor of token ids.
