@@ -38,11 +38,7 @@ from ...history import (
 from ...precision import ResolvedPrecision
 from ...provenance import ATTEMPT_FILE, MANIFEST_FILE, ProvenanceRecord, load_provenance
 from ..enum.checkpoints import Checkpoints
-from ..params.nn_checkpoint import (
-    NNCheckpoint,
-    NNCheckpointTransform,
-    _fsync_directory,
-)
+from ..params.nn_checkpoint import NNCheckpoint, NNCheckpointTransform
 from ..params.nn_iteration_data_point import NNIterationDataPoint
 from ..params.nn_model_params import NNModelParams
 from ..params.nn_optim_params import NNOptimParams
@@ -302,8 +298,8 @@ def _commit_export_dir(staging: str, path: str) -> None:
         raise FileNotFoundError(errno.ENOENT, "the writer left no file to commit", os.path.join(staging, name))
     for entry in entries:
         if entry != name:
-            _commit_partial(os.path.join(staging, entry), os.path.join(directory, entry))
-    _commit_partial(os.path.join(staging, name), path)
+            _atomic_io.commit_partial(os.path.join(staging, entry), os.path.join(directory, entry))
+    _atomic_io.commit_partial(os.path.join(staging, name), path)
     os.rmdir(staging)
 
 
@@ -335,9 +331,9 @@ def _release_empty_reservation(run_path: str) -> None:
     for name in entries:
         path = os.path.join(run_path, name)
         if name == HISTORY_DIR and os.path.isdir(path) and not os.path.islink(path):
-            _quietly(shutil.rmtree, path)
+            _atomic_io.quietly(shutil.rmtree, path)
         else:
-            _quietly(os.remove, path)
+            _atomic_io.quietly(os.remove, path)
     if not os.listdir(run_path):
         os.rmdir(run_path)
 
@@ -525,7 +521,7 @@ def _point_best(best_run_path: str, run_path: str) -> None:
         # Atomic write so a KeyboardInterrupt during the fallback can't
         # leave a half-written POINTER.txt that confuses _read_best_pointer.
         os.makedirs(best_run_path, exist_ok=True)
-        _atomic_write_text(os.path.join(best_run_path, "POINTER.txt"), run_path)
+        _atomic_io.atomic_write_text(os.path.join(best_run_path, "POINTER.txt"), run_path)
 
 
 def _read_best_pointer(best_run_path: str) -> Optional[str]:
@@ -1130,14 +1126,14 @@ class NNRun:
                 # Inside the release guard (FIX-025): a failed marker write
                 # must not strand the empty reservation, which would make a
                 # retry of the same run fail with "already exists".
-                _atomic_write_text(os.path.join(run_path, _HISTORY_PROTOCOL_FILE), "1\n")
+                _atomic_io.atomic_write_text(os.path.join(run_path, _HISTORY_PROTOCOL_FILE), "1\n")
                 # The new runs/<id>/ entry is durable before the first LAST
                 # (#552), as the entries inside it are (history.save_epoch,
                 # NNCheckpoint.save).
-                _fsync_directory(runs_root)
+                _atomic_io.fsync_directory(runs_root)
                 yield
             except BaseException:
-                _quietly(_release_empty_reservation, run_path)
+                _atomic_io.quietly(_release_empty_reservation, run_path)
                 raise
 
     def checkpoints(self, root: Optional[str] = None) -> list[Optional[NNCheckpoint]]:
@@ -1202,7 +1198,7 @@ class NNRun:
         # and True from 5.1 onward; we pin to the post-5.1 alphabetical
         # ordering so a future major-version bump can't silently shift
         # the file shape downstream tooling diffs against).
-        _atomic_write_text(yaml_path, yaml.safe_dump(self.state(), sort_keys=True))
+        _atomic_io.atomic_write_text(yaml_path, yaml.safe_dump(self.state(), sort_keys=True))
 
         # Env snapshot: written separately so it does NOT contribute to
         # run.id (which is md5(state())). Captures library/torch/python
@@ -1217,12 +1213,12 @@ class NNRun:
             metadata["precision"] = self.precision.record()
         if self.compile is not None:
             metadata["compile"] = self.compile.record()
-        _atomic_write_text(metadata_path, yaml.safe_dump(metadata, sort_keys=True))
+        _atomic_io.atomic_write_text(metadata_path, yaml.safe_dump(metadata, sort_keys=True))
 
         if self.history is None:
             # `or []`: idps defaults to None on the dataclass; an empty
             # frame round-trips cleanly through read_csv on load.
-            _atomic_write_text(csv_path, _idps_csv_text(self.idps or []))
+            _atomic_io.atomic_write_text(csv_path, _idps_csv_text(self.idps or []))
         # A journal run (FEAT-036) has written and published its records in
         # runs/<id>/history/ already; `idps` is only its window.
 
