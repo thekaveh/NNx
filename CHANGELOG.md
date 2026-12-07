@@ -37,6 +37,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 ### Fixed
 
+- **A pruned model can be fine-tuned without regrowing its zeros.** `magnitude_prune(model, ..., keep_mask=True)` and the new `nnx.prune.keep_masks(model, ...)` replace each pruned `nn.Linear` with a `MaskedLinear` whose forward uses `weight * mask`, recorded as the `prune_mask` operation of an `nnx.transforms` recipe. `NNModel.train` accepts the model, and checkpoints and Hub saves rebuild the masks. Before, baked zeros regrew during training and an unbaked torch mask was refused.
 - **A parameter-group pattern that matches no parameter raises instead of being silently empty.** `build_param_groups` (and so every optimizer built with `NNOptimParams(param_groups=...)`, registered optimizer factories included) skipped a `NNParamGroupSpec` whose `name_pattern` matched nothing, so a typo trained the intended parameters in the default group at the default learning rate. It now raises a `ValueError` naming the pattern and the three nearest parameter names, before any optimizer is built. A pattern whose parameters are all frozen is still allowed.
 - **PEFT adapter saves, `to_file` on the feed-forward and transformer nets, and the FAISS and safetensors fallback saves are atomic.** A failed save leaves the previous file intact instead of a truncated one under its final name.
 - A corrupted checkpoint can no longer become a verified run bundle: `export_bundle` verifies the resume point first.
@@ -80,6 +81,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 ### Added
 
+- **`nnx.transforms.prune_mask` and `nnx.prune.bake_masks`.** `prune_mask(*targets)` is a third built-in recipe operation; `bake_masks(model)` folds every recorded mask into a plain `nn.Linear` and drops the operations, for exporters that read plain Linears.
 - **Pruning takes several layer patterns.** `magnitude_prune(net, sparsity, *layer_patterns)` and `semi_structured_24(net, *layer_patterns)` accept fnmatch globs positionally, as `apply_lora_to` does; the `layer_pattern` keyword still works and joins them.
 - **`compare_reports(..., same_records=False)` compares reports whose records carry different model revisions or prompt identities.** The split, metric identity and sample set must still match, so two models or two prompts can be compared on the same samples. The default (`same_records=True`) keeps refusing them.
 - **`NoiseSchedule.q_sample(x_0, t, eps)`.** The DDPM forward process, shared by `diffusion_train_step_factory` and `diffusion_objective`; custom diffusion steps can call it too.

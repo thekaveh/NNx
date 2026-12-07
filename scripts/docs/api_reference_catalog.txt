@@ -564,6 +564,8 @@ Through Optuna (extra `optuna`); see Concepts §29.
 
 @api nnx.transforms.low_rank
 
+@api nnx.transforms.prune_mask
+
 @api nnx.transforms.check_optimizer
 
 @api nnx.transforms.RecipeError
@@ -901,6 +903,12 @@ LoRA + DoRA + IA3 + Prefix-Tuning + Prompt-Tuning + Adapters. The `apply_*_to` h
 @api nnx.prune.magnitude.magnitude_prune
 
 @api nnx.prune.semi_structured.semi_structured_24
+
+@api nnx.prune.masked.MaskedLinear
+
+@api nnx.prune.masked.keep_masks
+
+@api nnx.prune.masked.bake_masks
 
 ## 11. Model surgery (`nnx.surgery`)
 

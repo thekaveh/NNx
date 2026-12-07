@@ -8605,6 +8605,15 @@ nnx.transforms.low_rank(*targets: 'str', rank: 'int', method: 'str' = 'svd') -> 
 Replace each ``nn.Linear`` at ``targets`` by its rank-``rank`` factorization (``nnx.surgery.low_rank_factorize``). A target with a hook of its own is refused, as ``low_rank_factorize`` refuses it.
 
 
+#### `nnx.transforms.prune_mask`
+
+```python
+nnx.transforms.prune_mask(*targets: 'str') -> 'TransformOp'
+```
+
+Replace each ``nn.Linear`` at ``targets`` by a `MaskedLinear` that keeps its weight's current zeros: the mask is ``weight != 0`` when the operation is materialized, and a reload restores the saved mask. Targets are explicit module paths, not globs; `nnx.prune.keep_masks` builds this operation from globs. A target with a hook of its own, an unbaked prune mask or a parametrization is refused, as for `low_rank`.
+
+
 #### `nnx.transforms.check_optimizer`
 
 ```python
@@ -14913,7 +14922,7 @@ No public description is currently available.
 #### `nnx.prune.magnitude.magnitude_prune`
 
 ```python
-nnx.prune.magnitude.magnitude_prune(net: 'nn.Module', sparsity: 'float', *layer_patterns: 'str', layer_pattern: 'Optional[str]' = None, bake: 'bool' = True) -> 'int'
+nnx.prune.magnitude.magnitude_prune(net: 'Union[nn.Module, NNModel]', sparsity: 'float', *layer_patterns: 'str', layer_pattern: 'Optional[str]' = None, bake: 'bool' = True, keep_mask: 'bool' = False) -> 'int'
 ```
 
 Zero the smallest-magnitude entries of every matched layer's weight.
@@ -14929,7 +14938,8 @@ paths matches one of the layer patterns (fnmatch globs), call
 smallest absolute value — per layer.
 
 Args:
-    net: root module to walk. The function mutates ``net`` in place.
+    net: root module to walk, or an :class:`~nnx.NNModel`, whose
+        ``model.net`` is walked. The function mutates it in place.
     sparsity: fraction of weights to zero, in ``[0, 1)``. ``0.0``
         is a valid no-op; ``1.0`` is rejected here — a fully-zeroed
         Linear is never useful (torch itself would accept
@@ -14953,7 +14963,14 @@ Args:
         epoch for N epochs) where successive ``magnitude_prune``
         calls need to compose with the existing mask. ``NNModel.train``
         refuses a registered net that still carries the masks: run
-        such a schedule on ``NNModel(module=net)`` or a custom loop.
+        such a schedule on ``NNModel(module=net)`` or a custom loop,
+        or use ``keep_mask=True``, which composes too.
+    keep_mask: when ``True``, keep the zeros through later training:
+        after the baked prune, each matched Linear becomes a
+        :class:`~nnx.prune.MaskedLinear`, recorded on the model as one
+        ``nnx.transforms.prune_mask`` operation (see
+        :func:`~nnx.prune.keep_masks`; a layer that already is one has
+        its mask narrowed). Needs an ``NNModel`` and ``bake=True``.
 
 Returns:
     The number of :class:`nn.Linear` submodules that were pruned.
@@ -14969,9 +14986,14 @@ Raises:
         (the message lists every such Linear); or if ``bake=False``
         selects a Linear whose parent reads its weight directly
         (``nn.MultiheadAttention``'s ``out_proj``, or the ``base`` of
-        a :class:`~nnx.peft.DoRALinear`). Every check runs before any
+        a :class:`~nnx.peft.DoRALinear`); or if ``keep_mask=True`` is
+        combined with ``bake=False``. Every check runs before any
         layer is pruned, so a refused call modifies nothing.
-    TypeError: if a layer pattern is not a string.
+    TypeError: if a layer pattern is not a string, if ``keep_mask`` is
+        not a bool, or if ``keep_mask=True`` is given a bare module.
+    nnx.transforms.RecipeError: with ``keep_mask=True``, everything
+        :func:`~nnx.prune.keep_masks` refuses, before any layer is
+        pruned.
 
 **Idempotency note:** with ``bake=True``, calling ``magnitude_prune``
 twice at the same ``sparsity`` is a no-op for the second call —
@@ -15038,6 +15060,116 @@ no per-group structure).
 **Inference only:** torchao replaces each matched weight with a
 ``requires_grad=False`` parameter, so the matched Linears stop
 training after this call.
+```
+
+
+#### `nnx.prune.masked.MaskedLinear`
+
+```python
+class nnx.prune.masked.MaskedLinear(in_features: 'int', out_features: 'int', bias: 'bool' = True, device: 'Optional[torch.device]' = None, dtype: 'Optional[torch.dtype]' = None) -> 'None'
+```
+
+An ``nn.Linear`` whose forward uses ``weight * mask``: the entries where the boolean ``mask`` buffer is ``False`` contribute nothing and receive a zero gradient, so they stay pruned through training.
+
+**Details**
+
+```text
+The state holds ``weight``, ``bias`` (when present) and ``mask`` (a
+``torch.bool`` tensor of the weight's shape).
+```
+
+##### `nnx.prune.masked.MaskedLinear.from_linear`
+
+```python
+nnx.prune.masked.MaskedLinear.from_linear(linear: 'nn.Linear') -> 'MaskedLinear'
+```
+
+A ``MaskedLinear`` that keeps ``linear``'s own ``weight`` and ``bias`` parameters (the same objects, so their ``requires_grad`` flags and any optimizer that holds them carry over) and its train/eval mode, with ``mask = weight != 0``. Draws no random numbers.
+
+##### `nnx.prune.masked.MaskedLinear.forward`
+
+```python
+nnx.prune.masked.MaskedLinear.forward(self, input: 'torch.Tensor') -> 'torch.Tensor'
+```
+
+No public description is currently available.
+
+##### `nnx.prune.masked.MaskedLinear.extra_repr`
+
+```python
+nnx.prune.masked.MaskedLinear.extra_repr(self) -> 'str'
+```
+
+No public description is currently available.
+
+
+#### `nnx.prune.masked.keep_masks`
+
+```python
+nnx.prune.masked.keep_masks(model: 'NNModel', *layer_patterns: 'str', layer_pattern: 'Optional[str]' = None) -> 'int'
+```
+
+Keep the current zeros of every matched Linear's weight through training.
+
+**Details**
+
+```text
+Each matched plain :class:`nn.Linear` of ``model.net`` (same fnmatch
+patterns as :func:`magnitude_prune`) is replaced by a
+:class:`MaskedLinear` whose ``mask`` is ``weight != 0`` now, through one
+in-place ``nnx.transforms.prune_mask`` recipe operation recorded on
+``model``. A matched layer that is already a ``MaskedLinear`` of a
+recorded ``prune_mask`` operation has its mask narrowed in place to
+``mask & (weight != 0)``, so iterative pruning keeps every zero; no new
+operation is recorded for it.
+
+Args:
+    model: an :class:`~nnx.NNModel` built from ``Nets`` or a registered
+        ``ModelSpec`` (a recipe needs a model NNx can rebuild).
+    *layer_patterns: fnmatch globs against dotted submodule paths.
+    layer_pattern: one more glob; with neither, every Linear matches.
+
+Returns:
+    The number of layers whose mask was created or narrowed.
+
+Raises:
+    TypeError: if ``model`` is not an ``NNModel``, or a pattern is not a
+        string.
+    nnx.transforms.RecipeError: everything ``TransformRecipe.validate``
+        refuses, before anything changes: a runtime-only model, a target
+        registered under two paths, read directly by its parent
+        (``MultiheadAttention.out_proj``), carrying a hook, an unbaked
+        prune mask or a parametrization, or inside another operation's
+        subtree (a LoRA target's ``base``).
+```
+
+
+#### `nnx.prune.masked.bake_masks`
+
+```python
+nnx.prune.masked.bake_masks(model: 'NNModel') -> 'int'
+```
+
+Fold every recorded ``prune_mask`` operation back into plain Linears.
+
+**Details**
+
+```text
+Each :class:`MaskedLinear` target becomes an ``nn.Linear`` holding
+``weight * mask`` (the same ``weight`` and ``bias`` parameters, values
+multiplied in place), and the ``prune_mask`` operations are removed
+from the model's recorded transforms. The zeros stay; nothing keeps
+them through further training. Use it before an export that reads plain
+Linears (``nnx.interop.write_gguf``).
+
+Returns:
+    The number of layers baked (``0`` when the model records no
+    ``prune_mask`` operation).
+
+Raises:
+    TypeError: if ``model`` is not an ``NNModel``.
+    ValueError: if a recorded target is no longer a ``MaskedLinear``
+        (unrecorded surgery), before anything changes.
 ```
 
 
