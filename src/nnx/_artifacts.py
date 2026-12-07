@@ -1,6 +1,7 @@
 """Frozen JSON artifacts: canonical bytes, equality, hashing, JSON text and
 atomic files, all derived from ``state()``. Internal; standard library only
-(the atomic writer is imported from ``nnx.nn.params.nn_run`` when saving).
+(atomic files go through ``nnx._atomic_io``; ``atomic_torch_save`` imports torch
+when it is called).
 
 Shared by the calibration and abstention artifacts, so their digests,
 equality and file handling cannot drift apart.
@@ -23,6 +24,7 @@ from collections.abc import Callable, Iterable, Mapping
 from functools import cached_property
 from typing import Any, Optional, TypeVar, Union, cast
 
+from . import _atomic_io
 from ._config import _canonical_json, _freeze_config, _FrozenConfig
 from ._json_depth import MAX_JSON_DEPTH, too_deep
 from ._validation import required_id
@@ -69,9 +71,8 @@ def override_record(value: Any, *, error: type[Exception], what: str = "an overr
 
 
 def atomic_write(path: Union[str, os.PathLike[str]], text: str) -> None:
-    from .nn.params.nn_run import _atomic_write_text
-
-    _atomic_write_text(os.fspath(path), text, full_flush=True)
+    """:func:`nnx._atomic_io.atomic_write_text`: 0600, flushed with ``full_fsync``, renamed into place."""
+    _atomic_io.atomic_write_text(path, text, full_flush=True)
 
 
 def read_text(path: Union[str, os.PathLike[str]], what: str, error: type[Exception]) -> str:
@@ -234,14 +235,5 @@ def atomic_torch_save(obj: Any, path: Union[str, os.PathLike[str]]) -> None:
     so a reader never sees a truncated file under the final name."""
     import torch  # lazy: this module is imported by modules that do not need torch
 
-    # lazy: the run module is heavy and imports modules that import this one
-    from .nn.params.nn_run import _commit_partial, _discard_partial, _reserve_partial
-
-    target = os.fspath(path)
-    partial = _reserve_partial(target)
-    try:
+    with _atomic_io.partial_file(path) as partial:
         torch.save(obj, partial)
-        _commit_partial(partial, target)
-    except BaseException:
-        _discard_partial(partial)
-        raise

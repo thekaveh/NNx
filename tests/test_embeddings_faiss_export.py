@@ -304,7 +304,7 @@ def test_export_to_safetensors_refuses_a_tensor_that_is_not_dense_by_key(tmp_pat
 
 
 def test_export_to_safetensors_leaves_an_earlier_file_when_the_write_fails(tmp_path, monkeypatch):
-    import nnx.embeddings.faiss_export as fe
+    import nnx._atomic_io as atomic_io
 
     out = tmp_path / "weights.safetensors"
     out.write_bytes(b"earlier")
@@ -312,7 +312,7 @@ def test_export_to_safetensors_leaves_an_earlier_file_when_the_write_fails(tmp_p
     def boom(partial, path):
         raise OSError("disk full")
 
-    monkeypatch.setattr(fe, "_commit_partial", boom)
+    monkeypatch.setattr(atomic_io, "commit_partial", boom)
     with pytest.raises(OSError, match="disk full"):
         export_to_safetensors(_HashEmbedder(vocab_size=16, dim=4), str(out))
     assert out.read_bytes() == b"earlier"

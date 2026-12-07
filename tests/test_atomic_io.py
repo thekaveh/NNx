@@ -93,3 +93,21 @@ def test_the_core_writers_call_atomic_io_through_its_module(tmp_path, monkeypatc
     nn_checkpoint._write_manifest(str(tmp_path / "LAST.pt"), {"format": "nnx.resume-point/1"})
     assert written == [str(tmp_path / "LAST.pt.manifest.json")]
     assert (tmp_path / "LAST.pt.manifest.json").read_text(encoding="utf-8") == '{\n "format": "nnx.resume-point/1"\n}'
+
+
+def test_no_module_imports_the_atomic_writer_from_nn_run_any_more():
+    """FEAT-073: every writer imports nnx._atomic_io at module top, and no
+    module outside nn_run imports nn_run's atomic or partial-file names."""
+    import pathlib
+
+    import nnx
+
+    root = pathlib.Path(nnx.__file__).parent
+    names = ("_atomic_write_text", "_fsync_file", "_reserve_partial", "_commit_partial", "_discard_partial")
+    hits = [
+        f"{path.relative_to(root)}:{number}"
+        for path in root.rglob("*.py")
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if "nn_run import" in line and any(name in line for name in names)
+    ]
+    assert hits == []

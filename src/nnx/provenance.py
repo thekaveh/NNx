@@ -50,6 +50,7 @@ from typing import TYPE_CHECKING, Any, Optional, Union
 
 import numpy as np
 
+from . import _atomic_io
 from ._artifacts import check_keys, file_digest
 from ._config import _canonical_json
 from ._json_depth import MAX_JSON_DEPTH, too_deep
@@ -559,10 +560,8 @@ def _run_dir(run_id: str, root: Optional[str]) -> str:
 
 
 def _write_json(path: str, value: Mapping[str, Any]) -> None:
-    from .nn.params.nn_run import _atomic_write_text
-
     # Atomic: an interrupted write leaves the previous file intact.
-    _atomic_write_text(path, canonical_bytes(value).decode("utf-8") + "\n", full_flush=True)
+    _atomic_io.atomic_write_text(path, canonical_bytes(value).decode("utf-8") + "\n", full_flush=True)
 
 
 def load_provenance(run_id: str, root: Optional[str] = None) -> Optional[ProvenanceRecord]:

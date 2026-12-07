@@ -18,6 +18,8 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
+from .. import _atomic_io
+
 if TYPE_CHECKING:
     from nnx.nn.net.transformer_nn import TransformerNN
     from nnx.nn.params.nn_tokenizer_params import NNTokenizerParams
@@ -162,10 +164,8 @@ def export_ollama_modelfile(
     )
 
     modelfile_path = out_dir / "Modelfile"
-    # written atomically, UTF-8, through _atomic_write_text
-    from ..nn.params.nn_run import _atomic_write_text  # lazy: the run module is heavy
-
-    _atomic_write_text(
+    # written atomically, UTF-8, through nnx._atomic_io.atomic_write_text
+    _atomic_io.atomic_write_text(
         str(modelfile_path),
         _render_modelfile(system=system, parameters=parameters, template=template),
         plain_mode=True,
