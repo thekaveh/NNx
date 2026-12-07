@@ -848,3 +848,60 @@ def test_prompt_packing_refuses_a_prompt_with_no_valid_token(tmp_path, monkeypat
 
     assert all(torch.equal(v, before[k]) for k, v in policy.net.state_dict().items())
     assert all(p.requires_grad for p in ref_model.net.parameters())
+
+
+# ---------- a batch that is not (prompt, chosen, rejected) is refused before any forward (FIX-164) ----------
+
+
+def test_an_unpaired_batch_is_refused_before_any_freeze_or_forward(tmp_path, monkeypatch):
+    """FIX-164: a (prompt, completion, label) batch passed the 3-tuple check and
+    then failed inside torch.cat with a RuntimeError. It is refused, naming the
+    1-D third entry, before the reference is frozen or the policy runs."""
+    monkeypatch.chdir(tmp_path)
+    set_seed(0)
+    tokenizer = _make_tokenizer(tmp_path)
+    ref_model = _make_model(tokenizer)
+    policy = _make_model(tokenizer)
+    batch = (torch.tensor([[5, 6], [5, 6]]), torch.tensor([[7, 8], [9, 10]]), torch.tensor([True, False]))
+    before = {k: v.clone() for k, v in policy.net.state_dict().items()}
+
+    with pytest.raises(
+        ValueError,
+        match=r"rejected_ids is a 1-D torch\.bool tensor of shape \(2,\); a 1-D third entry is an unpaired "
+        r"\(prompt, completion, label\) batch",
+    ):
+        _pair_step(policy, ref_model, batch)
+
+    assert all(torch.equal(v, before[k]) for k, v in policy.net.state_dict().items())
+    assert all(p.requires_grad for p in ref_model.net.parameters())
+
+
+@pytest.mark.parametrize(
+    ("batch", "message"),
+    [
+        (
+            (torch.tensor([[5.0, 6.0]]), torch.tensor([[7, 8]]), torch.tensor([[9, 10]])),
+            r"prompt_ids is a 2-D torch\.float32 tensor of shape \(1, 2\)$",
+        ),
+        (
+            (torch.tensor([[5, 6]]), torch.tensor([[[7, 8]]]), torch.tensor([[9, 10]])),
+            r"chosen_ids is a 3-D torch\.int64 tensor of shape \(1, 1, 2\)$",
+        ),
+        (
+            (torch.tensor([[5, 6]]), torch.tensor([[7, 8]]), torch.tensor([[9, 10]], dtype=torch.int32)),
+            r"rejected_ids is a 2-D torch\.int32 tensor of shape \(1, 2\)$",
+        ),
+        (
+            (torch.tensor([[5, 6], [5, 6]]), torch.tensor([[7, 8]]), torch.tensor([[9, 10], [11, 12]])),
+            r"same number of rows in prompt_ids, chosen_ids and rejected_ids; got 2, 1 and 2$",
+        ),
+    ],
+    ids=["float-prompt", "3d-chosen", "int32-rejected", "row-mismatch"],
+)
+def test_a_malformed_preference_batch_is_refused_by_name(batch, message, tmp_path, monkeypatch):
+    """FIX-164: each entry must be a 2-D torch.long tensor and the three must
+    have the same number of rows; anything else is refused with ValueError."""
+    monkeypatch.chdir(tmp_path)
+    tokenizer = _make_tokenizer(tmp_path)
+    with pytest.raises(ValueError, match=message):
+        _pair_step(_make_model(tokenizer), _make_model(tokenizer), batch)

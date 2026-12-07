@@ -105,6 +105,10 @@ def dpo_train_step_factory(
         — typically from :class:`nnx.NNPreferenceDataset`. All three
         tensors must be right-padded (content left-aligned) to fixed
         lengths, as ``NNPreferenceDataset`` yields them.
+        Each step refuses, with ``ValueError`` and before anything is
+        frozen or run, a batch whose entries are not 2-D ``torch.long``
+        tensors with the same number of rows (an unpaired
+        ``(prompt, completion, label)`` batch is one).
 
     Raises:
         ValueError: if ``beta`` is not a finite positive number, if
@@ -231,7 +235,11 @@ def _unpack_preference_batch(batch) -> tuple[torch.Tensor, torch.Tensor, torch.T
 
     Accepts the canonical 3-tuple shape yielded by
     :class:`nnx.NNPreferenceDataset` and any DataLoader-collated form
-    of it (still a 3-tuple of stacked tensors).
+    of it (still a 3-tuple of stacked tensors). Before any forward, each
+    entry must be a 2-D ``torch.long`` tensor of token ids and the three
+    must hold the same number of rows: an unpaired
+    ``(prompt, completion, label)`` batch, whose third entry is 1-D, is
+    refused here instead of failing inside ``torch.cat``.
     """
     if not (isinstance(batch, (list, tuple)) and len(batch) == 3):
         raise ValueError(
@@ -244,6 +252,23 @@ def _unpack_preference_batch(batch) -> tuple[torch.Tensor, torch.Tensor, torch.T
         raise ValueError(
             "DPO step batch entries must be torch.Tensors; got "
             f"({type(p).__name__}, {type(c).__name__}, {type(r).__name__})"
+        )
+    for name, ids in (("prompt_ids", p), ("chosen_ids", c), ("rejected_ids", r)):
+        if ids.ndim != 2 or ids.dtype != torch.long:
+            unpaired = (
+                "; a 1-D third entry is an unpaired (prompt, completion, label) batch, which DPO cannot train: "
+                "every row needs a chosen and a rejected response"
+                if name == "rejected_ids" and ids.ndim == 1
+                else ""
+            )
+            raise ValueError(
+                "DPO step expects (prompt_ids, chosen_ids, rejected_ids), each a 2-D torch.long tensor of token "
+                f"ids; {name} is a {ids.ndim}-D {ids.dtype} tensor of shape {tuple(ids.shape)}{unpaired}"
+            )
+    if not p.shape[0] == c.shape[0] == r.shape[0]:
+        raise ValueError(
+            "DPO step expects the same number of rows in prompt_ids, chosen_ids and rejected_ids; got "
+            f"{p.shape[0]}, {c.shape[0]} and {r.shape[0]}"
         )
     return p, c, r
 
