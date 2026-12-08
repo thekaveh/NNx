@@ -2144,6 +2144,22 @@ Each component's state is written into the same sidecar generation as the checkp
 
 Built-in components include `EarlyStopping` (`early_stopping`, optional), the step returned by `jepa_train_step_factory` (`jepa.target_encoder`, required) and the update engine's counters (`nnx.update_engine`). `nnx.components` documents the component protocol. State must be `torch.load(weights_only=True)`-safe: tensors, numbers, strings, booleans, `None` and containers of those.
 
+**Frozen reference models.** Preference and RL objectives score the policy against a frozen **reference model**. `nnx.freeze_reference(model, policy=policy)` freezes one: every parameter gets `requires_grad=False` and the net goes to eval mode. With `policy=`, it first refuses a reference that is, lies inside or shares a parameter with the policy's net. `nnx.FrozenModel(model, name="reference", save="once")` makes the reference a component:
+
+- `save="once"` (the default) writes the weights once per run, to `runs/<run_id>/components/<name>.pt`. Each sidecar stores only their SHA-256 digest and the run id. On a stateful resume, a reference whose weights differ from the saved digest gets the saved weights back from that file. A file that is missing or holds other weights is reported before anything is restored.
+- `save="every"` stores the weights in every sidecar, as the JEPA target encoder does.
+- `save="never"` stores only the digest, so a resume refuses a reference whose weights differ.
+
+```python
+import copy
+from nnx import FrozenModel, freeze_reference
+
+reference = freeze_reference(copy.deepcopy(policy), policy=policy)
+policy.train(params=..., components=[FrozenModel(reference)])
+```
+
+An object that is not a component itself, such as an objective, lists the components it owns in a `__nnx_components__` tuple (`nnx.components.NESTED_COMPONENTS`). `train` registers them right after the object.
+
 Sidecars written before component state existed still load. The model, optimizer, scheduler, scaler, epoch and RNG resume as before, and every component starts fresh with a warning.
 
 ### 14.2. Resume modes and status

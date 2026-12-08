@@ -2109,6 +2109,12 @@ A component may also define ``check_component_state(state, *, version)
 before anything is mutated, and reports every string it returns (for
 example a configuration that no longer matches the saved state) in the
 same :class:`ComponentRestoreError` as the other problems.
+
+A component may also define ``write_component_files(run_id, runs_root)``:
+each epoch commit calls it on the writer, before ``component_state()``,
+so a component can keep large state that never changes (a frozen
+reference model's weights) in one file under
+``<runs_root>/<run_id>/components/`` instead of in every checkpoint.
 ```
 
 ##### `nnx.components.StatefulComponent.component_spec`
@@ -2150,7 +2156,7 @@ Ordered, uniquely named set of the components of one training run.
 nnx.components.ComponentRegistry.discover(*sources: 'Any', explicit: 'Iterable[Any]' = ()) -> 'ComponentRegistry'
 ```
 
-Register every source that implements `StatefulComponent` (callbacks, step functions), in order — ``None`` and lists are flattened, anything else is ignored — then every ``explicit`` component, which must implement the protocol (``TypeError`` otherwise). An object that appears more than once (say, a callback also passed through ``components=[...]``) is registered once.
+Register every source that implements `StatefulComponent` (callbacks, step functions), in order — ``None`` and lists are flattened, anything else is ignored — then every ``explicit`` component, which must implement the protocol (``TypeError`` otherwise). An object that appears more than once (say, a callback also passed through ``components=[...]``) is registered once. Each source or explicit object's `NESTED_COMPONENTS` (a tuple of components, such as an objective's frozen reference model) are registered right after it, whether or not the object is a component itself.
 
 ##### `nnx.components.ComponentRegistry.register`
 
@@ -2167,6 +2173,14 @@ property nnx.components.ComponentRegistry.names
 ```
 
 No public description is currently available.
+
+##### `nnx.components.ComponentRegistry.write_files`
+
+```python
+nnx.components.ComponentRegistry.write_files(self, run_id: 'str', runs_root: 'str') -> 'None'
+```
+
+Call every component's optional ``write_component_files(run_id, runs_root)`` hook, in registration order. The epoch commit calls it on the writer rank, right before `collect`.
 
 ##### `nnx.components.ComponentRegistry.collect`
 
@@ -2264,6 +2278,160 @@ nnx.components.ResumeStatus.from_state(state: 'Mapping[str, Any]') -> 'ResumeSta
 ```
 
 No public description is currently available.
+
+
+#### `nnx.reference_models`
+
+```python
+module nnx.reference_models
+```
+
+Frozen reference models: freeze one, and checkpoint it once per run.
+
+**Details**
+
+```text
+Preference and RL objectives (DPO, KTO, GRPO) score the policy against a
+**reference model**: a frozen copy of the policy taken before training.
+:func:`freeze_reference` freezes one (every parameter
+``requires_grad=False``, eval mode) and, given the policy, first refuses a
+reference that shares parameters with it.
+
+:class:`FrozenModel` makes the reference part of the run's checkpointed
+state (``nnx.components``). With ``save="once"`` (the default) its weights
+are written once per run, to ``runs/<run_id>/components/<name>.pt``, and
+every checkpoint stores only their SHA-256 digest; a stateful resume
+restores them from that file when the live reference differs. With
+``save="every"`` every checkpoint holds a full copy (the cost of passing a
+plain component today), and with ``save="never"`` only the digest is
+stored, so a resume refuses a reference whose weights differ.
+```
+
+
+#### `nnx.reference_models.freeze_reference`
+
+```python
+nnx.reference_models.freeze_reference(model: '_ModelT', *, policy: 'Optional[Union[NNModel, torch.nn.Module]]' = None) -> '_ModelT'
+```
+
+Freeze ``model`` as a reference model and return it.
+
+**Details**
+
+```text
+Sets ``requires_grad=False`` on every parameter of ``model.net`` (or of
+``model`` itself, for a ``torch.nn.Module``) and puts it in eval mode.
+With ``policy``, first refuses a reference that is the policy's net,
+is registered inside it or shares a parameter with it: freezing it
+would freeze the network being trained. Nothing is frozen when it
+raises.
+
+Args:
+    model: the reference, an ``NNModel`` or a ``torch.nn.Module``.
+    policy: the model being trained, checked against ``model`` when
+        given.
+
+Returns:
+    ``model``, now frozen.
+
+Raises:
+    TypeError: if ``model`` or ``policy`` is not an ``NNModel`` or a
+        ``torch.nn.Module``.
+    ValueError: if ``model`` is, is part of, or shares a parameter
+        with ``policy``'s net.
+```
+
+
+#### `nnx.reference_models.FrozenModel`
+
+```python
+class nnx.reference_models.FrozenModel(model: 'Union[NNModel, torch.nn.Module]', *, name: 'str' = 'reference', save: "Literal['once', 'every', 'never']" = 'once') -> 'None'
+```
+
+A frozen reference model as checkpointed component state, saved once per run.
+
+**Details**
+
+```text
+Pass it in ``components=[...]`` (or expose it from an objective's
+``__nnx_components__``). The digest of the reference's weights is
+computed the first time it is needed and then cached: the reference
+must not change during the run.
+
+Args:
+    model: the reference, an ``NNModel`` or a ``torch.nn.Module``.
+        ``FrozenModel`` does not freeze it: call
+        :func:`freeze_reference` (objectives do it in ``check_run``).
+    name: the component name (a filename-safe slug, unique in the
+        run). Default ``"reference"``.
+    save: ``"once"`` (default) writes the weights to
+        ``runs/<run_id>/components/<name>.pt`` once per run and stores
+        only the digest in each checkpoint; ``"every"`` stores the
+        weights in every checkpoint; ``"never"`` stores only the
+        digest.
+
+Raises:
+    TypeError: if ``model`` is not an ``NNModel`` or a
+        ``torch.nn.Module``.
+    ValueError: if ``name`` is not a filename-safe slug or ``save`` is
+        not ``"once"``, ``"every"`` or ``"never"``.
+```
+
+##### `nnx.reference_models.FrozenModel.name`
+
+```python
+property nnx.reference_models.FrozenModel.name
+```
+
+No public description is currently available.
+
+##### `nnx.reference_models.FrozenModel.digest`
+
+```python
+nnx.reference_models.FrozenModel.digest(self) -> 'str'
+```
+
+SHA-256 hex digest of the reference's weights (cached).
+
+##### `nnx.reference_models.FrozenModel.component_spec`
+
+```python
+nnx.reference_models.FrozenModel.component_spec(self) -> 'ComponentSpec'
+```
+
+No public description is currently available.
+
+##### `nnx.reference_models.FrozenModel.component_state`
+
+```python
+nnx.reference_models.FrozenModel.component_state(self) -> 'dict[str, Any]'
+```
+
+No public description is currently available.
+
+##### `nnx.reference_models.FrozenModel.check_component_state`
+
+```python
+nnx.reference_models.FrozenModel.check_component_state(self, state: 'Mapping[str, Any]', *, version: 'int') -> 'list[str]'
+```
+
+No public description is currently available.
+
+##### `nnx.reference_models.FrozenModel.load_component_state`
+
+```python
+nnx.reference_models.FrozenModel.load_component_state(self, state: 'Mapping[str, Any]', *, version: 'int') -> 'None'
+```
+
+No public description is currently available.
+
+##### `nnx.reference_models.FrozenModel.write_component_files`
+
+```python
+nnx.reference_models.FrozenModel.write_component_files(self, run_id: 'str', runs_root: 'str') -> 'None'
+```
+
+Write the weights to ``<runs_root>/<run_id>/components/<name>.pt`` once per run (``save="once"`` only).
 
 
 ### 2.8. Named metrics and monitors (`nnx.monitors`)

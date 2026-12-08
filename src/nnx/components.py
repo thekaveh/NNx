@@ -53,6 +53,7 @@ from ._warnings import _warn_at_user_frame
 
 __all__ = [
     "COMPONENT_STATE_VERSION",
+    "NESTED_COMPONENTS",
     "ComponentRegistry",
     "ComponentRestoreError",
     "ComponentSpec",
@@ -64,6 +65,11 @@ __all__ = [
 # training-state sidecar under "components".
 COMPONENT_STATE_VERSION = 1
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*")
+
+# An object that holds components of its own (a DPO objective's frozen
+# reference) lists them in this attribute, as a tuple; the registry
+# registers them right after the object itself.
+NESTED_COMPONENTS = "__nnx_components__"
 
 
 class ComponentRestoreError(ValueError):
@@ -136,6 +142,12 @@ class StatefulComponent(Protocol):
     before anything is mutated, and reports every string it returns (for
     example a configuration that no longer matches the saved state) in the
     same :class:`ComponentRestoreError` as the other problems.
+
+    A component may also define ``write_component_files(run_id, runs_root)``:
+    each epoch commit calls it on the writer, before ``component_state()``,
+    so a component can keep large state that never changes (a frozen
+    reference model's weights) in one file under
+    ``<runs_root>/<run_id>/components/`` instead of in every checkpoint.
     """
 
     def component_spec(self) -> ComponentSpec: ...
@@ -270,16 +282,29 @@ class ComponentRegistry:
         flattened, anything else is ignored — then every ``explicit``
         component, which must implement the protocol (``TypeError``
         otherwise). An object that appears more than once (say, a callback
-        also passed through ``components=[...]``) is registered once."""
+        also passed through ``components=[...]``) is registered once. Each
+        source or explicit object's :data:`NESTED_COMPONENTS` (a tuple of
+        components, such as an objective's frozen reference model) are
+        registered right after it, whether or not the object is a
+        component itself."""
         registry = ComponentRegistry()
         for source in sources:
             items = source if isinstance(source, (list, tuple)) else [source]
             for item in items:
-                if item is not None and isinstance(item, StatefulComponent):
+                if item is None:
+                    continue
+                if isinstance(item, StatefulComponent):
                     registry.register(item)
+                registry._register_nested(item)
         for component in explicit:
             registry.register(component)
+            registry._register_nested(component)
         return registry
+
+    def _register_nested(self, owner: Any) -> None:
+        """Register every component ``owner`` lists in :data:`NESTED_COMPONENTS`."""
+        for nested in getattr(owner, NESTED_COMPONENTS, ()):
+            self.register(nested)
 
     def register(self, component: Any) -> str:
         """Register ``component`` and return the name its state is saved
@@ -317,6 +342,15 @@ class ComponentRegistry:
 
     def __len__(self) -> int:
         return len(self._components)
+
+    def write_files(self, run_id: str, runs_root: str) -> None:
+        """Call every component's optional ``write_component_files(run_id,
+        runs_root)`` hook, in registration order. The epoch commit calls it
+        on the writer rank, right before :meth:`collect`."""
+        for _, component in self._components.values():
+            write = getattr(component, "write_component_files", None)
+            if callable(write):
+                write(run_id, runs_root)
 
     def collect(self) -> dict[str, dict[str, Any]]:
         """Every component's versioned state, for the training-state sidecar."""

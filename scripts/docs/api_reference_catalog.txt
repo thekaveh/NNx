@@ -98,6 +98,12 @@ Generated from runtime signatures and source docstrings as portable Markdown so 
 
 @api nnx.components.ResumeStatus
 
+@api nnx.reference_models members=
+
+@api nnx.reference_models.freeze_reference
+
+@api nnx.reference_models.FrozenModel
+
 ### 2.8. Named metrics and monitors (`nnx.monitors`)
 
 @api nnx.monitors.MetricSpec

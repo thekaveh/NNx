@@ -6316,6 +6316,7 @@ class NNModel(_HubMixinBase):
         assert pre_transform_rng_state is not None  # captured whenever an epoch committed
         if not writes:
             return
+        registry.write_files(run.id, _runs_root())
         NNCheckpoint(
             idp=records.last,
             model_params=self.params,
@@ -6915,6 +6916,9 @@ class NNModel(_HubMixinBase):
         # allowed to get ahead of the history.
         records.save_epoch(run)
         try:
+            # Files a component keeps beside the checkpoints (a frozen
+            # reference model's weights) exist before any sidecar names them.
+            registry.write_files(run.id, _runs_root())
             saved = self._save_checkpoints(
                 idp=records.last,
                 run_id=run.id,
