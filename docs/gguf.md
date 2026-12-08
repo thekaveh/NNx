@@ -47,6 +47,7 @@ NNx records model dimensions, RoPE and normalization metadata, tokenizer
 metadata, and stable tensor names. The fused QKV projection is split into
 `attn_q`, `attn_k`, and `attn_v`; SwiGLU projections are similarly mapped to
 separate gate, up, and down tensors.
+With grouped-query attention (`NNTransformerParams(n_kv_heads=k)`), `attn_k` and `attn_v` hold `k` heads and `head_count_kv` records `k`.
 
 The writer reads each module's stored weight; it does not call the module.
 Bake or remove forward-pre-hook reparameterizations before exporting, and

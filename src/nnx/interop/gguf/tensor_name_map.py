@@ -16,7 +16,7 @@ llama.cpp expects a very specific set of tensor names, e.g.::
     output.weight               # LM head; omitted when embeddings are tied
 
 NNx's ``TransformerNN`` exposes these as a fused QKV projection
-(``blocks.{i}.attn.w_qkv.weight`` of shape ``(3 * d_model, d_model)``)
+(``blocks.{i}.attn.w_qkv.weight`` of shape ``(d_model + 2 * n_kv_heads * head_dim, d_model)``, ``(3 * d_model, d_model)`` without grouped-query attention)
 and a SwiGLU triple ``w1`` (gate), ``w3`` (up), ``w2`` (down). The
 splitter below unpacks the fused QKV into three tensors so llama.cpp's
 expected naming holds without changing the NNx forward path.
@@ -266,6 +266,8 @@ def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
     out["token_embd.weight"] = _to_numpy(weight(net.tok_embed))
 
     d_model = net.params.d_model
+    assert net.params.n_heads is not None  # validated by NNTransformerParams
+    kv_dim = net.params.kv_heads * (d_model // net.params.n_heads)  # K and V rows per block
 
     for i, raw_block in enumerate(net.blocks):
         block = cast(Any, raw_block)
@@ -273,14 +275,14 @@ def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
         out[f"blk.{i}.attn_norm.weight"] = _to_numpy(weight(block.norm1))
 
         # Split the fused QKV projection. Layout in NNx:
-        #   w_qkv.weight has shape (3 * d_model, d_model) and the
-        #   forward path does w_qkv(x).chunk(3, dim=-1) on the OUTPUT,
-        #   i.e. the leading dim is the concatenated [Q | K | V] block.
+        #   w_qkv.weight has shape (d_model + 2 * kv_dim, d_model) and the
+        #   forward path splits w_qkv(x) into [Q | K | V] on the OUTPUT
+        #   (kv_dim = n_kv_heads * head_dim; d_model without GQA).
         # That maps cleanly to a row-wise slice of the weight tensor.
-        w_qkv = weight(block.attn.w_qkv)  # (3*d, d)
+        w_qkv = weight(block.attn.w_qkv)  # (d + 2*kv_dim, d)
         out[f"blk.{i}.attn_q.weight"] = _to_numpy(w_qkv[0:d_model, :])
-        out[f"blk.{i}.attn_k.weight"] = _to_numpy(w_qkv[d_model : 2 * d_model, :])
-        out[f"blk.{i}.attn_v.weight"] = _to_numpy(w_qkv[2 * d_model : 3 * d_model, :])
+        out[f"blk.{i}.attn_k.weight"] = _to_numpy(w_qkv[d_model : d_model + kv_dim, :])
+        out[f"blk.{i}.attn_v.weight"] = _to_numpy(w_qkv[d_model + kv_dim : d_model + 2 * kv_dim, :])
 
         # Attention output projection.
         out[f"blk.{i}.attn_output.weight"] = _to_numpy(weight(block.attn.w_o))

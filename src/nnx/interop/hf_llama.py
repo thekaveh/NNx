@@ -49,6 +49,7 @@ _MAPPED_PARAMS = frozenset(
         "activation",
         "activations",
         "n_heads",
+        "n_kv_heads",
         "n_layers",
         "d_model",
         "vocab_size",
@@ -118,6 +119,7 @@ def write_hf_llama(
     params = transformer_nn.params
     assert params.n_heads is not None, "TransformerNN params must have n_heads set"
     n_heads = params.n_heads
+    kv_heads = params.kv_heads  # n_kv_heads under grouped-query attention, else n_heads (FEAT-171)
     head_dim = params.d_model // n_heads
     try:
         gguf_tensors = map_tensors(transformer_nn)
@@ -145,7 +147,7 @@ def write_hf_llama(
         prefix = f"model.layers.{i}"
         state[f"{prefix}.input_layernorm.weight"] = tensor(f"blk.{i}.attn_norm.weight")
         state[f"{prefix}.self_attn.q_proj.weight"] = _rotate_half_rows(tensor(f"blk.{i}.attn_q.weight"), n_heads)
-        state[f"{prefix}.self_attn.k_proj.weight"] = _rotate_half_rows(tensor(f"blk.{i}.attn_k.weight"), n_heads)
+        state[f"{prefix}.self_attn.k_proj.weight"] = _rotate_half_rows(tensor(f"blk.{i}.attn_k.weight"), kv_heads)
         state[f"{prefix}.self_attn.v_proj.weight"] = tensor(f"blk.{i}.attn_v.weight")
         state[f"{prefix}.self_attn.o_proj.weight"] = tensor(f"blk.{i}.attn_output.weight")
         state[f"{prefix}.post_attention_layernorm.weight"] = tensor(f"blk.{i}.ffn_norm.weight")
@@ -165,7 +167,7 @@ def write_hf_llama(
         "intermediate_size": intermediate_size,
         "num_hidden_layers": params.n_layers,
         "num_attention_heads": n_heads,
-        "num_key_value_heads": n_heads,
+        "num_key_value_heads": kv_heads,
         "head_dim": head_dim,
         "hidden_act": "silu",
         "max_position_embeddings": params.max_seq_len,

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import sys
 from pathlib import Path
+from typing import Optional
 
 import pytest
 import torch
@@ -19,7 +21,7 @@ from nnx.nn.net.transformer_layers import RoPE, apply_rotary  # noqa: E402
 from nnx.nn.params.nn_tokenizer_params import NNTokenizerParams, train_bpe  # noqa: E402
 
 
-def _net(*, tie_embeddings: bool = True, rope_base: float = 10000.0) -> TransformerNN:
+def _net(*, tie_embeddings: bool = True, rope_base: float = 10000.0, n_kv_heads: Optional[int] = None) -> TransformerNN:
     torch.manual_seed(0)
     params = NNTransformerParams(
         input_dim=64,
@@ -32,6 +34,7 @@ def _net(*, tie_embeddings: bool = True, rope_base: float = 10000.0) -> Transfor
         max_seq_len=16,
         tie_embeddings=tie_embeddings,
         rope_base=rope_base,
+        n_kv_heads=n_kv_heads,
     )
     net = TransformerNN(params=params).eval()
     with torch.no_grad():
@@ -191,3 +194,29 @@ def test_a_generative_model_exports_its_network_and_tokenizer(tmp_path):
     assert Path(out).is_absolute()
     config = json.loads((Path(out) / "config.json").read_text(encoding="utf-8"))
     assert config["model_type"] == "llama"
+
+
+@pytest.mark.parametrize("n_kv_heads", [2, 1])
+def test_transformers_computes_a_grouped_query_networks_logits(tmp_path, n_kv_heads):
+    transformers = pytest.importorskip("transformers")
+    net = _net(n_kv_heads=n_kv_heads, rope_base=500.0)
+    out = write_hf_llama(net, _tokenizer(tmp_path), tmp_path / "llama")
+    config = json.loads((Path(out) / "config.json").read_text(encoding="utf-8"))
+    assert config["num_attention_heads"] == 4
+    assert config["num_key_value_heads"] == n_kv_heads
+    hf = transformers.LlamaForCausalLM.from_pretrained(out, dtype=torch.float32).eval()
+    assert hf.model.layers[0].self_attn.k_proj.weight.shape == (n_kv_heads * 8, 32)
+    ids = torch.randint(0, 64, (2, 12), generator=torch.Generator().manual_seed(0))
+    with torch.no_grad():
+        torch.testing.assert_close(hf(ids).logits, net(ids), atol=1e-4, rtol=1e-4)
+
+
+_HF_REFUSED_OPTIONS = [("causal", False), ("qk_norm", True), ("attn_gate", "elementwise")]
+
+
+@pytest.mark.parametrize(("option", "value"), _HF_REFUSED_OPTIONS)
+def test_write_hf_llama_refuses_an_option_llama_cannot_express(tmp_path, option, value):
+    net = TransformerNN(params=dataclasses.replace(_net().params, **{option: value}))
+    with pytest.raises(ValueError, match=f"write_hf_llama cannot express {option} in a Hugging Face Llama checkpoint"):
+        write_hf_llama(net, _tokenizer(tmp_path), tmp_path / "out")
+    assert not (tmp_path / "out").exists()

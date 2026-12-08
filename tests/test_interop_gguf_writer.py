@@ -896,12 +896,15 @@ def _rebuilt_from_gguf(path, params: NNTransformerParams) -> TransformerNN:
             weight[rows].copy_(stored[name].reshape(weight[rows].shape))
 
     d = params.d_model
+    assert params.n_heads is not None
+    kv = params.kv_heads * (d // params.n_heads)  # K and V rows per block
+    rows = {"q": slice(0, d), "k": slice(d, d + kv), "v": slice(d + kv, d + 2 * kv)}
     put(net.tok_embed, "token_embd.weight")  # also the tied head
     for i, block in enumerate(net.blocks):
         b: Any = block
         put(b.norm1, f"blk.{i}.attn_norm.weight")
-        for j, part in enumerate(("q", "k", "v")):
-            put(b.attn.w_qkv, f"blk.{i}.attn_{part}.weight", slice(j * d, (j + 1) * d))
+        for part in ("q", "k", "v"):
+            put(b.attn.w_qkv, f"blk.{i}.attn_{part}.weight", rows[part])
         put(b.attn.w_o, f"blk.{i}.attn_output.weight")
         put(b.norm2, f"blk.{i}.ffn_norm.weight")
         put(b.ffn.w1, f"blk.{i}.ffn_gate.weight")
@@ -1194,6 +1197,7 @@ def _llama_cpp_reference_logits(path, tokens, *, rope_type="norm"):
     }
     n_head, eps, base = key("attention.head_count"), key("attention.layer_norm_rms_epsilon"), key("rope.freq_base")
     n_rot = key("rope.dimension_count")
+    n_head_kv = key("attention.head_count_kv")  # query head h reads key/value head h // (n_head // n_head_kv)
 
     def rms(x, weight):
         return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + eps) * weight
@@ -1216,8 +1220,10 @@ def _llama_cpp_reference_logits(path, tokens, *, rope_type="norm"):
         for i in range(key("block_count")):
             x = rms(h, w[f"blk.{i}.attn_norm.weight"])
             q = rope((x @ w[f"blk.{i}.attn_q.weight"].T).view(t_len, n_head, -1))
-            k = rope((x @ w[f"blk.{i}.attn_k.weight"].T).view(t_len, n_head, -1))
-            v = (x @ w[f"blk.{i}.attn_v.weight"].T).view(t_len, n_head, -1)
+            k = rope((x @ w[f"blk.{i}.attn_k.weight"].T).view(t_len, n_head_kv, -1))
+            v = (x @ w[f"blk.{i}.attn_v.weight"].T).view(t_len, n_head_kv, -1)
+            k = k.repeat_interleave(n_head // n_head_kv, dim=1)
+            v = v.repeat_interleave(n_head // n_head_kv, dim=1)
             scores = torch.einsum("thd,shd->hts", q, k) / q.shape[-1] ** 0.5 + mask
             attn = torch.einsum("hts,shd->thd", scores.softmax(-1), v).reshape(t_len, -1)
             h = h + attn @ w[f"blk.{i}.attn_output.weight"].T
@@ -1349,3 +1355,42 @@ def test_llama_cpp_python_runs_a_llama_gguf_with_the_networks_logits(tmp_path):
     with torch.no_grad():
         expected = net(ids)[0]
     assert torch.allclose(got, expected, atol=1e-3, rtol=1e-3)
+
+
+def test_write_gguf_exports_grouped_query_attention(tmp_path):
+    import dataclasses
+
+    import gguf
+    import torch
+
+    from nnx.interop.gguf import write_gguf
+
+    net = TransformerNN(params=dataclasses.replace(_tiny_transformer().params, n_kv_heads=2)).eval()
+    path = write_gguf(net, _tiny_tokenizer(tmp_path), tmp_path / "model.gguf", quantization="F32")
+    reader = gguf.GGUFReader(str(path))
+    assert reader.get_field("nnx_transformer.attention.head_count").contents() == 4
+    assert reader.get_field("nnx_transformer.attention.head_count_kv").contents() == 2
+    shapes = {t.name: tuple(int(d) for d in t.shape) for t in reader.tensors}
+    assert shapes["blk.0.attn_k.weight"] == (32, 16)
+    assert shapes["blk.0.attn_v.weight"] == (32, 16)
+    x = torch.randint(0, 64, (2, 8), generator=torch.Generator().manual_seed(0))
+    with torch.no_grad():
+        torch.testing.assert_close(_rebuilt_from_gguf(path, net.params)(x), net(x), atol=0, rtol=0)
+
+
+def test_a_llama_gguf_computes_a_grouped_query_network(tmp_path):
+    import dataclasses
+
+    import gguf
+    import torch
+
+    from nnx.interop.gguf import write_gguf
+
+    params = dataclasses.replace(_tiny_transformer().params, n_kv_heads=2, rope_base=500.0)
+    net = _nontrivial(TransformerNN(params=params))
+    path = write_gguf(net, _tiny_tokenizer(tmp_path), tmp_path / "model.gguf", architecture="llama", quantization="F32")
+    reader = gguf.GGUFReader(str(path))
+    assert reader.get_field("llama.attention.head_count").contents() == 4
+    assert reader.get_field("llama.attention.head_count_kv").contents() == 2
+    ids = _llama_tokens(2)
+    torch.testing.assert_close(_llama_cpp_reference_logits(path, ids), net(ids), atol=1e-4, rtol=1e-4)

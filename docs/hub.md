@@ -336,8 +336,8 @@ check this within 1e-4.
 - The export refuses what `write_gguf` refuses (a PEFT adapter, an unbaked
   prune mask, a legacy weight-norm hook, state the tensor map does not read),
   and any `NNTransformerParams` option it cannot express.
-- `num_key_value_heads` equals `num_attention_heads`: `TransformerNN` uses
-  full multi-head attention.
+- `num_key_value_heads` is `n_kv_heads` for a grouped-query network (`NNTransformerParams(n_kv_heads=k)`)
+  and `num_attention_heads` otherwise.
 - Only `tokenizer.json` carries the tokenizer. NNx's `train_bpe` tokenizer
   splits on whitespace, not GPT-2 bytes, so other runtimes that rebuild a
   tokenizer from the vocabulary alone can tokenize text differently; feed
