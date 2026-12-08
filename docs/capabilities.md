@@ -129,6 +129,10 @@ first trained model, see the [README](../README.md#2-install) and the
 - **Diffusion (DDPM).** `nnx.diffusion` provides LINEAR and COSINE noise
   schedules and a conditional MLP denoiser (`DiffusionMLP`). Train with a step
   factory or `diffusion_objective`, and sample with `sample`.
+- **Flow matching.** `flow_matching_objective` trains velocity or
+  clean-sample prediction on straight noise-to-data paths, with uniform or
+  logit-normal times, an optional minibatch optimal-transport coupling
+  (`flow-ot` extra) and label dropout for classifier-free guidance.
 - **Distillation.** `kd_train_step_factory` mixes Hinton-style soft and hard
   losses with a frozen teacher. `feature_kd_train_step_factory` adds an MSE
   term between named intermediate activations. `born_again_train` iterates

@@ -1584,6 +1584,17 @@ The train step, `diffusion_objective` and `sample` read the module's return valu
 
 See [`examples/08_diffusion_2d_mixture.py`](https://github.com/thekaveh/NNx/blob/main/examples/08_diffusion_2d_mixture.py) for an end-to-end run on a 2D mixture of four Gaussians. After training, samples cluster around all four modes (~25% each).
 
+### 9.5. Flow matching
+
+`flow_matching_objective(...)` trains a net to predict the velocity of a straight path from noise `x_0 ~ N(0, I)` to data `x_1`: `x_t = t · x_1 + (1 − t) · x_0`, with target `x_1 − x_0` (`t = 0` is noise, `t = 1` is data). The net is called `net(x_t, t)`, with float times `t` of shape `(B,)` in `[0, 1]`. Each microbatch returns one `"velocity_mse"` term, the squared-error sum over the element count, so uneven microbatches give the full-batch update.
+
+- `prediction="x"`: the net predicts the clean sample; the loss is taken on the velocity it implies, `(out − x_t) / (1 − t)`, with `1 − t` clamped to at least `t_eps` (0.05).
+- `time_sampler=TimeSampler.logit_normal(mean, std)` draws `t = sigmoid(mean + std · n)`, which weights the middle of the path. The default is `TimeSampler.uniform()`.
+- `coupling="ot"` re-pairs noise and data inside each microbatch by the assignment with the least total squared distance (the `flow-ot` extra installs SciPy for it). The pairing couples the batch, so `accumulate_grad_batches` other than 1 is refused.
+- `null_label=k` trains a class-conditional net `net(x_t, t, labels)` on `(x, labels)` batches, and `label_dropout=p` replaces each label by `k` with probability `p`, for classifier-free guidance.
+
+The noise, the times and the dropout draws come from the objective's own checkpointed generator (component `"flow_matching.objective"`), so a stateful resume continues the stream, and a resume with other settings is refused. `DiffusionMLP` embeds step-scale timesteps (`0 .. T-1`), so a flow net built on it scales `t` itself, for example by 1000.
+
 ## 10. Training paradigms
 
 Most paradigms live in `nnx.paradigms` as `TrainStepFn` factories; `born_again_train` runs its generations itself, `nt_xent_loss` is a bare loss, and offline distillation (§10.1) is an objective. They cover Hinton-style knowledge distillation, FitNets-style feature distillation and SimCLR contrastive learning. They also cover Mixup and CutMix batch augmentation, sparse top-k Mixture-of-Experts, I-JEPA self-supervised pretraining, DPO preference fine-tuning, and Born-Again iterated self-distillation. Each factory plugs into `NNModel.train(train_step_fn=...)`:

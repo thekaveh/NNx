@@ -70,10 +70,13 @@ from .components import ComponentRegistry, ComponentRestoreError, ComponentSpec,
 from .diffusion import (
     DiffusionMLP,
     DiffusionObjective,
+    FlowMatchingObjective,
     NoiseSchedule,
     NoiseSchedulers,
+    TimeSampler,
     diffusion_objective,
     diffusion_train_step_factory,
+    flow_matching_objective,
     sample,
 )
 from .ema import EMACallback, EMATeacher, MomentumSchedule
@@ -563,6 +566,9 @@ __all__ = [
     "diffusion_train_step_factory",
     "diffusion_objective",
     "DiffusionObjective",
+    "flow_matching_objective",
+    "FlowMatchingObjective",
+    "TimeSampler",
     "sample",
     # Training paradigms
     "paradigms",

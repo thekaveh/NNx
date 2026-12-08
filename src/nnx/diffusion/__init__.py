@@ -17,6 +17,11 @@ Public surface (all reachable via ``nnx.diffusion.<name>``; all but
     the update (accumulation, mixed precision, clipping), and the
     timesteps and noise come from the objective's own checkpointed
     generator.
+  - :func:`flow_matching_objective` / :class:`FlowMatchingObjective` —
+    flow matching (rectified flow) as an objective, with
+    :class:`TimeSampler` choosing the times; velocity or clean-sample
+    prediction, an optional minibatch optimal-transport coupling, and
+    label dropout for classifier-free guidance.
   - :func:`sinusoidal_time_embed` — sinusoidal positional embedding for
     timestep conditioning; subpackage-only (``nnx.diffusion.sinusoidal_time_embed``)
     so callers building custom diffusion nets can reuse the same embedding
@@ -28,6 +33,7 @@ introduced earlier — no Trainer or NNModel changes needed.
 
 from __future__ import annotations
 
+from .flow import FlowMatchingObjective, TimeSampler, flow_matching_objective
 from .nets import DiffusionMLP, sinusoidal_time_embed
 from .objective import DiffusionObjective, diffusion_objective
 from .sampling import sample
@@ -37,10 +43,13 @@ from .training import diffusion_train_step_factory
 __all__ = [
     "DiffusionMLP",
     "DiffusionObjective",
+    "FlowMatchingObjective",
     "NoiseSchedule",
     "NoiseSchedulers",
+    "TimeSampler",
     "diffusion_objective",
     "diffusion_train_step_factory",
+    "flow_matching_objective",
     "sample",
     "sinusoidal_time_embed",
 ]
