@@ -1,0 +1,193 @@
+"""FEAT-174: write_hf_llama exports a TransformerNN as a Hugging Face LlamaForCausalLM checkpoint that transformers loads with the same logits."""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+pytest.importorskip("tokenizers")
+
+from nnx import Devices, GenerativeNNModel, Losses, Nets, NNModelParams, NNTransformerParams, TransformerNN  # noqa: E402
+from nnx.interop import hf_llama, write_hf_llama  # noqa: E402
+from nnx.interop.hf_llama import _rotate_half_rows  # noqa: E402
+from nnx.nn.net.transformer_layers import RoPE, apply_rotary  # noqa: E402
+from nnx.nn.params.nn_tokenizer_params import NNTokenizerParams, train_bpe  # noqa: E402
+
+
+def _net(*, tie_embeddings: bool = True, rope_base: float = 10000.0) -> TransformerNN:
+    torch.manual_seed(0)
+    params = NNTransformerParams(
+        input_dim=64,
+        output_dim=64,
+        dropout_prob=0.0,
+        vocab_size=64,
+        n_layers=2,
+        n_heads=4,
+        d_model=32,
+        max_seq_len=16,
+        tie_embeddings=tie_embeddings,
+        rope_base=rope_base,
+    )
+    net = TransformerNN(params=params).eval()
+    with torch.no_grad():
+        for parameter in net.parameters():
+            parameter.normal_(0.0, 0.3)  # nontrivial norms and weights: a wrong layout shows
+    return net
+
+
+def _tokenizer(tmp_path: Path) -> NNTokenizerParams:
+    corpus = ["hello world", "the cat sat", "once upon a time"] * 20
+    tk = train_bpe(texts=corpus, vocab_size=64, special_tokens=["<unk>", "<pad>", "<bos>", "<eos>"])
+    return NNTokenizerParams.of(tokenizer=tk, path=str(tmp_path / "tokenizer.json"))
+
+
+def _rotate_half(x: torch.Tensor, base: float) -> torch.Tensor:
+    """transformers' Llama rotary embedding on (T, D): channel i pairs with i + D/2."""
+    t_len, d = x.shape
+    inv_freq = 1.0 / (base ** (torch.arange(0, d, 2, dtype=torch.float32) / d))
+    freqs = torch.outer(torch.arange(t_len, dtype=torch.float32), inv_freq)
+    emb = torch.cat((freqs, freqs), dim=-1)
+    rotated = torch.cat((-x[:, d // 2 :], x[:, : d // 2]), dim=-1)
+    return x * emb.cos() + rotated * emb.sin()
+
+
+def test_rotate_half_rows_turns_consecutive_pair_rope_into_rotate_half():
+    torch.manual_seed(0)
+    n_heads, head_dim, d_model, t_len, base = 2, 8, 16, 6, 500.0
+    weight = torch.randn(n_heads * head_dim, d_model)
+    x = torch.randn(t_len, d_model)
+    cos, sin = RoPE(dim=head_dim, max_seq_len=t_len, base=base)(seq_len=t_len)
+    nnx_q = apply_rotary((x @ weight.T).view(t_len, n_heads, head_dim).transpose(0, 1)[None], cos, sin)[0]
+    hf_q = (x @ _rotate_half_rows(weight, n_heads).T).view(t_len, n_heads, head_dim).transpose(0, 1)
+    order = torch.cat((torch.arange(0, head_dim, 2), torch.arange(1, head_dim, 2)))
+    for head in range(n_heads):
+        assert torch.allclose(_rotate_half(hf_q[head], base), nnx_q[head][:, order], atol=1e-5)
+
+
+@pytest.mark.parametrize("tie_embeddings", [True, False])
+@pytest.mark.parametrize("rope_base", [10000.0, 500.0])
+def test_transformers_computes_the_networks_logits(tmp_path, tie_embeddings, rope_base):
+    transformers = pytest.importorskip("transformers")
+    net = _net(tie_embeddings=tie_embeddings, rope_base=rope_base)
+    out = write_hf_llama(net, _tokenizer(tmp_path), tmp_path / "llama")
+    config = json.loads((Path(out) / "config.json").read_text(encoding="utf-8"))
+    assert config["architectures"] == ["LlamaForCausalLM"]
+    assert config["tie_word_embeddings"] is tie_embeddings
+    model = transformers.LlamaForCausalLM.from_pretrained(out, dtype=torch.float32).eval()
+    tokens = torch.randint(0, 64, (3, 16), generator=torch.Generator().manual_seed(1))
+    with torch.no_grad():
+        expected = net(tokens)
+        actual = model(input_ids=tokens).logits
+    torch.testing.assert_close(actual, expected, atol=1e-4, rtol=1e-4)
+
+
+def test_without_the_row_permutation_the_logits_differ(tmp_path, monkeypatch):
+    transformers = pytest.importorskip("transformers")
+    net = _net()
+    monkeypatch.setattr(hf_llama, "_rotate_half_rows", lambda weight, n_heads: weight)
+    out = write_hf_llama(net, _tokenizer(tmp_path), tmp_path / "llama")
+    model = transformers.LlamaForCausalLM.from_pretrained(out, dtype=torch.float32).eval()
+    tokens = torch.randint(0, 64, (3, 16), generator=torch.Generator().manual_seed(1))
+    with torch.no_grad():
+        difference = (model(input_ids=tokens).logits - net(tokens)).abs().max().item()
+    assert difference > 1e-2
+
+
+def test_the_tokenizer_and_bfloat16_weights_load_in_transformers(tmp_path):
+    transformers = pytest.importorskip("transformers")
+    tokenizer = _tokenizer(tmp_path)
+    net = _net()
+    out = write_hf_llama(net, tokenizer, tmp_path / "llama")
+    auto = transformers.AutoTokenizer.from_pretrained(out)
+    text = "hello world the cat"
+    assert auto.encode(text, add_special_tokens=False) == tokenizer.tokenizer.encode(text).ids
+    vocab = tokenizer.tokenizer.get_vocab()
+    assert auto.bos_token_id == vocab["<bos>"]
+    assert auto.eos_token_id == vocab["<eos>"]
+    assert auto.pad_token_id == vocab["<pad>"]
+    out16 = write_hf_llama(net, tokenizer, tmp_path / "llama16", dtype="bfloat16")
+    model = transformers.LlamaForCausalLM.from_pretrained(out16, dtype="auto")
+    assert {p.dtype for p in model.parameters()} == {torch.bfloat16}
+
+
+def test_refused_exports_write_nothing(tmp_path, monkeypatch):
+    tokenizer = _tokenizer(tmp_path)
+    out = tmp_path / "out"
+    with pytest.raises(TypeError, match="write_hf_llama exports a TransformerNN, got Linear"):
+        write_hf_llama(torch.nn.Linear(2, 2), tokenizer, out)
+    with pytest.raises(ValueError, match=r"dtype must be one of float32, float16, bfloat16, got 'int8'"):
+        write_hf_llama(_net(), tokenizer, out, dtype="int8")
+    tiny = TransformerNN(
+        NNTransformerParams(
+            input_dim=8, output_dim=8, dropout_prob=0.0, vocab_size=8, n_layers=1, n_heads=2, d_model=8, max_seq_len=8
+        )
+    )
+    with pytest.raises(ValueError, match="the network's vocab_size is 8"):
+        write_hf_llama(tiny, tokenizer, out)
+    net = _net()
+    net.register_buffer("logit_scale", torch.ones(1))
+    with pytest.raises(TypeError, match="refuses the same networks: GGUF export has no tensor slot for logit_scale"):
+        write_hf_llama(net, tokenizer, out)
+    original_state = NNTransformerParams.state
+    monkeypatch.setattr(NNTransformerParams, "state", lambda self: {**original_state(self), "qk_norm": True})
+    with pytest.raises(ValueError, match="write_hf_llama cannot express qk_norm"):
+        write_hf_llama(_net(), tokenizer, out)
+    monkeypatch.undo()
+    monkeypatch.setitem(sys.modules, "safetensors", None)
+    monkeypatch.setitem(sys.modules, "safetensors.torch", None)
+    with pytest.raises(
+        ImportError, match=re.escape('write_hf_llama needs safetensors: pip install "thekaveh-nnx[hub]"')
+    ):
+        write_hf_llama(_net(), tokenizer, out)
+    assert not out.exists()
+
+
+def test_an_export_into_an_existing_directory_keeps_other_files(tmp_path):
+    target = tmp_path / "llama"
+    target.mkdir()
+    (target / "README.md").write_text("keep me", encoding="utf-8")
+    write_hf_llama(_net(), _tokenizer(tmp_path), target)
+    assert sorted(p.name for p in target.iterdir()) == [
+        "README.md",
+        "config.json",
+        "generation_config.json",
+        "model.safetensors",
+        "tokenizer.json",
+        "tokenizer_config.json",
+    ]
+    assert not any(p.name.startswith(".nnx-hf-llama-") for p in tmp_path.iterdir())
+    assert (target / "README.md").read_text(encoding="utf-8") == "keep me"
+
+
+def test_a_generative_model_exports_its_network_and_tokenizer(tmp_path):
+    def build(tokenizer):
+        return GenerativeNNModel(
+            net_params=NNTransformerParams(
+                input_dim=64,
+                output_dim=64,
+                dropout_prob=0.0,
+                vocab_size=64,
+                n_layers=2,
+                n_heads=4,
+                d_model=32,
+                max_seq_len=16,
+            ),
+            params=NNModelParams(net=Nets.TRANSFORMER, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
+            tokenizer=tokenizer,
+        )
+
+    without = build(None)
+    with pytest.raises(ValueError, match="GenerativeNNModel.to_hf_llama requires a tokenizer"):
+        without.to_hf_llama(tmp_path / "none")
+    assert not (tmp_path / "none").exists()
+
+    with_tokenizer = build(_tokenizer(tmp_path))
+    out = with_tokenizer.to_hf_llama(tmp_path / "gen")
+    assert Path(out).is_absolute()
+    config = json.loads((Path(out) / "config.json").read_text(encoding="utf-8"))
+    assert config["model_type"] == "llama"

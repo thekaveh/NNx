@@ -6,6 +6,9 @@ Currently houses:
   ``TransformerNN``. Optional dep: ``pip install 'thekaveh-nnx[gguf-write]'``.
 * ``nnx.interop.ollama`` — Modelfile + GGUF bundle emitter for inspection
   or a runtime explicitly patched for ``nnx_transformer``.
+* ``nnx.interop.hf_llama`` — ``write_hf_llama``: a ``TransformerNN`` as a
+  Hugging Face ``LlamaForCausalLM`` checkpoint. Optional dep:
+  ``pip install 'thekaveh-nnx[hub]'``.
 
 Both submodules import lazily so that ``import nnx.interop`` works even
 when the optional ``gguf`` package isn't installed. The actual import
@@ -20,6 +23,7 @@ from __future__ import annotations
 # does the lazy ``import gguf`` and raises ImportError with install
 # instructions when the dep is missing.
 from .gguf import write_gguf
+from .hf_llama import write_hf_llama
 from .ollama import export_ollama_modelfile
 
-__all__ = ["write_gguf", "export_ollama_modelfile"]
+__all__ = ["write_gguf", "export_ollama_modelfile", "write_hf_llama"]
