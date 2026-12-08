@@ -121,6 +121,8 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **Hugging Face Llama export.** `nnx.interop.write_hf_llama(net, tokenizer, directory)` and `GenerativeNNModel.to_hf_llama(directory)` write a `TransformerNN` as a `LlamaForCausalLM` checkpoint that `transformers` loads with the same logits. Each head's query and key rows are reordered for Hugging Face's rotate-half RoPE. Needs the `hub` extra.
 
 - **Stock llama-architecture GGUF.** `write_gguf(..., architecture="llama")` writes llama.cpp's `llama` architecture: the same tensors (llama.cpp's `llama` RoPE rotates consecutive pairs, as `TransformerNN` does), plus `llama.vocab_size` and a token list padded with `[PAD<id>]` entries. The default stays `nnx_transformer`.
+- **Grouped-query attention for `TransformerNN`.** `NNTransformerParams(n_kv_heads=k)` (builder: `.kv_heads(k)`) projects `k` key/value heads, each shared by `n_heads // k` query heads, so the KV cache is `n_heads / k` times smaller. The field is left out of `state()` at its default, and `n_kv_heads=n_heads` is stored as the default, so existing run ids do not change. GGUF export writes the smaller K and V tensors and `head_count_kv`, `write_hf_llama` writes `num_key_value_heads`, and `PrefixTuner` refuses a GQA net.
+
 ## [0.5.0](https://github.com/thekaveh/NNx/compare/v0.4.4...v0.5.0) (2026-11-26)
 
 ### Changed

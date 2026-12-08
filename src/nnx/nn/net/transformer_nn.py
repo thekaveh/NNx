@@ -64,6 +64,7 @@ class TransformerNN(nn.Module):
                     causal=params.causal,
                     qk_norm=params.qk_norm,
                     attn_gate=params.attn_gate,
+                    n_kv_heads=params.n_kv_heads,
                 )
                 for _ in range(params.n_layers)
             ]
@@ -175,10 +176,10 @@ class TransformerNN(nn.Module):
             raise ValueError(f"past_kvs has {len(layer_kvs)} entries but model has {len(self.blocks)} layers")
 
         cached_lengths: list[int] = []
-        expected_heads = self.params.n_heads
-        if expected_heads is None:  # Constructor validation makes this unreachable.
+        if self.params.n_heads is None:  # Constructor validation makes this unreachable.
             raise RuntimeError("Transformer cache validation requires n_heads")
-        expected_head_dim = self.params.d_model // expected_heads
+        expected_heads = self.params.kv_heads  # the cache holds the key/value heads (FEAT-171)
+        expected_head_dim = self.params.d_model // self.params.n_heads
         expected_dtype = (
             torch.get_autocast_dtype(tokens.device.type)
             if torch.is_autocast_enabled(tokens.device.type)

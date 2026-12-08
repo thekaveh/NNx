@@ -176,7 +176,7 @@ def test_the_causal_lm_task_refuses_a_bidirectional_net():
     task.objective().check_run(causal, optimizers={}, callbacks=[])
 
 
-_PREFIX_REFUSED_OPTIONS = [("causal", False), ("qk_norm", True), ("attn_gate", "headwise")]
+_PREFIX_REFUSED_OPTIONS = [("causal", False), ("qk_norm", True), ("attn_gate", "headwise"), ("n_kv_heads", 2)]
 
 
 @pytest.mark.parametrize(("option", "value"), _PREFIX_REFUSED_OPTIONS)
@@ -332,3 +332,68 @@ def test_attn_gate_cached_decoding_matches_the_full_forward(kind):
             step, cache = net.forward_with_cache(tokens[:, index : index + 1], past_kvs=cache)
             pieces.append(step)
     torch.testing.assert_close(torch.cat(pieces, dim=1), full, rtol=1e-5, atol=1e-5)
+
+
+# ---------------- n_kv_heads (FEAT-171) ----------------
+
+
+def test_n_kv_heads_is_omitted_from_state_at_its_default_and_round_trips():
+    assert "n_kv_heads" not in _params().state()
+    assert _params(n_kv_heads=4).n_kv_heads is None
+    assert "n_kv_heads" not in _params(n_kv_heads=4).state()
+    gqa = _params(n_kv_heads=2)
+    assert gqa.state()["n_kv_heads"] == 2
+    assert gqa.kv_heads == 2
+    assert _params().kv_heads == 4
+    assert NNTransformerParams.from_state(gqa.state()) == gqa
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [(3, "requires n_kv_heads to divide n_heads"), (0, "n_kv_heads"), (2.0, "n_kv_heads"), (8, "divide")],
+)
+def test_n_kv_heads_must_be_a_positive_divisor_of_n_heads(value, message):
+    with pytest.raises(ValueError, match=message):
+        _params(n_kv_heads=value)
+
+
+def test_the_builder_kv_heads_setter_is_last_call_wins():
+    builder = NNTransformerParams.builder().vocab(32).layers(n=2, heads=4, d_model=32).context(max_seq_len=16)
+    assert builder.kv_heads(2).build().n_kv_heads == 2
+    assert "n_kv_heads" not in builder.kv_heads(2).kv_heads(None).build().state()
+
+
+def test_grouped_query_attention_equals_attention_with_repeated_key_value_heads():
+    torch.manual_seed(0)
+    gqa = MultiHeadCausalAttention(32, 4, 16, n_kv_heads=2).eval()
+    assert gqa.w_qkv.weight.shape == (64, 32)
+    wq, wk, wv = gqa.w_qkv.weight.detach().split([32, 16, 16], dim=0)
+
+    def repeat(w):  # key/value head g serves query heads 2g and 2g+1
+        return w.reshape(2, 8, 32).repeat_interleave(2, dim=0).reshape(32, 32)
+
+    mha = MultiHeadCausalAttention(32, 4, 16).eval()
+    with torch.no_grad():
+        mha.w_qkv.weight.copy_(torch.cat([wq, repeat(wk), repeat(wv)]))
+        mha.w_o.weight.copy_(gqa.w_o.weight)
+    x = torch.randn(2, 6, 32)
+    with torch.no_grad():
+        torch.testing.assert_close(gqa(x)[0], mha(x)[0], rtol=1e-5, atol=1e-6)
+
+
+def test_grouped_query_attention_caches_the_key_value_heads():
+    torch.manual_seed(0)
+    net = TransformerNN(_params(n_kv_heads=2)).eval()
+    tokens = torch.tensor([[3, 1, 4, 1, 5, 9, 2, 6]])
+    with torch.no_grad():
+        full = net(tokens)
+        logits, cache = net.forward_with_cache(tokens[:, :5])
+        assert cache[0][0].shape == (1, 2, 5, 8)
+        pieces = [logits]
+        for index in range(5, 8):
+            step, cache = net.forward_with_cache(tokens[:, index : index + 1], past_kvs=cache)
+            pieces.append(step)
+        torch.testing.assert_close(torch.cat(pieces, dim=1), full, rtol=1e-5, atol=1e-5)
+        wrong = [(torch.zeros(1, 4, 1, 8), torch.zeros(1, 4, 1, 8)) for _ in range(2)]
+        with pytest.raises(ValueError, match=re.escape("past_kvs layer 0 head count must be 2, got 4")):
+            net.forward_with_cache(tokens[:, :1], past_kvs=wrong)

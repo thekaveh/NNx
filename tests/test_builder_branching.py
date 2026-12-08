@@ -117,6 +117,7 @@ def _full_transformer(**overrides) -> NNTransformerParams:
         causal=False,
         qk_norm=True,
         attn_gate="headwise",
+        n_kv_heads=1,
     )
     kwargs.update(overrides)
     return NNTransformerParams(**kwargs)  # type: ignore[arg-type]

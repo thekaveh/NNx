@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Optional
 
 from ..._validation import plain_real, plain_str, require_count, require_finite_real, shown
 from ..enum.activations import Activations
@@ -73,6 +73,11 @@ class NNTransformerParams(NNParams):
     # "elementwise" (one gate per channel) or "headwise" (one per head).
     # Omitted from state() when "none".
     attn_gate: Literal["none", "elementwise", "headwise"] = "none"
+    # Key/value heads for grouped-query attention: each key/value head serves
+    # n_heads // n_kv_heads query heads, and the KV cache holds n_kv_heads
+    # heads. None (and a value equal to n_heads, normalized to None) is
+    # multi-head attention. Omitted from state() when None.
+    n_kv_heads: Optional[int] = None
 
     def __post_init__(self):
         # Initialize the base-class _dims slot first. We call the
@@ -121,6 +126,17 @@ class NNTransformerParams(NNParams):
         if not isinstance(self.attn_gate, str) or self.attn_gate not in ATTN_GATES:
             raise ValueError(f"NNTransformerParams.attn_gate must be one of {ATTN_GATES}, got {self.attn_gate!r}")
         object.__setattr__(self, "attn_gate", plain_str(self.attn_gate))
+        if self.n_kv_heads is not None:
+            n_kv_heads = require_count(
+                self.n_kv_heads, "n_kv_heads", owner="NNTransformerParams", minimum=0, exclusive_min=True
+            )
+            if self.n_heads % n_kv_heads != 0:
+                raise ValueError(
+                    f"NNTransformerParams requires n_kv_heads to divide n_heads, "
+                    f"got n_heads={self.n_heads}, n_kv_heads={n_kv_heads}"
+                )
+            # One spelling for multi-head attention keeps state() and the run id unique.
+            object.__setattr__(self, "n_kv_heads", None if n_kv_heads == self.n_heads else n_kv_heads)
         if self.d_model % self.n_heads != 0:
             raise ValueError(f"d_model={self.d_model} must be divisible by n_heads={self.n_heads}")
         # RoPE rotates pairs of head channels, so the head width must be
@@ -173,6 +189,8 @@ class NNTransformerParams(NNParams):
             d["qk_norm"] = self.qk_norm
         if self.attn_gate != "none":
             d["attn_gate"] = self.attn_gate
+        if self.n_kv_heads is not None:
+            d["n_kv_heads"] = self.n_kv_heads
         return d
 
     @staticmethod
@@ -224,7 +242,14 @@ class NNTransformerParams(NNParams):
             causal=state.get("causal", True),
             qk_norm=state.get("qk_norm", False),
             attn_gate=state.get("attn_gate", "none"),
+            n_kv_heads=state.get("n_kv_heads"),
         )
+
+    @property
+    def kv_heads(self) -> int:
+        """Key/value heads per block: `n_kv_heads`, or `n_heads` when None."""
+        assert self.n_heads is not None  # validated in __post_init__
+        return self.n_heads if self.n_kv_heads is None else self.n_kv_heads
 
     def __str__(self) -> str:
         return (

@@ -306,6 +306,9 @@ class MultiHeadCausalAttention(nn.Module):
     ``attn_gate`` multiplies the merged attention output by ``sigmoid(w_gate(x))`` before ``w_o``:
     ``"elementwise"`` gives ``w_gate`` ``d_model`` outputs (one gate per channel), ``"headwise"`` gives it
     ``n_heads`` outputs (one gate per head). ``x`` is this module's input.
+
+    ``n_kv_heads`` (grouped-query attention) projects ``n_kv_heads`` key and value heads; each serves
+    ``n_heads // n_kv_heads`` consecutive query heads. The KV cache holds the ``n_kv_heads`` heads.
     """
 
     # Class-level defaults: a module pickled whole before an option existed has no instance attribute and
@@ -313,6 +316,7 @@ class MultiHeadCausalAttention(nn.Module):
     causal: bool = True
     qk_norm: bool = False
     attn_gate: str = "none"
+    n_kv_heads: Optional[int] = None  # None: as many key/value heads as query heads
 
     def __init__(
         self,
@@ -325,6 +329,7 @@ class MultiHeadCausalAttention(nn.Module):
         causal: bool = True,
         qk_norm: bool = False,
         attn_gate: str = "none",
+        n_kv_heads: Optional[int] = None,
     ):
         super().__init__()
         if d_model % n_heads != 0:
@@ -339,9 +344,14 @@ class MultiHeadCausalAttention(nn.Module):
             raise ValueError(f"attn_gate must be 'none', 'elementwise' or 'headwise', got {attn_gate!r}")
         self.attn_gate = attn_gate
 
+        kv_heads = n_heads if n_kv_heads is None else n_kv_heads
+        if kv_heads <= 0 or n_heads % kv_heads != 0:
+            raise ValueError(f"n_kv_heads={n_kv_heads} must be a positive divisor of n_heads={n_heads}")
+        self.n_kv_heads = kv_heads
         # Fused QKV projection: 3x faster on small models than three separate
-        # Linear layers. bias=False matches LLaMA conventions.
-        self.w_qkv = nn.Linear(d_model, 3 * d_model, bias=False)
+        # Linear layers. bias=False matches LLaMA conventions. Rows are
+        # [Q (d_model) | K (kv_heads * head_dim) | V (kv_heads * head_dim)].
+        self.w_qkv = nn.Linear(d_model, d_model + 2 * kv_heads * self.head_dim, bias=False)
         self.w_o = nn.Linear(d_model, d_model, bias=False)
         self.rope = RoPE(dim=self.head_dim, max_seq_len=max_seq_len, base=rope_base)
         if qk_norm:
@@ -376,12 +386,14 @@ class MultiHeadCausalAttention(nn.Module):
             ``use_cache=False``.
         """
         b, t, _ = x.shape
-        qkv = self.w_qkv(x)  # (B, T, 3*d_model)
-        q, k, v = qkv.chunk(3, dim=-1)
-        # Reshape to (B, H, T, D_head).
+        kv_heads = self.n_heads if self.n_kv_heads is None else self.n_kv_heads
+        kv_dim = kv_heads * self.head_dim
+        qkv = self.w_qkv(x)  # (B, T, d_model + 2 * kv_dim)
+        q, k, v = qkv.split([self.d_model, kv_dim, kv_dim], dim=-1)
+        # Reshape to (B, H, T, D_head); K and V keep their kv_heads heads.
         q = q.view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
-        k = k.view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
-        v = v.view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
+        k = k.view(b, t, kv_heads, self.head_dim).transpose(1, 2)
+        v = v.view(b, t, kv_heads, self.head_dim).transpose(1, 2)
         if self.qk_norm:  # per-head RMSNorm before RoPE (Qwen3 order)
             q = self.q_norm(q)
             k = self.k_norm(k)
@@ -403,6 +415,14 @@ class MultiHeadCausalAttention(nn.Module):
             past_k, past_v = past_kv
             k = torch.cat([past_k, k], dim=-2)
             v = torch.cat([past_v, v], dim=-2)
+
+        # The cache holds the kv_heads heads; attention sees one key/value head per query head
+        # (query head h reads key/value head h // n_rep).
+        new_kv = (k, v) if use_cache else None
+        if kv_heads != self.n_heads:
+            n_rep = self.n_heads // kv_heads
+            k = k.repeat_interleave(n_rep, dim=1)
+            v = v.repeat_interleave(n_rep, dim=1)
 
         # The causal mask (FEAT-145). As many queries as keys (a full forward
         # or a prefill) is SDPA's own causal case, which keeps a fused kernel
@@ -433,7 +453,6 @@ class MultiHeadCausalAttention(nn.Module):
             attn_out = (attn_out.view(b, t, self.n_heads, self.head_dim) * gate).view(b, t, self.d_model)
         out = self.w_o(attn_out)
 
-        new_kv = (k, v) if use_cache else None
         return out, new_kv
 
 
@@ -457,6 +476,7 @@ class TransformerBlock(nn.Module):
         causal: bool = True,
         qk_norm: bool = False,
         attn_gate: str = "none",
+        n_kv_heads: Optional[int] = None,
     ):
         super().__init__()
         if d_model % n_heads != 0:
@@ -471,6 +491,7 @@ class TransformerBlock(nn.Module):
             causal=causal,
             qk_norm=qk_norm,
             attn_gate=attn_gate,
+            n_kv_heads=n_kv_heads,
         )
         self.norm2 = RMSNorm(d_model)
         self.ffn = SwiGLU(d_model=d_model, ffn_mult=ffn_mult)

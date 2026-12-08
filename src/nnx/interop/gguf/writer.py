@@ -282,7 +282,7 @@ def write_gguf(
             writer.add_embedding_length(params.d_model)
             writer.add_feed_forward_length(feed_forward_length)
             writer.add_head_count(n_heads)
-            writer.add_head_count_kv(n_heads)  # NNx is MHA (not GQA) — kv heads == q heads
+            writer.add_head_count_kv(params.kv_heads)  # n_kv_heads under GQA, else n_heads
             writer.add_layer_norm_rms_eps(1e-6)  # matches RMSNorm default in transformer_layers.py
             writer.add_rope_freq_base(params.rope_base)
             # The RoPE dimension count is the per-head dim (rotary is applied

@@ -55,6 +55,7 @@ class NNTransformerParamsBuilder:
         "causal",
         "qk_norm",
         "attn_gate",
+        "n_kv_heads",
     )
     # Configuration containers a branch owns (carried by `from_params`).
     _CONTAINER_FIELDS: ClassVar[tuple[str, ...]] = ("hidden_dims", "activations", "dropout_probs")
@@ -238,6 +239,19 @@ class NNTransformerParamsBuilder:
         followed by `.attn_gate("none")` leaves the dataclass at the default
         (which `state()` then omits)."""
         self._fields["attn_gate"] = kind
+        return self
+
+    def kv_heads(self, n: Optional[int]) -> NNTransformerParamsBuilder:
+        """Set the key/value head count for grouped-query attention
+        (`n_kv_heads`); it must divide the `heads` of `.layers()`. `None`
+        (or `n` equal to `heads`) is multi-head attention, the default. The
+        fluent contract is "last call wins" — `.kv_heads(2)` followed by
+        `.kv_heads(None)` leaves the dataclass at the default (which
+        `state()` then omits)."""
+        if n is None:
+            self._fields.pop("n_kv_heads", None)
+        else:
+            self._fields["n_kv_heads"] = n
         return self
 
     def build(self) -> NNTransformerParams:
