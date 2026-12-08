@@ -4662,6 +4662,7 @@ dev = [
     { name = "pytest-xdist" },
     { name = "ruff" },
     { name = "tensorboard" },
+    { name = "transformers" },
 ]
 docs = [
     { name = "cairosvg" },
@@ -4800,6 +4801,7 @@ requires-dist = [
     { name = "torchinfo", marker = "extra == 'viz'", specifier = ">=1.8.0" },
     { name = "torchvision", marker = "extra == 'vision'", specifier = ">=0.19" },
     { name = "tqdm", specifier = ">=4.66" },
+    { name = "transformers", marker = "extra == 'dev'", specifier = ">=5.0" },
     { name = "typesafe-sdk", marker = "extra == 'jev'", specifier = ">=0.7,<0.8" },
     { name = "wandb", marker = "extra == 'wandb'", specifier = ">=0.16" },
 ]

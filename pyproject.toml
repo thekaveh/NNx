@@ -126,6 +126,8 @@ dev = [
     "onnx>=1.15",          # exercises NNModel.to_onnx in tests
     # Runs exported graphs against the CPU model in tests (FEAT-006).
     "onnxruntime>=1.17",
+    # Loads write_hf_llama's checkpoints in tests (FEAT-174).
+    "transformers>=5.0",
 ]
 tensorboard = ["tensorboard>=2.15"]
 notebook = ["ipython>=8.0"]

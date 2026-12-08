@@ -311,3 +311,35 @@ See [Concepts §22](concepts.md#22-run-bundles-nnxbundles) and
   takes `(net_params, params)` keyword args at `__init__`. It also takes
   the keyword-only `module=` / `batch_adapter=` for your own modules. The
   mixin is purely additive. Existing code keeps working unchanged.
+
+## 5. Export a TransformerNN as a Hugging Face Llama checkpoint
+
+`nnx.interop.write_hf_llama` writes a `TransformerNN` and its tokenizer as a
+`transformers.LlamaForCausalLM` directory: `config.json` (with
+`"architectures": ["LlamaForCausalLM"]`), `model.safetensors`,
+`tokenizer.json`, `tokenizer_config.json` and `generation_config.json`.
+It needs the `hub` extra.
+
+```python
+from nnx.interop import write_hf_llama
+
+write_hf_llama(net, tokenizer, "out/llama-hf", dtype="bfloat16")
+# or, from a GenerativeNNModel with a tokenizer:
+model.to_hf_llama("out/llama-hf")
+```
+
+NNx rotates consecutive channel pairs of each attention head; Hugging Face's
+Llama rotates the two halves of the head. The export reorders each head's
+query and key rows so `transformers` computes the same logits; the tests
+check this within 1e-4.
+
+- The export refuses what `write_gguf` refuses (a PEFT adapter, an unbaked
+  prune mask, a legacy weight-norm hook, state the tensor map does not read),
+  and any `NNTransformerParams` option it cannot express.
+- `num_key_value_heads` equals `num_attention_heads`: `TransformerNN` uses
+  full multi-head attention.
+- Only `tokenizer.json` carries the tokenizer. NNx's `train_bpe` tokenizer
+  splits on whitespace, not GPT-2 bytes, so other runtimes that rebuild a
+  tokenizer from the vocabulary alone can tokenize text differently; feed
+  them token ids.
+- Loading the directory in vLLM, SGLang or MLX-LM is not tested here.

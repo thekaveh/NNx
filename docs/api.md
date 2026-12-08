@@ -840,6 +840,14 @@ optional at construction — train-time you can build the model
 first and attach the tokenizer later.
 ```
 
+##### `nnx.nn.generative_nn_model.GenerativeNNModel.to_hf_llama`
+
+```python
+nnx.nn.generative_nn_model.GenerativeNNModel.to_hf_llama(self, directory: 'str | os.PathLike', *, dtype: 'str' = 'float32') -> 'str'
+```
+
+Write this model as a Hugging Face ``LlamaForCausalLM`` directory (see `nnx.interop.write_hf_llama`).
+
 ##### `nnx.nn.generative_nn_model.GenerativeNNModel.generate`
 
 ```python
@@ -18483,6 +18491,40 @@ Raises:
         changes the outputs).
     ImportError: when ``gguf`` is not installed, or the quantization
         needs ``llama-quantize``.
+```
+
+
+#### `nnx.interop.hf_llama.write_hf_llama`
+
+```python
+nnx.interop.hf_llama.write_hf_llama(transformer_nn: 'TransformerNN', tokenizer: 'NNTokenizerParams', out_dir: 'str | os.PathLike', *, dtype: 'str' = 'float32') -> 'str'
+```
+
+Write a TransformerNN + tokenizer as a Hugging Face ``LlamaForCausalLM`` directory.
+
+**Details**
+
+```text
+Args:
+    transformer_nn: the network. Its query/key rows are reordered for
+        Hugging Face's rotate-half RoPE; every other weight is copied.
+    tokenizer: an ``NNTokenizerParams`` (or a ``tokenizers.Tokenizer``)
+        with at most ``vocab_size`` tokens. ``<bos>``, ``<eos>``,
+        ``<unk>`` and ``<pad>`` become the special tokens when present.
+    out_dir: the checkpoint directory. Existing files of the same names
+        are replaced; other files are kept.
+    dtype: ``"float32"``, ``"float16"`` or ``"bfloat16"`` weights.
+
+Returns:
+    The absolute path of the directory.
+
+Raises:
+    TypeError: ``transformer_nn`` is not a ``TransformerNN``, or
+        ``map_tensors`` refuses it (the message wraps its reason).
+    ValueError: an unknown ``dtype``; a ``TransformerNN`` option this
+        format cannot express; a tokenizer larger than ``vocab_size``.
+    ImportError: ``safetensors`` is missing (the ``hub`` extra).
+    Nothing is written on any refusal.
 ```
 
 

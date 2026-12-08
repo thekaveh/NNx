@@ -9,6 +9,7 @@ on top.
 from __future__ import annotations
 
 import inspect
+import os
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Optional, Union, cast
@@ -98,6 +99,17 @@ class GenerativeNNModel(NNModel):
         if not filename or filename in (".", "..") or Path(filename).name != filename or "\\" in filename:
             raise ValueError(f"the artifact's tokenizer filename must be a plain file name, got {filename!r}")
         return {"tokenizer": NNTokenizerParams.from_state({"path": str(Path(config_directory) / filename)})}
+
+    def to_hf_llama(self, directory: str | os.PathLike, *, dtype: str = "float32") -> str:
+        """Write this model as a Hugging Face ``LlamaForCausalLM`` directory (see :func:`nnx.interop.write_hf_llama`)."""
+        if self.tokenizer is None:
+            raise ValueError(
+                "GenerativeNNModel.to_hf_llama requires a tokenizer. "
+                "Construct with `GenerativeNNModel(..., tokenizer=NNTokenizerParams.of(tk, path))`."
+            )
+        from ..interop.hf_llama import write_hf_llama
+
+        return write_hf_llama(cast(Any, self.net), self.tokenizer, directory, dtype=dtype)
 
     # ---------- generate ----------
 

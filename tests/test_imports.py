@@ -313,6 +313,7 @@ def test_interop_subpackage_imports():
 
     assert hasattr(interop, "write_gguf")
     assert hasattr(interop, "export_ollama_modelfile")
+    assert hasattr(interop, "write_hf_llama")
     assert hasattr(ollama, "export_ollama_modelfile")
     assert hasattr(writer, "write_gguf")
     assert hasattr(tensor_name_map, "map_tensors")
