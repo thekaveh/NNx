@@ -18302,6 +18302,129 @@ Raises:
 ```
 
 
+#### `nnx.paradigms.dpo_objective`
+
+```python
+module nnx.paradigms.dpo_objective
+```
+
+The DPO loss family as an objective.
+
+**Details**
+
+```text
+:func:`~nnx.paradigms.dpo_train_step_factory` is an imperative step: the
+sigmoid loss only, full precision only, no gradient accumulation.
+:func:`dpo_objective` describes the same preference loss, and its
+variants, as an objective (``nnx.objectives``), so the shared update
+engine owns the update: gradient accumulation, mixed precision, gradient
+clipping and the non-finite policy work as for any objective::
+
+    reference = copy.deepcopy(policy)  # before training
+    policy.train(params=NNTrainParams(...), objective=dpo_objective(reference, pad_token_id=pad))
+
+Each microbatch is ``(prompt_ids, chosen_ids, rejected_ids)``, as
+:class:`nnx.NNPreferenceDataset` yields it. The policy scores the chosen
+and the rejected responses in **one** forward over the stacked
+``[chosen; rejected]`` rows, and the reference in one more. With
+``Δ = (log π(y_w|x) − log π_ref(y_w|x)) − (log π(y_l|x) − log π_ref(y_l|x))``
+(summed response log-probabilities), ``n_w`` / ``n_l`` the chosen / rejected token counts,
+``β = beta`` and ``ε = label_smoothing``, each row's loss is:
+
+==================  ===========================================================
+``loss_type``       per-row loss
+==================  ===========================================================
+``"sigmoid"``       ``−(1 − ε)·log σ(βΔ) − ε·log σ(−βΔ)`` (DPO; cDPO when ε > 0)
+``"hinge"``         ``max(0, 1 − βΔ)`` (SLiC)
+``"ipo"``           ``(Δ_w/n_w − Δ_l/n_l − 1/(2β))²`` (IPO)
+``"robust"``        ``(−(1 − ε)·log σ(βΔ) + ε·log σ(−βΔ)) / (1 − 2ε)`` (rDPO)
+``"sigmoid_norm"``  ``−log σ(β·(Δ_w/n_w − Δ_l/n_l))``
+``"simpo"``         ``−log σ(β·(log π(y_w|x)/n_w − log π(y_l|x)/n_l) − γ)``
+``"orpo"``          ``−log π(y_w|x)/n_w − β·log σ(log odds_w − log odds_l)``
+==================  ===========================================================
+
+with ``Δ_w`` / ``Δ_l`` the chosen / rejected log-ratio and, for ORPO,
+``log odds = a − log(1 − exp(a))`` of the mean token log-probability
+``a = log π(y|x)/n``. ``"simpo"`` and ``"orpo"`` use no reference.
+``rpo_alpha > 0`` adds ``rpo_alpha · (−log π(y_w|x)/n_w)`` per row (RPO).
+```
+
+
+#### `nnx.paradigms.dpo_objective.dpo_objective`
+
+```python
+nnx.paradigms.dpo_objective.dpo_objective(ref_model: 'Optional[NNModel]' = None, *, loss_type: 'DPOLossType' = 'sigmoid', beta: 'float' = 0.1, label_smoothing: 'float' = 0.0, rpo_alpha: 'float' = 0.0, simpo_gamma: 'float' = 0.5, pad_token_id: 'Optional[int]' = None, prompt_packing: 'bool' = True, nonfinite: 'str' = 'fail') -> 'DPOObjective'
+```
+
+The DPO loss family (DPO, cDPO, IPO, rDPO, SLiC hinge, SimPO, ORPO, RPO) as an objective.
+
+**Details**
+
+```text
+Args:
+    ref_model: the frozen reference policy, a model kept apart from the
+        policy (``copy.deepcopy(policy)`` before training). Required for
+        every ``loss_type`` but ``"simpo"`` and ``"orpo"``, which take
+        ``None``. Frozen by ``check_run`` and checkpointed once per run
+        as the component ``"dpo.reference"``.
+    loss_type: one of :data:`DPO_LOSS_TYPES` (see the module table).
+    beta: the inverse temperature ``β`` (> 0).
+    label_smoothing: ``ε`` in ``[0, 0.5)``, for ``"sigmoid"`` (cDPO) and
+        ``"robust"`` only.
+    rpo_alpha: weight (≥ 0) of the length-normalised chosen NLL term
+        ``"rpo_nll"``; not with ``"orpo"``.
+    simpo_gamma: SimPO's target margin ``γ`` (≥ 0), read by
+        ``"simpo"`` only.
+    pad_token_id: the padding id of the batches; ``None`` when nothing
+        is padded.
+    prompt_packing: the response layout, as in
+        :func:`~nnx.paradigms.dpo_train_step_factory`.
+    nonfinite: the update engine's policy for a non-finite loss or
+        gradient (``"fail"`` or ``"skip"``).
+
+Returns:
+    A :class:`DPOObjective` returning the loss term ``"preference"``
+    (and ``"rpo_nll"`` when ``rpo_alpha > 0``), each normalised by the
+    number of pairs, with the record's ``reward_chosen``,
+    ``reward_rejected``, ``reward_accuracy`` and ``reward_margin``.
+
+Raises:
+    ValueError: for an unknown ``loss_type``; a ``ref_model`` with
+        ``"simpo"`` or ``"orpo"``; a ``beta``, ``label_smoothing``,
+        ``rpo_alpha``, ``simpo_gamma``, ``pad_token_id`` or
+        ``prompt_packing`` outside its domain; ``label_smoothing`` with a
+        loss other than ``"sigmoid"`` or ``"robust"``; ``rpo_alpha``
+        with ``"orpo"``.
+    TypeError: if a reference-based ``loss_type`` gets a ``ref_model``
+        without a ``net`` module.
+```
+
+
+#### `nnx.paradigms.dpo_objective.DPOObjective`
+
+```python
+class nnx.paradigms.dpo_objective.DPOObjective(ref_model: 'Optional[NNModel]' = None, *, loss_type: 'DPOLossType' = 'sigmoid', beta: 'float' = 0.1, label_smoothing: 'float' = 0.0, rpo_alpha: 'float' = 0.0, simpo_gamma: 'float' = 0.5, pad_token_id: 'Optional[int]' = None, prompt_packing: 'bool' = True, nonfinite: 'str' = 'fail') -> 'None'
+```
+
+The DPO loss family as an objective (see `dpo_objective`).
+
+##### `nnx.paradigms.dpo_objective.DPOObjective.spec`
+
+```python
+nnx.paradigms.dpo_objective.DPOObjective.spec(self) -> 'dict[str, Any]'
+```
+
+The hyperparameters that define the loss (FIX-161 (#1180)'s run-id spec): ``loss_type`` and ``beta`` always, the others only when not at their default.
+
+##### `nnx.paradigms.dpo_objective.DPOObjective.check_run`
+
+```python
+nnx.paradigms.dpo_objective.DPOObjective.check_run(self, model: 'NNModel', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
+```
+
+Refuse, before any run is reserved or anything is frozen, a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
+
+
 ## 15. Embeddings (`nnx.embeddings`)
 
 ### 15.1. Embedding classes

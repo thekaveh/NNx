@@ -1013,3 +1013,329 @@ def test_response_logprobs_is_exported():
 
     assert nnx.response_logprobs is nnx.paradigms.response_logprobs is response_logprobs
     assert "response_logprobs" in nnx.__all__ and "response_logprobs" in nnx.paradigms.__all__
+
+
+# ---------- the DPO loss family as an objective (FEAT-181) ----------
+
+
+def _objective_fit(policy, loader, objective, *, n_epochs=2, accumulate=1, lr=0.05):
+    return policy.train(
+        params=NNTrainParams(
+            n_epochs=n_epochs,
+            seed=0,
+            overwrite_existing=True,
+            train_loader=loader,
+            optim=NNOptimParams(
+                name=Optims.SGD, max_lr=lr, momentum=0.0, weight_decay=0.0, accumulate_grad_batches=accumulate
+            ),
+        ),
+        objective=objective,
+    )
+
+
+def _objective_result(objective, policy, batch):
+    from nnx.objectives import ObjectiveContext
+
+    return objective(ObjectiveContext(model=policy, batch=batch, epoch_idx=0, batch_idx=0))
+
+
+def _formula_losses(pc, pr, rc, rr, lc, lr, *, loss_type, beta=0.1, eps=0.0, gamma=0.5, alpha=0.0):
+    """The per-row losses of the roadmap study's preference core, written out
+    independently of nnx (TRL 1.19's formulas; cDPO and RPO as in their papers)."""
+    import torch.nn.functional as F
+
+    nll_c = -pc / lc
+    if loss_type == "simpo":
+        return -F.logsigmoid(beta * (pc / lc - pr / lr) - gamma)
+    if loss_type == "orpo":
+        ac, ar = pc / lc, pr / lr
+        log1mexp = lambda x: torch.log(-torch.expm1(x.clamp(max=-1e-7)))  # noqa: E731
+        return nll_c - beta * F.logsigmoid((ac - ar) - (log1mexp(ac) - log1mexp(ar)))
+    cl, rl = pc - rc, pr - rr
+    if loss_type in ("ipo", "sigmoid_norm"):
+        cl, rl = cl / lc, rl / lr
+    h = beta * (cl - rl)
+    loss = {
+        "sigmoid": lambda: -(1 - eps) * F.logsigmoid(h) - eps * F.logsigmoid(-h),
+        "sigmoid_norm": lambda: -F.logsigmoid(h),
+        "robust": lambda: (-(1 - eps) * F.logsigmoid(h) + eps * F.logsigmoid(-h)) / (1 - 2 * eps),
+        "ipo": lambda: ((cl - rl) - 1 / (2 * beta)) ** 2,
+        "hinge": lambda: torch.relu(1 - h),
+    }[loss_type]()
+    return loss + alpha * nll_c
+
+
+def test_dpo_objective_sigmoid_trains_exactly_like_the_factory(tmp_path, monkeypatch):
+    """FEAT-181: the default objective follows dpo_train_step_factory's
+    trajectory: same weights after 2 epochs, within 1e-6."""
+    from nnx import dpo_objective
+
+    monkeypatch.chdir(tmp_path)
+    tokenizer = _make_tokenizer(tmp_path)
+    set_seed(0)
+    base = _make_model(tokenizer)
+    loader = _preference_loader(tokenizer, n_pairs=8, batch_size=4)
+
+    by_factory, by_objective = copy.deepcopy(base), copy.deepcopy(base)
+    factory_ref, objective_ref = copy.deepcopy(base), copy.deepcopy(base)
+    by_factory.train(
+        params=NNTrainParams(
+            n_epochs=2,
+            seed=0,
+            overwrite_existing=True,
+            train_loader=loader,
+            optim=NNOptimParams(name=Optims.SGD, max_lr=0.05, momentum=0.0, weight_decay=0.0),
+        ),
+        train_step_fn=dpo_train_step_factory(factory_ref, beta=0.1, pad_token_id=1),
+    )
+    _objective_fit(by_objective, loader, dpo_objective(objective_ref, beta=0.1, pad_token_id=1))
+    moved = False
+    for key, value in by_factory.net.state_dict().items():
+        torch.testing.assert_close(by_objective.net.state_dict()[key], value, rtol=0.0, atol=1e-6)
+        moved = moved or not torch.equal(value, base.net.state_dict()[key])
+    assert moved
+
+
+@pytest.mark.parametrize(
+    ("loss_type", "kwargs"),
+    [
+        ("sigmoid", {}),
+        ("sigmoid", {"label_smoothing": 0.2}),
+        ("hinge", {}),
+        ("ipo", {}),
+        ("robust", {"label_smoothing": 0.2}),
+        ("sigmoid_norm", {}),
+        ("sigmoid", {"rpo_alpha": 0.5}),
+        ("simpo", {"beta": 2.0, "simpo_gamma": 0.5}),
+        ("orpo", {}),
+    ],
+    ids=["sigmoid", "cdpo", "hinge", "ipo", "robust", "sigmoid_norm", "rpo", "simpo", "orpo"],
+)
+def test_dpo_objective_losses_follow_the_formulas(loss_type, kwargs, tmp_path):
+    """FEAT-181: every loss type equals its formula, computed from separate
+    chosen and rejected forwards (the objective stacks them in one)."""
+    from nnx import dpo_objective
+    from nnx.paradigms.dpo import _response_logprobs
+
+    tokenizer = _make_tokenizer(tmp_path)
+    set_seed(0)
+    policy, ref_model = _make_model(tokenizer), _make_model(tokenizer)
+    P, C, R = next(iter(_preference_loader(tokenizer, n_pairs=8, batch_size=8)))
+    C = C[:, :5]  # chosen and rejected of different widths: the objective pads the narrower one
+    reference_free = loss_type in ("simpo", "orpo")
+    objective = dpo_objective(None if reference_free else ref_model, loss_type=loss_type, pad_token_id=1, **kwargs)
+    objective.check_run(policy, optimizers={}, callbacks=[])
+    result = _objective_result(objective, policy, (P, C, R))
+
+    score = lambda net, Y: _response_logprobs(net, P, Y, pad_token_id=1, prompt_packing=True)  # noqa: E731
+    with torch.no_grad():
+        pc, pr = score(policy.net.eval(), C), score(policy.net, R)
+        rc, rr = (None, None) if reference_free else (score(ref_model.net, C), score(ref_model.net, R))
+    lc, lr = (C != 1).sum(1).float(), (R != 1).sum(1).float()
+    beta = kwargs.get("beta", 0.1)
+    expected = _formula_losses(
+        pc,
+        pr,
+        rc,
+        rr,
+        lc,
+        lr,
+        loss_type=loss_type,
+        beta=beta,
+        eps=kwargs.get("label_smoothing", 0.0),
+        gamma=kwargs.get("simpo_gamma", 0.5),
+        alpha=kwargs.get("rpo_alpha", 0.0),
+    ).mean()
+    torch.testing.assert_close(torch.tensor(result.loss()), expected, rtol=0.0, atol=1e-6)
+    assert [term.name for term in result.terms] == (
+        ["preference", "rpo_nll"] if "rpo_alpha" in kwargs else ["preference"]
+    )
+    assert set(result.record.extra) == {"reward_chosen", "reward_rejected", "reward_accuracy", "reward_margin"}
+
+
+def test_dpo_objective_runs_one_forward_per_model(tmp_path):
+    """FEAT-181: the chosen and rejected responses are scored in one
+    policy forward and one reference forward (the factory runs four)."""
+    from nnx import dpo_objective
+
+    tokenizer = _make_tokenizer(tmp_path)
+    set_seed(0)
+    policy, ref_model = _make_model(tokenizer), _make_model(tokenizer)
+    calls = {"policy": [], "reference": []}
+    policy.net.register_forward_hook(lambda m, i, o: calls["policy"].append(tuple(i[0].shape)))
+    ref_model.net.register_forward_hook(lambda m, i, o: calls["reference"].append(tuple(i[0].shape)))
+    objective = dpo_objective(ref_model, pad_token_id=1)
+    objective.check_run(policy, optimizers={}, callbacks=[])
+    _objective_result(objective, policy, next(iter(_preference_loader(tokenizer, n_pairs=4, batch_size=4))))
+    assert calls == {"policy": [(8, 16)], "reference": [(8, 16)]}
+
+
+def test_dpo_objective_accumulates_exactly(tmp_path, monkeypatch):
+    """FEAT-181: two microbatches of 4 pairs under accumulate_grad_batches=2
+    train exactly like one batch of 8 (the factory refuses accumulation)."""
+    from nnx import dpo_objective
+
+    monkeypatch.chdir(tmp_path)
+    tokenizer = _make_tokenizer(tmp_path)
+    set_seed(0)
+    base = _make_model(tokenizer)
+    P, C, R = next(iter(_preference_loader(tokenizer, n_pairs=8, batch_size=8)))
+    split, whole = copy.deepcopy(base), copy.deepcopy(base)
+    _objective_fit(
+        split,
+        DataLoader(TensorDataset(P, C, R), batch_size=4),
+        dpo_objective(copy.deepcopy(base), pad_token_id=1),
+        n_epochs=1,
+        accumulate=2,
+    )
+    _objective_fit(
+        whole,
+        DataLoader(TensorDataset(P, C, R), batch_size=8),
+        dpo_objective(copy.deepcopy(base), pad_token_id=1),
+        n_epochs=1,
+    )
+    for key, value in whole.net.state_dict().items():
+        torch.testing.assert_close(split.net.state_dict()[key], value, rtol=0.0, atol=1e-6)
+
+
+def test_dpo_objective_trains_under_bfloat16(tmp_path, monkeypatch):
+    """FEAT-181: a bf16 policy trains (the factory raises PrecisionUnsupportedError);
+    the reference runs in its own precision and stays unchanged."""
+    from nnx import PrecisionPolicy, dpo_objective
+
+    monkeypatch.chdir(tmp_path)
+    tokenizer = _make_tokenizer(tmp_path)
+    set_seed(0)
+    ref_model = _make_model(tokenizer)
+    policy = GenerativeNNModel(
+        net_params=ref_model.net_params,
+        params=NNModelParams(
+            net=Nets.TRANSFORMER, device=Devices.CPU, loss=Losses.CROSS_ENTROPY, precision=PrecisionPolicy("bf16")
+        ),
+        tokenizer=tokenizer,
+    )
+    before = {k: v.clone() for k, v in ref_model.net.state_dict().items()}
+    run = _objective_fit(
+        policy,
+        _preference_loader(tokenizer, n_pairs=8, batch_size=4),
+        dpo_objective(ref_model, pad_token_id=1),
+        accumulate=2,
+    )
+    assert run is not None
+    for key, value in ref_model.net.state_dict().items():
+        assert torch.equal(value, before[key]), key
+    assert not any(p.requires_grad for p in ref_model.net.parameters())
+
+
+def test_dpo_objective_checkpoints_its_reference_once(tmp_path, monkeypatch):
+    """FEAT-181: the reference is the component "dpo.reference", written once
+    per run (FEAT-185 (#1233)); a reference-free loss registers none."""
+    import os
+
+    from nnx import ComponentRegistry, dpo_objective
+
+    monkeypatch.chdir(tmp_path)
+    tokenizer = _make_tokenizer(tmp_path)
+    set_seed(0)
+    policy, ref_model = _make_model(tokenizer), _make_model(tokenizer)
+    objective = dpo_objective(ref_model, pad_token_id=1)
+    assert ComponentRegistry.discover(objective).names == ("dpo.reference",)
+    assert ComponentRegistry.discover(dpo_objective(loss_type="simpo", pad_token_id=1)).names == ()
+    run = _objective_fit(policy, _preference_loader(tokenizer, n_pairs=4, batch_size=4), objective, n_epochs=1)
+    assert os.path.isfile(os.path.join("runs", run.id, "components", "dpo.reference.pt"))
+
+
+def test_dpo_objective_refuses_a_reference_inside_the_policy_before_any_run(tmp_path, monkeypatch):
+    from nnx import dpo_objective
+
+    monkeypatch.chdir(tmp_path)
+    tokenizer = _make_tokenizer(tmp_path)
+    policy = _make_model(tokenizer)
+    with pytest.raises(
+        ValueError, match=r"the reference model must not be part of model\.net \(it is model\.net itself\)"
+    ):
+        _objective_fit(
+            policy, _preference_loader(tokenizer, n_pairs=4, batch_size=4), dpo_objective(policy, pad_token_id=1)
+        )
+    assert all(p.requires_grad for p in policy.net.parameters())
+    assert not (tmp_path / "runs").exists()
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "message"),
+    [
+        (
+            {"loss_type": "kto"},
+            ValueError,
+            r"loss_type must be one of sigmoid, hinge, ipo, robust, sigmoid_norm, simpo, orpo, got 'kto'",
+        ),
+        (
+            {"ref_model": None},
+            TypeError,
+            r"loss_type='sigmoid' needs an NNModel reference \(a model with a net\), got NoneType",
+        ),
+        ({"loss_type": "simpo"}, ValueError, r"loss_type='simpo' uses no reference model: pass ref_model=None"),
+        ({"beta": 0.0}, ValueError, r"beta must be a finite positive number, got 0\.0"),
+        ({"label_smoothing": 0.5}, ValueError, r"label_smoothing must be in \[0, 0\.5\), got 0\.5"),
+        (
+            {"loss_type": "ipo", "label_smoothing": 0.1},
+            ValueError,
+            r"label_smoothing applies to loss_type 'sigmoid' or 'robust' only, got 'ipo'",
+        ),
+        ({"rpo_alpha": -1.0}, ValueError, r"rpo_alpha must be a finite non-negative number, got -1\.0"),
+        (
+            {"ref_model": None, "loss_type": "orpo", "rpo_alpha": 1.0},
+            ValueError,
+            r"rpo_alpha does not apply to loss_type 'orpo'",
+        ),
+        ({"simpo_gamma": float("nan")}, ValueError, r"dpo_objective requires simpo_gamma to be finite >= 0, got nan"),
+        ({"pad_token_id": -1}, ValueError, r"pad_token_id"),
+        ({"prompt_packing": 1}, ValueError, r"prompt_packing to be a bool, got 1 of type int"),
+    ],
+    ids=[
+        "loss",
+        "no-ref",
+        "ref-free",
+        "beta",
+        "smoothing",
+        "smoothing-loss",
+        "rpo",
+        "rpo-orpo",
+        "gamma",
+        "pad",
+        "packing",
+    ],
+)
+def test_dpo_objective_refuses_bad_arguments(kwargs, error, message, tmp_path):
+    from nnx import dpo_objective
+
+    arguments = {"ref_model": _make_model(_make_tokenizer(tmp_path))} | kwargs
+    with pytest.raises(error, match=message):
+        dpo_objective(**arguments)
+
+
+def test_dpo_objective_refuses_unequal_widths_without_a_pad_id(tmp_path):
+    from nnx import dpo_objective
+
+    tokenizer = _make_tokenizer(tmp_path)
+    policy, ref_model = _make_model(tokenizer), _make_model(tokenizer)
+    objective = dpo_objective(ref_model, prompt_packing=False)
+    batch = (torch.tensor([[5, 6]]), torch.tensor([[7, 8, 9]]), torch.tensor([[7, 8]]))
+    with pytest.raises(
+        ValueError, match=r"needs pad_token_id when chosen_ids and rejected_ids have different widths \(3 and 2\)"
+    ):
+        _objective_result(objective, policy, batch)
+
+
+def test_dpo_objective_spec_omits_defaults():
+    """FEAT-181: the spec FIX-161 (#1180) records in the run id names loss_type and
+    beta, and any other hyperparameter only when it is not at its default."""
+    from nnx import dpo_objective
+
+    assert dpo_objective(loss_type="simpo").spec() == {"loss_type": "simpo", "beta": 0.1}
+    assert dpo_objective(loss_type="orpo", beta=0.2, pad_token_id=1, prompt_packing=False).spec() == {
+        "loss_type": "orpo",
+        "beta": 0.2,
+        "pad_token_id": 1,
+        "prompt_packing": False,
+    }
