@@ -4508,9 +4508,10 @@ class NNModel(_HubMixinBase):
                 uses the `torch.export`-based exporter (torch>=2.5; supports
                 >2 GB models via external data), which requires `onnxscript`
                 (`pip install thekaveh-nnx[onnx-dynamo]`). Executed ONNX
-                Runtime parity is tested only for a 4-8-2 ``FeedFwdNN`` under
-                each exporter (``nnx.export_conformance``); other networks
-                have no executed-parity test.
+                Runtime parity is tested for a 4-8-2 ``FeedFwdNN`` and one small
+                ``TransformerNN`` and ``ConvNN`` configuration under each exporter
+                (``nnx.export_conformance``); other configurations have no
+                executed-parity test.
 
         Returns the path written. Network is put in eval mode for tracing.
         A network that declares ``onnx_export_unsupported`` (a graph

@@ -61,7 +61,7 @@ def _runtime(profile: str = "feedfwd-fp32-torchscript") -> None:
 # --- AC2 / AC3: parity under both exporters, shape cases -------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", sorted(PROFILES))
+@pytest.mark.parametrize("name", ["feedfwd-fp32-dynamo", "feedfwd-fp32-torchscript"])
 def test_both_exporters_match_native_logits_in_onnx_runtime(name, tmp_path):
     _runtime(name)
     record = run_profile(name, tmp_path)
@@ -80,6 +80,52 @@ def test_both_exporters_match_native_logits_in_onnx_runtime(name, tmp_path):
     weights = torch.cat([p.detach().reshape(-1) for p in net.parameters()])
     assert weights.abs().min() > 0 and weights.unique().numel() == weights.numel()
     assert conformance._weights_digest(net) == record["config"]["weights_sha256"]
+
+
+@pytest.mark.parametrize(
+    ("name", "signature", "logits", "opset"),
+    [
+        (
+            "transformer-fp32-torchscript",
+            {"name": "tokens", "dtype": "int64", "shape": ["batch", 8]},
+            ["batch", 8, 32],
+            17,
+        ),
+        ("transformer-fp32-dynamo", {"name": "tokens", "dtype": "int64", "shape": ["batch", 8]}, ["batch", 8, 32], 18),
+        ("conv-fp32-torchscript", {"name": "features", "dtype": "float", "shape": ["batch", 64]}, ["batch", 3], 17),
+        ("conv-fp32-dynamo", {"name": "features", "dtype": "float", "shape": ["batch", 64]}, ["batch", 3], 17),
+    ],
+)
+def test_transformer_and_conv_profiles_match_native_logits_in_onnx_runtime(name, signature, logits, opset, tmp_path):
+    _runtime(name)
+    record = run_profile(name, tmp_path)
+    validate_record(record)
+    assert record["status"] == "passed" and record["failure"] is None and record["level"] == "executed", record
+    detail = record["stages"]["check"]["detail"]
+    assert detail["inputs"] == [signature]
+    assert detail["outputs"] == [{"name": "logits", "dtype": "float", "shape": logits}]
+    assert record["opset"] == {"requested": opset, "model": {"ai.onnx": opset}}
+    matched = [case for case in record["input_cases"] if case["expect"] == "match"]
+    assert [case["shape"][0] for case in matched] == [1, 2, 3, 7]
+    assert all(case["outcome"] == "match" for case in matched)
+    (wrong,) = [case for case in record["input_cases"] if case["expect"] == "rejected"]
+    assert wrong["shape"] == [3, signature["shape"][1] + 1] and wrong["outcome"] == "rejected" and wrong["passed"]
+    model = conformance.TRANSFORMER_MODEL if name.startswith("transformer") else conformance.CONV_MODEL
+    assert {k: v for k, v in record["config"].items() if k != "weights_sha256"} == dict(model)
+    assert conformance._weights_digest(conformance.build_model(model).net) == record["config"]["weights_sha256"]
+
+
+def test_a_transformer_or_conv_profile_may_change_only_its_weights():
+    from nnx.export_conformance import CONV_MODEL, TRANSFORMER_MODEL
+
+    Profile(
+        "reseeded", "torchscript", model={**TRANSFORMER_MODEL, "weights": {**TRANSFORMER_MODEL["weights"], "seed": 3}}
+    )
+    for model in ({**TRANSFORMER_MODEL, "d_model": 32}, {**CONV_MODEL, "conv_channels": [8]}):
+        with pytest.raises(ConformanceError, match="only the weights' seed and std may differ"):
+            Profile("custom", "torchscript", model=model)
+    with pytest.raises(ConformanceError, match="holds exactly"):
+        Profile("custom", "torchscript", model={**TRANSFORMER_MODEL, "input_dim": 4})
 
 
 def test_the_weights_digest_of_fp32_weights_keeps_its_format():

@@ -207,8 +207,9 @@ clipping.
   `DeprecationWarning`. `dynamo=True` uses the `torch.export`-based
   exporter, which also needs `onnxscript` (`onnx-dynamo` extra).
   `nnx.export_conformance` checks numerical parity in ONNX Runtime
-  (`onnx-runtime` extra) for one 4-8-2 `FeedFwdNN` under each exporter;
-  no other network has an executed-parity test. See
+  (`onnx-runtime` extra) for a 4-8-2 `FeedFwdNN` and one small `TransformerNN` and `ConvNN`
+  configuration under each exporter; other configurations have no
+  executed-parity test. See
   [Export conformance](export-conformance.md).
 - **Experimental GGUF** (`gguf-write` extra). `nnx.interop.write_gguf` writes an NNx-tagged GGUF file by default, which stock llama.cpp, Ollama and LM Studio do not implement, or llama.cpp's stock `llama` architecture with `architecture="llama"`. See [Experimental GGUF export](gguf.md).
 - **Embeddings** (`embeddings` extra). `nnx.embeddings` trains a text embedder

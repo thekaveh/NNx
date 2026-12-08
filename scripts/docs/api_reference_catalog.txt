@@ -1092,7 +1092,7 @@ Walkthrough and stock-runtime limitations at [Experimental GGUF export](gguf.md)
 
 ### 16.2. ONNX export conformance (`nnx.export_conformance`)
 
-Executable profiles that separate structural validity from numerical parity: `FeedFwdNN` 4-8-2 FP32 under both exporters, run in ONNX Runtime on CPU, with every stage's outcome and the evidence recorded. Walkthrough, failure classes and exit codes at [Export conformance](export-conformance.md). Opt-in via `pip install "thekaveh-nnx[onnx-runtime,onnx-dynamo]"`; `python scripts/check_export_conformance.py --output conformance.json` runs both profiles.
+Executable profiles that separate structural validity from numerical parity: a 4-8-2 `FeedFwdNN` and small `TransformerNN` and `ConvNN` configurations, FP32, under both exporters, run in ONNX Runtime on CPU, with every stage's outcome and the evidence recorded. Walkthrough, failure classes and exit codes at [Export conformance](export-conformance.md). Opt-in via `pip install "thekaveh-nnx[onnx-runtime,onnx-dynamo]"`; `python scripts/check_export_conformance.py --output conformance.json` runs every profile.
 
 @api nnx.export_conformance members=
 

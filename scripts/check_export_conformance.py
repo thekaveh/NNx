@@ -3,7 +3,7 @@
     python scripts/check_export_conformance.py --output conformance.json
 
 Runs every tested profile in ``nnx.export_conformance.PROFILES`` (or the
-``--profile`` names given): each exports ``FeedFwdNN`` 4-8-2 with its
+``--profile`` names given): each exports its fixed model (``FeedFwdNN`` 4-8-2, a small ``TransformerNN`` or ``ConvNN``) with its
 exporter into ``--artifacts/<profile>/`` (default: ``<output>-artifacts``
 next to the JSON), checks it, verifies the artifact hashes, loads it in
 ONNX Runtime on CPU and compares every raw logit with the native model.

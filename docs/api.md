@@ -259,9 +259,10 @@ Args:
         uses the `torch.export`-based exporter (torch>=2.5; supports
         >2 GB models via external data), which requires `onnxscript`
         (`pip install thekaveh-nnx[onnx-dynamo]`). Executed ONNX
-        Runtime parity is tested only for a 4-8-2 ``FeedFwdNN`` under
-        each exporter (``nnx.export_conformance``); other networks
-        have no executed-parity test.
+        Runtime parity is tested for a 4-8-2 ``FeedFwdNN`` and one small
+        ``TransformerNN`` and ``ConvNN`` configuration under each exporter
+        (``nnx.export_conformance``); other configurations have no
+        executed-parity test.
 
 Returns the path written. Network is put in eval mode for tracing.
 A network that declares ``onnx_export_unsupported`` (a graph
@@ -18559,7 +18560,7 @@ Raises:
 
 ### 16.2. ONNX export conformance (`nnx.export_conformance`)
 
-Executable profiles that separate structural validity from numerical parity: `FeedFwdNN` 4-8-2 FP32 under both exporters, run in ONNX Runtime on CPU, with every stage's outcome and the evidence recorded. Walkthrough, failure classes and exit codes at [Export conformance](export-conformance.md). Opt-in via `pip install "thekaveh-nnx[onnx-runtime,onnx-dynamo]"`; `python scripts/check_export_conformance.py --output conformance.json` runs both profiles.
+Executable profiles that separate structural validity from numerical parity: a 4-8-2 `FeedFwdNN` and small `TransformerNN` and `ConvNN` configurations, FP32, under both exporters, run in ONNX Runtime on CPU, with every stage's outcome and the evidence recorded. Walkthrough, failure classes and exit codes at [Export conformance](export-conformance.md). Opt-in via `pip install "thekaveh-nnx[onnx-runtime,onnx-dynamo]"`; `python scripts/check_export_conformance.py --output conformance.json` runs every profile.
 
 #### `nnx.export_conformance`
 
@@ -18601,16 +18602,22 @@ Failures are classified (:data:`FAILURES`); a record's ``level`` is
 ``"structural"`` when only the checker did, and ``"none"`` otherwise.
 
 Tested profiles (:data:`PROFILES`) — the only targets NNx claims executed
-parity for: ``FeedFwdNN`` 4-8-2 (ReLU, dropout 0, deterministic nontrivial
-FP32 weights), exported at batch 2 with a dynamic batch dimension and run
-on ONNX Runtime's CPU provider at batches 1, 2, 3 and 7, under the legacy
-TorchScript exporter (``feedfwd-fp32-torchscript``) and the
-``torch.export``-based one (``feedfwd-fp32-dynamo``). Everything else —
-other architectures, quantized exports, Netron files, GGUF / Ollama
-artifacts — stays structural or container-only: a checker pass or a
-parser round trip never promotes a target to executed parity.
-
-Run both profiles with ``python scripts/check_export_conformance.py
+parity for. Each exports one fixed model with deterministic nontrivial FP32
+weights at batch 2 with a dynamic batch dimension, under the legacy
+TorchScript exporter (``*-torchscript``) or the ``torch.export``-based one
+(``*-dynamo``), and runs it on ONNX Runtime's CPU provider at batches 1, 2,
+3 and 7:
+* ``feedfwd-fp32-*``: ``FeedFwdNN`` 4-8-2, ReLU, dropout 0 (:data:`MODEL`);
+* ``transformer-fp32-*``: a 2-layer ``TransformerNN`` with vocabulary 32,
+  ``d_model`` 16, 2 heads and 8 positions, int64 token ids in
+  (:data:`TRANSFORMER_MODEL`; the dynamo profile at opset 18);
+* ``conv-fp32-*``: a ``ConvNN`` on 1 x 8 x 8 inputs with four 3 x 3 filters,
+  2 x 2 pooling, an 8-unit hidden layer and 3 logits (:data:`CONV_MODEL`).
+Everything else — other configurations of these networks, other
+architectures, quantized exports, Netron files, GGUF / Ollama artifacts —
+stays structural or container-only: a checker pass or a parser round trip
+never promotes a target to executed parity.
+Run every profile with ``python scripts/check_export_conformance.py
 --output conformance.json`` (needs ``thekaveh-nnx[onnx-runtime,onnx-dynamo]``).
 Nothing here imports ``onnx`` or ``onnxruntime`` until a profile runs.
 ```

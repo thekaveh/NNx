@@ -194,8 +194,9 @@ jobs:
           retention-days: 30
 
   export-conformance:
-    # Executable ONNX export conformance (FEAT-038): both exporters' FP32
-    # feed-forward profiles run in ONNX Runtime on CPU and every raw logit
+    # Executable ONNX export conformance (FEAT-038, FEAT-177): the FP32
+    # feed-forward, transformer and conv profiles run under both exporters
+    # in ONNX Runtime on CPU and every raw logit
     # is compared with the native model. This job cannot pass by skipping:
     # the core-only step proves `import nnx` needs no runtime and that the
     # check then FAILS with the missing-dependency exit code (10); the
@@ -251,7 +252,7 @@ jobs:
         # `onnx-runtime` extra fails here.
         run: uv sync --frozen --extra onnx-runtime --extra onnx-dynamo --python 3.12
 
-      - name: Run both conformance profiles
+      - name: Run every conformance profile
         run: |
           uv run --frozen --no-sync python scripts/check_export_conformance.py \
             --output conformance/conformance.json --artifacts conformance/artifacts

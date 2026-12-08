@@ -29,16 +29,22 @@ Failures are classified (:data:`FAILURES`); a record's ``level`` is
 ``"structural"`` when only the checker did, and ``"none"`` otherwise.
 
 Tested profiles (:data:`PROFILES`) — the only targets NNx claims executed
-parity for: ``FeedFwdNN`` 4-8-2 (ReLU, dropout 0, deterministic nontrivial
-FP32 weights), exported at batch 2 with a dynamic batch dimension and run
-on ONNX Runtime's CPU provider at batches 1, 2, 3 and 7, under the legacy
-TorchScript exporter (``feedfwd-fp32-torchscript``) and the
-``torch.export``-based one (``feedfwd-fp32-dynamo``). Everything else —
-other architectures, quantized exports, Netron files, GGUF / Ollama
-artifacts — stays structural or container-only: a checker pass or a
-parser round trip never promotes a target to executed parity.
-
-Run both profiles with ``python scripts/check_export_conformance.py
+parity for. Each exports one fixed model with deterministic nontrivial FP32
+weights at batch 2 with a dynamic batch dimension, under the legacy
+TorchScript exporter (``*-torchscript``) or the ``torch.export``-based one
+(``*-dynamo``), and runs it on ONNX Runtime's CPU provider at batches 1, 2,
+3 and 7:
+* ``feedfwd-fp32-*``: ``FeedFwdNN`` 4-8-2, ReLU, dropout 0 (:data:`MODEL`);
+* ``transformer-fp32-*``: a 2-layer ``TransformerNN`` with vocabulary 32,
+  ``d_model`` 16, 2 heads and 8 positions, int64 token ids in
+  (:data:`TRANSFORMER_MODEL`; the dynamo profile at opset 18);
+* ``conv-fp32-*``: a ``ConvNN`` on 1 x 8 x 8 inputs with four 3 x 3 filters,
+  2 x 2 pooling, an 8-unit hidden layer and 3 logits (:data:`CONV_MODEL`).
+Everything else — other configurations of these networks, other
+architectures, quantized exports, Netron files, GGUF / Ollama artifacts —
+stays structural or container-only: a checker pass or a parser round trip
+never promotes a target to executed parity.
+Run every profile with ``python scripts/check_export_conformance.py
 --output conformance.json`` (needs ``thekaveh-nnx[onnx-runtime,onnx-dynamo]``).
 Nothing here imports ``onnx`` or ``onnxruntime`` until a profile runs.
 """
@@ -75,8 +81,10 @@ __all__ = [
     "FAILURES",
     "FORMAT",
     "LEVELS",
+    "CONV_MODEL",
     "MODEL",
     "PROFILES",
+    "TRANSFORMER_MODEL",
     "STAGES",
     "ConformanceError",
     "Profile",
@@ -126,7 +134,7 @@ class ConformanceError(ValueError):
     """A malformed conformance record, or artifacts that do not match it."""
 
 
-# The model every tested profile exports: FeedFwdNN 4-8-2, deterministic
+# The model the feedfwd profiles export: FeedFwdNN 4-8-2, deterministic
 # nontrivial weights drawn from a local generator.
 MODEL: Mapping[str, Any] = {
     "net": "feed_fwd",
@@ -137,6 +145,37 @@ MODEL: Mapping[str, Any] = {
     "dropout": 0.0,
     "weights": {"generator": "torch.Generator", "seed": 0, "distribution": "normal", "std": 0.5},
 }
+# The TransformerNN the transformer profiles export: int64 token ids of shape (batch, max_seq_len) in,
+# (batch, max_seq_len, vocab_size) logits out; tied embeddings, every other option at its default.
+TRANSFORMER_MODEL: Mapping[str, Any] = {
+    "net": "transformer",
+    "vocab_size": 32,
+    "n_layers": 2,
+    "d_model": 16,
+    "n_heads": 2,
+    "max_seq_len": 8,
+    "weights": {"generator": "torch.Generator", "seed": 0, "distribution": "normal", "std": 0.5},
+}
+# The ConvNN the conv profiles export: flattened FP32 rows of a 1 x 8 x 8 image in, 3 logits out.
+CONV_MODEL: Mapping[str, Any] = {
+    "net": "conv",
+    "input_dim": 64,
+    "in_channels": 1,
+    "conv_channels": [4],
+    "kernel_size": 3,
+    "pool_size": 2,
+    "hidden_dims": [8],
+    "output_dim": 3,
+    "activation": "relu",
+    "dropout": 0.0,
+    "weights": {"generator": "torch.Generator", "seed": 0, "distribution": "normal", "std": 0.5},
+}
+_MODELS: Mapping[str, Mapping[str, Any]] = {"feed_fwd": MODEL, "transformer": TRANSFORMER_MODEL, "conv": CONV_MODEL}
+
+
+def _width(model: Mapping[str, Any]) -> int:
+    """The second dimension of one input row: token positions for the transformer, features otherwise."""
+    return int(model["max_seq_len"] if model["net"] == "transformer" else model["input_dim"])
 
 
 @dataclass(frozen=True)
@@ -205,12 +244,12 @@ class Profile:
             "opset_version": self.opset_version,
             "dynamic_batch": self.dynamic_batch,
             "export_batch": self.export_batch,
-            "input_names": ["features"],
+            "input_names": ["tokens" if self.model["net"] == "transformer" else "features"],
             "output_names": ["logits"],
         }
 
     def cases(self) -> list[dict[str, Any]]:
-        width = int(self.model["input_dim"])
+        width = _width(self.model)
         cases = [{"name": f"batch-{b}", "shape": [b, width], "seed": 1000 + b, "expect": "match"} for b in self.batches]
         cases.append({"name": f"width-{width + 1}", "shape": [3, width + 1], "seed": 2000, "expect": "rejected"})
         return cases
@@ -241,20 +280,29 @@ def _check_model(config: Any) -> None:
         return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_DIM
 
     problems = []
-    if not isinstance(config, Mapping) or set(config) != set(MODEL):
-        raise ConformanceError(f"a profile's model holds exactly {sorted(MODEL)}, got {config!r}")
-    if config["net"] != "feed_fwd":
-        problems.append(f"net {config['net']!r} (only feed_fwd)")
-    if not all(positive(config[key]) for key in ("input_dim", "output_dim")):
-        problems.append(f"input_dim / output_dim must be integers in 1..{MAX_DIM}")
-    hidden = config["hidden_dims"]
-    if not isinstance(hidden, (list, tuple)) or not all(positive(h) for h in hidden):
-        problems.append(f"hidden_dims must be integers in 1..{MAX_DIM}")
-    if not isinstance(config["activation"], str) or config["activation"] not in {a.value for a in Activations}:
-        problems.append(f"unknown activation {config['activation']!r}")
-    dropout = config["dropout"]
-    if not _finite(dropout) or not 0 <= dropout < 1:
-        problems.append(f"dropout {dropout!r}")
+    net = config.get("net") if isinstance(config, Mapping) else None
+    template = next((t for t in _MODELS.values() if isinstance(net, str) and t["net"] == net), MODEL)
+    if not isinstance(config, Mapping) or set(config) != set(template):
+        raise ConformanceError(f"a profile's model holds exactly {sorted(template)}, got {config!r}")
+    if net not in _MODELS:
+        problems.append(f"net {net!r} (one of {sorted(_MODELS)})")
+    elif net != "feed_fwd":
+        # The transformer and conv profiles pin their architecture: only the weights may differ.
+        if any(config[key] != template[key] for key in template if key != "weights"):
+            problems.append(
+                f"a {net} profile exports {sorted(template)} as in its template; only the weights' seed and std may differ"
+            )
+    else:
+        if not all(positive(config[key]) for key in ("input_dim", "output_dim")):
+            problems.append(f"input_dim / output_dim must be integers in 1..{MAX_DIM}")
+        hidden = config["hidden_dims"]
+        if not isinstance(hidden, (list, tuple)) or not all(positive(h) for h in hidden):
+            problems.append(f"hidden_dims must be integers in 1..{MAX_DIM}")
+        if not isinstance(config["activation"], str) or config["activation"] not in {a.value for a in Activations}:
+            problems.append(f"unknown activation {config['activation']!r}")
+        dropout = config["dropout"]
+        if not _finite(dropout) or not 0 <= dropout < 1:
+            problems.append(f"dropout {dropout!r}")
     weights = config["weights"]
     if not (
         isinstance(weights, Mapping)
@@ -268,7 +316,8 @@ def _check_model(config: Any) -> None:
         == {k: MODEL["weights"][k] for k in ("generator", "distribution")}
     ):
         problems.append(f"weights {weights!r}")
-    if not problems:
+    if not problems and net == "feed_fwd":
+        hidden = config["hidden_dims"]
         widths = [config["input_dim"], *hidden, config["output_dim"]]
         if len(hidden) > MAX_LAYERS or sum(a * b + b for a, b in zip(widths, widths[1:], strict=False)) > MAX_ELEMENTS:
             problems.append(f"the model exceeds {MAX_LAYERS} hidden layers or {MAX_ELEMENTS} weights")
@@ -280,11 +329,24 @@ def _check_size(batches: Sequence[int], export_batch: int, model: Mapping[str, A
     """Refuse a profile whose largest batch, through its widest layer (input,
     hidden activations or logits), holds more than :data:`MAX_ELEMENTS` values."""
     batch = max((*batches, export_batch))
-    widest = max(model["input_dim"], *model["hidden_dims"], model["output_dim"])
+    widest = _widest(model)
     if batch * widest > MAX_ELEMENTS:
         raise ConformanceError(
             f"a batch of {batch} through a layer of {widest} units holds more than {MAX_ELEMENTS} values"
         )
+
+
+def _widest(model: Mapping[str, Any]) -> int:
+    """Values one input row puts through the model's widest layer (an upper bound for the pinned nets)."""
+    if model["net"] == "transformer":  # token positions times the widest of logits, fused QKV and attention scores
+        width = max(model["vocab_size"], 3 * model["d_model"], model["n_heads"] * model["max_seq_len"])
+        return int(model["max_seq_len"] * width)
+    if model["net"] == "conv":  # a convolution keeps at most its channels per input pixel
+        pixels = model["input_dim"] // model["in_channels"]
+        return int(
+            max(model["input_dim"], max(model["conv_channels"]) * pixels, *model["hidden_dims"], model["output_dim"])
+        )
+    return int(max(model["input_dim"], *model["hidden_dims"], model["output_dim"]))
 
 
 def _settings(
@@ -312,9 +374,12 @@ def _settings(
 def _canonical_model(model: Mapping[str, Any]) -> dict[str, Any]:
     """A model config with its real-valued fields as floats (0 and 0.0 are one setting)."""
     canonical = copy.deepcopy(dict(model))
-    canonical["dropout"] = float(canonical["dropout"])
     canonical["weights"] = {**canonical["weights"], "std": float(canonical["weights"]["std"])}
-    canonical["hidden_dims"] = list(canonical["hidden_dims"])
+    if "dropout" in canonical:
+        canonical["dropout"] = float(canonical["dropout"])
+    for key in ("hidden_dims", "conv_channels"):
+        if key in canonical:
+            canonical[key] = list(canonical[key])
     return canonical
 
 
@@ -393,6 +458,11 @@ def _blank(case: Mapping[str, Any]) -> dict[str, Any]:
 PROFILES: Mapping[str, Profile] = {
     "feedfwd-fp32-torchscript": Profile("feedfwd-fp32-torchscript", "torchscript"),
     "feedfwd-fp32-dynamo": Profile("feedfwd-fp32-dynamo", "dynamo"),
+    "transformer-fp32-torchscript": Profile("transformer-fp32-torchscript", "torchscript", model=TRANSFORMER_MODEL),
+    # torch's dynamo exporter writes opset 18; ONNX cannot convert this graph down to 17 (its Reduce axes are not constants).
+    "transformer-fp32-dynamo": Profile("transformer-fp32-dynamo", "dynamo", opset_version=18, model=TRANSFORMER_MODEL),
+    "conv-fp32-torchscript": Profile("conv-fp32-torchscript", "torchscript", model=CONV_MODEL),
+    "conv-fp32-dynamo": Profile("conv-fp32-dynamo", "dynamo", model=CONV_MODEL),
 }
 # What each tested name stands for, fixed at import: a profile changed in place later is not it.
 _TESTED = {name: _profile_settings(profile) for name, profile in PROFILES.items()}
@@ -409,22 +479,55 @@ def build_model(config: Mapping[str, Any] = MODEL) -> Any:
     from .nn.enum.losses import Losses
     from .nn.enum.nets import Nets
     from .nn.nn_model import NNModel
+    from .nn.params.nn_conv_params import NNConvParams
     from .nn.params.nn_model_params import NNModelParams
     from .nn.params.nn_params import NNParams
+    from .nn.params.nn_transformer_params import NNTransformerParams
 
-    if config.get("net") != "feed_fwd":
-        raise ConformanceError(f"conformance profiles export a feed_fwd net, got {config.get('net')!r}")
+    if config.get("net") not in _MODELS:
+        raise ConformanceError(
+            f"conformance profiles export a {', '.join(sorted(_MODELS))} net, got {config.get('net')!r}"
+        )
     weights = config["weights"]
+    if config["net"] == "transformer":
+        vocab = int(config["vocab_size"])
+        net_params: NNParams = NNTransformerParams(
+            input_dim=vocab,
+            output_dim=vocab,
+            dropout_prob=0.0,
+            vocab_size=vocab,
+            n_layers=int(config["n_layers"]),
+            d_model=int(config["d_model"]),
+            n_heads=int(config["n_heads"]),
+            max_seq_len=int(config["max_seq_len"]),
+        )
+        net = Nets.TRANSFORMER
+    elif config["net"] == "conv":
+        net_params = NNConvParams(
+            input_dim=int(config["input_dim"]),
+            output_dim=int(config["output_dim"]),
+            hidden_dims=[int(h) for h in config["hidden_dims"]],
+            dropout_prob=float(config["dropout"]),
+            activation=Activations(config["activation"]),
+            in_channels=int(config["in_channels"]),
+            conv_channels=[int(c) for c in config["conv_channels"]],
+            kernel_size=int(config["kernel_size"]),
+            pool_size=int(config["pool_size"]),
+        )
+        net = Nets.CONV
+    else:
+        net_params = NNParams(
+            input_dim=int(config["input_dim"]),
+            output_dim=int(config["output_dim"]),
+            hidden_dims=[int(h) for h in config["hidden_dims"]],
+            dropout_prob=float(config["dropout"]),
+            activation=Activations(config["activation"]),
+        )
+        net = Nets.FEED_FWD
     with torch.random.fork_rng(devices=[]):
         model = NNModel(
-            net_params=NNParams(
-                input_dim=int(config["input_dim"]),
-                output_dim=int(config["output_dim"]),
-                hidden_dims=[int(h) for h in config["hidden_dims"]],
-                dropout_prob=float(config["dropout"]),
-                activation=Activations(config["activation"]),
-            ),
-            params=NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
+            net_params=net_params,
+            params=NNModelParams(net=net, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
         )
     # FP32 whatever torch's default dtype: the profiles and records say so.
     model.net.float()
@@ -454,8 +557,10 @@ def _weights_digest(module: torch.nn.Module) -> str:
     return digest.hexdigest()
 
 
-def _inputs(case: Mapping[str, Any]) -> torch.Tensor:
+def _inputs(case: Mapping[str, Any], model: Mapping[str, Any] = MODEL) -> torch.Tensor:
     seed = torch.Generator().manual_seed(int(case["seed"]))
+    if model["net"] == "transformer":  # int64 token ids, as the tokenizer gives them
+        return torch.randint(0, int(model["vocab_size"]), tuple(case["shape"]), generator=seed, dtype=torch.int64)
     return torch.randn(*case["shape"], generator=seed, dtype=torch.float32)  # FP32, like the model
 
 
@@ -689,8 +794,10 @@ def _export(profile: Profile, model: Any, root: str) -> tuple[dict[str, Any], Op
     net.train()
     first = next(module for module in net.modules() if module is not net)
     first.eval()  # a mixed mode the export must restore exactly
-    x = _inputs({"shape": [profile.export_batch, int(profile.model["input_dim"])], "seed": 7})
-    torch.nn.functional.cross_entropy(net(x), torch.zeros(profile.export_batch, dtype=torch.long)).backward()
+    x = _inputs({"shape": [profile.export_batch, _width(profile.model)], "seed": 7}, profile.model)
+    logits = net(x)
+    rows = logits.reshape(-1, logits.shape[-1])  # one row per sample, or per token for the transformer
+    torch.nn.functional.cross_entropy(rows, torch.zeros(rows.shape[0], dtype=torch.long)).backward()
     params, grads, modes = _model_state(net)
     options = profile.options()
     caught: list[str] = []
@@ -799,7 +906,13 @@ def _first_line(error: BaseException) -> str:
     return f"{type(error).__name__}: {(str(error).splitlines() or [''])[0][:300]}"
 
 
-def _parity(profile_cases: Sequence[Mapping[str, Any]], session: Any, model: Any, tolerances: Mapping[str, float]):
+def _parity(
+    profile_cases: Sequence[Mapping[str, Any]],
+    session: Any,
+    model: Any,
+    tolerances: Mapping[str, float],
+    config: Mapping[str, Any] = MODEL,
+):
     """Run every case: a valid batch must give the native raw logits within
     tolerance; an invalid one must be refused by the runtime as an invalid
     argument. Any other runtime failure is a ``runtime-error``."""
@@ -809,7 +922,7 @@ def _parity(profile_cases: Sequence[Mapping[str, Any]], session: Any, model: Any
     feed = session.get_inputs()[0].name
     results = []
     for case in profile_cases:
-        x = _inputs(case)
+        x = _inputs(case, config)
         result = {key: case[key] for key in ("name", "shape", "seed", "expect")}
         result.update(outcome=None, passed=False, failure=None, max_abs_error=None, max_rel_error=None, detail=None)
         results.append(result)
@@ -985,7 +1098,9 @@ def _execute(record: dict[str, Any], directory: str, model: Any) -> dict[str, An
         record["stages"]["parity"] = _not_run()
         return _finish(record)
     cases = [{key: case[key] for key in ("name", "shape", "seed", "expect")} for case in record["input_cases"]]
-    record["stages"]["parity"], record["input_cases"] = _parity(cases, session, model, record["tolerances"])
+    record["stages"]["parity"], record["input_cases"] = _parity(
+        cases, session, model, record["tolerances"], record["config"]
+    )
     return _finish(record)
 
 
