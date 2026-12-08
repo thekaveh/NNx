@@ -12696,7 +12696,7 @@ Returns:
 ##### `nnx.nn.net.transformer_nn.TransformerNN.forward_with_cache`
 
 ```python
-nnx.nn.net.transformer_nn.TransformerNN.forward_with_cache(self, tokens: 'torch.Tensor', past_kvs: 'Optional[list[LayerKV]]' = None) -> 'tuple[torch.Tensor, list[LayerKV]]'
+nnx.nn.net.transformer_nn.TransformerNN.forward_with_cache(self, tokens: 'torch.Tensor', past_kvs: 'Optional[list[LayerKV]]' = None, *, attention_mask: 'Optional[torch.Tensor]' = None, position_ids: 'Optional[torch.Tensor]' = None) -> 'tuple[torch.Tensor, list[LayerKV]]'
 ```
 
 Cache-threading forward used by ``GenerativeNNModel.generate``.
@@ -12720,6 +12720,18 @@ Args:
     past_kvs: list of length ``n_layers`` with each entry a
         ``(k, v)`` tuple or ``None``. ``None`` means "no
         history for this layer" (i.e., first call).
+    attention_mask: optional ``(batch, cached_len + seq)`` bool
+        tensor over every cached and new position: True at real
+        tokens, False at padding. Rows are left-padded (no False
+        after a True). Padding keys are never attended to.
+        ``None`` (default) means no padding.
+    position_ids: optional ``(batch, seq)`` integer RoPE
+        positions of the new tokens, in ``[0, max_seq_len)``.
+        ``None`` with an ``attention_mask`` numbers each row's real
+        tokens from 0 (``cumsum(attention_mask) - 1``, padding at
+        0), so a left-padded row gets the positions it would have
+        unpadded; ``None`` without one numbers the new tokens from
+        ``cached_len`` on, as before.
 
 Returns:
     A tuple ``(logits, new_kvs)`` where ``logits`` is

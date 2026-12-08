@@ -109,6 +109,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **`GenerativeNNModel.generate_ids`** decodes from token ids and returns the generated ids, with `generate`'s processors, seeding, KV cache and sliding window, plus `stop_token_ids=`. It needs no tokenizer.
 - **`sample_next_tokens` samples a batch.** `nnx.sample_next_tokens(logits, generator=None)` draws one token per row of `(rows, vocab)` logits with `sample_next_token`'s rules and one `torch.multinomial` call. On one row it returns the same token and consumes the generator exactly as `sample_next_token`, which now delegates to it.
 - **Logits processors take one history per row.** `RepetitionPenalty` and `apply_chain` accept a `(rows, T)` integer tensor as `token_history` (negative entries are padding); a `list[int]` history still applies to every row. `nnx.generation.TokenHistory` names both forms.
+- **`TransformerNN.forward_with_cache` runs left-padded batches.** `attention_mask=` (a `(batch, cached + new)` bool tensor, True at real tokens) keeps padding keys out of attention and numbers each row's RoPE positions from its first real token; `position_ids=` sets the positions explicitly. Each row of a padded batch matches its unpadded run within 1e-5. A `PrefixTuner`-patched net refuses both arguments.
 ## [0.5.0](https://github.com/thekaveh/NNx/compare/v0.4.4...v0.5.0) (2026-11-26)
 
 ### Changed

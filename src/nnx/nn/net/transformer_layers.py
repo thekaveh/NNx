@@ -112,6 +112,16 @@ class RoPE(nn.Module):
             raise ValueError(f"RoPE requested positions up to {end} but max_seq_len={self.max_seq_len}")
         return self.cos_cached[offset:end], self.sin_cached[offset:end]
 
+    def at_positions(self, position_ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return (cos, sin) rows for per-row positions, each of shape
+        ``(batch, seq, dim/2)``.
+
+        ``position_ids`` is a ``(batch, seq)`` integer tensor of positions in
+        ``[0, max_seq_len)``; ``TransformerNN.forward_with_cache`` checks the
+        range before calling this.
+        """
+        return self.cos_cached[position_ids], self.sin_cached[position_ids]
+
 
 def apply_rotary(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
     """Apply rotary embedding to a (batch, n_heads, seq, head_dim) tensor.
@@ -120,14 +130,22 @@ def apply_rotary(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch
     by angle ``theta_{t,k}`` for token at position ``t``. This matches
     the original RoPE paper (and is the layout the hand-computed
     `test_rope_rotates_correctly_for_known_inputs` test expects).
+
+    ``cos`` / ``sin`` are ``(seq, head_dim/2)`` (one position per step, shared by every row:
+    :meth:`RoPE.forward`) or ``(batch, seq, head_dim/2)`` (a position per row and step:
+    :meth:`RoPE.at_positions`).
     """
-    # x: (B, H, T, D); cos/sin: (T, D/2)
+    # x: (B, H, T, D); cos/sin: (T, D/2) or (B, T, D/2)
     # Split into even/odd indexed halves.
     x_even = x[..., 0::2]  # (B, H, T, D/2)
     x_odd = x[..., 1::2]  # (B, H, T, D/2)
-    # Broadcast cos/sin over batch/head dims.
-    cos = cos.unsqueeze(0).unsqueeze(0)  # (1, 1, T, D/2)
-    sin = sin.unsqueeze(0).unsqueeze(0)
+    # Broadcast cos/sin over the head dim (and the batch dim when shared).
+    if cos.dim() == 2:
+        cos = cos.unsqueeze(0).unsqueeze(0)  # (1, 1, T, D/2)
+        sin = sin.unsqueeze(0).unsqueeze(0)
+    else:
+        cos = cos.unsqueeze(1)  # (B, 1, T, D/2)
+        sin = sin.unsqueeze(1)
     rot_even = x_even * cos - x_odd * sin
     rot_odd = x_even * sin + x_odd * cos
     # Re-interleave.
@@ -169,6 +187,31 @@ def build_causal_mask(seq_len: int, device: Optional[torch.device] = None) -> to
     return mask
 
 
+def padded_causal_mask(attention_mask: torch.Tensor, q_len: int) -> torch.Tensor:
+    """Additive attention mask for left-padded rows: 0 where allowed, -inf
+    where blocked.
+
+    ``attention_mask`` is ``(batch, kv_len)``: True at real tokens, False at
+    padding, over every cached and new position. The ``q_len`` queries are
+    the last ``q_len`` positions. Query ``i`` attends to key ``j`` when
+    ``j <= i`` (causal) and key ``j`` is a real token; every query also
+    attends to itself, so a padding query (which sees no real key) gets a
+    finite output instead of NaN. Real queries never see a padding key.
+
+    Returns:
+        ``(batch, 1, q_len, kv_len)`` float32 (like :func:`build_causal_mask`),
+        broadcast over heads.
+    """
+    kv_len = attention_mask.size(-1)
+    key_pos = torch.arange(kv_len, device=attention_mask.device)
+    query_pos = key_pos[kv_len - q_len :]
+    causal = key_pos.unsqueeze(0) <= query_pos.unsqueeze(1)  # (q_len, kv_len)
+    itself = key_pos.unsqueeze(0) == query_pos.unsqueeze(1)
+    allowed = (causal & attention_mask.unsqueeze(1)) | itself  # (batch, q_len, kv_len)
+    mask = torch.zeros(allowed.shape, device=attention_mask.device)
+    return mask.masked_fill(~allowed, float("-inf")).unsqueeze(1)
+
+
 def multi_head_causal_attention(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -183,7 +226,8 @@ def multi_head_causal_attention(
     Shapes:
       q:       (B, H, T_q, D_head); k, v: (B, H, T_kv, D_head)
       mask:    (T_q, T_kv) additive float mask, broadcast over batch +
-               head; or ``None``.
+               head; a (B, 1, T_q, T_kv) one from :func:`padded_causal_mask`
+               (left-padded rows); or ``None``.
     Returns: (B, H, T_q, D_head).
 
     ``is_causal=True`` (with ``mask=None`` and ``T_q == T_kv``) applies
@@ -285,6 +329,8 @@ class MultiHeadCausalAttention(nn.Module):
         x: torch.Tensor,
         past_kv: Optional[tuple[torch.Tensor, torch.Tensor]] = None,
         use_cache: bool = False,
+        attn_mask: Optional[torch.Tensor] = None,
+        position_ids: Optional[torch.Tensor] = None,
     ) -> tuple[torch.Tensor, Optional[tuple[torch.Tensor, torch.Tensor]]]:
         """Run attention.
 
@@ -295,6 +341,10 @@ class MultiHeadCausalAttention(nn.Module):
                 the caller to thread into the next call —
                 ``GenerativeNNModel.generate`` does this via
                 ``TransformerNN.forward_with_cache``.
+            attn_mask: optional ``(B, 1, T, T_kv)`` additive mask from :func:`padded_causal_mask` (causal and
+                padding in one); it replaces the causal masking chosen from the lengths.
+            position_ids: optional ``(B, T)`` RoPE positions, one per row and token; ``None`` numbers the
+                tokens from the cached length on, the same for every row.
         Returns:
             (output, new_kv) where ``new_kv`` is None when
             ``use_cache=False``.
@@ -310,10 +360,13 @@ class MultiHeadCausalAttention(nn.Module):
         # Apply RoPE to Q and K. The position offset is 0 in the
         # train/full-forward path; the KV-cache path passes a non-zero
         # offset equal to the cached prefix length.
-        offset = 0
-        if use_cache and past_kv is not None:
-            offset = past_kv[0].size(-2)
-        cos, sin = self.rope(seq_len=t, offset=offset)
+        if position_ids is not None:
+            cos, sin = self.rope.at_positions(position_ids)
+        else:
+            offset = 0
+            if use_cache and past_kv is not None:
+                offset = past_kv[0].size(-2)
+            cos, sin = self.rope(seq_len=t, offset=offset)
         q = apply_rotary(q, cos, sin)
         k = apply_rotary(k, cos, sin)
 
@@ -327,10 +380,13 @@ class MultiHeadCausalAttention(nn.Module):
         # eligible; one decoded token attends to every cached key, so it needs
         # no mask. Only several new tokens over a cache (T_q < T_kv) need the
         # trailing T_q rows of the explicit mask.
+        # Left-padded rows (FEAT-165) bring their own causal-and-padding mask.
         kv_len = k.size(-2)
         mask: Optional[torch.Tensor] = None
         is_causal = False
-        if t == kv_len:
+        if attn_mask is not None:
+            mask = attn_mask
+        elif t == kv_len:
             is_causal = True
         elif t > 1:
             mask = build_causal_mask(seq_len=kv_len, device=x.device)[-t:, :]
@@ -383,8 +439,17 @@ class TransformerBlock(nn.Module):
         x: torch.Tensor,
         past_kv: Optional[tuple[torch.Tensor, torch.Tensor]] = None,
         use_cache: bool = False,
+        attn_mask: Optional[torch.Tensor] = None,
+        position_ids: Optional[torch.Tensor] = None,
     ) -> tuple[torch.Tensor, Optional[tuple[torch.Tensor, torch.Tensor]]]:
-        attn_out, new_kv = self.attn(self.norm1(x), past_kv=past_kv, use_cache=use_cache)
+        # The padding arguments reach the attention only when set, so an attention whose forward
+        # predates them keeps working without them.
+        padding: dict[str, torch.Tensor] = {}
+        if attn_mask is not None:
+            padding["attn_mask"] = attn_mask
+        if position_ids is not None:
+            padding["position_ids"] = position_ids
+        attn_out, new_kv = self.attn(self.norm1(x), past_kv=past_kv, use_cache=use_cache, **padding)
         x = x + F.dropout(attn_out, p=self.resid_dropout, training=self.training)
         x = x + F.dropout(self.ffn(self.norm2(x)), p=self.resid_dropout, training=self.training)
         return x, new_kv

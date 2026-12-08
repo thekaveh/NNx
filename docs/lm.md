@@ -483,6 +483,14 @@ offline.
   `forward_with_cache`, followed by incremental token-by-token decoding.
   A fixed 256-token CPU regression threshold requires at least 1.2× over
   full recomputation. Results on other workloads and hardware vary.
+- **Left-padded batches** — `TransformerNN.forward_with_cache(tokens, past_kvs,
+  attention_mask=mask)` runs prompts of different lengths in one batch. Pad
+  each prompt on the left; `mask` is a `(batch, cached + new)` bool tensor,
+  True at real tokens, that grows by one `True` column per decoded token.
+  Padding keys are never attended to, and each row's RoPE positions count
+  from its first real token, so a padded row gives its unpadded logits
+  (within 1e-5 in the tests). `position_ids=` sets the positions explicitly.
+  A `PrefixTuner`-patched net refuses both arguments.
 
     Once
     generation slides past the window, the cache is rebuilt each step for
