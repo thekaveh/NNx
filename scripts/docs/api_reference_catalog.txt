@@ -1066,6 +1066,12 @@ Walkthrough at [DPO](dpo.md).
 
 @api nnx.paradigms.dpo.response_logprobs
 
+@api nnx.paradigms.dpo_objective members=
+
+@api nnx.paradigms.dpo_objective.dpo_objective
+
+@api nnx.paradigms.dpo_objective.DPOObjective
+
 ## 15. Embeddings (`nnx.embeddings`)
 
 ### 15.1. Embedding classes

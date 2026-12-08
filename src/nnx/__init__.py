@@ -213,12 +213,15 @@ from .optimizers import (
     unregister_optimizer_factory,
 )
 from .paradigms import (
+    DPO_LOSS_TYPES,
+    DPOObjective,
     JEPAObjective,
     JEPAPredictor,
     JEPATrainStep,
     born_again_train,
     build_target_encoder,
     cutmix_train_step_factory,
+    dpo_objective,
     dpo_train_step_factory,
     feature_kd_train_step_factory,
     jepa_objective,
@@ -582,6 +585,9 @@ __all__ = [
     "ViTBlock",
     "dpo_train_step_factory",
     "response_logprobs",
+    "DPOObjective",
+    "dpo_objective",
+    "DPO_LOSS_TYPES",
     # Mixture-of-Experts
     "MoELinear",
     "moe_train_step_factory",

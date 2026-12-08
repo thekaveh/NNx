@@ -219,17 +219,21 @@ batching, and hardware; NNx does not publish a hardware-independent duration
 claim. It is **not** a production RLHF replacement.
 Specifically:
 
-- The training step does two forward passes through the policy and
-  two through the reference, per row. For a `~7B` parameter model on
-  a single GPU, this dominates memory and time. Production stacks
-  cache reference log-probs offline or share the reference with the
-  policy via LoRA.
-- There's no IPO / cDPO / RPO variant, no offline reference log-prob
+- `dpo_train_step_factory` does two forward passes through the policy and
+  two through the reference, per batch. `dpo_objective` (§9) scores the
+  chosen and the rejected responses together, in one forward per model.
+  For a `~7B` parameter model on a single GPU, these forwards dominate
+  memory and time. Production stacks cache reference log-probs offline
+  or share the reference with the policy via LoRA.
+- `dpo_train_step_factory` trains the sigmoid loss only. `dpo_objective`
+  (§9) adds cDPO, IPO, robust DPO, the SLiC hinge, a length-normalised
+  sigmoid, SimPO, ORPO and RPO. There is no offline reference log-prob
   cache and no PEFT integration (no LoRA-DPO).
 - Mixed precision and gradient accumulation are explicitly **not**
-  supported by the DPO step (the
+  supported by `dpo_train_step_factory` (the
   [paradigm finalize_step](https://github.com/thekaveh/NNx/blob/main/src/nnx/_step_helpers.py)
   contract raises rather than silently dropping these knobs).
+  `dpo_objective` (§9) supports both.
 - No multi-GPU / multi-node sharding.
 
 For production-scale preference tuning, use a dedicated stack
@@ -290,3 +294,69 @@ assert torch.allclose(token_logps.sum(dim=1), chosen, atol=1e-6)
 - With `per_token=True` the result is `(token_logps, mask)`, aligned with the columns of `response_ids`. `token_logps` is 0 where `mask` is `False`.
 - The net runs in its current mode and with gradients unless you wrap the call in `torch.no_grad()`. A float16 or bfloat16 forward is scored in float32.
 - Malformed ids (not 2-D `torch.long`, different row counts) raise `ValueError` before the forward.
+
+## 9. The DPO loss family as an objective: `dpo_objective`
+
+`nnx.dpo_objective` is the objective form of the DPO loss and its variants.
+Pass it as `objective=` instead of a `train_step_fn=`. NNx's shared update
+engine then owns the update, so gradient accumulation
+(`NNOptimParams.accumulate_grad_batches`), mixed precision
+(`NNModelParams(precision=...)`), gradient clipping and the non-finite
+policy work as for any objective. The policy scores the chosen and the
+rejected responses in one forward over the stacked rows, and the reference
+in one more.
+
+```python
+import copy
+from nnx import NNOptimParams, NNTrainParams, Optims, dpo_objective
+
+ref_model = copy.deepcopy(policy)  # before training
+policy.train(
+    params=NNTrainParams(
+        n_epochs=5,
+        train_loader=preferences.train_loader,  # the dataset of §3
+        optim=NNOptimParams(name=Optims.ADAM, max_lr=5e-5, momentum=(0.9, 0.999),
+                            weight_decay=0.0, accumulate_grad_batches=2),
+    ),
+    objective=dpo_objective(ref_model, loss_type="ipo", beta=0.1, pad_token_id=1),
+)
+```
+
+Notation: `P_w` and `P_l` are the policy's summed log-probabilities of the
+chosen and the rejected response, `R_w` and `R_l` the reference's,
+`D_w = P_w - R_w`, `D_l = P_l - R_l`, `D = D_w - D_l`, `n_w` and `n_l` the
+two responses' token counts, `b = beta`, `e = label_smoothing`,
+`g = simpo_gamma` and `σ` the logistic sigmoid. Each pair's loss is:
+
+| `loss_type` | Per-pair loss | Method |
+|---|---|---|
+| `"sigmoid"` (default) | `-(1 - e)·log σ(b·D) - e·log σ(-b·D)` | DPO; cDPO when `e > 0` |
+| `"hinge"` | `max(0, 1 - b·D)` | SLiC-HF hinge |
+| `"ipo"` | `(D_w/n_w - D_l/n_l - 1/(2b))²` | IPO |
+| `"robust"` | `(-(1 - e)·log σ(b·D) + e·log σ(-b·D)) / (1 - 2e)` | robust DPO |
+| `"sigmoid_norm"` | `-log σ(b·(D_w/n_w - D_l/n_l))` | length-normalised DPO |
+| `"simpo"` | `-log σ(b·(P_w/n_w - P_l/n_l) - g)` | SimPO (no reference) |
+| `"orpo"` | `-P_w/n_w - b·log σ(O_w - O_l)` | ORPO (no reference) |
+
+For ORPO, `O = a - log(1 - exp(a))` is the log-odds of a response's mean
+token log-probability `a = P/n`. `rpo_alpha > 0` adds a second term,
+`"rpo_nll"`, worth `rpo_alpha · (-P_w/n_w)` per pair (RPO); it does not
+combine with `"orpo"`, whose loss already holds that term.
+
+- `"simpo"` and `"orpo"` take `ref_model=None`; every other loss type
+  needs a reference. The reference is frozen when training starts (a
+  reference that shares parameters with the policy is refused first) and
+  is checkpointed once per run as the component `"dpo.reference"`.
+- `label_smoothing` applies to `"sigmoid"` and `"robust"` only, in
+  `[0, 0.5)`.
+- The names follow TRL 1.19's `DPOConfig.loss_type`, with four
+  differences. TRL's `"sigmoid"` ignores `label_smoothing`; here it gives
+  cDPO. TRL's CPO trainer adds a chosen NLL to `"simpo"` by default
+  (`cpo_alpha=1.0`); here `"simpo"` is the pure SimPO loss. TRL's ORPO
+  averages its NLL over the prompt and the response tokens; here it
+  averages over each chosen response's tokens. TRL has no `rpo_alpha`.
+- The record carries `reward_chosen`, `reward_rejected`,
+  `reward_accuracy` and `reward_margin`: the implicit rewards
+  `b·(P - R)`, or `b·P/n` for `"simpo"` and `"orpo"`.
+- `dpo_train_step_factory` is unchanged. The default `dpo_objective`
+  (`"sigmoid"`, no smoothing) trains exactly as the factory does.

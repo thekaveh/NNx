@@ -28,6 +28,10 @@ Public surface — re-exported from the top-level ``nnx`` package:
   - :func:`dpo_train_step_factory` — Direct Preference Optimization
   - :func:`response_logprobs` — summed or per-token log-probabilities
     of responses given their prompts, as the DPO step scores them.
+  - :func:`dpo_objective` / :class:`DPOObjective` — the DPO loss
+    family (DPO, cDPO, IPO, robust DPO, SLiC hinge, SimPO, ORPO, RPO)
+    as an objective: accumulation and mixed precision work, and the
+    reference is checkpointed once per run.
     (Rafailov et al., 2023): chosen-vs-rejected log-ratio objective
     against a frozen reference policy.
 
@@ -48,6 +52,7 @@ from .born_again import born_again_train
 from .contrastive import nt_xent_loss, simclr_train_step_factory
 from .distillation import feature_kd_train_step_factory, kd_train_step_factory
 from .dpo import dpo_train_step_factory, response_logprobs
+from .dpo_objective import DPO_LOSS_TYPES, DPOObjective, dpo_objective
 from .jepa import (
     JEPAPredictor,
     JEPATrainStep,
@@ -86,6 +91,9 @@ __all__ = [
     "JEPATrainStep",
     "dpo_train_step_factory",
     "response_logprobs",
+    "DPOObjective",
+    "dpo_objective",
+    "DPO_LOSS_TYPES",
     "TeacherRecord",
     "TeacherDataset",
     "OfflineDistillationObjective",
