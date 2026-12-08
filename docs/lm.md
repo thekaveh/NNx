@@ -21,7 +21,8 @@ training is out of scope.
 | `nnx.NNTransformerParams` | Frozen dataclass (subclass of `NNParams`) — `vocab_size`, `n_layers`, `n_heads`, `d_model`, `ffn_mult`, `max_seq_len`, `rope_base`, `tie_embeddings`, `attn_dropout`, `resid_dropout`. Every optional field omits itself from `state()` when at its default. Construction validates the integer counts and head width; see the rules in [§3](#3-quickstart). |
 | `nnx.NNTokenizerParams` | Wraps `tokenizers.Tokenizer`; `state()` returns `{"path": "<tokenizer.json>"}`. Available when `thekaveh-nnx[lm]` is installed. |
 | `nnx.train_bpe(...)` | Quick BPE training helper (Whitespace pre-tokenizer + BPE + BpeTrainer). |
-| `nnx.GenerativeNNModel` | `NNModel` subclass adding `generate(prompt, max_new_tokens, temperature, top_k, top_p, repetition_penalty, stop, seed, use_cache, logits_chain, on_token, logits_pipeline)`. Also `generate_ids(prompt_ids, ..., stop_token_ids) -> list[int]` on token ids, and a registered net with `forward_with_cache` (§4.7). |
+| `nnx.GenerativeNNModel` | `NNModel` subclass adding `generate(prompt, max_new_tokens, temperature, top_k, top_p, repetition_penalty, stop, seed, use_cache, logits_chain, on_token, logits_pipeline)`. Also `generate_ids(prompt_ids, ..., stop_token_ids) -> list[int]` on token ids, and a registered net with `forward_with_cache` (§4.7). `sample(prompts_ids, num_generations, ...) -> SampleBatch` decodes a batch (§4.8). |
+| `nnx.SampleBatch` | Frozen dataclass of tensors returned by `GenerativeNNModel.sample`: `prompt_ids`, `prompt_mask`, `completion_ids`, `completion_mask`, `logprobs`, `group_index`, `finished`; `.completions()` lists the generated ids. |
 | `nnx.{TemperatureScaling, TopKFilter, TopPFilter, RepetitionPenalty, apply_chain}` | LogitsProcessor chain — same shape as HF transformers' `LogitsProcessorList`. Each processes a `(rows, vocab)` batch; `token_history` is one `list[int]` for every row or a `(rows, T)` integer tensor with one history per row (negative entries are padding). |
 | `nnx.sample_next_tokens` | One token per row of `(rows, vocab)` logits with `sample_next_token`'s rules (greedy marker, argmax fallback) and one `torch.multinomial` call; one row gives `sample_next_token`'s token and random stream. |
 | `nnx.NNTransformerParamsBuilder` | Fluent variant-gated builder for `NNTransformerParams` — hides the dead parent-NNParams kwargs (`hidden_dims` / `activation` / `dropout_prob`); reach via `NNTransformerParams.builder()`. |
@@ -252,6 +253,28 @@ ids = model.generate_ids([3, 7, 1, 9], max_new_tokens=32, top_k=20, seed=0, stop
 With the same seed and prompt ids, `generate_ids` emits the tokens that `generate(..., on_token=...)` reports.
 
 `GenerativeNNModel` also hosts a registered net (`NNModelParams(net=ModelSpec(...))`) when the module the factory builds has `forward_with_cache(tokens, past_kvs=None) -> (logits, cache)` and an integer `max_seq_len`. The loop passes the cache back unchanged and never looks inside it. A net without these members is refused at construction, naming the missing member. A runtime module (`NNModel(module=...)`) stays `NNModel`-only.
+
+### 4.8. Sample a batch of completions
+
+`sample` decodes several prompts, and several completions per prompt, in one batched forward pass per step, on the model's device:
+
+```python
+batch = model.sample(
+    [[3, 7, 1], [9, 4, 4, 2, 8]],
+    num_generations=4,
+    max_new_tokens=32,
+    temperature=0.8,
+    top_k=50,
+    stop_token_ids=[2],
+    seed=0,
+)
+batch.completion_ids   # (8, C) long; rows 0-3 answer prompt 0, rows 4-7 prompt 1
+batch.completion_mask  # (8, C) bool; True up to and including the stop id
+batch.logprobs         # (8, C) float32; log_softmax(logits / temperature) at each token
+batch.completions()    # list of generated id lists, padding dropped
+```
+
+Prompts of different lengths are left-padded with `pad_token_id` (default 0) and masked, so each row decodes as if alone. The window does not slide: the longest prompt plus `max_new_tokens` must fit `max_seq_len`. One seeded generator draws every row; with one prompt and `num_generations=1`, `sample` returns the ids `generate_ids` returns for the same seed. `logprobs` are taken before top-k and top-p, the definition TRL's GRPO trainer uses for its old log-probabilities.
 
 ## 5. Power-user decoding: `LogitsChain`
 

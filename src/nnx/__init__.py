@@ -103,6 +103,7 @@ from .generation import (
     LogitsStageCodec,
     OrderedLogitsPipeline,
     RepetitionPenalty,
+    SampleBatch,
     TemperatureScaling,
     TopKFilter,
     TopPFilter,
@@ -440,6 +441,7 @@ __all__ = [
     "apply_chain",
     "sample_next_token",
     "sample_next_tokens",
+    "SampleBatch",
     # Ordered logits pipelines (FEAT-037)
     "OrderedLogitsPipeline",
     "LogitsStage",

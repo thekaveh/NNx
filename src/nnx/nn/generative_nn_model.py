@@ -27,7 +27,8 @@ from ..generation.logits_processors import (
     apply_chain,
 )
 from ..generation.pipeline import OrderedLogitsPipeline
-from ..generation.sampling import sample_next_token
+from ..generation.sample_batch import SampleBatch
+from ..generation.sampling import sample_next_token, sample_next_tokens
 from ..models import ModelSpec
 from ..utils import _capture_training_modes, _restore_training_modes
 from .nn_model import _HUB_TOKENIZER_FILENAME, NNModel
@@ -306,6 +307,149 @@ class GenerativeNNModel(NNModel):
         )
         return generated[len(ids) :]
 
+    def sample(
+        self,
+        prompts_ids: Union[Sequence[Sequence[int]], torch.Tensor],
+        *,
+        num_generations: int = 1,
+        max_new_tokens: int = 64,
+        temperature: float = 1.0,
+        top_k: Optional[int] = None,
+        top_p: Optional[float] = None,
+        stop_token_ids: Optional[Sequence[int]] = None,
+        seed: Optional[int] = None,
+        pad_token_id: int = 0,
+    ) -> SampleBatch:
+        """Sample ``num_generations`` completions per prompt in one batch.
+
+        Every row decodes in the same forward pass. Prompts of different
+        lengths are left-padded; the net's ``forward_with_cache`` then
+        receives ``attention_mask=`` (a ``(rows, cached + new)`` bool tensor,
+        True at real tokens). Rows are ``repeat_interleave``-grouped (all
+        completions of prompt 0, then of prompt 1, ...). A row stops after
+        it emits a stop id; decoding ends when every row stopped or after
+        ``max_new_tokens`` steps. The window never slides: the longest
+        prompt plus ``max_new_tokens`` must fit the context window.
+
+        The processors are those ``generate`` builds from the same
+        arguments (top-k, top-p, then temperature; ``temperature=0`` is
+        greedy), and one seeded ``torch.Generator`` on the model's device
+        draws every row. With one prompt and ``num_generations=1`` the
+        completion equals ``generate_ids(prompt, ..., seed=seed)``.
+
+        Args:
+            prompts_ids: the prompts' token ids: a sequence of prompts (each a
+                sequence of ints or a 1-D integer tensor) or a 2-D integer
+                tensor with one prompt per row.
+            num_generations: completions per prompt (``>= 1``).
+            max_new_tokens: decoding steps at most (``>= 1``).
+            temperature, top_k, top_p: as for :meth:`generate`.
+            stop_token_ids: ids that end a row (the stop id is kept).
+            seed: seeds the generator; ``None`` uses torch's default RNG.
+            pad_token_id: the id written at padded prompt positions and after
+                a row's stop. The masks, not this value, mark real tokens.
+
+        Returns:
+            A :class:`~nnx.generation.SampleBatch` on the model's device.
+
+        Runs under ``torch.no_grad()`` with the net in eval mode, restoring
+        its training modes afterwards, as :meth:`generate` does.
+        """
+        owner = "GenerativeNNModel.sample"
+        num_generations = require_count(num_generations, "num_generations", owner=owner, minimum=1)
+        max_new_tokens = require_count(max_new_tokens, "max_new_tokens", owner=owner, minimum=1)
+        if seed is not None:
+            seed = require_count(seed, "seed", owner=owner, minimum=0, maximum=2**64 - 1)
+        vocab_size = getattr(self.net_params, "vocab_size", None)
+        pad_token_id = require_count(
+            pad_token_id, "pad_token_id", owner=owner, minimum=0, maximum=None if vocab_size is None else vocab_size - 1
+        )
+        stops = _stop_token_ids(stop_token_ids, owner=owner)
+        prompts = _prompt_batch(prompts_ids, owner=owner, vocab_size=vocab_size)
+        window = self._context_window()
+        longest = max(len(prompt) for prompt in prompts)
+        if longest + max_new_tokens > window:
+            raise ValueError(
+                f"{owner} needs the longest prompt ({longest} tokens) plus max_new_tokens ({max_new_tokens}) "
+                f"to fit the context window of {window} tokens; sample does not slide the window"
+            )
+        if not callable(getattr(self.net, "forward_with_cache", None)):
+            raise ValueError(f"{owner} needs a net with forward_with_cache; {type(self.net).__name__} has none")
+        forward_with_cache = cast(Any, self.net).forward_with_cache
+        ragged = len({len(prompt) for prompt in prompts}) > 1
+        if ragged and "attention_mask" not in inspect.signature(forward_with_cache).parameters:
+            raise ValueError(
+                f"{owner}: prompts of different lengths need padding, and {type(self.net).__name__}.forward_with_cache "
+                "takes no attention_mask; pass prompts of one length"
+            )
+        processors: list[LogitsProcessor] = []
+        if top_k is not None:
+            processors.append(TopKFilter(top_k=top_k))
+        if top_p is not None:
+            processors.append(TopPFilter(top_p=top_p))
+        temperature_stage = TemperatureScaling(temperature=temperature)
+        processors.append(temperature_stage)
+        scale = temperature_stage.temperature if temperature_stage.temperature > 0 else 1.0
+
+        device = self.device
+        prompt_ids = torch.full((len(prompts), longest), pad_token_id, dtype=torch.long)
+        prompt_mask = torch.zeros((len(prompts), longest), dtype=torch.bool)
+        for index, prompt in enumerate(prompts):
+            prompt_ids[index, longest - len(prompt) :] = torch.tensor(prompt, dtype=torch.long)
+            prompt_mask[index, longest - len(prompt) :] = True
+        prompt_ids = prompt_ids.repeat_interleave(num_generations, dim=0).to(device)
+        prompt_mask = prompt_mask.repeat_interleave(num_generations, dim=0).to(device)
+        group_index = torch.arange(len(prompts), device=device).repeat_interleave(num_generations)
+        rows = prompt_ids.size(0)
+        stop_ids = torch.tensor(sorted(stops), dtype=torch.long, device=device)
+        gen = None
+        if seed is not None:
+            gen = torch.Generator(device=device)
+            gen.manual_seed(int(seed))
+
+        finished = torch.zeros(rows, dtype=torch.bool, device=device)
+        step_ids: list[torch.Tensor] = []
+        step_masks: list[torch.Tensor] = []
+        step_logprobs: list[torch.Tensor] = []
+        attention = prompt_mask if ragged else None
+        training_modes = _capture_training_modes(self.net)
+        self.net.eval()
+        try:
+            with torch.no_grad():
+                padding = {} if attention is None else {"attention_mask": attention}
+                logits, cache = forward_with_cache(prompt_ids, past_kvs=None, **padding)
+                for step in range(max_new_tokens):
+                    raw = logits[:, -1, :]
+                    chosen = sample_next_tokens(
+                        apply_chain(raw, token_history=[], processors=processors), generator=gen
+                    )
+                    live = ~finished
+                    logprob = (
+                        torch.log_softmax(raw.float() / scale, dim=-1).gather(-1, chosen.unsqueeze(-1)).squeeze(-1)
+                    )
+                    step_ids.append(torch.where(live, chosen, torch.full_like(chosen, pad_token_id)))
+                    step_masks.append(live)
+                    step_logprobs.append(torch.where(live, logprob, torch.zeros_like(logprob)))
+                    if stops:
+                        finished = finished | (live & torch.isin(chosen, stop_ids))
+                    if step == max_new_tokens - 1 or (stops and bool(finished.all())):
+                        break
+                    if attention is not None:
+                        attention = torch.cat([attention, torch.ones(rows, 1, dtype=torch.bool, device=device)], dim=1)
+                        padding = {"attention_mask": attention}
+                    logits, cache = forward_with_cache(step_ids[-1].unsqueeze(-1), past_kvs=cache, **padding)
+        finally:
+            _restore_training_modes(training_modes)
+        return SampleBatch(
+            prompt_ids=prompt_ids,
+            prompt_mask=prompt_mask,
+            completion_ids=torch.stack(step_ids, dim=1),
+            completion_mask=torch.stack(step_masks, dim=1),
+            logprobs=torch.stack(step_logprobs, dim=1),
+            group_index=group_index,
+            finished=finished,
+        )
+
     # ---------- generate helpers ----------
 
     def _context_window(self) -> int:
@@ -524,7 +668,7 @@ def _check_decoding_config(
         raise TypeError(f"logits_pipeline must be an OrderedLogitsPipeline, got {type(logits_pipeline).__name__}")
 
 
-def _prompt_token_ids(value: object, *, owner: str, vocab_size: Optional[int]) -> list[int]:
+def _prompt_token_ids(value: object, *, owner: str, vocab_size: Optional[int], name: str = "prompt_ids") -> list[int]:
     """One prompt as a list of token ids: a non-empty sequence of ints or a
     1-D integer tensor, every id >= 0 (and < ``vocab_size`` when known)."""
     if isinstance(value, torch.Tensor):
@@ -536,14 +680,36 @@ def _prompt_token_ids(value: object, *, owner: str, vocab_size: Optional[int]) -
     elif isinstance(value, (str, bytes)) or not isinstance(value, Iterable):
         raise ValueError(f"{owner} takes one prompt as a sequence of token ids, got {value!r}")
     else:
-        ids = [require_count(v, f"prompt_ids[{i}]", owner=owner, minimum=0) for i, v in enumerate(value)]
+        ids = [require_count(v, f"{name}[{i}]", owner=owner, minimum=0) for i, v in enumerate(value)]
     if not ids:
         raise ValueError(f"{owner} needs at least one prompt token id")
     for i, token in enumerate(ids):
         if token < 0 or (vocab_size is not None and token >= vocab_size):
             limit = f" and < vocab_size={vocab_size}" if vocab_size is not None else ""
-            raise ValueError(f"{owner} requires prompt_ids[{i}] >= 0{limit}, got {token}")
+            raise ValueError(f"{owner} requires {name}[{i}] >= 0{limit}, got {token}")
     return ids
+
+
+def _prompt_batch(value: object, *, owner: str, vocab_size: Optional[int]) -> list[list[int]]:
+    """Prompts as lists of token ids: a 2-D integer tensor (one row per
+    prompt) or a non-empty sequence of prompts, each as
+    :func:`_prompt_token_ids` reads it."""
+    if isinstance(value, torch.Tensor):
+        if value.dim() != 2:
+            raise ValueError(
+                f"{owner} prompts_ids must be a sequence of prompts or a 2-D integer tensor, "
+                f"got a {value.dim()}-D tensor"
+            )
+        value = list(value)
+    elif isinstance(value, (str, bytes)) or not isinstance(value, Iterable):
+        raise ValueError(f"{owner} prompts_ids must be a sequence of prompts, got {value!r}")
+    prompts = [
+        _prompt_token_ids(row, owner=owner, vocab_size=vocab_size, name=f"prompts_ids[{i}]")
+        for i, row in enumerate(cast(Iterable[Any], value))
+    ]
+    if not prompts:
+        raise ValueError(f"{owner} needs at least one prompt")
+    return prompts
 
 
 def _stop_token_ids(value: object, *, owner: str) -> frozenset[int]:

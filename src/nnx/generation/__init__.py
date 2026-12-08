@@ -23,6 +23,7 @@ Public surface:
     ``(rows,)`` long tensor.
   * :data:`TokenHistory` — the history a processor receives: one ``list[int]`` for every row, or a
     ``(rows, T)`` tensor (one per row).
+  * :class:`SampleBatch` — what ``GenerativeNNModel.sample`` returns: prompt and completion ids, masks, log-probs, group index and finished flags.
   * :class:`OrderedLogitsPipeline` — immutable stages run in
     exactly their declared order (``append`` / ``prepend`` return new
     pipelines); pass via ``generate(logits_pipeline=...)``.
@@ -68,6 +69,7 @@ from .pipeline import (
     registered_logits_stage_codecs,
     unregister_logits_stage_codec,
 )
+from .sample_batch import SampleBatch
 from .sampling import sample_next_token, sample_next_tokens
 
 __all__ = [
@@ -81,6 +83,7 @@ __all__ = [
     "apply_chain",
     "sample_next_token",
     "sample_next_tokens",
+    "SampleBatch",
     "TokenHistory",
     "OrderedLogitsPipeline",
     "LogitsStage",
