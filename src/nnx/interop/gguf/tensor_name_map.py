@@ -56,7 +56,7 @@ def _weight(module) -> torch.Tensor:
 
 # NNTransformerParams options GGUF has no key or tensor for, each with the one
 # value an export accepts (its default). Any other value is refused (FEAT-168).
-_UNEXPORTABLE_OPTIONS: dict[str, object] = {"causal": True}
+_UNEXPORTABLE_OPTIONS: dict[str, object] = {"causal": True, "qk_norm": False}
 
 
 def _refuse_unexportable_options(net: torch.nn.Module) -> None:

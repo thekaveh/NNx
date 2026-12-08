@@ -113,6 +113,8 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **`GenerativeNNModel.sample` decodes a batch.** `sample(prompts_ids, num_generations=, max_new_tokens=, temperature=, top_k=, top_p=, stop_token_ids=, seed=, pad_token_id=)` samples every row in one forward pass per step and returns a `SampleBatch` of tensors on the model's device: left-padded prompt ids and mask, completion ids and mask, per-token log-probs (`log_softmax(logits / temperature)`), the group index and finished flags. With one prompt and one generation it returns the ids of `generate_ids` with the same seed.
 - **A bidirectional `TransformerNN`.** `NNTransformerParams(causal=False)` (builder: `.causal(False)`) drops the causal mask, so every position attends to every position, the encoder a masked diffusion LM or a masked LM needs. The field is left out of `state()` at its default, so existing run ids do not change, and `run.yaml`, checkpoints and `save_pretrained` keep it. `TransformerNN.forward_with_cache`, `GenerativeNNModel`, `CausalLMTask`, `PrefixTuner` and GGUF export refuse a bidirectional net. An `NNTransformerParams` pickled before a later field existed now restores that field's default instead of failing on first use.
 
+- **QK-norm for `TransformerNN`.** `NNTransformerParams(qk_norm=True)` (builder: `.qk_norm(True)`) applies an RMSNorm over each attention head's query and key before RoPE, the Qwen3 layout. The field is left out of `state()` at its default, so existing run ids do not change. `PrefixTuner` and GGUF export refuse it.
+
 ## [0.5.0](https://github.com/thekaveh/NNx/compare/v0.4.4...v0.5.0) (2026-11-26)
 
 ### Changed

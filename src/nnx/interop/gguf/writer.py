@@ -170,7 +170,7 @@ def write_gguf(
             quantization is requested that requires ``llama-quantize``.
         ValueError: when an unknown quantization label is passed.
         TypeError: when the network was built with an NNTransformerParams option GGUF cannot express
-            (``causal=False``).
+            (``causal=False``, ``qk_norm=True``).
         TypeError: when the network carries a PEFT adapter (LoRA / DoRA /
             IA3 / prefix tuning), or a projection (``w_qkv`` / ``w_o`` /
             ``w1``–``w3`` / ``lm_head``) is not a plain ``nn.Linear`` (a

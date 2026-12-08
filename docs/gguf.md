@@ -101,6 +101,7 @@ option that GGUF has no key or tensor for, with a `TypeError` naming the
 option. Save such a model with `NNModel.save_pretrained` instead:
 
 - `causal=False` (a bidirectional net).
+- `qk_norm=True` (no QK-norm tensors).
 
 An untied copy of a tied net holds both of its weights, so its file computes
 what the net computes. Copy in the weights the net's forward reads (a

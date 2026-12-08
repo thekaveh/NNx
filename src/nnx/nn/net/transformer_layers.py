@@ -305,9 +305,10 @@ class MultiHeadCausalAttention(nn.Module):
     Use it without a cache.
     """
 
-    # Class-level default: a module pickled whole before the option existed
-    # has no instance attribute and stays causal.
+    # Class-level defaults: a module pickled whole before an option existed has no instance attribute and
+    # keeps the earlier behaviour.
     causal: bool = True
+    qk_norm: bool = False
 
     def __init__(
         self,
@@ -318,6 +319,7 @@ class MultiHeadCausalAttention(nn.Module):
         attn_dropout: float = 0.0,
         *,
         causal: bool = True,
+        qk_norm: bool = False,
     ):
         super().__init__()
         if d_model % n_heads != 0:
@@ -327,12 +329,16 @@ class MultiHeadCausalAttention(nn.Module):
         self.head_dim = d_model // n_heads
         self.attn_dropout = attn_dropout
         self.causal = causal
+        self.qk_norm = qk_norm
 
         # Fused QKV projection: 3x faster on small models than three separate
         # Linear layers. bias=False matches LLaMA conventions.
         self.w_qkv = nn.Linear(d_model, 3 * d_model, bias=False)
         self.w_o = nn.Linear(d_model, d_model, bias=False)
         self.rope = RoPE(dim=self.head_dim, max_seq_len=max_seq_len, base=rope_base)
+        if qk_norm:
+            self.q_norm = RMSNorm(self.head_dim)
+            self.k_norm = RMSNorm(self.head_dim)
 
     def forward(
         self,
@@ -366,6 +372,9 @@ class MultiHeadCausalAttention(nn.Module):
         q = q.view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
         k = k.view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
         v = v.view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
+        if self.qk_norm:  # per-head RMSNorm before RoPE (Qwen3 order)
+            q = self.q_norm(q)
+            k = self.k_norm(k)
 
         # Apply RoPE to Q and K. The position offset is 0 in the
         # train/full-forward path; the KV-cache path passes a non-zero
@@ -431,6 +440,7 @@ class TransformerBlock(nn.Module):
         resid_dropout: float = 0.0,
         *,
         causal: bool = True,
+        qk_norm: bool = False,
     ):
         super().__init__()
         if d_model % n_heads != 0:
@@ -443,6 +453,7 @@ class TransformerBlock(nn.Module):
             rope_base=rope_base,
             attn_dropout=attn_dropout,
             causal=causal,
+            qk_norm=qk_norm,
         )
         self.norm2 = RMSNorm(d_model)
         self.ffn = SwiGLU(d_model=d_model, ffn_mult=ffn_mult)

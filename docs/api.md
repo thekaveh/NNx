@@ -11286,7 +11286,7 @@ Raises:
 #### `nnx.nn.params.nn_transformer_params.NNTransformerParams`
 
 ```python
-class nnx.nn.params.nn_transformer_params.NNTransformerParams(*, dropout_prob: 'float', n_heads: 'Optional[int]' = None, activation: 'Optional[Activations]' = leaky_relu, activations: 'Optional[list[Activations]]' = None, dropout_probs: 'Optional[list[float]]' = None, input_dim: 'int', output_dim: 'int', hidden_dims: 'Optional[list[int]]' = None, vocab_size: 'int', n_layers: 'int', d_model: 'int', max_seq_len: 'int', ffn_mult: 'int' = 4, rope_base: 'float' = 10000.0, tie_embeddings: 'bool' = True, attn_dropout: 'float' = 0.0, resid_dropout: 'float' = 0.0, causal: 'bool' = True) -> 'None'
+class nnx.nn.params.nn_transformer_params.NNTransformerParams(*, dropout_prob: 'float', n_heads: 'Optional[int]' = None, activation: 'Optional[Activations]' = leaky_relu, activations: 'Optional[list[Activations]]' = None, dropout_probs: 'Optional[list[float]]' = None, input_dim: 'int', output_dim: 'int', hidden_dims: 'Optional[list[int]]' = None, vocab_size: 'int', n_layers: 'int', d_model: 'int', max_seq_len: 'int', ffn_mult: 'int' = 4, rope_base: 'float' = 10000.0, tie_embeddings: 'bool' = True, attn_dropout: 'float' = 0.0, resid_dropout: 'float' = 0.0, causal: 'bool' = True, qk_norm: 'bool' = False) -> 'None'
 ```
 
 Architecture of the decoder-only `TransformerNN`: vocabulary size, depth, width, attention heads and the maximum sequence length.
@@ -11461,6 +11461,14 @@ nnx.nn.params.nn_transformer_params_builder.NNTransformerParamsBuilder.causal(se
 ```
 
 Choose the attention direction. Default is True: each position attends to itself and earlier positions (a decoder). False builds a bidirectional encoder: every position attends to every position. The fluent contract is "last call wins" — `.causal(False)` followed by `.causal(True)` leaves the dataclass at the default (which `state()` then omits).
+
+##### `nnx.nn.params.nn_transformer_params_builder.NNTransformerParamsBuilder.qk_norm`
+
+```python
+nnx.nn.params.nn_transformer_params_builder.NNTransformerParamsBuilder.qk_norm(self, value: 'bool') -> 'NNTransformerParamsBuilder'
+```
+
+Toggle QK-norm: an RMSNorm over each head's query and key before RoPE. Default is False. The fluent contract is "last call wins" — `.qk_norm(True)` followed by `.qk_norm(False)` leaves the dataclass at the default (which `state()` then omits).
 
 ##### `nnx.nn.params.nn_transformer_params_builder.NNTransformerParamsBuilder.build`
 
@@ -18330,7 +18338,7 @@ Raises:
         quantization is requested that requires ``llama-quantize``.
     ValueError: when an unknown quantization label is passed.
     TypeError: when the network was built with an NNTransformerParams option GGUF cannot express
-        (``causal=False``).
+        (``causal=False``, ``qk_norm=True``).
     TypeError: when the network carries a PEFT adapter (LoRA / DoRA /
         IA3 / prefix tuning), or a projection (``w_qkv`` / ``w_o`` /
         ``w1``–``w3`` / ``lm_head``) is not a plain ``nn.Linear`` (a
