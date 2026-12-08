@@ -227,6 +227,7 @@ from .paradigms import (
     moe_train_step_factory,
     nt_xent_loss,
     random_block_mask,
+    response_logprobs,
     simclr_train_step_factory,
     update_ema,
 )
@@ -571,6 +572,7 @@ __all__ = [
     "NNViTParams",
     "ViTBlock",
     "dpo_train_step_factory",
+    "response_logprobs",
     # Mixture-of-Experts
     "MoELinear",
     "moe_train_step_factory",

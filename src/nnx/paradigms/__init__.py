@@ -26,6 +26,8 @@ Public surface — re-exported from the top-level ``nnx`` package:
     objective: the shared update engine owns the update and the
     EMA target advances once per committed update.
   - :func:`dpo_train_step_factory` — Direct Preference Optimization
+  - :func:`response_logprobs` — summed or per-token log-probabilities
+    of responses given their prompts, as the DPO step scores them.
     (Rafailov et al., 2023): chosen-vs-rejected log-ratio objective
     against a frozen reference policy.
 
@@ -45,7 +47,7 @@ from .augmentation import cutmix_train_step_factory, mixup_train_step_factory
 from .born_again import born_again_train
 from .contrastive import nt_xent_loss, simclr_train_step_factory
 from .distillation import feature_kd_train_step_factory, kd_train_step_factory
-from .dpo import dpo_train_step_factory
+from .dpo import dpo_train_step_factory, response_logprobs
 from .jepa import (
     JEPAPredictor,
     JEPATrainStep,
@@ -83,6 +85,7 @@ __all__ = [
     "jepa_objective",
     "JEPATrainStep",
     "dpo_train_step_factory",
+    "response_logprobs",
     "TeacherRecord",
     "TeacherDataset",
     "OfflineDistillationObjective",

@@ -30,12 +30,12 @@ that's out of scope here. See ``docs/dpo.md`` for the honest tradeoffs.
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Optional, Union
 
 import torch
 import torch.nn.functional as F
 
-from .._step_helpers import finalize_step, freeze_apart, imperative_step, pinned_eval
+from .._step_helpers import finalize_step, freeze_apart, full_precision, imperative_step, pinned_eval
 from .._validation import require_count, require_finite_real, shown
 from ..nn.nn_model import NNModel, TrainStepContext, TrainStepFn
 from ..nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
@@ -311,6 +311,129 @@ def _require_prompt_tokens(prompt_ids: torch.Tensor, pad_token_id: Optional[int]
         )
 
 
+def response_logprobs(
+    net: torch.nn.Module,
+    prompt_ids: torch.Tensor,
+    response_ids: torch.Tensor,
+    pad_token_id: Optional[int],
+    *,
+    prompt_packing: bool = True,
+    per_token: bool = False,
+) -> Union[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+    """Log-probabilities of each response given its prompt under ``net``, summed or per token.
+
+    Teacher-forcing scoring, exactly as :func:`dpo_train_step_factory`
+    scores its chosen and rejected responses: ``net`` maps ``(B, T)``
+    token ids to ``(B, T, vocab)`` logits, and the logit before each
+    response position scores the token there. Positions holding
+    ``pad_token_id`` are not scored (with ``None`` every position is).
+    ``net`` runs as it is: in its current mode, with gradients unless the
+    caller wraps the call in ``torch.no_grad()``. A float16 or bfloat16
+    forward is scored in float32.
+
+    Args:
+        net: the language model's network (``model.net``).
+        prompt_ids: ``(B, T_p)`` ``torch.long`` prompt ids, right-padded
+            with ``pad_token_id``.
+        response_ids: ``(B, T_r)`` ``torch.long`` response ids,
+            right-padded with ``pad_token_id``.
+        pad_token_id: the padding id, or ``None`` when nothing is padded.
+        prompt_packing: ``True`` (the default, as in
+            :func:`dpo_train_step_factory`) places each response right
+            after its valid prompt tokens and moves all padding to the end
+            of the row; ``False`` scores the response after the padded
+            prompt.
+        per_token: ``False`` returns the ``(B,)`` sums; ``True`` returns
+            ``(token_logps, mask)``, both ``(B, T_r)`` and aligned with
+            ``response_ids``'s columns: ``mask`` is ``True`` where a
+            position is scored, and ``token_logps`` is 0 where it is not.
+
+    Returns:
+        A ``(B,)`` tensor, or the ``(token_logps, mask)`` pair with
+        ``per_token=True``.
+
+    Raises:
+        TypeError: if ``net`` is not a ``torch.nn.Module``.
+        ValueError: if ``prompt_ids`` or ``response_ids`` is not a 2-D
+            ``torch.long`` tensor, the two hold different numbers of rows,
+            ``prompt_ids`` has no column, ``pad_token_id`` is not ``None``
+            or a non-negative integer, ``prompt_packing`` or ``per_token``
+            is not a ``bool``, or, with ``prompt_packing``, a prompt row
+            has no valid token.
+    """
+    if not isinstance(net, torch.nn.Module):
+        raise TypeError(f"response_logprobs needs a torch.nn.Module net (a model's .net), got {type(net).__name__}")
+    for name, ids in (("prompt_ids", prompt_ids), ("response_ids", response_ids)):
+        if not torch.is_tensor(ids) or ids.ndim != 2 or ids.dtype != torch.long:
+            raise ValueError(
+                f"response_logprobs requires {name} to be a 2-D torch.long tensor of token ids, got {_described(ids)}"
+            )
+    if prompt_ids.shape[0] != response_ids.shape[0]:
+        raise ValueError(
+            "response_logprobs requires prompt_ids and response_ids to have the same number of rows, got "
+            f"{prompt_ids.shape[0]} and {response_ids.shape[0]}"
+        )
+    if prompt_ids.shape[1] == 0:
+        raise ValueError(
+            "response_logprobs requires at least one prompt column: the first response token is scored by the logit before it"
+        )
+    if pad_token_id is not None:
+        pad_token_id = require_count(pad_token_id, "pad_token_id", owner="response_logprobs", minimum=0)
+    for flag_name, flag in (("prompt_packing", prompt_packing), ("per_token", per_token)):
+        if not isinstance(flag, bool):
+            raise ValueError(
+                f"response_logprobs requires {flag_name} to be a bool, got {shown(flag)} of type {type(flag).__name__}"
+            )
+    if prompt_packing:
+        _require_prompt_tokens(prompt_ids, pad_token_id)
+    if per_token:
+        return _response_token_logprobs(
+            net, prompt_ids, response_ids, pad_token_id=pad_token_id, prompt_packing=prompt_packing
+        )
+    return _response_logprobs(net, prompt_ids, response_ids, pad_token_id=pad_token_id, prompt_packing=prompt_packing)
+
+
+def _response_token_logprobs(
+    net: torch.nn.Module,
+    prompt_ids: torch.Tensor,
+    response_ids: torch.Tensor,
+    *,
+    pad_token_id: Optional[int],
+    prompt_packing: bool,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """``(token_logps, mask)``, both ``(B, T_r)`` and aligned with
+    ``response_ids``'s columns: the log-prob of each scored response token
+    (0 elsewhere) and where a token is scored (not ``pad_token_id``; every
+    position without one). Unchecked: :func:`response_logprobs` validates."""
+    if pad_token_id is None:
+        mask = torch.ones_like(response_ids, dtype=torch.bool)
+    else:
+        mask = response_ids != pad_token_id
+    if not prompt_packing:
+        full_ids = torch.cat([prompt_ids, response_ids], dim=1)
+        log_probs = F.log_softmax(full_precision(net(full_ids)), dim=-1)
+        response_log_probs = log_probs[:, prompt_ids.shape[1] - 1 : -1, :]
+        token_logp = response_log_probs.gather(dim=-1, index=response_ids.unsqueeze(-1)).squeeze(-1)
+        return token_logp * mask, mask
+    packed_ids, prompt_lens = _pack_prompt_first(prompt_ids, response_ids, pad_token_id)
+    log_probs = F.log_softmax(full_precision(net(packed_ids)), dim=-1)
+    # Column t - 1 scores the packed token at position t.
+    packed_logp = log_probs[:, :-1, :].gather(dim=-1, index=packed_ids[:, 1:].unsqueeze(-1)).squeeze(-1)
+    # The k-th valid response token (k from 0) sits at packed position prompt_len + k.
+    rank = mask.long().cumsum(dim=1) - 1
+    column = (prompt_lens.to(packed_ids.device).unsqueeze(1) + rank - 1).clamp(
+        min=0, max=max(packed_logp.shape[1] - 1, 0)
+    )
+    return packed_logp.gather(dim=1, index=column) * mask, mask
+
+
+def _described(value: object) -> str:
+    """How a refusal names a batch entry: ``a 1-D torch.bool tensor of shape (2,)``."""
+    if torch.is_tensor(value):
+        return f"a {value.ndim}-D {value.dtype} tensor of shape {tuple(value.shape)}"
+    return f"an object of type {type(value).__name__}"
+
+
 def _response_logprob(
     net: torch.nn.Module,
     full_ids: torch.Tensor,
@@ -342,7 +465,7 @@ def _response_logprob(
     # predict the token at position t+1, so we predict the response by
     # looking at logits[:, prompt_len-1 : -1, :] and matching against
     # targets at full_ids[:, prompt_len:].
-    logits = net(full_ids)
+    logits = full_precision(net(full_ids))
     # log-softmax once, then gather the per-token chosen-id log-probs.
     log_probs = F.log_softmax(logits, dim=-1)
     # Slice to align: positions [prompt_len - 1 .. T-2] in `log_probs`
@@ -423,7 +546,7 @@ def _packed_response_logprob(
     the token at ``t``, so every position ``t >= 1`` is scored and kept only if
     it is at or past its row's response start and is not a pad.
     """
-    logits = net(packed_ids)
+    logits = full_precision(net(packed_ids))
     log_probs = F.log_softmax(logits, dim=-1)
     targets = packed_ids[:, 1:]
     token_logp = log_probs[:, :-1, :].gather(dim=-1, index=targets.unsqueeze(-1)).squeeze(-1)

@@ -905,3 +905,111 @@ def test_a_malformed_preference_batch_is_refused_by_name(batch, message, tmp_pat
     tokenizer = _make_tokenizer(tmp_path)
     with pytest.raises(ValueError, match=message):
         _pair_step(_make_model(tokenizer), _make_model(tokenizer), batch)
+
+
+# ---------- the public response log-prob helper (FEAT-180) ----------
+
+# Row 0 has no padding; row 1 a padded prompt and a padded response; row 2 a pad inside its response.
+_LP_PROMPTS = torch.tensor([[5, 6, 7], [5, 1, 1], [8, 9, 10]])
+_LP_RESPONSES = torch.tensor([[11, 12, 13], [14, 1, 1], [15, 1, 16]])
+
+
+@pytest.mark.parametrize("prompt_packing", [True, False])
+@pytest.mark.parametrize("pad_token_id", [1, None])
+def test_response_logprobs_equals_the_private_helper(prompt_packing, pad_token_id, tmp_path):
+    """FEAT-180: the public helper returns exactly what the DPO step computes."""
+    from nnx.paradigms.dpo import _response_logprobs, response_logprobs
+
+    set_seed(0)
+    net = _make_model(_make_tokenizer(tmp_path)).net.eval()
+    prompts = _LP_PROMPTS if pad_token_id is not None or not prompt_packing else _LP_PROMPTS[:1]
+    responses = _LP_RESPONSES[: prompts.shape[0]]
+    with torch.no_grad():
+        public = response_logprobs(net, prompts, responses, pad_token_id, prompt_packing=prompt_packing)
+        private = _response_logprobs(net, prompts, responses, pad_token_id=pad_token_id, prompt_packing=prompt_packing)
+    assert public.shape == (prompts.shape[0],)
+    assert torch.equal(public, private)
+
+
+@pytest.mark.parametrize("prompt_packing", [True, False])
+def test_per_token_response_logprobs_are_masked_and_sum_to_the_summed_ones(prompt_packing, tmp_path):
+    """FEAT-180: per_token=True returns (B, T_r) log-probs aligned with the
+    response columns, 0 on pads, whose row sums equal the summed output."""
+    from nnx.paradigms.dpo import response_logprobs
+
+    set_seed(0)
+    net = _make_model(_make_tokenizer(tmp_path)).net.eval()
+    with torch.no_grad():
+        token_logps, mask = response_logprobs(
+            net, _LP_PROMPTS, _LP_RESPONSES, 1, prompt_packing=prompt_packing, per_token=True
+        )
+        summed = response_logprobs(net, _LP_PROMPTS, _LP_RESPONSES, 1, prompt_packing=prompt_packing)
+        # Row 0 is unpadded: score it by hand on [prompt | response].
+        log_probs = torch.log_softmax(net(torch.cat([_LP_PROMPTS[:1], _LP_RESPONSES[:1]], dim=1)), dim=-1)
+    by_hand = log_probs[0, 2:5].gather(-1, _LP_RESPONSES[0].unsqueeze(-1)).squeeze(-1)
+
+    assert token_logps.shape == mask.shape == _LP_RESPONSES.shape
+    assert torch.equal(mask, _LP_RESPONSES != 1)
+    assert torch.all(token_logps[~mask] == 0)
+    torch.testing.assert_close(token_logps.sum(dim=1), summed, rtol=0.0, atol=1e-6)
+    torch.testing.assert_close(token_logps[0], by_hand, rtol=0.0, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "message"),
+    [
+        ({"net": torch.nn.Linear(2, 2).weight}, TypeError, r"needs a torch\.nn\.Module net"),
+        (
+            {"response_ids": torch.tensor([True, False])},
+            ValueError,
+            r"response_ids to be a 2-D torch\.long tensor of token ids, got a 1-D torch\.bool tensor of shape \(2,\)",
+        ),
+        (
+            {"prompt_ids": torch.tensor([[5.0, 6.0], [5.0, 6.0]])},
+            ValueError,
+            r"prompt_ids to be a 2-D torch\.long tensor",
+        ),
+        ({"prompt_ids": torch.tensor([[5, 6]])}, ValueError, r"same number of rows, got 1 and 2"),
+        ({"prompt_ids": torch.zeros(2, 0, dtype=torch.long)}, ValueError, r"at least one prompt column"),
+        ({"pad_token_id": -1}, ValueError, r"pad_token_id"),
+        ({"per_token": 1}, ValueError, r"per_token to be a bool"),
+        ({"prompt_packing": "yes"}, ValueError, r"prompt_packing to be a bool"),
+        ({"prompt_ids": torch.tensor([[5, 6], [1, 1]])}, ValueError, r"DPO prompt of batch row 1 has no valid tokens"),
+    ],
+    ids=[
+        "net",
+        "1d-response",
+        "float-prompt",
+        "rows",
+        "no-prompt-column",
+        "pad",
+        "per-token",
+        "packing",
+        "empty-prompt",
+    ],
+)
+def test_response_logprobs_refuses_malformed_arguments(kwargs, error, message, tmp_path):
+    """FEAT-180: every argument is checked before the forward."""
+    from nnx.paradigms.dpo import response_logprobs
+
+    arguments = {
+        "net": _make_model(_make_tokenizer(tmp_path)).net,
+        "prompt_ids": torch.tensor([[5, 6], [5, 6]]),
+        "response_ids": torch.tensor([[7, 8], [9, 1]]),
+        "pad_token_id": 1,
+        "prompt_packing": True,
+        "per_token": False,
+    }
+    arguments.update(kwargs)
+    with pytest.raises(error, match=message):
+        response_logprobs(**arguments)
+
+
+def test_response_logprobs_is_exported():
+    """FEAT-180: one function behind the three import paths."""
+    import nnx
+    import nnx.paradigms
+    from nnx.paradigms.dpo import response_logprobs
+
+    assert nnx.response_logprobs is nnx.paradigms.response_logprobs is response_logprobs
+    assert "response_logprobs" in nnx.__all__ and "response_logprobs" in nnx.paradigms.__all__
