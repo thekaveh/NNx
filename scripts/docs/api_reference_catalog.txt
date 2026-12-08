@@ -1171,6 +1171,8 @@ Walkthrough at [HuggingFace Hub](hub.md).
 
 @api nnx.generation.sample_next_tokens
 
+@api nnx.generation.SampleBatch
+
 ## 19. Visualization
 
 ### 19.1. Run-output viz (`nnx.vis_utils`)

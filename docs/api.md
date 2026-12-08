@@ -950,6 +950,51 @@ Returns:
     The generated token ids, without the prompt.
 ```
 
+##### `nnx.nn.generative_nn_model.GenerativeNNModel.sample`
+
+```python
+nnx.nn.generative_nn_model.GenerativeNNModel.sample(self, prompts_ids: 'Union[Sequence[Sequence[int]], torch.Tensor]', *, num_generations: 'int' = 1, max_new_tokens: 'int' = 64, temperature: 'float' = 1.0, top_k: 'Optional[int]' = None, top_p: 'Optional[float]' = None, stop_token_ids: 'Optional[Sequence[int]]' = None, seed: 'Optional[int]' = None, pad_token_id: 'int' = 0) -> 'SampleBatch'
+```
+
+Sample ``num_generations`` completions per prompt in one batch.
+
+**Details**
+
+```text
+Every row decodes in the same forward pass. Prompts of different
+lengths are left-padded; the net's ``forward_with_cache`` then
+receives ``attention_mask=`` (a ``(rows, cached + new)`` bool tensor,
+True at real tokens). Rows are ``repeat_interleave``-grouped (all
+completions of prompt 0, then of prompt 1, ...). A row stops after
+it emits a stop id; decoding ends when every row stopped or after
+``max_new_tokens`` steps. The window never slides: the longest
+prompt plus ``max_new_tokens`` must fit the context window.
+
+The processors are those ``generate`` builds from the same
+arguments (top-k, top-p, then temperature; ``temperature=0`` is
+greedy), and one seeded ``torch.Generator`` on the model's device
+draws every row. With one prompt and ``num_generations=1`` the
+completion equals ``generate_ids(prompt, ..., seed=seed)``.
+
+Args:
+    prompts_ids: the prompts' token ids: a sequence of prompts (each a
+        sequence of ints or a 1-D integer tensor) or a 2-D integer
+        tensor with one prompt per row.
+    num_generations: completions per prompt (``>= 1``).
+    max_new_tokens: decoding steps at most (``>= 1``).
+    temperature, top_k, top_p: as for :meth:`generate`.
+    stop_token_ids: ids that end a row (the stop id is kept).
+    seed: seeds the generator; ``None`` uses torch's default RNG.
+    pad_token_id: the id written at padded prompt positions and after
+        a row's stop. The masks, not this value, mark real tokens.
+
+Returns:
+    A :class:`~nnx.generation.SampleBatch` on the model's device.
+
+Runs under ``torch.no_grad()`` with the net in eval mode, restoring
+its training modes afterwards, as :meth:`generate` does.
+```
+
 
 ### 2.3. Trainer — multi-optimizer orchestrator
 
@@ -19158,6 +19203,52 @@ Args:
 Returns:
     A ``torch.long`` tensor of shape ``(rows,)`` on the logits' device.
 ```
+
+
+#### `nnx.generation.SampleBatch`
+
+```python
+class nnx.generation.SampleBatch(prompt_ids: 'torch.Tensor', prompt_mask: 'torch.Tensor', completion_ids: 'torch.Tensor', completion_mask: 'torch.Tensor', logprobs: 'torch.Tensor', group_index: 'torch.Tensor', finished: 'torch.Tensor') -> 'None'
+```
+
+Completions sampled for a batch of prompts, as tensors on the model's device.
+
+**Details**
+
+```text
+The batch has ``N = len(prompts) * num_generations`` rows, grouped by
+prompt: rows ``i * G`` to ``i * G + G - 1`` hold prompt ``i``'s ``G``
+completions (``repeat_interleave`` order, as TRL's GRPO trainer groups
+them). ``P`` is the longest prompt's length and ``C`` the number of
+decoding steps run (at most ``max_new_tokens``; fewer when every row
+stopped early).
+
+Attributes:
+    prompt_ids: ``(N, P)`` ``torch.long``; each prompt is left-padded
+        with ``pad_token_id``.
+    prompt_mask: ``(N, P)`` ``torch.bool``; True at real prompt tokens.
+    completion_ids: ``(N, C)`` ``torch.long``; the generated ids, then
+        ``pad_token_id`` after the row's stop token.
+    completion_mask: ``(N, C)`` ``torch.bool``; True at generated tokens,
+        up to and including the stop token.
+    logprobs: ``(N, C)`` ``torch.float32``; the log-probability of each
+        generated token under the model's temperature-scaled
+        distribution, ``log_softmax(logits / temperature)`` (temperature
+        1 for greedy), before top-k and top-p; ``0.0`` where
+        ``completion_mask`` is False.
+    group_index: ``(N,)`` ``torch.long``; the index of the prompt each
+        row came from.
+    finished: ``(N,)`` ``torch.bool``; True for rows that emitted a stop
+        token, False for rows cut at ``max_new_tokens``.
+```
+
+##### `nnx.generation.SampleBatch.completions`
+
+```python
+nnx.generation.SampleBatch.completions(self) -> 'list[list[int]]'
+```
+
+Each row's generated ids as a Python list, padding dropped.
 
 
 ## 19. Visualization

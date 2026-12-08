@@ -43,6 +43,7 @@ def test_core_public_exports_are_available_from_top_level():
         "registered_optimizer_factories",
         "sample_next_token",
         "sample_next_tokens",
+        "SampleBatch",
         "set_seed",
         "unregister_optimizer_factory",
         "widen",
