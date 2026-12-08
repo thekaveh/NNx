@@ -57,6 +57,7 @@ from . import (
     provenance,
     prune,
     ranking,
+    reference_models,
     result,
     search,
     streaming,
@@ -257,6 +258,7 @@ from .plans import ExperimentPlan, FitResult
 from .precision import PrecisionPolicy, PrecisionUnsupportedError, ResolvedPrecision, precision_support
 from .prediction import PredictionResult, PredictionValidationError, ProbabilitySpec, prediction_from_logits
 from .quantize import QATLifecycleCallback, qat_train_step_factory, quantize_int8
+from .reference_models import FrozenModel, freeze_reference
 from .seeding import dataloader_worker_init_fn, env_snapshot, set_seed
 from .streaming import MetricSnapshot, PredictionBatch, PredictionStream, StreamingMetrics, streaming_eval_step
 from .surgery import (
@@ -352,6 +354,10 @@ __all__ = [
     "ComponentRestoreError",
     "StatefulComponent",
     "ResumeStatus",
+    # Frozen reference models saved once per run (FEAT-185)
+    "reference_models",
+    "FrozenModel",
+    "freeze_reference",
     # Execution precision (opt-in via NNModelParams(precision=...); FEAT-028)
     "precision",
     "PrecisionPolicy",
