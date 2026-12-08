@@ -210,9 +210,7 @@ clipping.
   (`onnx-runtime` extra) for one 4-8-2 `FeedFwdNN` under each exporter;
   no other network has an executed-parity test. See
   [Export conformance](export-conformance.md).
-- **Experimental GGUF** (`gguf-write` extra). `nnx.interop.write_gguf` writes
-  an NNx-tagged GGUF file. Stock llama.cpp, Ollama and LM Studio do not
-  implement its architecture. See [Experimental GGUF export](gguf.md).
+- **Experimental GGUF** (`gguf-write` extra). `nnx.interop.write_gguf` writes an NNx-tagged GGUF file by default, which stock llama.cpp, Ollama and LM Studio do not implement, or llama.cpp's stock `llama` architecture with `architecture="llama"`. See [Experimental GGUF export](gguf.md).
 - **Embeddings** (`embeddings` extra). `nnx.embeddings` trains a text embedder
   from `(anchor, positive)` pairs and exports a FAISS index for downstream
   retrieval. See [Embeddings](embeddings.md).

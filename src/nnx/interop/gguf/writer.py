@@ -1,9 +1,10 @@
 """GGUF writer for ``TransformerNN``.
 
 Single public entry point: :func:`write_gguf`. Writes a TransformerNN
-plus its tokenizer to a structurally readable ``.gguf`` tagged with the
-custom ``nnx_transformer`` architecture. Stock llama.cpp-derived
-runtimes do not implement that architecture.
+plus its tokenizer to a ``.gguf`` file tagged with NNx's own
+``nnx_transformer`` architecture (the default, which stock
+llama.cpp-derived runtimes do not implement) or with stock llama.cpp's
+``llama`` architecture (``architecture="llama"``).
 
 Quantization scope:
 
@@ -17,8 +18,8 @@ Quantization scope:
   two-step shell-out path.
 
 The writer is intentionally narrow: it knows how to emit one specific
-architecture (NNx's decoder-only TransformerNN) under one architecture
-tag (``"nnx_transformer"`` by default, overridable). Extending to
+architecture (NNx's decoder-only TransformerNN) under the
+``nnx_transformer`` or the ``llama`` tag. Extending to
 encoder-decoders or vision models would warrant a separate writer.
 """
 
@@ -27,7 +28,7 @@ from __future__ import annotations
 import json
 import os
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, cast
 
@@ -60,6 +61,12 @@ _QUANTIZATIONS: dict[str, tuple[torch.dtype, str]] = {
     "BF16": (torch.bfloat16, "MOSTLY_BF16"),
 }
 SUPPORTED_QUANTIZATIONS: tuple[str, ...] = tuple(_QUANTIZATIONS)
+
+
+# ``general.architecture`` values write_gguf writes. ``llama`` is stock llama.cpp's LLM_ARCH_LLAMA, whose
+# LLAMA_ROPE_TYPE_NORM rotates consecutive channel pairs, the layout TransformerNN computes, so the
+# tensors are written unchanged under either label.
+SUPPORTED_ARCHITECTURES: tuple[str, ...] = ("nnx_transformer", "llama")
 
 # Quantizations that exist in the GGUF format but require the C++
 # ``llama-quantize`` post-pass. We list them so the error message can
@@ -149,13 +156,16 @@ def write_gguf(
             ``.get_vocab_size()``). Tokens + merges are emitted under
             the GGUF tokenizer keys.
         out_path: Destination ``.gguf`` path.
-        architecture: ``general.architecture`` metadata value. Defaults
-            to ``"nnx_transformer"``. Stock llama.cpp/Ollama do not
-            implement this architecture; the artifact is intended for
-            GGUF inspection or a reader that explicitly supports NNx.
-            Do not relabel it ``"llama"``: NNx's consecutive-pair RoPE
-            matches llama.cpp's ``llama`` layout, but no test runs an
-            NNx file in llama.cpp, so a relabeled file is unverified.
+        architecture: ``general.architecture`` metadata value, one of
+            :data:`SUPPORTED_ARCHITECTURES`. ``"nnx_transformer"`` (the
+            default) is NNx's own label: stock llama.cpp, Ollama and LM
+            Studio do not implement it. ``"llama"`` is llama.cpp's
+            ``LLM_ARCH_LLAMA``, whose ``LLAMA_ROPE_TYPE_NORM`` rotates
+            consecutive channel pairs as ``TransformerNN`` does, so the
+            same tensors run there; the file also carries
+            ``llama.vocab_size`` and a token list padded to it with
+            ``[PAD<id>]`` entries. llama.cpp's text tokenization of NNx's
+            whitespace BPE vocabulary is not NNx's: feed token ids.
         quantization: One of ``"F32"``, ``"F16"``, ``"BF16"``. Sub-F16
             quantizations require the C++ ``llama-quantize`` binary —
             see the ``ImportError`` message for the shell-out recipe.
@@ -166,6 +176,8 @@ def write_gguf(
         The absolute path of the written file as a string.
 
     Raises:
+        ValueError: an architecture outside SUPPORTED_ARCHITECTURES, or (for ``"llama"``) a tokenizer with more
+            tokens than ``vocab_size``. Raised before anything is written.
         ImportError: when ``gguf`` is not installed, or when a
             quantization is requested that requires ``llama-quantize``.
         ValueError: when an unknown quantization label is passed.
@@ -209,6 +221,8 @@ def write_gguf(
     # The label first: a misspelled or sub-F16 quantization gets its own
     # message (ValueError / the llama-quantize guidance) even without gguf.
     _validate_quantization(quantization)
+    if architecture not in SUPPORTED_ARCHITECTURES:
+        raise ValueError(f"Unknown architecture {architecture!r}; write_gguf writes one of {SUPPORTED_ARCHITECTURES}.")
     gguf = _require_gguf()
 
     out_path = str(Path(out_path).expanduser().resolve())
@@ -233,6 +247,8 @@ def write_gguf(
     # so a reader rebuilding shapes from the metadata gets the stored ones.
     feed_forward_length = cast(nn.Linear, transformer_nn.get_submodule("blocks.0.ffn.w1")).out_features
     vocab = _tokenizer_vocab(tokenizer)
+    if architecture == "llama":
+        vocab = _padded_vocab(vocab, params.vocab_size)
 
     # Create the parent directory only now that the arguments are valid —
     # the writer needs it to exist, so a fresh cwd writing "out/model.gguf"
@@ -272,6 +288,9 @@ def write_gguf(
             # The RoPE dimension count is the per-head dim (rotary is applied
             # per head). llama.cpp expects this exact number.
             writer.add_rope_dimension_count(head_dim)
+            if architecture == "llama":
+                # llama.cpp sizes token_embd / output from this key (else from the token list).
+                writer.add_vocab_size(params.vocab_size)
 
             # ---------- tokenizer ----------
             # ``model_name`` here is the *tokenizer* model name ("llama", "gpt2",
@@ -385,6 +404,26 @@ def _add_tokenizer_vocab(writer, vocab: _Vocab) -> None:
 # Token-type codes — pulled from the GGUF spec.
 _NORMAL_TOKEN = 1
 _CONTROL_TOKEN = 3
+
+
+_UNUSED_TOKEN = 5
+
+
+def _padded_vocab(vocab: _Vocab, vocab_size: int) -> _Vocab:
+    """Pad the token list to the network's ``vocab_size`` with ``[PAD<id>]`` tokens of type UNUSED,
+    as llama.cpp's own converter does (``conversion/base.py`` ``get_vocab_base``)."""
+    n_tokens = len(vocab.tokens)
+    if n_tokens > vocab_size:
+        raise ValueError(
+            f"The tokenizer has {n_tokens} tokens but the network's vocab_size is {vocab_size}: "
+            "token ids past the embedding have no row. Export the tokenizer the network was trained with."
+        )
+    padding = range(n_tokens, vocab_size)
+    return replace(
+        vocab,
+        tokens=vocab.tokens + [f"[PAD{i}]" for i in padding],
+        token_types=vocab.token_types + [_UNUSED_TOKEN] * len(padding),
+    )
 
 
 def _collect_special_tokens(tk) -> list[str]:

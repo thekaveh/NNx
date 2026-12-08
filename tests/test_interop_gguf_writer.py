@@ -1168,3 +1168,184 @@ def test_write_gguf_refuses_an_option_gguf_cannot_express(tmp_path, option, valu
     with pytest.raises(TypeError, match=re.escape(f"no key or tensor for NNTransformerParams({option}={value!r})")):
         write_gguf(net, None, tmp_path / "gguf" / "model.gguf")
     assert not (tmp_path / "gguf").exists()
+
+
+# -------------------- architecture="llama" --------------------
+
+
+def _llama_cpp_reference_logits(path, tokens, *, rope_type="norm"):
+    """What llama.cpp's LLM_ARCH_LLAMA graph computes from the file (src/models/llama.cpp), in torch:
+    RMSNorm with the file's epsilon, LLAMA_ROPE_TYPE_NORM rotation of consecutive channel pairs
+    (ggml-cpu ops.cpp rotate_pairs) with the file's freq_base, causal softmax attention scaled by
+    1/sqrt(head_dim), a SwiGLU feed-forward, and token_embd as the head when output.weight is absent."""
+    import gguf
+    import numpy as np
+    import torch
+
+    reader = gguf.GGUFReader(str(path))
+    arch = reader.get_field("general.architecture").contents()
+
+    def key(name):
+        return reader.get_field(f"{arch}.{name}").contents()
+
+    w = {
+        t.name: torch.from_numpy(np.array(t.data)).float().reshape([int(d) for d in reversed(t.shape)])
+        for t in reader.tensors
+    }
+    n_head, eps, base = key("attention.head_count"), key("attention.layer_norm_rms_epsilon"), key("rope.freq_base")
+    n_rot = key("rope.dimension_count")
+
+    def rms(x, weight):
+        return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + eps) * weight
+
+    def rope(x):  # (T, H, D): pair k turns by p * base^(-2k/n_rot)
+        t = torch.arange(x.shape[0], dtype=torch.float32)[:, None]
+        theta = t * base ** (-torch.arange(0, n_rot, 2, dtype=torch.float32) / n_rot)
+        cos, sin = theta.cos()[:, None, :], theta.sin()[:, None, :]
+        if rope_type == "neox":  # LLAMA_ROPE_TYPE_NEOX: channel i pairs with i + n_rot/2
+            x0, x1 = x[..., : n_rot // 2], x[..., n_rot // 2 :]
+            return torch.cat((x0 * cos - x1 * sin, x0 * sin + x1 * cos), dim=-1)
+        x0, x1 = x[..., 0::2], x[..., 1::2]
+        return torch.stack((x0 * cos - x1 * sin, x0 * sin + x1 * cos), dim=-1).flatten(-2)
+
+    out = []
+    for seq in tokens:
+        h = w["token_embd.weight"][seq]
+        t_len = h.shape[0]
+        mask = torch.full((t_len, t_len), float("-inf")).triu(1)
+        for i in range(key("block_count")):
+            x = rms(h, w[f"blk.{i}.attn_norm.weight"])
+            q = rope((x @ w[f"blk.{i}.attn_q.weight"].T).view(t_len, n_head, -1))
+            k = rope((x @ w[f"blk.{i}.attn_k.weight"].T).view(t_len, n_head, -1))
+            v = (x @ w[f"blk.{i}.attn_v.weight"].T).view(t_len, n_head, -1)
+            scores = torch.einsum("thd,shd->hts", q, k) / q.shape[-1] ** 0.5 + mask
+            attn = torch.einsum("hts,shd->thd", scores.softmax(-1), v).reshape(t_len, -1)
+            h = h + attn @ w[f"blk.{i}.attn_output.weight"].T
+            x = rms(h, w[f"blk.{i}.ffn_norm.weight"])
+            gate = torch.nn.functional.silu(x @ w[f"blk.{i}.ffn_gate.weight"].T)
+            h = h + (gate * (x @ w[f"blk.{i}.ffn_up.weight"].T)) @ w[f"blk.{i}.ffn_down.weight"].T
+        head = w.get("output.weight", w["token_embd.weight"])
+        out.append(rms(h, w["output_norm.weight"]) @ head.T)
+    return torch.stack(out)
+
+
+def _nontrivial(net: TransformerNN) -> TransformerNN:
+    import torch
+
+    torch.manual_seed(0)
+    with torch.no_grad():
+        for parameter in net.parameters():
+            parameter.normal_(0.0, 0.3)  # nontrivial norms and weights: a wrong layout shows
+    return net.eval()
+
+
+def _llama_tokens(batch: int):
+    import torch
+
+    return torch.randint(0, 64, (batch, 12), generator=torch.Generator().manual_seed(1))
+
+
+@pytest.mark.parametrize("tie_embeddings", [True, False])
+def test_a_llama_gguf_computes_the_network_under_llama_cpps_llama_graph(tmp_path, tie_embeddings):
+    import dataclasses
+
+    import gguf
+    import torch
+
+    from nnx.interop.gguf import write_gguf
+
+    params = dataclasses.replace(_tiny_transformer().params, tie_embeddings=tie_embeddings, rope_base=500.0)
+    net = _nontrivial(TransformerNN(params=params))
+    path = write_gguf(net, _tiny_tokenizer(tmp_path), tmp_path / "model.gguf", architecture="llama", quantization="F32")
+    reader = gguf.GGUFReader(path)
+    assert reader.get_field("general.architecture").contents() == "llama"
+    assert reader.get_field("llama.vocab_size").contents() == 64
+    assert reader.get_field("llama.attention.head_count_kv").contents() == 4
+    tokens = reader.get_field("tokenizer.ggml.tokens").contents()
+    assert len(tokens) == 64 and tokens[-1] == "[PAD63]"
+    assert reader.get_field("tokenizer.ggml.token_type").contents()[-1] == 5
+    llama_names = {
+        gguf.TENSOR_NAMES[t].format(bid=i) + ".weight"
+        for t in gguf.MODEL_TENSORS[gguf.MODEL_ARCH.LLAMA]
+        for i in range(2)
+    }
+    assert {t.name for t in reader.tensors} <= llama_names
+    ids = _llama_tokens(2)
+    with torch.no_grad():
+        expected = net(ids)
+    assert torch.allclose(_llama_cpp_reference_logits(path, ids), expected, atol=1e-4, rtol=1e-4)
+
+
+def test_the_reference_graph_tells_the_two_rope_layouts_apart(tmp_path):
+    """Control: with Hugging Face's rotate-half pairing the reference gives different logits, so the
+    parity above shows the layout is right."""
+    import torch
+
+    from nnx.interop.gguf import write_gguf
+
+    net = _nontrivial(_tiny_transformer())
+    path = write_gguf(net, _tiny_tokenizer(tmp_path), tmp_path / "model.gguf", architecture="llama", quantization="F32")
+    ids = _llama_tokens(2)
+    with torch.no_grad():
+        expected = net(ids)
+    assert (_llama_cpp_reference_logits(path, ids, rope_type="neox") - expected).abs().max() > 1e-2
+
+
+def test_an_unknown_architecture_is_refused_before_anything_is_written(tmp_path):
+    from nnx.interop.gguf import write_gguf
+
+    with pytest.raises(
+        ValueError, match=r"Unknown architecture 'qwen2'; write_gguf writes one of \('nnx_transformer', 'llama'\)"
+    ):
+        write_gguf(
+            _tiny_transformer(), _tiny_tokenizer(tmp_path), tmp_path / "out" / "model.gguf", architecture="qwen2"
+        )
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_llama_gguf_refuses_a_tokenizer_larger_than_the_vocabulary(tmp_path):
+    import dataclasses
+
+    from nnx.interop.gguf import write_gguf
+
+    params = dataclasses.replace(_tiny_transformer().params, vocab_size=8, input_dim=8, output_dim=8)
+    with pytest.raises(ValueError, match="the network's vocab_size is 8"):
+        write_gguf(
+            TransformerNN(params=params),
+            _tiny_tokenizer(tmp_path),
+            tmp_path / "out" / "model.gguf",
+            architecture="llama",
+        )
+    assert not (tmp_path / "out").exists()
+
+
+def test_the_default_architecture_file_is_unchanged(tmp_path):
+    import gguf
+
+    from nnx.interop.gguf import write_gguf
+
+    tokenizer = _tiny_tokenizer(tmp_path)
+    path = write_gguf(_tiny_transformer(), tokenizer, tmp_path / "model.gguf")
+    reader = gguf.GGUFReader(path)
+    assert reader.get_field("general.architecture").contents() == "nnx_transformer"
+    assert len(reader.get_field("tokenizer.ggml.tokens").contents()) == tokenizer.tokenizer.get_vocab_size()
+    assert reader.get_field("nnx_transformer.vocab_size") is None
+
+
+def test_llama_cpp_python_runs_a_llama_gguf_with_the_networks_logits(tmp_path):
+    """Runs only where llama-cpp-python is installed; no NNx extra or CI lane installs it."""
+    llama_cpp = pytest.importorskip("llama_cpp")
+    import numpy as np
+    import torch
+
+    from nnx.interop.gguf import write_gguf
+
+    net = _nontrivial(_tiny_transformer())
+    path = write_gguf(net, _tiny_tokenizer(tmp_path), tmp_path / "model.gguf", architecture="llama", quantization="F32")
+    ids = _llama_tokens(1)
+    llm = llama_cpp.Llama(model_path=path, n_ctx=16, n_threads=1, logits_all=True, verbose=False)
+    llm.eval(ids[0].tolist())
+    got = torch.from_numpy(np.array(llm.scores[: ids.shape[1]], dtype=np.float32))
+    with torch.no_grad():
+        expected = net(ids)[0]
+    assert torch.allclose(got, expected, atol=1e-3, rtol=1e-3)

@@ -1080,7 +1080,7 @@ End-to-end walkthrough at [Embeddings](embeddings.md). Opt-in via `pip install "
 
 Walkthrough and stock-runtime limitations at [Experimental GGUF export](gguf.md). Opt-in via `pip install "thekaveh-nnx[gguf-write]"`.
 
-@api nnx.interop.gguf members=SUPPORTED_QUANTIZATIONS
+@api nnx.interop.gguf members=SUPPORTED_QUANTIZATIONS,SUPPORTED_ARCHITECTURES
 
 @api nnx.interop.gguf.writer.write_gguf
 

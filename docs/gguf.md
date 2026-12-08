@@ -6,9 +6,7 @@ The writer is useful for inspecting the model with GGUF tooling, archiving a
 self-describing artifact, or handing it to a runtime explicitly patched for
 NNx.
 
-This support is experimental. NNx writes
-`general.architecture = "nnx_transformer"`, which stock llama.cpp, Ollama, and
-LM Studio do not implement. A structurally valid GGUF file is not automatically
+This support is experimental. By default NNx writes `general.architecture = "nnx_transformer"`, which stock llama.cpp, Ollama, and LM Studio do not implement; `architecture="llama"` writes llama.cpp's stock `llama` architecture (§5). A structurally valid GGUF file is not automatically
 an executable model for every GGUF consumer.
 
 ## 1. Install
@@ -33,6 +31,7 @@ pip install "thekaveh-nnx[gguf-write,lm]"
 | `nnx.interop.write_gguf` | Write an NNx-tagged `.gguf` from a `TransformerNN` and tokenizer. F16, F32, and BF16 are written directly. |
 | `nnx.interop.export_ollama_modelfile` | Generate `model.gguf` plus a syntactically valid Modelfile. This does not add stock Ollama runtime support. |
 | `nnx.interop.gguf.SUPPORTED_QUANTIZATIONS` | Direct writer modes: `("F32", "F16", "BF16")`. |
+| `nnx.interop.gguf.SUPPORTED_ARCHITECTURES` | `("nnx_transformer", "llama")`; see §5. |
 
 ## 3. Write and inspect a GGUF
 
@@ -161,22 +160,34 @@ external binary implicitly.
 
 ## 5. Architecture compatibility
 
-Do not relabel an NNx artifact as `architecture="llama"` merely to get past a
-consumer's architecture check. The RoPE layout is not what stands in the way:
-`TransformerNN` rotates consecutive channel pairs `(x[2k], x[2k+1])`, the
-layout llama.cpp computes for its `llama` architecture
-(`LLAMA_ROPE_TYPE_NORM`). Hugging Face `transformers` Llama uses the
-split-half layout instead, which is why llama.cpp's converter permutes the
-query and key weights of a `transformers` checkpoint. No NNx test runs a
-relabeled file in llama.cpp and compares its output with `TransformerNN`, so
-a relabeled file is unverified: it can load yet produce incorrect output.
+`write_gguf` writes one of two `general.architecture` labels
+(`nnx.interop.gguf.SUPPORTED_ARCHITECTURES`):
 
-Use the default `nnx_transformer` tag and one of these supported purposes:
+| `architecture=` | Runs in | Notes |
+|---|---|---|
+| `"nnx_transformer"` (default) | A runtime patched for NNx; generic GGUF parsers | Stock llama.cpp, Ollama and LM Studio do not implement it. |
+| `"llama"` | llama.cpp's `llama` architecture and tools built on it | Same tensors and keys, plus `llama.vocab_size`; the token list is padded to `vocab_size` with `[PAD<id>]` entries. |
 
-1. Inspect metadata and tensors with a generic GGUF parser.
-2. Archive or exchange a self-describing NNx model artifact.
-3. Load it with a runtime that explicitly implements the NNx architecture and
-   tensor layout.
+llama.cpp's `llama` architecture rotates consecutive pairs of each head's
+channels (`LLAMA_ROPE_TYPE_NORM`), which is the layout `TransformerNN`
+computes, so the tensors are written unchanged. Hugging Face's Llama
+rotates the two halves of each head instead; that is why the Hugging Face
+export reorders query and key rows and this one does not.
+
+```python
+write_gguf(net, tokenizer, "out/model.gguf", architecture="llama")
+```
+
+A test runs llama.cpp's `llama` graph, rebuilt in PyTorch from the file's
+tensors and keys, and matches the network's logits within 1e-4. A second
+test runs the file in llama-cpp-python when it is installed; no NNx extra
+installs it.
+
+The tokenizer is written as `gpt2` BPE. llama.cpp's byte-level text
+handling differs from NNx's whitespace BPE, so text prompts can tokenize
+differently in llama.cpp-based tools. Token ids are exact.
+
+Any other label raises `ValueError` before anything is written.
 
 ## 6. Modelfile bundle generation
 

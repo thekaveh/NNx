@@ -6,8 +6,9 @@ The Ollama UX is: a directory containing ``model.gguf`` + a
 
 This script produces that directory as a bundle fixture. Stock Ollama does not
 implement the ``nnx_transformer`` architecture and cannot run the generated
-model. Use it for inspecting the bundle or developing a patched runtime; do not
-relabel the GGUF as ``llama``: no test runs a relabeled NNx file in llama.cpp.
+model. Use it for inspecting the bundle or developing a patched runtime.
+``write_gguf(..., architecture="llama")`` writes llama.cpp's stock ``llama``
+architecture instead (docs/gguf.md §5).
 
 Scope: the GGUF is written at F16 (the default). For smaller files use
 the ``llama-quantize`` shell-out recipe from
