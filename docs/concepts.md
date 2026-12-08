@@ -363,7 +363,7 @@ A keyword-input model given a synthetic `input_size`, or a runtime checkpoint wi
 
 Built-in runs serialize exactly as before. `to_onnx` exports any tensor-output module whose forward takes positional tensors, from its `example_input`. It refuses a mapping example (a keyword-input module): wrap such a module in one with a positional forward.
 
-Task adapters (§6.3) check the loss up front and the output width on the first batch; `predict()` and `predict_proba()` check an in-memory input's whole output the same way. `GenerativeNNModel` stays built-in only. [`examples/custom_module.py`](https://github.com/thekaveh/NNx/blob/main/examples/custom_module.py) trains, reconstructs and prints a registered encoder and a wrapped keyword-input module. `examples/04_onnx_export.py::registered_module_variant` exports one.
+Task adapters (§6.3) check the loss up front and the output width on the first batch; `predict()` and `predict_proba()` check an in-memory input's whole output the same way. `GenerativeNNModel` also hosts a registered net that has `forward_with_cache(tokens, past_kvs=None)` and an integer `max_seq_len` ([LM guide §4.7](lm.md#47-decode-token-ids-and-registered-nets)); a runtime module stays `NNModel`-only. [`examples/custom_module.py`](https://github.com/thekaveh/NNx/blob/main/examples/custom_module.py) trains, reconstructs and prints a registered encoder and a wrapped keyword-input module. `examples/04_onnx_export.py::registered_module_variant` exports one.
 
 ## 4. What lands on disk
 

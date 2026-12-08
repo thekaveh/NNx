@@ -8,9 +8,10 @@ on top.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+import inspect
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Optional, cast
+from typing import Any, Optional, Union, cast
 
 import torch
 
@@ -27,6 +28,7 @@ from ..generation.logits_processors import (
 )
 from ..generation.pipeline import OrderedLogitsPipeline
 from ..generation.sampling import sample_next_token
+from ..models import ModelSpec
 from ..utils import _capture_training_modes, _restore_training_modes
 from .nn_model import _HUB_TOKENIZER_FILENAME, NNModel
 from .params.nn_model_params import NNModelParams
@@ -37,6 +39,9 @@ from .params.nn_tokenizer_params import NNTokenizerParams
 class GenerativeNNModel(NNModel):
     """Language model with an autoregressive ``generate()`` method.
 
+    It hosts a built-in ``Nets.TRANSFORMER`` or a registered net (``NNModelParams(net=ModelSpec(...))``)
+    whose module has ``forward_with_cache(tokens, past_kvs=None)`` and an integer ``max_seq_len``.
+
     ``tokenizer`` is held as a regular instance attribute (not a
     constructor-arg of NNModel) so existing NNModel callers don't
     have to know about it. It's required for ``generate()`` but
@@ -46,16 +51,19 @@ class GenerativeNNModel(NNModel):
 
     def __init__(
         self,
-        net_params: NNParams,
-        params: NNModelParams,
+        net_params: Optional[NNParams] = None,
+        params: Optional[NNModelParams] = None,
         tokenizer: Optional[NNTokenizerParams] = None,
     ):
-        if params is not None and not params.builtin:
-            # generate() relies on the built-in transformer's cache and
-            # max_seq_len; registered and runtime modules (FEAT-006) are
-            # NNModel-only.
-            raise TypeError(f"GenerativeNNModel builds a built-in Nets.TRANSFORMER, got {params.net}")
+        if params is not None and not params.builtin and not isinstance(params.net, ModelSpec):
+            # A runtime module (NNModel(module=...)) cannot be rebuilt from a
+            # descriptor, and this constructor takes no module=.
+            raise TypeError(
+                f"GenerativeNNModel hosts a built-in Nets.TRANSFORMER or a registered ModelSpec net, got {params.net}"
+            )
         super().__init__(net_params=net_params, params=params)
+        if not self.params.builtin:
+            _require_generative_net(self.net, owner=f"GenerativeNNModel({self.params.net})")
         self.tokenizer = tokenizer
 
     def _hub_reconstruction_config(self, save_directory) -> dict[str, Any]:
@@ -189,14 +197,7 @@ class GenerativeNNModel(NNModel):
                 # An iterator by the items it read; anything else as given.
                 shown = list(stops) if isinstance(stop, Iterator) else stop
                 raise ValueError(f"GenerativeNNModel.generate stop must be a list of non-empty strings, got {shown!r}")
-        if logits_chain is not None and logits_pipeline is not None:
-            raise ValueError(
-                "pass either logits_chain (a LogitsChain) or logits_pipeline (an OrderedLogitsPipeline), not both"
-            )
-        if isinstance(logits_chain, OrderedLogitsPipeline):
-            raise TypeError("logits_chain got an OrderedLogitsPipeline: pass it as logits_pipeline=")
-        if logits_pipeline is not None and not isinstance(logits_pipeline, OrderedLogitsPipeline):
-            raise TypeError(f"logits_pipeline must be an OrderedLogitsPipeline, got {type(logits_pipeline).__name__}")
+        _check_decoding_config(logits_chain, logits_pipeline)
         if self.tokenizer is None:
             raise ValueError(
                 "GenerativeNNModel.generate requires a tokenizer. "
@@ -208,14 +209,140 @@ class GenerativeNNModel(NNModel):
             # encodes to nothing (e.g., an empty string with no BOS).
             prompt_ids = self.tokenizer.encode(" ") or [0]
 
-        max_seq_len = getattr(self.net_params, "max_seq_len", None)
-        if max_seq_len is None:
-            raise ValueError("net_params must expose `max_seq_len` (got a non-Transformer net?)")
-        # Wrappers that consume window slots (PromptTuner's soft prompt)
-        # advertise a smaller effective window — without this, the
-        # sliding window overflows the wrapped model mid-generation.
-        max_seq_len = getattr(self.net, "effective_max_seq_len", max_seq_len)
+        should_stop: Optional[Callable[[list[int]], bool]] = None
+        if stops:
+            tokenizer = self.tokenizer
+            n_prompt = len(prompt_ids)
 
+            def stop_string_seen(generated: list[int]) -> bool:
+                # Continuation-scoped: a stop string already in the prompt must
+                # not halt generation after one token. Only decodes when stops
+                # are configured, keeping the hot loop cheap otherwise.
+                continuation = tokenizer.decode(generated[n_prompt:])
+                return any(s in continuation for s in stops)
+
+            should_stop = stop_string_seen
+
+        generated = self._decode(
+            list(prompt_ids),
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_k=top_k,
+            top_p=top_p,
+            repetition_penalty=repetition_penalty,
+            seed=seed,
+            use_cache=use_cache,
+            logits_chain=logits_chain,
+            logits_pipeline=logits_pipeline,
+            on_token=on_token,
+            should_stop=should_stop,
+        )
+        return self.tokenizer.decode(generated)
+
+    def generate_ids(
+        self,
+        prompt_ids: Union[Sequence[int], torch.Tensor],
+        *,
+        max_new_tokens: int = 64,
+        temperature: float = 1.0,
+        top_k: Optional[int] = None,
+        top_p: Optional[float] = None,
+        repetition_penalty: float = 1.0,
+        stop_token_ids: Optional[Sequence[int]] = None,
+        seed: Optional[int] = None,
+        use_cache: bool = True,
+        logits_chain: Optional[LogitsChain] = None,
+        logits_pipeline: Optional[OrderedLogitsPipeline] = None,
+        on_token: Optional[Callable[[int], None]] = None,
+    ) -> list[int]:
+        """Autoregressive decode from token ids; returns the generated ids only.
+
+        The decoding loop, the processor chain, seeding, the KV cache and the
+        sliding window are those of :meth:`generate`, so the same seed and
+        prompt ids give the same tokens ``generate`` emits (its ``on_token``
+        ids). No tokenizer is needed.
+
+        Args:
+            prompt_ids: one prompt: a non-empty sequence of token ids or a 1-D
+                integer tensor.
+            stop_token_ids: generation stops right after any of these ids is
+                emitted; the stop id is the last returned id. ``None`` (default)
+                stops only at ``max_new_tokens``.
+            max_new_tokens, temperature, top_k, top_p, repetition_penalty,
+                seed, use_cache, logits_chain, logits_pipeline, on_token: as
+                for :meth:`generate`.
+
+        Returns:
+            The generated token ids, without the prompt.
+        """
+        owner = "GenerativeNNModel.generate_ids"
+        max_new_tokens = require_count(max_new_tokens, "max_new_tokens", owner=owner, minimum=0)
+        if seed is not None:
+            seed = require_count(seed, "seed", owner=owner, minimum=0, maximum=2**64 - 1)
+        stops = _stop_token_ids(stop_token_ids, owner=owner)
+        _check_decoding_config(logits_chain, logits_pipeline)
+        ids = _prompt_token_ids(prompt_ids, owner=owner, vocab_size=getattr(self.net_params, "vocab_size", None))
+        should_stop: Optional[Callable[[list[int]], bool]] = None
+        if stops:
+
+            def stop_id_emitted(generated: list[int]) -> bool:
+                return generated[-1] in stops
+
+            should_stop = stop_id_emitted
+
+        generated = self._decode(
+            ids,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_k=top_k,
+            top_p=top_p,
+            repetition_penalty=repetition_penalty,
+            seed=seed,
+            use_cache=use_cache,
+            logits_chain=logits_chain,
+            logits_pipeline=logits_pipeline,
+            on_token=on_token,
+            should_stop=should_stop,
+        )
+        return generated[len(ids) :]
+
+    # ---------- generate helpers ----------
+
+    def _context_window(self) -> int:
+        """The most tokens the net attends to: ``net_params.max_seq_len`` for a
+        built-in net, the net's ``max_seq_len`` for a registered one, and the
+        net's ``effective_max_seq_len`` instead when it has one (PromptTuner's
+        soft prompt takes window slots)."""
+        if self.params.builtin:
+            window = getattr(self.net_params, "max_seq_len", None)
+            if window is None:
+                raise ValueError("net_params must expose `max_seq_len` (got a non-Transformer net?)")
+        else:
+            window = getattr(self.net, "max_seq_len", None)
+            if window is None:
+                raise ValueError(
+                    f"GenerativeNNModel needs the net's context window: {type(self.net).__name__} has no max_seq_len"
+                )
+        return getattr(self.net, "effective_max_seq_len", window)
+
+    def _decode(
+        self,
+        prompt_ids: list[int],
+        *,
+        max_new_tokens: int,
+        temperature: float,
+        top_k: Optional[int],
+        top_p: Optional[float],
+        repetition_penalty: float,
+        seed: Optional[int],
+        use_cache: bool,
+        logits_chain: Optional[LogitsChain],
+        logits_pipeline: Optional[OrderedLogitsPipeline],
+        on_token: Optional[Callable[[int], None]],
+        should_stop: Optional[Callable[[list[int]], bool]],
+    ) -> list[int]:
+        """The decoding loop shared by :meth:`generate` and :meth:`generate_ids`: returns ``prompt_ids`` followed by the generated ids."""
+        max_seq_len = self._context_window()
         # Build the processor chain. Two paths:
         # (a) If the caller supplied a pre-built ``logits_chain``, use
         #     its processors as-is — they've already been ordered.
@@ -256,63 +383,39 @@ class GenerativeNNModel(NNModel):
         # it — fall back transparently rather than crashing.
         if use_cache and not hasattr(self.net, "forward_with_cache"):
             use_cache = False
-
         generated: list[int] = list(prompt_ids)
-        # Snapshot training-mode for non-destructive restore on exit
-        # (matches NNModel.predict / evaluate / nnx.viz.activation_map /
-        # nnx.lr_finder). Deliberately the LAST thing before the
-        # try/finally: an exception in the validation / chain-building
-        # code above would otherwise strand the net in eval() with no
-        # finally to restore it.
         training_modes = _capture_training_modes(self.net)
         self.net.eval()
         try:
             with torch.no_grad():
-                if use_cache:
-                    self._generate_with_cache(
-                        generated=generated,
-                        n_prompt=len(prompt_ids),
-                        max_new_tokens=max_new_tokens,
-                        max_seq_len=max_seq_len,
-                        processors=processors,
-                        gen=gen,
-                        stop=stops,
-                        on_token=on_token,
-                    )
-                else:
-                    self._generate_no_cache(
-                        generated=generated,
-                        n_prompt=len(prompt_ids),
-                        max_new_tokens=max_new_tokens,
-                        max_seq_len=max_seq_len,
-                        processors=processors,
-                        gen=gen,
-                        stop=stops,
-                        on_token=on_token,
-                    )
+                loop = self._generate_with_cache if use_cache else self._generate_no_cache
+                loop(
+                    generated=generated,
+                    max_new_tokens=max_new_tokens,
+                    max_seq_len=max_seq_len,
+                    processors=processors,
+                    gen=gen,
+                    should_stop=should_stop,
+                    on_token=on_token,
+                )
         finally:
             _restore_training_modes(training_modes)
-
-        return self.tokenizer.decode(generated)
-
-    # ---------- generate helpers ----------
+        return generated
 
     def _generate_no_cache(
         self,
         *,
         generated: list[int],
-        n_prompt: int,
         max_new_tokens: int,
         max_seq_len: int,
         processors: list[LogitsProcessor],
         gen: Optional[torch.Generator],
-        stop: tuple[str, ...],
+        should_stop: Optional[Callable[[list[int]], bool]],
         on_token: Optional[Callable[[int], None]],
     ) -> None:
         """Full-recompute path: every step re-runs the model on the
         last ``max_seq_len`` tokens. O(T^2) attention cost; kept for
         regression-testing parity against the cached path."""
-        assert self.tokenizer is not None
         for _ in range(max_new_tokens):
             # Truncate context to max_seq_len from the right so the
             # most recent tokens stay in the window. Sliding window —
@@ -327,25 +430,18 @@ class GenerativeNNModel(NNModel):
             if on_token is not None:
                 on_token(next_id)
 
-            # Optional stop-string check, scoped to the CONTINUATION —
-            # a stop string already present in the prompt must not halt
-            # generation after one token. Only decodes when stops are
-            # configured, keeping the hot loop cheap otherwise.
-            if stop:
-                continuation = self.tokenizer.decode(generated[n_prompt:])
-                if any(s in continuation for s in stop):
-                    break
+            if should_stop is not None and should_stop(generated):
+                break
 
     def _generate_with_cache(
         self,
         *,
         generated: list[int],
-        n_prompt: int,
         max_new_tokens: int,
         max_seq_len: int,
         processors: list[LogitsProcessor],
         gen: Optional[torch.Generator],
-        stop: tuple[str, ...],
+        should_stop: Optional[Callable[[list[int]], bool]],
         on_token: Optional[Callable[[int], None]],
     ) -> None:
         """KV-cache path. Runs one prefill pass on the
@@ -364,8 +460,10 @@ class GenerativeNNModel(NNModel):
         so greedy/seeded parity holds across overflow. Post-overflow
         steps therefore cost one full window forward, same as the
         no-cache path; the O(T) win applies within the window.
+
+        The cache is opaque: the loop only passes back what ``forward_with_cache`` returned, and counts
+        the cached tokens itself.
         """
-        assert self.tokenizer is not None
         if max_new_tokens <= 0:
             # Hard cap honored on this path too: the prefill below
             # always samples one token, which would emit 1 instead of 0.
@@ -376,21 +474,18 @@ class GenerativeNNModel(NNModel):
         ctx = torch.tensor([context_ids], dtype=torch.long, device=self.device)
         cached_net = cast(Any, self.net)
         logits, past_kvs = cached_net.forward_with_cache(ctx, past_kvs=None)
+        cached_len = ctx.size(1)
         next_logits = logits[:, -1, :]
         adjusted = apply_chain(next_logits, token_history=generated, processors=processors)
         next_id = sample_next_token(adjusted, generator=gen)
         generated.append(next_id)
         if on_token is not None:
             on_token(next_id)
-        if stop:
-            # Continuation-scoped, like the loop check below.
-            continuation = self.tokenizer.decode(generated[n_prompt:])
-            if any(s in continuation for s in stop):
-                return
+        if should_stop is not None and should_stop(generated):
+            return
 
         # ----- Incremental decode loop. -----
         for _ in range(max_new_tokens - 1):
-            cached_len = past_kvs[0][0].size(-2) if past_kvs and past_kvs[0] is not None else 0
             if cached_len + 1 > max_seq_len:
                 # Window full: rebuild the cache from the current
                 # window (see the docstring — dropping the oldest k/v
@@ -399,9 +494,11 @@ class GenerativeNNModel(NNModel):
                 # the cache and yields the next token's logits.
                 ctx = torch.tensor([generated[-max_seq_len:]], dtype=torch.long, device=self.device)
                 logits, past_kvs = cached_net.forward_with_cache(ctx, past_kvs=None)
+                cached_len = ctx.size(1)
             else:
                 ctx = torch.tensor([[generated[-1]]], dtype=torch.long, device=self.device)
                 logits, past_kvs = cached_net.forward_with_cache(ctx, past_kvs=past_kvs)
+                cached_len += 1
             next_logits = logits[:, -1, :]
             adjusted = apply_chain(next_logits, token_history=generated, processors=processors)
             next_id = sample_next_token(adjusted, generator=gen)
@@ -409,8 +506,69 @@ class GenerativeNNModel(NNModel):
             if on_token is not None:
                 on_token(next_id)
 
-            if stop:
-                # Continuation-scoped — see _generate_no_cache.
-                continuation = self.tokenizer.decode(generated[n_prompt:])
-                if any(s in continuation for s in stop):
-                    break
+            if should_stop is not None and should_stop(generated):
+                break
+
+
+def _check_decoding_config(
+    logits_chain: Optional[LogitsChain], logits_pipeline: Optional[OrderedLogitsPipeline]
+) -> None:
+    """The ``logits_chain`` / ``logits_pipeline`` refusals shared by ``generate`` and ``generate_ids``."""
+    if logits_chain is not None and logits_pipeline is not None:
+        raise ValueError(
+            "pass either logits_chain (a LogitsChain) or logits_pipeline (an OrderedLogitsPipeline), not both"
+        )
+    if isinstance(logits_chain, OrderedLogitsPipeline):
+        raise TypeError("logits_chain got an OrderedLogitsPipeline: pass it as logits_pipeline=")
+    if logits_pipeline is not None and not isinstance(logits_pipeline, OrderedLogitsPipeline):
+        raise TypeError(f"logits_pipeline must be an OrderedLogitsPipeline, got {type(logits_pipeline).__name__}")
+
+
+def _prompt_token_ids(value: object, *, owner: str, vocab_size: Optional[int]) -> list[int]:
+    """One prompt as a list of token ids: a non-empty sequence of ints or a
+    1-D integer tensor, every id >= 0 (and < ``vocab_size`` when known)."""
+    if isinstance(value, torch.Tensor):
+        if value.dim() != 1 or value.dtype == torch.bool or value.is_floating_point() or value.is_complex():
+            raise ValueError(
+                f"{owner} takes one prompt: a 1-D integer tensor, got a {value.dim()}-D {value.dtype} tensor"
+            )
+        ids = [int(v) for v in value.tolist()]
+    elif isinstance(value, (str, bytes)) or not isinstance(value, Iterable):
+        raise ValueError(f"{owner} takes one prompt as a sequence of token ids, got {value!r}")
+    else:
+        ids = [require_count(v, f"prompt_ids[{i}]", owner=owner, minimum=0) for i, v in enumerate(value)]
+    if not ids:
+        raise ValueError(f"{owner} needs at least one prompt token id")
+    for i, token in enumerate(ids):
+        if token < 0 or (vocab_size is not None and token >= vocab_size):
+            limit = f" and < vocab_size={vocab_size}" if vocab_size is not None else ""
+            raise ValueError(f"{owner} requires prompt_ids[{i}] >= 0{limit}, got {token}")
+    return ids
+
+
+def _stop_token_ids(value: object, *, owner: str) -> frozenset[int]:
+    """``stop_token_ids`` as a set of ids >= 0; ``None`` is no stop id. The
+    iterable is read once."""
+    if value is None:
+        return frozenset()
+    if isinstance(value, (str, bytes)) or not isinstance(value, Iterable):
+        raise ValueError(f"{owner} stop_token_ids must be a list of token ids, got {value!r}")
+    return frozenset(
+        require_count(v, f"stop_token_ids[{i}]", owner=owner, minimum=0) for i, v in enumerate(tuple(value))
+    )
+
+
+def _require_generative_net(net: torch.nn.Module, *, owner: str) -> None:
+    """Refuse a registered net that the decoding loop cannot drive: it needs
+    ``forward_with_cache(tokens, past_kvs=None)`` and an integer
+    ``max_seq_len`` (or ``effective_max_seq_len``) of at least 1."""
+    name = type(net).__name__
+    method = getattr(net, "forward_with_cache", None)
+    if not callable(method):
+        raise TypeError(f"{owner}: {name} has no forward_with_cache(tokens, past_kvs=None) method")
+    parameters = inspect.signature(method).parameters.values()
+    if not any(p.name == "past_kvs" or p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters):
+        raise TypeError(f"{owner}: {name}.forward_with_cache must accept a past_kvs= keyword argument")
+    window = getattr(net, "effective_max_seq_len", getattr(net, "max_seq_len", None))
+    if isinstance(window, bool) or not isinstance(window, int) or window < 1:
+        raise TypeError(f"{owner}: {name} needs an integer max_seq_len >= 1, got {window!r}")

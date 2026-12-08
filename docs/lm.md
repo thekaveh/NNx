@@ -21,7 +21,7 @@ training is out of scope.
 | `nnx.NNTransformerParams` | Frozen dataclass (subclass of `NNParams`) — `vocab_size`, `n_layers`, `n_heads`, `d_model`, `ffn_mult`, `max_seq_len`, `rope_base`, `tie_embeddings`, `attn_dropout`, `resid_dropout`. Every optional field omits itself from `state()` when at its default. Construction validates the integer counts and head width; see the rules in [§3](#3-quickstart). |
 | `nnx.NNTokenizerParams` | Wraps `tokenizers.Tokenizer`; `state()` returns `{"path": "<tokenizer.json>"}`. Available when `thekaveh-nnx[lm]` is installed. |
 | `nnx.train_bpe(...)` | Quick BPE training helper (Whitespace pre-tokenizer + BPE + BpeTrainer). |
-| `nnx.GenerativeNNModel` | `NNModel` subclass adding `generate(prompt, max_new_tokens, temperature, top_k, top_p, repetition_penalty, stop, seed, use_cache, logits_chain, on_token, logits_pipeline)`. |
+| `nnx.GenerativeNNModel` | `NNModel` subclass adding `generate(prompt, max_new_tokens, temperature, top_k, top_p, repetition_penalty, stop, seed, use_cache, logits_chain, on_token, logits_pipeline)`. Also `generate_ids(prompt_ids, ..., stop_token_ids) -> list[int]` on token ids, and a registered net with `forward_with_cache` (§4.7). |
 | `nnx.{TemperatureScaling, TopKFilter, TopPFilter, RepetitionPenalty, apply_chain}` | LogitsProcessor chain — same shape as HF transformers' `LogitsProcessorList`. |
 | `nnx.NNTransformerParamsBuilder` | Fluent variant-gated builder for `NNTransformerParams` — hides the dead parent-NNParams kwargs (`hidden_dims` / `activation` / `dropout_prob`); reach via `NNTransformerParams.builder()`. |
 | `nnx.LogitsChain` | Frozen-dataclass wrapper around `list[LogitsProcessor]` with `.apply(logits, token_history) -> Tensor`. Pass via `GenerativeNNModel.generate(logits_chain=...)`. |
@@ -239,6 +239,18 @@ string detection, so it also observes the token that completes a stop string.
 Exceptions raised by the callback propagate to the caller; model training mode
 is still restored by `generate()`'s cleanup path. Decode accumulated IDs with
 the configured tokenizer when a text stream is required.
+
+### 4.7. Decode token ids and registered nets
+
+`generate_ids` runs the same loop as `generate` on token ids and returns the generated ids only. It needs no tokenizer. `stop_token_ids` ends generation right after one of those ids is emitted:
+
+```python
+ids = model.generate_ids([3, 7, 1, 9], max_new_tokens=32, top_k=20, seed=0, stop_token_ids=[2])
+```
+
+With the same seed and prompt ids, `generate_ids` emits the tokens that `generate(..., on_token=...)` reports.
+
+`GenerativeNNModel` also hosts a registered net (`NNModelParams(net=ModelSpec(...))`) when the module the factory builds has `forward_with_cache(tokens, past_kvs=None) -> (logits, cache)` and an integer `max_seq_len`. The loop passes the cache back unchanged and never looks inside it. A net without these members is refused at construction, naming the missing member. A runtime module (`NNModel(module=...)`) stays `NNModel`-only.
 
 ## 5. Power-user decoding: `LogitsChain`
 
