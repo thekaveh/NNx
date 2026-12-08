@@ -1133,6 +1133,8 @@ Walkthrough at [HuggingFace Hub](hub.md).
 
 @api nnx.generation.LogitsProcessor
 
+@api nnx.generation.TokenHistory
+
 @api nnx.generation.logits_chain members=
 
 @api nnx.generation.LogitsChain
@@ -1166,6 +1168,8 @@ Walkthrough at [HuggingFace Hub](hub.md).
 @api nnx.generation.apply_chain
 
 @api nnx.generation.sample_next_token
+
+@api nnx.generation.sample_next_tokens
 
 ## 19. Visualization
 

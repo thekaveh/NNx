@@ -19,6 +19,10 @@ Public surface:
     matches the :class:`nnx.NNTransformerParamsBuilder` convention.
   * :func:`sample_next_token` — sample one next token given prepared
     logits + an optional torch.Generator for seeded sampling.
+  * :func:`sample_next_tokens` — the same rules for every row of a ``(rows, vocab)`` batch, returning a
+    ``(rows,)`` long tensor.
+  * :data:`TokenHistory` — the history a processor receives: one ``list[int]`` for every row, or a
+    ``(rows, T)`` tensor (one per row).
   * :class:`OrderedLogitsPipeline` — immutable stages run in
     exactly their declared order (``append`` / ``prepend`` return new
     pipelines); pass via ``generate(logits_pipeline=...)``.
@@ -49,6 +53,7 @@ from .logits_processors import (
     LogitsProcessor,
     RepetitionPenalty,
     TemperatureScaling,
+    TokenHistory,
     TopKFilter,
     TopPFilter,
     apply_chain,
@@ -63,7 +68,7 @@ from .pipeline import (
     registered_logits_stage_codecs,
     unregister_logits_stage_codec,
 )
-from .sampling import sample_next_token
+from .sampling import sample_next_token, sample_next_tokens
 
 __all__ = [
     "LogitsChain",
@@ -75,6 +80,8 @@ __all__ = [
     "RepetitionPenalty",
     "apply_chain",
     "sample_next_token",
+    "sample_next_tokens",
+    "TokenHistory",
     "OrderedLogitsPipeline",
     "LogitsStage",
     "CustomStage",
