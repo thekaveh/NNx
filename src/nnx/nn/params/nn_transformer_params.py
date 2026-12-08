@@ -62,6 +62,9 @@ class NNTransformerParams(NNParams):
     # are appended after this one: positional pickles restore a missing
     # trailing field with its default (pickle_with_trailing_defaults below).
     causal: bool = True
+    # RMSNorm over each head's query and key before RoPE (QK-norm). Omitted
+    # from state() when False.
+    qk_norm: bool = False
 
     def __post_init__(self):
         # Initialize the base-class _dims slot first. We call the
@@ -105,6 +108,8 @@ class NNTransformerParams(NNParams):
             raise ValueError(f"NNTransformerParams.tie_embeddings must be a bool, got {self.tie_embeddings!r}")
         if not isinstance(self.causal, bool):  # a truthy string would mask while run.yaml recorded it
             raise ValueError(f"NNTransformerParams.causal must be a bool, got {self.causal!r}")
+        if not isinstance(self.qk_norm, bool):
+            raise ValueError(f"NNTransformerParams.qk_norm must be a bool, got {self.qk_norm!r}")
         if self.d_model % self.n_heads != 0:
             raise ValueError(f"d_model={self.d_model} must be divisible by n_heads={self.n_heads}")
         # RoPE rotates pairs of head channels, so the head width must be
@@ -153,6 +158,8 @@ class NNTransformerParams(NNParams):
             d["resid_dropout"] = self.resid_dropout
         if self.causal is not True:
             d["causal"] = self.causal
+        if self.qk_norm is not False:
+            d["qk_norm"] = self.qk_norm
         return d
 
     @staticmethod
@@ -202,6 +209,7 @@ class NNTransformerParams(NNParams):
             attn_dropout=state.get("attn_dropout", 0.0),
             resid_dropout=state.get("resid_dropout", 0.0),
             causal=state.get("causal", True),
+            qk_norm=state.get("qk_norm", False),
         )
 
     def __str__(self) -> str:

@@ -4,6 +4,7 @@ Every option is omitted from ``state()`` at its default, so a default TRANSFORME
 run id it had before the option existed.
 
 - ``causal`` (FEAT-168): False builds a bidirectional encoder.
+- ``qk_norm`` (FEAT-169): RMSNorm over each head's query and key before RoPE.
 """
 
 from __future__ import annotations
@@ -174,7 +175,7 @@ def test_the_causal_lm_task_refuses_a_bidirectional_net():
     task.objective().check_run(causal, optimizers={}, callbacks=[])
 
 
-_PREFIX_REFUSED_OPTIONS = [("causal", False)]
+_PREFIX_REFUSED_OPTIONS = [("causal", False), ("qk_norm", True)]
 
 
 @pytest.mark.parametrize(("option", "value"), _PREFIX_REFUSED_OPTIONS)
@@ -200,3 +201,71 @@ def test_a_pickle_written_before_the_causal_option_restores_a_causal_net():
     with torch.no_grad():
         after = net(tokens)
     torch.testing.assert_close(after, before)
+
+
+# ---------------- qk_norm (FEAT-169) ----------------
+
+
+def _rms(t, weight):
+    """RMSNorm over the last dim, as NNx's RMSNorm (eps 1e-6), with a learned per-channel weight."""
+    return t * torch.rsqrt(t.pow(2).mean(-1, keepdim=True) + 1e-6) * weight
+
+
+def test_qk_norm_is_omitted_from_state_at_its_default_and_round_trips():
+    assert "qk_norm" not in _params().state()
+    assert _params(qk_norm=True).state()["qk_norm"] is True
+    for params in (_params(), _params(qk_norm=True)):
+        assert NNTransformerParams.from_state(params.state()) == params
+
+
+def test_qk_norm_must_be_a_bool():
+    with pytest.raises(ValueError, match="NNTransformerParams.qk_norm must be a bool"):
+        _params(qk_norm=1)
+
+
+def test_qk_norm_adds_one_head_width_weight_per_projection():
+    net = TransformerNN(_params(qk_norm=True))
+    state = net.state_dict()
+    names = [name for name in state if name.endswith(("q_norm.weight", "k_norm.weight"))]
+    assert names == [f"blocks.{i}.attn.{kind}_norm.weight" for i in (0, 1) for kind in ("q", "k")]
+    assert state["blocks.0.attn.q_norm.weight"].shape == (8,)
+    assert not any("q_norm" in name for name in TransformerNN(_params()).state_dict())
+
+
+def test_qk_norm_normalizes_each_head_before_rope():
+    torch.manual_seed(0)
+    attention = MultiHeadCausalAttention(32, 4, 16, qk_norm=True).eval()
+    # A non-uniform weight is what makes the order (norm before RoPE) observable.
+    with torch.no_grad():
+        attention.q_norm.weight.uniform_(0.5, 1.5)
+        attention.k_norm.weight.uniform_(0.5, 1.5)
+    x = torch.randn(2, 5, 32)
+    with torch.no_grad():
+        out, _ = attention(x)
+        q, k, v = attention.w_qkv(x).chunk(3, dim=-1)
+        shape = (2, 5, 4, 8)
+        q = q.view(shape).transpose(1, 2)
+        k = k.view(shape).transpose(1, 2)
+        v = v.view(shape).transpose(1, 2)
+        q = _rms(q, attention.q_norm.weight)
+        k = _rms(k, attention.k_norm.weight)
+        cos, sin = attention.rope(seq_len=5, offset=0)
+        q = apply_rotary(q, cos, sin)
+        k = apply_rotary(k, cos, sin)
+        reference = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        reference = attention.w_o(reference.transpose(1, 2).contiguous().view(2, 5, 32))
+    torch.testing.assert_close(out, reference, rtol=1e-5, atol=1e-6)
+
+
+def test_qk_norm_cached_decoding_matches_the_full_forward():
+    torch.manual_seed(0)
+    net = TransformerNN(_params(qk_norm=True)).eval()
+    tokens = torch.tensor([[3, 1, 4, 1, 5, 9, 2, 6]])
+    with torch.no_grad():
+        full = net(tokens)
+        logits, cache = net.forward_with_cache(tokens[:, :5])
+        pieces = [logits]
+        for index in range(5, 8):
+            step, cache = net.forward_with_cache(tokens[:, index : index + 1], past_kvs=cache)
+            pieces.append(step)
+    torch.testing.assert_close(torch.cat(pieces, dim=1), full, rtol=1e-5, atol=1e-5)

@@ -18,7 +18,7 @@ training is out of scope.
 |---|---|
 | `nnx.Nets.TRANSFORMER` | Enum variant; dispatches to `TransformerNN` via `NNModelParams.net`. |
 | `nnx.TransformerNN` | `nn.Module` — decoder-only stack: token embed + N blocks + final RMSNorm + tied LM head. |
-| `nnx.NNTransformerParams` | Frozen dataclass (subclass of `NNParams`) — `vocab_size`, `n_layers`, `n_heads`, `d_model`, `ffn_mult`, `max_seq_len`, `rope_base`, `tie_embeddings`, `attn_dropout`, `resid_dropout`, `causal`. Every optional field omits itself from `state()` when at its default. Construction validates the integer counts and head width; see the rules in [§3](#3-quickstart). |
+| `nnx.NNTransformerParams` | Frozen dataclass (subclass of `NNParams`) — `vocab_size`, `n_layers`, `n_heads`, `d_model`, `ffn_mult`, `max_seq_len`, `rope_base`, `tie_embeddings`, `attn_dropout`, `resid_dropout`, `causal`, `qk_norm`. Every optional field omits itself from `state()` when at its default. Construction validates the integer counts and head width; see the rules in [§3](#3-quickstart). |
 | `nnx.NNTokenizerParams` | Wraps `tokenizers.Tokenizer`; `state()` returns `{"path": "<tokenizer.json>"}`. Available when `thekaveh-nnx[lm]` is installed. |
 | `nnx.train_bpe(...)` | Quick BPE training helper (Whitespace pre-tokenizer + BPE + BpeTrainer). |
 | `nnx.GenerativeNNModel` | `NNModel` subclass adding `generate(prompt, max_new_tokens, temperature, top_k, top_p, repetition_penalty, stop, seed, use_cache, logits_chain, on_token, logits_pipeline)`. Also `generate_ids(prompt_ids, ..., stop_token_ids) -> list[int]` on token ids, and a registered net with `forward_with_cache` (§4.7). `sample(prompts_ids, num_generations, ...) -> SampleBatch` decodes a batch (§4.8). |
@@ -515,6 +515,12 @@ offline.
       diffusion LM's denoiser or a masked LM needs. `forward_with_cache`,
       `GenerativeNNModel`, `CausalLMTask`, `PrefixTuner` and GGUF export
       refuse it; `PromptTuner` supports it.
+    - `qk_norm=True` (builder: `.qk_norm(True)`) applies an RMSNorm over
+      each head's query and key after the head split and before RoPE, as
+      Qwen3 does (OLMo 2 normalizes the whole projection instead). It adds
+      `blocks.{i}.attn.q_norm.weight` and `k_norm.weight`, each `head_dim`
+      wide. Cached decoding is unchanged. `PrefixTuner` and GGUF export
+      refuse it.
 - **Left-padded batches** — `TransformerNN.forward_with_cache(tokens, past_kvs,
   attention_mask=mask)` runs prompts of different lengths in one batch. Pad
   each prompt on the left; `mask` is a `(batch, cached + new)` bool tensor,

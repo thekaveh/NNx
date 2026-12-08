@@ -62,6 +62,7 @@ class TransformerNN(nn.Module):
                     attn_dropout=params.attn_dropout,
                     resid_dropout=params.resid_dropout,
                     causal=params.causal,
+                    qk_norm=params.qk_norm,
                 )
                 for _ in range(params.n_layers)
             ]

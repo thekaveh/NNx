@@ -53,6 +53,7 @@ class NNTransformerParamsBuilder:
         "attn_dropout",
         "resid_dropout",
         "causal",
+        "qk_norm",
     )
     # Configuration containers a branch owns (carried by `from_params`).
     _CONTAINER_FIELDS: ClassVar[tuple[str, ...]] = ("hidden_dims", "activations", "dropout_probs")
@@ -219,6 +220,14 @@ class NNTransformerParamsBuilder:
         by `.causal(True)` leaves the dataclass at the default (which
         `state()` then omits)."""
         self._fields["causal"] = value
+        return self
+
+    def qk_norm(self, value: bool) -> NNTransformerParamsBuilder:
+        """Toggle QK-norm: an RMSNorm over each head's query and key before
+        RoPE. Default is False. The fluent contract is "last call wins" —
+        `.qk_norm(True)` followed by `.qk_norm(False)` leaves the dataclass
+        at the default (which `state()` then omits)."""
+        self._fields["qk_norm"] = value
         return self
 
     def build(self) -> NNTransformerParams:
