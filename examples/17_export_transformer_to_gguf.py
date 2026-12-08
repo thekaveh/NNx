@@ -8,8 +8,8 @@ This script demonstrates NNx's GGUF container writer:
 
 The output uses ``general.architecture=nnx_transformer``. Stock llama.cpp,
 Ollama, and LM Studio do not implement that architecture; use the artifact for
-inspection or with a runtime explicitly patched for NNx. Do not relabel it as
-``llama``: no test runs a relabeled NNx file in llama.cpp (docs/gguf.md §5).
+inspection or with a runtime explicitly patched for NNx. ``write_gguf(..., architecture="llama")`` writes llama.cpp's stock ``llama``
+architecture instead (docs/gguf.md §5).
 
 For Q4_K_M / Q5_K_M / etc., write F16 here, then run ``llama-quantize``.
 Build it from a llama.cpp revision or patch set that supports the

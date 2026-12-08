@@ -18312,6 +18312,14 @@ nnx.interop.gguf.SUPPORTED_QUANTIZATIONS = ('F32', 'F16', 'BF16')
 
 Exported value.
 
+##### `nnx.interop.gguf.SUPPORTED_ARCHITECTURES`
+
+```python
+nnx.interop.gguf.SUPPORTED_ARCHITECTURES = ('nnx_transformer', 'llama')
+```
+
+Exported value.
+
 
 #### `nnx.interop.gguf.writer.write_gguf`
 
@@ -18333,13 +18341,16 @@ Args:
         ``.get_vocab_size()``). Tokens + merges are emitted under
         the GGUF tokenizer keys.
     out_path: Destination ``.gguf`` path.
-    architecture: ``general.architecture`` metadata value. Defaults
-        to ``"nnx_transformer"``. Stock llama.cpp/Ollama do not
-        implement this architecture; the artifact is intended for
-        GGUF inspection or a reader that explicitly supports NNx.
-        Do not relabel it ``"llama"``: NNx's consecutive-pair RoPE
-        matches llama.cpp's ``llama`` layout, but no test runs an
-        NNx file in llama.cpp, so a relabeled file is unverified.
+    architecture: ``general.architecture`` metadata value, one of
+        :data:`SUPPORTED_ARCHITECTURES`. ``"nnx_transformer"`` (the
+        default) is NNx's own label: stock llama.cpp, Ollama and LM
+        Studio do not implement it. ``"llama"`` is llama.cpp's
+        ``LLM_ARCH_LLAMA``, whose ``LLAMA_ROPE_TYPE_NORM`` rotates
+        consecutive channel pairs as ``TransformerNN`` does, so the
+        same tensors run there; the file also carries
+        ``llama.vocab_size`` and a token list padded to it with
+        ``[PAD<id>]`` entries. llama.cpp's text tokenization of NNx's
+        whitespace BPE vocabulary is not NNx's: feed token ids.
     quantization: One of ``"F32"``, ``"F16"``, ``"BF16"``. Sub-F16
         quantizations require the C++ ``llama-quantize`` binary —
         see the ``ImportError`` message for the shell-out recipe.
@@ -18350,6 +18361,8 @@ Returns:
     The absolute path of the written file as a string.
 
 Raises:
+    ValueError: an architecture outside SUPPORTED_ARCHITECTURES, or (for ``"llama"``) a tokenizer with more
+        tokens than ``vocab_size``. Raised before anything is written.
     ImportError: when ``gguf`` is not installed, or when a
         quantization is requested that requires ``llama-quantize``.
     ValueError: when an unknown quantization label is passed.

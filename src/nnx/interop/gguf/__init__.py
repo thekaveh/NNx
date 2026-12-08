@@ -24,6 +24,6 @@ container, but executable compatibility remains architecture-specific.
 
 from __future__ import annotations
 
-from .writer import SUPPORTED_QUANTIZATIONS, write_gguf
+from .writer import SUPPORTED_ARCHITECTURES, SUPPORTED_QUANTIZATIONS, write_gguf
 
-__all__ = ["write_gguf", "SUPPORTED_QUANTIZATIONS"]
+__all__ = ["write_gguf", "SUPPORTED_QUANTIZATIONS", "SUPPORTED_ARCHITECTURES"]

@@ -39,6 +39,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **Gradient rescaling uses one multi-tensor multiply.** The default step's window rescale and the objective engine's per-term scaling multiply all float32 and float64 gradients of one device and dtype with a single `torch._foreach_mul_` instead of one `mul_` per parameter, and skip a factor of exactly 1. Updated weights are bit-identical.
 - **An objective's loss terms are read from the device in one transfer per microbatch.** A k-term objective paid k host syncs per microbatch; it now pays one. Recorded values, the non-finite check and its errors are unchanged.
 - **`TemperatureScaling` falls back to greedy per row.** Below temperature 1, a row whose scaled logits overflow, or all underflow, becomes greedy on its own; before, one such row made every row of the batch greedy. One-row decoding (`generate`) is unchanged.
+- **`write_gguf` accepts only the `nnx_transformer` and `llama` architecture labels.** Any other label raises `ValueError` before anything is written, instead of writing a file no runtime implements.
 ### Fixed
 
 - **A pruned model can be fine-tuned without regrowing its zeros.** `magnitude_prune(model, ..., keep_mask=True)` and the new `nnx.prune.keep_masks(model, ...)` replace each pruned `nn.Linear` with a `MaskedLinear` whose forward uses `weight * mask`, recorded as the `prune_mask` operation of an `nnx.transforms` recipe. `NNModel.train` accepts the model, and checkpoints and Hub saves rebuild the masks. Before, baked zeros regrew during training and an unbaked torch mask was refused.
@@ -119,6 +120,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 - **Hugging Face Llama export.** `nnx.interop.write_hf_llama(net, tokenizer, directory)` and `GenerativeNNModel.to_hf_llama(directory)` write a `TransformerNN` as a `LlamaForCausalLM` checkpoint that `transformers` loads with the same logits. Each head's query and key rows are reordered for Hugging Face's rotate-half RoPE. Needs the `hub` extra.
 
+- **Stock llama-architecture GGUF.** `write_gguf(..., architecture="llama")` writes llama.cpp's `llama` architecture: the same tensors (llama.cpp's `llama` RoPE rotates consecutive pairs, as `TransformerNN` does), plus `llama.vocab_size` and a token list padded with `[PAD<id>]` entries. The default stays `nnx_transformer`.
 ## [0.5.0](https://github.com/thekaveh/NNx/compare/v0.4.4...v0.5.0) (2026-11-26)
 
 ### Changed
