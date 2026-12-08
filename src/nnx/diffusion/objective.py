@@ -39,16 +39,14 @@ timesteps must be int64 (or int32) values in ``[0, T)``.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from typing import Any, Optional
 
 import torch
 
 from .._step_helpers import first_input, full_precision
-from .._validation import require_count
-from ..components import ComponentSpec
 from ..nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
-from ..objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult, _callable_name
+from ..objectives import LossTerm, ObjectiveContext, ObjectiveResult, StochasticObjective, _callable_name
 from .schedules import NoiseSchedule
 
 __all__ = ["DiffusionObjective", "diffusion_objective"]
@@ -65,7 +63,7 @@ def _schedule_fingerprint(schedule: NoiseSchedule) -> str:
     return hashlib.sha256(betas.numpy().tobytes()).hexdigest()
 
 
-class DiffusionObjective(Objective):
+class DiffusionObjective(StochasticObjective):
     """DDPM noise prediction as an objective — see the module docstring.
 
     Callable as an objective and a checkpointable component
@@ -91,6 +89,10 @@ class DiffusionObjective(Objective):
         nonfinite: the engine's non-finite policy (``"fail"`` / ``"skip"``).
     """
 
+    component_id = "diffusion.objective"
+    spec_label = "diffusion objective"
+    resume_hint = "resume with the same schedule"
+
     def __init__(
         self,
         schedule: NoiseSchedule,
@@ -99,39 +101,17 @@ class DiffusionObjective(Objective):
         noise_fn: Optional[NoiseFn] = None,
         nonfinite: str = "fail",
     ) -> None:
-        super().__init__(nonfinite=nonfinite)
+        super().__init__(seed=seed, nonfinite=nonfinite)  # the seed and the generator (StochasticObjective)
         if not isinstance(schedule, NoiseSchedule):
             raise TypeError(f"schedule must be a NoiseSchedule, got {type(schedule).__name__}")
-        if seed is not None:
-            seed = require_count(seed, "seed", owner="DiffusionObjective", minimum=0, maximum=2**64 - 1)
         if noise_fn is not None and not callable(noise_fn):
             raise TypeError(f"noise_fn must be callable, got {type(noise_fn).__name__}")
         self.schedule = schedule
-        self.seed = None if seed is None else int(seed)
         self.noise_fn = noise_fn
-        self._generator: Optional[torch.Generator] = None
         self._fingerprint = _schedule_fingerprint(schedule)
         self._schedules: dict[torch.device, NoiseSchedule] = {}
 
-    # ---------- before each run ----------
-
-    def check_run(self, model: Any, *, optimizers: Mapping[str, torch.optim.Optimizer], callbacks: Any) -> None:
-        """A new run starts the noise stream afresh — from ``seed``, or from
-        one draw of the (just seeded) global RNG — whatever an earlier run of
-        this instance drew; a stateful resume then restores the saved stream."""
-        self._generator = None
-
     # ---------- the objective ----------
-
-    @property
-    def generator(self) -> torch.Generator:
-        """The objective's own CPU generator (created at first use)."""
-        if self._generator is None:
-            seed = self.seed
-            if seed is None:
-                seed = int(torch.randint(0, 2**62, (1,)).item())  # one draw: reproducible under set_seed
-            self._generator = torch.Generator().manual_seed(seed)
-        return self._generator
 
     def draw(self, x_0: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """This microbatch's timesteps and noise, on ``x_0``'s device."""
@@ -188,43 +168,19 @@ class DiffusionObjective(Objective):
         # Detached metrics only: no classification fields for a generative loss.
         return ObjectiveResult((term,), NNEvaluationDataPoint(loss=value, metrics={_TERM: value}))
 
-    # ---------- checkpointable component (FEAT-005) ----------
+    # ---------- checkpointable component (FEAT-005), through StochasticObjective ----------
 
     def spec(self) -> dict[str, Any]:
         """The schedule, seed and function names: part of the run id (FIX-161)."""
         noise = self.noise_fn
         return {**self._spec(), "seed": self.seed, "noise_fn": None if noise is None else _callable_name(noise)}
 
-    def _spec(self) -> dict[str, Any]:
+    def resume_spec(self) -> dict[str, Any]:
+        """What a resume must match: the loss term and the schedule's length
+        and fingerprint (the identity saved since #257)."""
         return {"objective": "diffusion", "loss": _TERM, "T": int(self.schedule.T), "schedule": self._fingerprint}
 
-    def component_spec(self) -> ComponentSpec:
-        return ComponentSpec("diffusion.objective", version=1)
-
-    def component_state(self) -> dict[str, Any]:
-        state = self._generator.get_state() if self._generator is not None else None
-        return {"spec": self._spec(), "generator": state}
-
-    def check_component_state(self, state: Mapping[str, Any], *, version: int) -> list[str]:
-        spec = state.get("spec")
-        if spec != self._spec():
-            return [
-                f"the checkpoint's diffusion objective {spec!r} does not match this one {self._spec()!r}: resume "
-                "with the same schedule"
-            ]
-        generator = state.get("generator")
-        if generator is not None and not (isinstance(generator, torch.Tensor) and generator.dtype == torch.uint8):
-            return [f"malformed diffusion objective generator state {type(generator).__name__}"]
-        return []
-
-    def load_component_state(self, state: Mapping[str, Any], *, version: int) -> None:
-        generator = state["generator"]
-        if generator is None:
-            self._generator = None
-            return
-        restored = torch.Generator()
-        restored.set_state(generator)
-        self._generator = restored
+    _spec = resume_spec  # the old name, kept
 
 
 def diffusion_objective(
