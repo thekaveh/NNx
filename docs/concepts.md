@@ -1262,6 +1262,8 @@ where an uninterrupted run would be:
 - `"jepa.objective"`: the spec, the predictor's reference inside
   `model.net`, the EMA target and its update counter.
 
+**Objectives that draw their own random numbers.** Subclass `StochasticObjective` for an objective that draws noise, timesteps, collocation points or random projections. It owns a CPU `torch.Generator`, `self.generator`, seeded from `seed=` or, when `seed` is `None`, from one draw of the global RNG at first use. Each run restarts the stream, and a stateful resume restores it. A subclass sets the class attribute `component_id` (its checkpoint component name) and defines `spec() -> dict`, the settings a resume must match; `spec_label` and `resume_hint` word the refusal. Draw on the generator, then move the result to the model's device with `.to(ctx.device)`. `DiffusionObjective` is one.
+
 Pass an objective itself, not a wrapper. A `lambda` or `functools.partial`
 around it hides its `check_run`, `after_update` and component state from the
 run.

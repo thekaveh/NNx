@@ -136,6 +136,8 @@ Generated from runtime signatures and source docstrings as portable Markdown so 
 
 @api nnx.objectives.Objective
 
+@api nnx.objectives.StochasticObjective
+
 @api nnx.objectives.SupervisedObjective
 
 @api nnx.objectives.KDObjective

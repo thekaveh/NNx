@@ -2882,6 +2882,14 @@ nnx.objectives.ObjectiveContext.full_precision(self, tensor: 'torch.Tensor') -> 
 
 ``tensor`` in full precision: a reduced run's float16 / bfloat16 output as float32 (differentiable), anything else unchanged.
 
+##### `nnx.objectives.ObjectiveContext.device`
+
+```python
+property nnx.objectives.ObjectiveContext.device
+```
+
+The model's device (``model.device``): where an objective moves what it draws on a CPU generator, e.g. ``torch.rand(n, 1, generator=self.generator).to(ctx.device)``.
+
 
 #### `nnx.objectives.ObjectiveResult`
 
@@ -2948,6 +2956,103 @@ nnx.objectives.Objective.after_update(self, events: 'tuple[UpdateEvent, ...]') -
 ```
 
 Called once per committed update — after the window's step (an optimizer without gradients is not stepped), never for a microbatch or a skipped window — with its events (one per optimizer), before callbacks see them. The default does nothing.
+
+
+#### `nnx.objectives.StochasticObjective`
+
+```python
+class nnx.objectives.StochasticObjective(*, seed: 'Optional[int]' = None, nonfinite: 'str' = 'fail') -> 'None'
+```
+
+Base class for an objective that draws its own random numbers (noise, timesteps, collocation points, random projections).
+
+**Details**
+
+```text
+It owns a CPU :class:`torch.Generator`, :attr:`generator`, seeded from
+``seed`` or, when ``seed`` is ``None``, from one draw of the global RNG
+at first use (reproducible under ``set_seed``). Each run starts the
+stream afresh (:meth:`check_run`), and the generator's state is
+checkpointed component state, so a stateful warm resume continues the
+stream an uninterrupted run would have drawn, on any device. Draw on the
+generator, then move the result with ``.to(ctx.device)``.
+
+A subclass sets the class attribute ``component_id`` (its checkpoint
+component name, a filename-safe slug unique within a run, e.g.
+``"my.pinn"``) and defines :meth:`spec`. It may set
+``component_version`` (default ``1``), and ``spec_label`` and
+``resume_hint``, the wording of a refused resume. A subclass that
+overrides :meth:`check_run` calls ``super().check_run(...)`` first.
+
+Args:
+    seed: seeds the generator: an integer in ``[0, 2**64 - 1]``; ``None``
+        draws one seed from the global RNG at first use.
+    nonfinite: the engine's non-finite policy (``"fail"`` / ``"skip"``).
+```
+
+##### `nnx.objectives.StochasticObjective.check_run`
+
+```python
+nnx.objectives.StochasticObjective.check_run(self, model: 'NNModel', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
+```
+
+A new run starts the stream afresh — from ``seed``, or from one draw of the (just seeded) global RNG — whatever an earlier run of this instance drew; a stateful resume then restores the saved stream. A `spec` that is not a dict is refused here, before any run is reserved.
+
+##### `nnx.objectives.StochasticObjective.generator`
+
+```python
+property nnx.objectives.StochasticObjective.generator
+```
+
+The objective's own CPU generator (created at first use).
+
+##### `nnx.objectives.StochasticObjective.spec`
+
+```python
+nnx.objectives.StochasticObjective.spec(self) -> 'dict[str, Any]'
+```
+
+The settings a resume must match, saved with the generator's state (``{}`` when there are none). Its values must be ``torch.load(weights_only=True)``-safe: numbers, strings, booleans, ``None`` and lists or dicts of those.
+
+##### `nnx.objectives.StochasticObjective.resume_spec`
+
+```python
+nnx.objectives.StochasticObjective.resume_spec(self) -> 'dict[str, Any]'
+```
+
+What a resume compares with the checkpoint: ``spec()`` unless a subclass keeps an older resume identity (``DiffusionObjective`` does).
+
+##### `nnx.objectives.StochasticObjective.component_spec`
+
+```python
+nnx.objectives.StochasticObjective.component_spec(self) -> 'ComponentSpec'
+```
+
+No public description is currently available.
+
+##### `nnx.objectives.StochasticObjective.component_state`
+
+```python
+nnx.objectives.StochasticObjective.component_state(self) -> 'dict[str, Any]'
+```
+
+No public description is currently available.
+
+##### `nnx.objectives.StochasticObjective.check_component_state`
+
+```python
+nnx.objectives.StochasticObjective.check_component_state(self, state: 'Mapping[str, Any]', *, version: 'int') -> 'list[str]'
+```
+
+No public description is currently available.
+
+##### `nnx.objectives.StochasticObjective.load_component_state`
+
+```python
+nnx.objectives.StochasticObjective.load_component_state(self, state: 'Mapping[str, Any]', *, version: 'int') -> 'None'
+```
+
+No public description is currently available.
 
 
 #### `nnx.objectives.SupervisedObjective`
@@ -16837,22 +16942,6 @@ Args:
     nonfinite: the engine's non-finite policy (``"fail"`` / ``"skip"``).
 ```
 
-##### `nnx.diffusion.objective.DiffusionObjective.check_run`
-
-```python
-nnx.diffusion.objective.DiffusionObjective.check_run(self, model: 'Any', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Any') -> 'None'
-```
-
-A new run starts the noise stream afresh — from ``seed``, or from one draw of the (just seeded) global RNG — whatever an earlier run of this instance drew; a stateful resume then restores the saved stream.
-
-##### `nnx.diffusion.objective.DiffusionObjective.generator`
-
-```python
-property nnx.diffusion.objective.DiffusionObjective.generator
-```
-
-The objective's own CPU generator (created at first use).
-
 ##### `nnx.diffusion.objective.DiffusionObjective.draw`
 
 ```python
@@ -16869,37 +16958,13 @@ nnx.diffusion.objective.DiffusionObjective.spec(self) -> 'dict[str, Any]'
 
 The schedule, seed and function names: part of the run id (FIX-161).
 
-##### `nnx.diffusion.objective.DiffusionObjective.component_spec`
+##### `nnx.diffusion.objective.DiffusionObjective.resume_spec`
 
 ```python
-nnx.diffusion.objective.DiffusionObjective.component_spec(self) -> 'ComponentSpec'
+nnx.diffusion.objective.DiffusionObjective.resume_spec(self) -> 'dict[str, Any]'
 ```
 
-No public description is currently available.
-
-##### `nnx.diffusion.objective.DiffusionObjective.component_state`
-
-```python
-nnx.diffusion.objective.DiffusionObjective.component_state(self) -> 'dict[str, Any]'
-```
-
-No public description is currently available.
-
-##### `nnx.diffusion.objective.DiffusionObjective.check_component_state`
-
-```python
-nnx.diffusion.objective.DiffusionObjective.check_component_state(self, state: 'Mapping[str, Any]', *, version: 'int') -> 'list[str]'
-```
-
-No public description is currently available.
-
-##### `nnx.diffusion.objective.DiffusionObjective.load_component_state`
-
-```python
-nnx.diffusion.objective.DiffusionObjective.load_component_state(self, state: 'Mapping[str, Any]', *, version: 'int') -> 'None'
-```
-
-No public description is currently available.
+What a resume must match: the loss term and the schedule's length and fingerprint (the identity saved since #257).
 
 
 #### `nnx.diffusion.sampling.sample`

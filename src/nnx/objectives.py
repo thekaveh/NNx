@@ -52,12 +52,13 @@ import numbers
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Optional, Union
+from typing import TYPE_CHECKING, Any, ClassVar, Optional, Union
 
 import torch
 
 from ._update_engine import REDUCTIONS, UpdateEvent, check_nonfinite_policy, read_numerators
-from ._validation import require_finite_real, shown
+from ._validation import require_count, require_finite_real, shown
+from .components import ComponentSpec
 from .tasks import _StepTasks
 
 if TYPE_CHECKING:
@@ -71,6 +72,7 @@ __all__ = [
     "Objective",
     "ObjectiveContext",
     "ObjectiveResult",
+    "StochasticObjective",
     "SupervisedObjective",
     "UpdateEvent",
     "kd_objective",
@@ -181,6 +183,13 @@ class ObjectiveContext:
         output as float32 (differentiable), anything else unchanged."""
         return self.precision.output(tensor) if self.precision is not None else tensor
 
+    @property
+    def device(self) -> torch.device:
+        """The model's device (``model.device``): where an objective moves
+        what it draws on a CPU generator, e.g.
+        ``torch.rand(n, 1, generator=self.generator).to(ctx.device)``."""
+        return self.model.device
+
 
 @dataclass(frozen=True)
 class ObjectiveResult:
@@ -251,6 +260,119 @@ class Objective:
         or a skipped window — with its
         events (one per optimizer), before callbacks see them. The default
         does nothing."""
+
+
+class StochasticObjective(Objective):
+    """Base class for an objective that draws its own random numbers (noise,
+    timesteps, collocation points, random projections).
+
+    It owns a CPU :class:`torch.Generator`, :attr:`generator`, seeded from
+    ``seed`` or, when ``seed`` is ``None``, from one draw of the global RNG
+    at first use (reproducible under ``set_seed``). Each run starts the
+    stream afresh (:meth:`check_run`), and the generator's state is
+    checkpointed component state, so a stateful warm resume continues the
+    stream an uninterrupted run would have drawn, on any device. Draw on the
+    generator, then move the result with ``.to(ctx.device)``.
+
+    A subclass sets the class attribute ``component_id`` (its checkpoint
+    component name, a filename-safe slug unique within a run, e.g.
+    ``"my.pinn"``) and defines :meth:`spec`. It may set
+    ``component_version`` (default ``1``), and ``spec_label`` and
+    ``resume_hint``, the wording of a refused resume. A subclass that
+    overrides :meth:`check_run` calls ``super().check_run(...)`` first.
+
+    Args:
+        seed: seeds the generator: an integer in ``[0, 2**64 - 1]``; ``None``
+            draws one seed from the global RNG at first use.
+        nonfinite: the engine's non-finite policy (``"fail"`` / ``"skip"``).
+    """
+
+    component_id: ClassVar[str] = ""
+    component_version: ClassVar[int] = 1
+    spec_label: ClassVar[str] = "objective"
+    resume_hint: ClassVar[str] = "resume with the same objective settings"
+
+    def __init__(self, *, seed: Optional[int] = None, nonfinite: str = "fail") -> None:
+        super().__init__(nonfinite=nonfinite)
+        owner = type(self).__name__
+        if not self.component_id:
+            raise TypeError(
+                f"{owner} must set the class attribute component_id, its checkpoint component name "
+                "(e.g. 'my.objective')"
+            )
+        self.component_spec()  # a malformed name or version fails here, not at the first checkpoint
+        if seed is not None:
+            seed = require_count(seed, "seed", owner=owner, minimum=0, maximum=2**64 - 1)
+        self.seed: Optional[int] = seed
+        self._generator: Optional[torch.Generator] = None
+
+    def check_run(
+        self, model: NNModel, *, optimizers: Mapping[str, torch.optim.Optimizer], callbacks: Sequence[Any]
+    ) -> None:
+        """A new run starts the stream afresh — from ``seed``, or from one
+        draw of the (just seeded) global RNG — whatever an earlier run of
+        this instance drew; a stateful resume then restores the saved
+        stream. A :meth:`spec` that is not a dict is refused here, before
+        any run is reserved."""
+        spec = self.spec()
+        if not isinstance(spec, dict):
+            raise TypeError(f"{type(self).__name__}.spec() must return a dict, got {type(spec).__name__}")
+        self._generator = None
+
+    @property
+    def generator(self) -> torch.Generator:
+        """The objective's own CPU generator (created at first use)."""
+        if self._generator is None:
+            seed = self.seed
+            if seed is None:
+                seed = int(torch.randint(0, 2**62, (1,)).item())  # one draw: reproducible under set_seed
+            self._generator = torch.Generator().manual_seed(seed)
+        return self._generator
+
+    def spec(self) -> dict[str, Any]:
+        """The settings a resume must match, saved with the generator's state
+        (``{}`` when there are none). Its values must be
+        ``torch.load(weights_only=True)``-safe: numbers, strings, booleans,
+        ``None`` and lists or dicts of those."""
+        raise NotImplementedError(
+            f"{type(self).__name__} must define spec() -> dict, the settings a resume must match "
+            "(return {} when there are none)"
+        )
+
+    def resume_spec(self) -> dict[str, Any]:
+        """What a resume compares with the checkpoint: ``spec()`` unless a
+        subclass keeps an older resume identity (``DiffusionObjective`` does)."""
+        return self.spec()
+
+    # ---------- checkpointable component (FEAT-005) ----------
+
+    def component_spec(self) -> ComponentSpec:
+        return ComponentSpec(self.component_id, version=self.component_version)
+
+    def component_state(self) -> dict[str, Any]:
+        state = self._generator.get_state() if self._generator is not None else None
+        return {"spec": self.resume_spec(), "generator": state}
+
+    def check_component_state(self, state: Mapping[str, Any], *, version: int) -> list[str]:
+        spec = state.get("spec")
+        if spec != self.resume_spec():
+            return [
+                f"the checkpoint's {self.spec_label} {spec!r} does not match this one {self.resume_spec()!r}: "
+                f"{self.resume_hint}"
+            ]
+        generator = state.get("generator")
+        if generator is not None and not (isinstance(generator, torch.Tensor) and generator.dtype == torch.uint8):
+            return [f"malformed {self.spec_label} generator state {type(generator).__name__}"]
+        return []
+
+    def load_component_state(self, state: Mapping[str, Any], *, version: int) -> None:
+        generator = state["generator"]
+        if generator is None:
+            self._generator = None
+            return
+        restored = torch.Generator()
+        restored.set_state(generator)
+        self._generator = restored
 
 
 def _check_update_owner(train_step_fn: Any, objective: Any, *, step_name: str = "train_step_fn") -> None:
