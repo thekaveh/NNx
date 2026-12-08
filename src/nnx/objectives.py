@@ -223,9 +223,19 @@ class Objective:
     for a non-finite loss term or gradient. Any callable
     ``(ObjectiveContext) -> ObjectiveResult`` works as an objective; a plain
     function uses ``"fail"``.
+
+    ``batch_coupled`` (``False`` default) declares that the objective's loss
+    on a microbatch is not a sum of per-sample terms: it scores each sample
+    against the other samples of its microbatch (in-batch negatives, a batch
+    statistic, a minibatch coupling), so splitting a batch into microbatches
+    changes the loss. ``NNModel.train`` and ``Trainer.train`` refuse
+    ``accumulate_grad_batches`` other than 1 for such an objective, before
+    any run is reserved. Set it as a class attribute, or on the instance when
+    one of the objective's options couples the batch.
     """
 
     nonfinite: str = "fail"
+    batch_coupled: bool = False
 
     def __init__(self, *, nonfinite: str = "fail") -> None:
         self.nonfinite = check_nonfinite_policy(nonfinite)
@@ -410,14 +420,25 @@ def _check_objective_run(
     callbacks: Optional[Sequence[Any]],
     accumulate_grad_batches: int = 1,
 ) -> None:
-    """The objective's own refusals (``check_run`` and ``check_accumulation``),
-    before any run is reserved."""
-    check = getattr(objective, "check_run", None)
-    if callable(check):
-        check(model, optimizers=dict(optimizers), callbacks=list(callbacks or []))
+    """The objective's own refusals, before any run is reserved: its update
+    window first (``check_accumulation``, then the engine's refusal of a
+    ``batch_coupled`` objective), so a refused window never runs
+    ``check_run``, which may freeze a teacher or reset a stream; then
+    ``check_run``."""
     check_window = getattr(objective, "check_accumulation", None)
     if callable(check_window):
         check_window(accumulate_grad_batches)
+    if accumulate_grad_batches != 1 and getattr(objective, "batch_coupled", False) is True:
+        name = getattr(objective, "__name__", None) or type(objective).__name__
+        raise ValueError(
+            f"{name} is batch-coupled (batch_coupled=True): its loss scores each sample against the other samples "
+            f"in its microbatch, so accumulate_grad_batches={accumulate_grad_batches} would add "
+            f"{accumulate_grad_batches} separate microbatch losses instead of taking one loss over the whole "
+            "batch. Set accumulate_grad_batches=1 and raise the batch size instead"
+        )
+    check = getattr(objective, "check_run", None)
+    if callable(check):
+        check(model, optimizers=dict(optimizers), callbacks=list(callbacks or []))
 
 
 def _callable_name(obj: Any) -> str:

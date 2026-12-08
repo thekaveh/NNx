@@ -1253,6 +1253,7 @@ An objective may also define two hooks:
   window's step and before callbacks see the events. An optimizer without
   gradients in the window is not stepped. The JEPA EMA
   target advances there, never per microbatch or after a skipped window.
+
 - `spec()` — the configuration that changes what the objective trains, as a JSON-like mapping, or `None` (the default). The run id records the objective's class name (a plain function's name), a non-default `nonfinite`, and this mapping, so runs that differ only in their objective get different ids. A run without an objective keeps its id. Built-in objectives define it: `KDObjective` records `alpha` and `temperature` (not the teacher's weights; pass `salt=` to tell two teachers apart), the diffusion and JEPA objectives their schedule, seed and function names, and the task objectives their task's `state()`. Your own objective without `spec()` is recorded by name only, so two of its configurations still share an id until it defines one.
 
 Both adapters are checkpointable components, so a stateful resume continues
@@ -1263,6 +1264,8 @@ where an uninterrupted run would be:
   `model.net`, the EMA target and its update counter.
 
 **Objectives that draw their own random numbers.** Subclass `StochasticObjective` for an objective that draws noise, timesteps, collocation points or random projections. It owns a CPU `torch.Generator`, `self.generator`, seeded from `seed=` or, when `seed` is `None`, from one draw of the global RNG at first use. Each run restarts the stream, and a stateful resume restores it. A subclass sets the class attribute `component_id` (its checkpoint component name) and defines `spec() -> dict`, the settings a resume must match; `spec_label` and `resume_hint` word the refusal. Draw on the generator, then move the result to the model's device with `.to(ctx.device)`. `DiffusionObjective` is one.
+
+**Batch-coupled objectives.** The window rule above gives the full-batch update only when the loss is a sum of per-sample terms. A loss that scores each sample against the other samples of its microbatch is not: in-batch negatives (SigLIP), a batch statistic (SIGReg) or a minibatch coupling (OT flow matching) give a different gradient on two half-batches than on the whole batch. Such an objective sets `batch_coupled = True`, as a class attribute or on the instance when one of its options couples the batch, and `NNModel.train` and `Trainer.train` refuse an `accumulate_grad_batches` other than 1 for it, before any run is reserved. Raise the batch size instead. An objective's `check_accumulation(accumulate_grad_batches)` hook runs first and may refuse with its own message, as `RankingObjective`'s does. The supervised, distillation, diffusion, JEPA, causal-LM and link objectives are per-sample.
 
 Pass an objective itself, not a wrapper. A `lambda` or `functools.partial`
 around it hides its `check_run`, `after_update` and component state from the

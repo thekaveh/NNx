@@ -586,7 +586,10 @@ class RankingObjective(Objective):
     task configuration and the run's training units — pairs
     (``weighting="pair"``) or queries (``"query"``) scored, from 0 for each
     fresh run and restored on resume (a window the engine then skips is
-    still counted)."""
+    still counted). Batch-coupled: pairs are formed within one microbatch,
+    so :meth:`check_accumulation` refuses an update window of several."""
+
+    batch_coupled = True
 
     def __init__(self, task: RankingTask, *, nonfinite: str = "fail") -> None:
         super().__init__(nonfinite=nonfinite)

@@ -45,7 +45,15 @@ from nnx import (
 from nnx._step_helpers import softened_kl
 from nnx._update_engine import UpdateEngine, _term_scale
 from nnx.nn.nn_model import _objective_microbatch
-from nnx.objectives import LossTerm, ObjectiveResult, kd_objective, supervised_objective
+from nnx.objectives import (
+    KDObjective,
+    LossTerm,
+    Objective,
+    ObjectiveResult,
+    SupervisedObjective,
+    kd_objective,
+    supervised_objective,
+)
 from tests import _task_steps as tasks
 from tests._surgery import SURGERY_FORMS, unrecorded_surgery
 
@@ -2210,3 +2218,81 @@ def test_the_default_step_updates_bit_for_bit_as_with_one_mul_each(tmp_path, mon
 
     for mine, theirs in zip(fit(scale_in_place, "foreach"), fit(_one_mul_each, "one-mul-each"), strict=True):
         assert _same_bits(mine, theirs)
+
+
+# --- FEAT-193: batch-coupled objectives refuse accumulation ------------------
+
+
+class _InBatchSpread(Objective):
+    """A toy batch-coupled loss: each row's output is scored against its microbatch's mean."""
+
+    batch_coupled = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.checked = 0
+
+    def check_run(self, model, *, optimizers, callbacks) -> None:
+        self.checked += 1
+
+    def __call__(self, ctx):
+        x, _ = ctx.batch
+        out = ctx.model.net(x.to(ctx.model.device))
+        centred = out - out.mean(0, keepdim=True)
+        return ObjectiveResult((LossTerm("spread", centred.pow(2).sum(), centred.numel()),))
+
+
+_COUPLED_REFUSAL = (
+    "_InBatchSpread is batch-coupled (batch_coupled=True): its loss scores each sample against the other samples "
+    "in its microbatch, so accumulate_grad_batches=2 would add 2 separate microbatch losses instead of taking one "
+    "loss over the whole batch. Set accumulate_grad_batches=1 and raise the batch size instead"
+)
+
+
+@pytest.mark.parametrize("via", ["model", "trainer"])
+def test_a_batch_coupled_objective_refuses_accumulation_before_any_run(via, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    objective = _InBatchSpread()
+    halves = [(X[:2], Y[:2]), (X[2:], Y[2:])]
+    with pytest.raises(ValueError) as caught:
+        _train_via(via, _linear(), halves, objective=objective, optim=_sgd(2))
+    assert str(caught.value) == _COUPLED_REFUSAL
+    assert objective.checked == 0  # refused before check_run
+    assert tasks.no_run_left(tmp_path)
+    run = _train_via(via, _linear(), [(X, Y)], objective=objective, optim=_sgd(1))
+    assert objective.checked == 1 and run.idps[-1].update_count == 1
+
+
+def test_batch_coupling_is_declared_by_the_class_or_the_instance(tmp_path, monkeypatch):
+    from nnx.diffusion import DiffusionObjective
+    from nnx.link_tasks import LinkObjective
+    from nnx.lm_tasks import CausalLMObjective
+    from nnx.paradigms import JEPAObjective, OfflineDistillationObjective
+    from nnx.ranking import RankingObjective
+
+    monkeypatch.chdir(tmp_path)
+    per_sample = (
+        Objective,
+        SupervisedObjective,
+        KDObjective,
+        DiffusionObjective,
+        JEPAObjective,
+        CausalLMObjective,
+        LinkObjective,
+        OfflineDistillationObjective,
+    )
+    assert [cls.batch_coupled for cls in per_sample] == [False] * len(per_sample)
+    assert RankingObjective.batch_coupled is True
+    halves = [(X[:2], Y[:2]), (X[2:], Y[2:])]
+    coupled = supervised_objective()
+    coupled.batch_coupled = True  # an instance whose option couples the batch
+    with pytest.raises(ValueError, match=r"^SupervisedObjective is batch-coupled \(batch_coupled=True\)"):
+        _fit(_linear(), halves, coupled, optim=_sgd(2))
+
+    def spread(ctx):
+        return _InBatchSpread()(ctx)
+
+    spread.batch_coupled = True  # a plain function declares it as an attribute
+    with pytest.raises(ValueError, match=r"^spread is batch-coupled"):
+        _fit(_linear(), halves, spread, optim=_sgd(2))
+    assert tasks.no_run_left(tmp_path)

@@ -2923,6 +2923,15 @@ Base class for objectives: override `__call__`.
 for a non-finite loss term or gradient. Any callable
 ``(ObjectiveContext) -> ObjectiveResult`` works as an objective; a plain
 function uses ``"fail"``.
+
+``batch_coupled`` (``False`` default) declares that the objective's loss
+on a microbatch is not a sum of per-sample terms: it scores each sample
+against the other samples of its microbatch (in-batch negatives, a batch
+statistic, a minibatch coupling), so splitting a batch into microbatches
+changes the loss. ``NNModel.train`` and ``Trainer.train`` refuse
+``accumulate_grad_batches`` other than 1 for such an objective, before
+any run is reserved. Set it as a class attribute, or on the instance when
+one of the objective's options couples the batch.
 ```
 
 ##### `nnx.objectives.Objective.check_run`
@@ -10155,7 +10164,7 @@ Metrics over complete queries from ``(query, candidate, score, relevance)`` rows
 class nnx.ranking.RankingObjective(task: 'RankingTask', *, nonfinite: 'str' = 'fail') -> 'None'
 ```
 
-The pairwise logistic objective of a `RankingTask` (see the module docstring); checkpointed as component ``"ranking.task"`` with the task configuration and the run's training units — pairs (``weighting="pair"``) or queries (``"query"``) scored, from 0 for each fresh run and restored on resume (a window the engine then skips is still counted).
+The pairwise logistic objective of a `RankingTask` (see the module docstring); checkpointed as component ``"ranking.task"`` with the task configuration and the run's training units — pairs (``weighting="pair"``) or queries (``"query"``) scored, from 0 for each fresh run and restored on resume (a window the engine then skips is still counted). Batch-coupled: pairs are formed within one microbatch, so `check_accumulation` refuses an update window of several.
 
 ##### `nnx.ranking.RankingObjective.check_accumulation`
 
