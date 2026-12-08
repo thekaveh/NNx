@@ -872,6 +872,10 @@ LoRA + DoRA + IA3 + Prefix-Tuning + Prompt-Tuning + Adapters. The `apply_*_to` h
 
 @api nnx.peft.lora.load_lora_weights
 
+@api nnx.peft.lora.merge_lora
+@api nnx.peft.lora.unmerge_lora
+@api nnx.peft.lora.disable_adapters
+
 ### 9.2. DoRA
 
 @api nnx.peft.dora.DoRALinear
