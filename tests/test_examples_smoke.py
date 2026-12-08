@@ -647,5 +647,13 @@ def test_structural_only_examples_never_claim_runtime_parity():
     assert "structural only" in quantized and "no parity claimed" in quantized
     from nnx.export_conformance import PROFILES
 
-    assert sorted(PROFILES) == ["feedfwd-fp32-dynamo", "feedfwd-fp32-torchscript"]
-    assert all(profile.dtype == "float32" and profile.model["net"] == "feed_fwd" for profile in PROFILES.values())
+    assert sorted(PROFILES) == [
+        "conv-fp32-dynamo",
+        "conv-fp32-torchscript",
+        "feedfwd-fp32-dynamo",
+        "feedfwd-fp32-torchscript",
+        "transformer-fp32-dynamo",
+        "transformer-fp32-torchscript",
+    ]
+    assert all(profile.dtype == "float32" for profile in PROFILES.values())
+    assert {profile.model["net"] for profile in PROFILES.values()} == {"feed_fwd", "transformer", "conv"}

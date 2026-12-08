@@ -283,7 +283,7 @@ def main():
         size = os.path.getsize(onnx_path)
         # Structural only: the file was written, but no runtime executed it, so no
         # parity is claimed. Executed conformance covers only the FP32
-        # feed-forward profiles in nnx.export_conformance (docs/export-conformance.md).
+        # profiles in nnx.export_conformance (docs/export-conformance.md).
         print(f"wrote {onnx_path} ({size} bytes) — structural only: exported, not executed (no parity claimed)")
 
 

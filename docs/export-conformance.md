@@ -22,12 +22,18 @@ These are the only targets NNx claims **executed parity** for:
 |---|---|---|---|---|---|
 | `feedfwd-fp32-torchscript` | legacy `torch.onnx.export` (`dynamo=False`), opset 17 | `FeedFwdNN` 4-8-2, ReLU, dropout 0, deterministic nontrivial FP32 weights (local generator, seed 0, `normal(0, 0.5)`) | ONNX Runtime, `CPUExecutionProvider`, one thread | exported at batch 2 with `dynamic_batch=True`; batches 1, 2, 3 and 7 must match; width 5 must be refused | `rtol=1e-4`, `atol=1e-5` |
 | `feedfwd-fp32-dynamo` | `torch.export`-based (`dynamo=True`), opset 17 | same | same | same | same |
+| `transformer-fp32-torchscript` | legacy `torch.onnx.export` (`dynamo=False`), opset 17 | `TransformerNN`: vocabulary 32, 2 layers, `d_model` 16, 2 heads, 8 positions, tied embeddings, deterministic nontrivial FP32 weights (local generator, seed 0, `normal(0, 0.5)`); int64 input `tokens` `[batch, 8]` | same | exported at batch 2 with `dynamic_batch=True`; batches 1, 2, 3 and 7 must match; 9 positions must be refused | same |
+| `transformer-fp32-dynamo` | `torch.export`-based (`dynamo=True`), opset 18 | same as above | same | same as above | same |
+| `conv-fp32-torchscript` | legacy `torch.onnx.export` (`dynamo=False`), opset 17 | `ConvNN`: 1 × 8 × 8 input flattened to 64 features, four 3 × 3 filters, 2 × 2 max pooling, an 8-unit ReLU hidden layer, 3 logits, dropout 0, same weights | same | exported at batch 2 with `dynamic_batch=True`; batches 1, 2, 3 and 7 must match; width 65 must be refused | same |
+| `conv-fp32-dynamo` | `torch.export`-based (`dynamo=True`), opset 17 | same as above | same | same as above | same |
+
+The transformer's dynamo profile requests opset 18: torch's dynamo exporter writes 18, and ONNX cannot convert that graph down to 17. Only the weights' seed and std of the transformer and conv profiles can change; any other change is refused, so the claim stays about these exact models.
 
 Every other export stays at the level its evidence supports:
 
 | Target | Evidence | Level |
 |---|---|---|
-| Any other `to_onnx` export (other architectures, registered modules) | `onnx.checker`; `examples/04_onnx_export.py` labels a run `executed` only when ONNX Runtime ran it | structural (checker-only) unless you execute it |
+| Any other `to_onnx` export (other configurations or architectures, registered modules) | `onnx.checker`; `examples/04_onnx_export.py` labels a run `executed` only when ONNX Runtime ran it | structural (checker-only) unless you execute it |
 | Quantized INT8 export (`examples/12_quantize_int8.py`, Phase 5) | the file is written | structural — no parity claimed |
 | Netron artifact (`nnx.viz.netron_export`) | the file is written for a viewer | structural |
 | GGUF / Ollama ([Experimental GGUF export](gguf.md)) | NNx's own parser round trip; stock llama.cpp, Ollama and LM Studio do not implement `nnx_transformer` | container-only |
@@ -35,7 +41,7 @@ Every other export stays at the level its evidence supports:
 
 A checker pass or a parser round trip never promotes a target to executed
 parity. GGUF engines, format conversion, deployment benchmarks and any claim
-beyond the two FP32 feed-forward profiles are out of scope.
+beyond the six FP32 profiles above are out of scope.
 
 ## 2. Running the profiles
 
