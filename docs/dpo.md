@@ -265,3 +265,28 @@ and experimental context.
 - **Generation** — after training, `policy.generate(prompt=..., ...)`
   produces text from the tuned policy with the standard sampling
   knobs (top-k, top-p, repetition penalty, seed).
+
+## 8. Scoring responses: `response_logprobs`
+
+`nnx.response_logprobs` returns the log-probability of each response given
+its prompt, exactly as the DPO step computes it. Use it to write your own
+preference or RL loss, or to inspect a trained policy:
+
+```python
+import torch
+from nnx import response_logprobs
+
+prompt_ids, chosen_ids, rejected_ids = next(iter(preferences.train_loader))  # the dataset of §3
+with torch.no_grad():
+    chosen = response_logprobs(policy.net, prompt_ids, chosen_ids, 1)  # (B,); 1 is the dataset's pad id
+    token_logps, mask = response_logprobs(
+        policy.net, prompt_ids, chosen_ids, 1, per_token=True  # (B, T_r) each
+    )
+assert torch.allclose(token_logps.sum(dim=1), chosen, atol=1e-6)
+```
+
+- Positions holding `pad_token_id` are not scored; pass `None` when nothing is padded.
+- `prompt_packing=True` (the default) is the DPO step's packed layout; `False` is the padded one.
+- With `per_token=True` the result is `(token_logps, mask)`, aligned with the columns of `response_ids`. `token_logps` is 0 where `mask` is `False`.
+- The net runs in its current mode and with gradients unless you wrap the call in `torch.no_grad()`. A float16 or bfloat16 forward is scored in float32.
+- Malformed ids (not 2-D `torch.long`, different row counts) raise `ValueError` before the forward.

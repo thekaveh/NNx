@@ -17996,6 +17996,58 @@ Raises:
 ```
 
 
+#### `nnx.paradigms.dpo.response_logprobs`
+
+```python
+nnx.paradigms.dpo.response_logprobs(net: 'torch.nn.Module', prompt_ids: 'torch.Tensor', response_ids: 'torch.Tensor', pad_token_id: 'Optional[int]', *, prompt_packing: 'bool' = True, per_token: 'bool' = False) -> 'Union[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]'
+```
+
+Log-probabilities of each response given its prompt under ``net``, summed or per token.
+
+**Details**
+
+```text
+Teacher-forcing scoring, exactly as :func:`dpo_train_step_factory`
+scores its chosen and rejected responses: ``net`` maps ``(B, T)``
+token ids to ``(B, T, vocab)`` logits, and the logit before each
+response position scores the token there. Positions holding
+``pad_token_id`` are not scored (with ``None`` every position is).
+``net`` runs as it is: in its current mode, with gradients unless the
+caller wraps the call in ``torch.no_grad()``. A float16 or bfloat16
+forward is scored in float32.
+
+Args:
+    net: the language model's network (``model.net``).
+    prompt_ids: ``(B, T_p)`` ``torch.long`` prompt ids, right-padded
+        with ``pad_token_id``.
+    response_ids: ``(B, T_r)`` ``torch.long`` response ids,
+        right-padded with ``pad_token_id``.
+    pad_token_id: the padding id, or ``None`` when nothing is padded.
+    prompt_packing: ``True`` (the default, as in
+        :func:`dpo_train_step_factory`) places each response right
+        after its valid prompt tokens and moves all padding to the end
+        of the row; ``False`` scores the response after the padded
+        prompt.
+    per_token: ``False`` returns the ``(B,)`` sums; ``True`` returns
+        ``(token_logps, mask)``, both ``(B, T_r)`` and aligned with
+        ``response_ids``'s columns: ``mask`` is ``True`` where a
+        position is scored, and ``token_logps`` is 0 where it is not.
+
+Returns:
+    A ``(B,)`` tensor, or the ``(token_logps, mask)`` pair with
+    ``per_token=True``.
+
+Raises:
+    TypeError: if ``net`` is not a ``torch.nn.Module``.
+    ValueError: if ``prompt_ids`` or ``response_ids`` is not a 2-D
+        ``torch.long`` tensor, the two hold different numbers of rows,
+        ``prompt_ids`` has no column, ``pad_token_id`` is not ``None``
+        or a non-negative integer, ``prompt_packing`` or ``per_token``
+        is not a ``bool``, or, with ``prompt_packing``, a prompt row
+        has no valid token.
+```
+
+
 ## 15. Embeddings (`nnx.embeddings`)
 
 ### 15.1. Embedding classes

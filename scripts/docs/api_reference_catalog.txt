@@ -1054,6 +1054,8 @@ Walkthrough at [DPO](dpo.md).
 
 @api nnx.paradigms.dpo.dpo_train_step_factory
 
+@api nnx.paradigms.dpo.response_logprobs
+
 ## 15. Embeddings (`nnx.embeddings`)
 
 ### 15.1. Embedding classes

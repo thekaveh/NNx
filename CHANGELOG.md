@@ -123,6 +123,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 - **Stock llama-architecture GGUF.** `write_gguf(..., architecture="llama")` writes llama.cpp's `llama` architecture: the same tensors (llama.cpp's `llama` RoPE rotates consecutive pairs, as `TransformerNN` does), plus `llama.vocab_size` and a token list padded with `[PAD<id>]` entries. The default stays `nnx_transformer`.
 - **Grouped-query attention for `TransformerNN`.** `NNTransformerParams(n_kv_heads=k)` (builder: `.kv_heads(k)`) projects `k` key/value heads, each shared by `n_heads // k` query heads, so the KV cache is `n_heads / k` times smaller. The field is left out of `state()` at its default, and `n_kv_heads=n_heads` is stored as the default, so existing run ids do not change. GGUF export writes the smaller K and V tensors and `head_count_kv`, `write_hf_llama` writes `num_key_value_heads`, and `PrefixTuner` refuses a GQA net.
+- **`nnx.response_logprobs` scores responses given their prompts.** `response_logprobs(net, prompt_ids, response_ids, pad_token_id, *, prompt_packing=True, per_token=False)` returns the summed log-probabilities the DPO step uses, or with `per_token=True` the `(B, T_r)` per-token values and their mask. It validates its arguments before the forward. The private `nnx.paradigms.dpo._response_logprobs` is unchanged. DPO response log-probs are now computed in float32 when the net returns float16 or bfloat16 logits.
 
 ## [0.5.0](https://github.com/thekaveh/NNx/compare/v0.4.4...v0.5.0) (2026-11-26)
 
