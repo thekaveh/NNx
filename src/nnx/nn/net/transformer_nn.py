@@ -18,7 +18,7 @@ from torch import nn
 
 from ..._artifacts import atomic_torch_save
 from ..params.nn_transformer_params import NNTransformerParams
-from .transformer_layers import RMSNorm, TransformerBlock
+from .transformer_layers import RMSNorm, TransformerBlock, padded_causal_mask
 
 # Type alias: per-layer KV cache entry; None means "no cache yet for
 # this layer". The full cache is a list with one entry per transformer
@@ -109,6 +109,9 @@ class TransformerNN(nn.Module):
         self,
         tokens: torch.Tensor,
         past_kvs: Optional[list[LayerKV]] = None,
+        *,
+        attention_mask: Optional[torch.Tensor] = None,
+        position_ids: Optional[torch.Tensor] = None,
     ) -> tuple[torch.Tensor, list[LayerKV]]:
         """Cache-threading forward used by ``GenerativeNNModel.generate``.
 
@@ -128,6 +131,18 @@ class TransformerNN(nn.Module):
             past_kvs: list of length ``n_layers`` with each entry a
                 ``(k, v)`` tuple or ``None``. ``None`` means "no
                 history for this layer" (i.e., first call).
+            attention_mask: optional ``(batch, cached_len + seq)`` bool
+                tensor over every cached and new position: True at real
+                tokens, False at padding. Rows are left-padded (no False
+                after a True). Padding keys are never attended to.
+                ``None`` (default) means no padding.
+            position_ids: optional ``(batch, seq)`` integer RoPE
+                positions of the new tokens, in ``[0, max_seq_len)``.
+                ``None`` with an ``attention_mask`` numbers each row's real
+                tokens from 0 (``cumsum(attention_mask) - 1``, padding at
+                0), so a left-padded row gets the positions it would have
+                unpadded; ``None`` without one numbers the new tokens from
+                ``cached_len`` on, as before.
 
         Returns:
             A tuple ``(logits, new_kvs)`` where ``logits`` is
@@ -138,6 +153,13 @@ class TransformerNN(nn.Module):
                 is a list of length ``n_layers`` of updated ``(k, v)``
                 tuples; pass this back in for the next step.
         """
+        if (attention_mask is not None or position_ids is not None) and any(
+            "forward" in vars(block.attn) for block in self.blocks
+        ):
+            raise ValueError(
+                "attention_mask and position_ids need TransformerNN's own attention forward; a block's attention "
+                "forward is replaced on the instance (PrefixTuner)"
+            )
         b, t = tokens.shape
         layer_kvs: list[LayerKV] = [None for _ in self.blocks] if past_kvs is None else past_kvs
         if len(layer_kvs) != len(self.blocks):
@@ -195,10 +217,23 @@ class TransformerNN(nn.Module):
                 f"exceeds max_seq_len={self.params.max_seq_len}"
             )
 
+        padding: dict[str, torch.Tensor] = {}
+        if position_ids is not None:
+            _check_position_ids(position_ids, b, t, self.params.max_seq_len, tokens.device)
+        if attention_mask is not None:
+            _check_attention_mask(attention_mask, b, total_len, tokens.device)
+            padding["attn_mask"] = padded_causal_mask(attention_mask, t)  # built once, shared by every layer
+            if position_ids is None:
+                # Each row's real tokens numbered from 0; padding sits at 0.
+                # Within [0, total_len), so inside the window checked above.
+                position_ids = (attention_mask.long().cumsum(-1) - 1).clamp(min=0)[:, -t:]
+        if position_ids is not None:
+            padding["position_ids"] = position_ids
+
         x = self.tok_embed(tokens)  # (B, T, d_model)
         new_kvs: list[LayerKV] = []
         for block, layer_past in zip(self.blocks, layer_kvs, strict=True):
-            x, new_kv = block(x, past_kv=layer_past, use_cache=True)
+            x, new_kv = block(x, past_kv=layer_past, use_cache=True, **padding)
             new_kvs.append(new_kv)
         x = self.norm_out(x)
         logits = self.lm_head(x)  # (B, T, vocab)
@@ -242,3 +277,43 @@ class TransformerNN(nn.Module):
         net = TransformerNN(params)
         net.load_state_dict(state_dict)
         return net
+
+
+def _check_attention_mask(mask: object, batch: int, total_len: int, device: torch.device) -> None:
+    """Refuse an ``attention_mask`` that is not a left-padded ``(batch, total_len)`` bool tensor on ``device``."""
+    if not isinstance(mask, torch.Tensor) or mask.dtype != torch.bool:
+        raise ValueError(
+            f"attention_mask must be a bool tensor, got {type(mask).__name__} {getattr(mask, 'dtype', '')}".rstrip()
+        )
+    if tuple(mask.shape) != (batch, total_len):
+        raise ValueError(
+            f"attention_mask must have shape (batch, cached_len + new tokens) = {(batch, total_len)}, "
+            f"got {tuple(mask.shape)}"
+        )
+    if mask.device != device:
+        raise ValueError(f"attention_mask must be on {device}, got {mask.device}")
+    right_padded = (mask[:, :-1] & ~mask[:, 1:]).any(dim=-1)
+    if bool(right_padded.any()):
+        raise ValueError(
+            f"attention_mask must be left-padded: row {int(right_padded.nonzero()[0])} has padding after a real token"
+        )
+
+
+def _check_position_ids(positions: object, batch: int, seq: int, max_seq_len: int, device: torch.device) -> None:
+    """Refuse ``position_ids`` that are not a ``(batch, seq)`` integer tensor of positions in ``[0, max_seq_len)``."""
+    if (
+        not isinstance(positions, torch.Tensor)
+        or positions.dtype == torch.bool
+        or positions.is_floating_point()
+        or positions.is_complex()
+    ):
+        raise ValueError(f"position_ids must be an integer tensor, got {type(positions).__name__}")
+    if tuple(positions.shape) != (batch, seq):
+        raise ValueError(
+            f"position_ids must have shape (batch, new tokens) = {(batch, seq)}, got {tuple(positions.shape)}"
+        )
+    if positions.device != device:
+        raise ValueError(f"position_ids must be on {device}, got {positions.device}")
+    low, high = int(positions.min()), int(positions.max())
+    if low < 0 or high >= max_seq_len:
+        raise ValueError(f"position_ids must be in [0, {max_seq_len}), got values from {low} to {high}")
