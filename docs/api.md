@@ -11286,7 +11286,7 @@ Raises:
 #### `nnx.nn.params.nn_transformer_params.NNTransformerParams`
 
 ```python
-class nnx.nn.params.nn_transformer_params.NNTransformerParams(*, dropout_prob: 'float', n_heads: 'Optional[int]' = None, activation: 'Optional[Activations]' = leaky_relu, activations: 'Optional[list[Activations]]' = None, dropout_probs: 'Optional[list[float]]' = None, input_dim: 'int', output_dim: 'int', hidden_dims: 'Optional[list[int]]' = None, vocab_size: 'int', n_layers: 'int', d_model: 'int', max_seq_len: 'int', ffn_mult: 'int' = 4, rope_base: 'float' = 10000.0, tie_embeddings: 'bool' = True, attn_dropout: 'float' = 0.0, resid_dropout: 'float' = 0.0, causal: 'bool' = True, qk_norm: 'bool' = False) -> 'None'
+class nnx.nn.params.nn_transformer_params.NNTransformerParams(*, dropout_prob: 'float', n_heads: 'Optional[int]' = None, activation: 'Optional[Activations]' = leaky_relu, activations: 'Optional[list[Activations]]' = None, dropout_probs: 'Optional[list[float]]' = None, input_dim: 'int', output_dim: 'int', hidden_dims: 'Optional[list[int]]' = None, vocab_size: 'int', n_layers: 'int', d_model: 'int', max_seq_len: 'int', ffn_mult: 'int' = 4, rope_base: 'float' = 10000.0, tie_embeddings: 'bool' = True, attn_dropout: 'float' = 0.0, resid_dropout: 'float' = 0.0, causal: 'bool' = True, qk_norm: 'bool' = False, attn_gate: "Literal['none', 'elementwise', 'headwise']" = 'none') -> 'None'
 ```
 
 Architecture of the decoder-only `TransformerNN`: vocabulary size, depth, width, attention heads and the maximum sequence length.
@@ -11469,6 +11469,14 @@ nnx.nn.params.nn_transformer_params_builder.NNTransformerParamsBuilder.qk_norm(s
 ```
 
 Toggle QK-norm: an RMSNorm over each head's query and key before RoPE. Default is False. The fluent contract is "last call wins" — `.qk_norm(True)` followed by `.qk_norm(False)` leaves the dataclass at the default (which `state()` then omits).
+
+##### `nnx.nn.params.nn_transformer_params_builder.NNTransformerParamsBuilder.attn_gate`
+
+```python
+nnx.nn.params.nn_transformer_params_builder.NNTransformerParamsBuilder.attn_gate(self, kind: "Literal['none', 'elementwise', 'headwise']") -> 'NNTransformerParamsBuilder'
+```
+
+Gate the attention output: `"elementwise"` (one sigmoid gate per channel), `"headwise"` (one per head) or `"none"` (the default). The fluent contract is "last call wins" — `.attn_gate("headwise")` followed by `.attn_gate("none")` leaves the dataclass at the default (which `state()` then omits).
 
 ##### `nnx.nn.params.nn_transformer_params_builder.NNTransformerParamsBuilder.build`
 

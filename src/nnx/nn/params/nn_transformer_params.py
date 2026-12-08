@@ -19,12 +19,16 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
-from ..._validation import plain_real, require_count, require_finite_real, shown
+from ..._validation import plain_real, plain_str, require_count, require_finite_real, shown
 from ..enum.activations import Activations
 from ._pickling import pickle_with_trailing_defaults
 from .nn_params import NNParams, _is_probability, _per_layer_from_state
+
+# The attention output gates `NNTransformerParams.attn_gate` accepts.
+ATTN_GATES = ("none", "elementwise", "headwise")
+
 
 if TYPE_CHECKING:
     from .nn_transformer_params_builder import NNTransformerParamsBuilder
@@ -65,6 +69,10 @@ class NNTransformerParams(NNParams):
     # RMSNorm over each head's query and key before RoPE (QK-norm). Omitted
     # from state() when False.
     qk_norm: bool = False
+    # Sigmoid gate on the attention output before the output projection:
+    # "elementwise" (one gate per channel) or "headwise" (one per head).
+    # Omitted from state() when "none".
+    attn_gate: Literal["none", "elementwise", "headwise"] = "none"
 
     def __post_init__(self):
         # Initialize the base-class _dims slot first. We call the
@@ -110,6 +118,9 @@ class NNTransformerParams(NNParams):
             raise ValueError(f"NNTransformerParams.causal must be a bool, got {self.causal!r}")
         if not isinstance(self.qk_norm, bool):
             raise ValueError(f"NNTransformerParams.qk_norm must be a bool, got {self.qk_norm!r}")
+        if not isinstance(self.attn_gate, str) or self.attn_gate not in ATTN_GATES:
+            raise ValueError(f"NNTransformerParams.attn_gate must be one of {ATTN_GATES}, got {self.attn_gate!r}")
+        object.__setattr__(self, "attn_gate", plain_str(self.attn_gate))
         if self.d_model % self.n_heads != 0:
             raise ValueError(f"d_model={self.d_model} must be divisible by n_heads={self.n_heads}")
         # RoPE rotates pairs of head channels, so the head width must be
@@ -160,6 +171,8 @@ class NNTransformerParams(NNParams):
             d["causal"] = self.causal
         if self.qk_norm is not False:
             d["qk_norm"] = self.qk_norm
+        if self.attn_gate != "none":
+            d["attn_gate"] = self.attn_gate
         return d
 
     @staticmethod
@@ -210,6 +223,7 @@ class NNTransformerParams(NNParams):
             resid_dropout=state.get("resid_dropout", 0.0),
             causal=state.get("causal", True),
             qk_norm=state.get("qk_norm", False),
+            attn_gate=state.get("attn_gate", "none"),
         )
 
     def __str__(self) -> str:

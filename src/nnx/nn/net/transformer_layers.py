@@ -303,12 +303,16 @@ class MultiHeadCausalAttention(nn.Module):
 
     ``causal=False`` drops the causal mask: every query attends to every key (a bidirectional encoder).
     Use it without a cache.
+    ``attn_gate`` multiplies the merged attention output by ``sigmoid(w_gate(x))`` before ``w_o``:
+    ``"elementwise"`` gives ``w_gate`` ``d_model`` outputs (one gate per channel), ``"headwise"`` gives it
+    ``n_heads`` outputs (one gate per head). ``x`` is this module's input.
     """
 
     # Class-level defaults: a module pickled whole before an option existed has no instance attribute and
     # keeps the earlier behaviour.
     causal: bool = True
     qk_norm: bool = False
+    attn_gate: str = "none"
 
     def __init__(
         self,
@@ -320,6 +324,7 @@ class MultiHeadCausalAttention(nn.Module):
         *,
         causal: bool = True,
         qk_norm: bool = False,
+        attn_gate: str = "none",
     ):
         super().__init__()
         if d_model % n_heads != 0:
@@ -330,6 +335,9 @@ class MultiHeadCausalAttention(nn.Module):
         self.attn_dropout = attn_dropout
         self.causal = causal
         self.qk_norm = qk_norm
+        if attn_gate not in ("none", "elementwise", "headwise"):
+            raise ValueError(f"attn_gate must be 'none', 'elementwise' or 'headwise', got {attn_gate!r}")
+        self.attn_gate = attn_gate
 
         # Fused QKV projection: 3x faster on small models than three separate
         # Linear layers. bias=False matches LLaMA conventions.
@@ -339,6 +347,8 @@ class MultiHeadCausalAttention(nn.Module):
         if qk_norm:
             self.q_norm = RMSNorm(self.head_dim)
             self.k_norm = RMSNorm(self.head_dim)
+        if attn_gate != "none":
+            self.w_gate = nn.Linear(d_model, d_model if attn_gate == "elementwise" else n_heads, bias=False)
 
     def forward(
         self,
@@ -416,6 +426,11 @@ class MultiHeadCausalAttention(nn.Module):
         )
         # (B, H, T, D_head) -> (B, T, d_model)
         attn_out = attn_out.transpose(1, 2).contiguous().view(b, t, self.d_model)
+        if self.attn_gate == "elementwise":  # one sigmoid gate per channel, from this module's input
+            attn_out = attn_out * torch.sigmoid(self.w_gate(x))
+        elif self.attn_gate == "headwise":  # one sigmoid gate per head
+            gate = torch.sigmoid(self.w_gate(x)).unsqueeze(-1)  # (B, T, H, 1)
+            attn_out = (attn_out.view(b, t, self.n_heads, self.head_dim) * gate).view(b, t, self.d_model)
         out = self.w_o(attn_out)
 
         new_kv = (k, v) if use_cache else None
@@ -441,6 +456,7 @@ class TransformerBlock(nn.Module):
         *,
         causal: bool = True,
         qk_norm: bool = False,
+        attn_gate: str = "none",
     ):
         super().__init__()
         if d_model % n_heads != 0:
@@ -454,6 +470,7 @@ class TransformerBlock(nn.Module):
             attn_dropout=attn_dropout,
             causal=causal,
             qk_norm=qk_norm,
+            attn_gate=attn_gate,
         )
         self.norm2 = RMSNorm(d_model)
         self.ffn = SwiGLU(d_model=d_model, ffn_mult=ffn_mult)

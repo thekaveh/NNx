@@ -115,6 +115,8 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 - **QK-norm for `TransformerNN`.** `NNTransformerParams(qk_norm=True)` (builder: `.qk_norm(True)`) applies an RMSNorm over each attention head's query and key before RoPE, the Qwen3 layout. The field is left out of `state()` at its default, so existing run ids do not change. `PrefixTuner` and GGUF export refuse it.
 
+- **Gated attention for `TransformerNN`.** `NNTransformerParams(attn_gate="elementwise")` or `"headwise"` (builder: `.attn_gate(...)`) multiplies each block's attention output by a sigmoid gate computed from the block input, before the output projection (Qiu et al., NeurIPS 2025). The field is left out of `state()` at its default, so existing run ids do not change. `PrefixTuner` and GGUF export refuse it.
+
 ## [0.5.0](https://github.com/thekaveh/NNx/compare/v0.4.4...v0.5.0) (2026-11-26)
 
 ### Changed
