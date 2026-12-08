@@ -14964,6 +14964,92 @@ site; a plain dict source is not warned about.
 ```
 
 
+#### `nnx.peft.lora.merge_lora`
+
+```python
+nnx.peft.lora.merge_lora(module: 'nn.Module') -> 'int'
+```
+
+Add each LoRA layer's ``scaling · B @ A`` into its base weight, so the layer runs as one Linear.
+
+**Details**
+
+```text
+Every :class:`LoRALinear` in ``module`` that is not merged yet is
+merged; one already merged is skipped, so a second call returns 0.
+A merged layer's forward is ``base(x)`` with the summed weight: no
+second matmul and no LoRA dropout. The sum is computed in float32
+(float64 for a float64 weight) and stored in the weight's dtype, so
+a float16 / bfloat16 weight is rounded once. :func:`unmerge_lora`
+subtracts the same product; train only unmerged layers, since an
+update to ``lora_A`` / ``lora_B`` while merged makes unmerge
+subtract a different product.
+
+A merged layer refuses ``state_dict()`` and ``load_state_dict()``
+(the adapter would count twice), and :func:`save_lora_weights` /
+:func:`load_lora_weights` with it. Unmerge first.
+
+Every layer is checked before any weight changes. Raises:
+    TypeError: a :class:`~nnx.peft.DoRALinear` layer is present.
+    RuntimeError: a layer is inside :func:`disable_adapters`.
+    ValueError: a base weight cannot be rewritten in place (its
+        layer has its own forward, the weight is parametrized, under
+        a prune mask or legacy norm hook, quantized, or tied to
+        another parameter inside ``module``).
+
+Returns:
+    The number of layers merged by this call.
+```
+
+#### `nnx.peft.lora.unmerge_lora`
+
+```python
+nnx.peft.lora.unmerge_lora(module: 'nn.Module') -> 'int'
+```
+
+Subtract each merged LoRA layer's ``scaling · B @ A`` from its base weight and restore the LoRA forward.
+
+**Details**
+
+```text
+The inverse of :func:`merge_lora`: layers that are not merged are
+skipped, so a call on an unmerged module returns 0. The base weight
+comes back up to float rounding (about 1e-7 relative for a float32
+weight; one rounding step of the weight dtype for float16 /
+bfloat16).
+
+Returns:
+    The number of layers unmerged by this call.
+```
+
+#### `nnx.peft.lora.disable_adapters`
+
+```python
+nnx.peft.lora.disable_adapters(module: 'nn.Module') -> 'Iterator[int]'
+```
+
+Run every LoRA and DoRA layer in ``module`` as its base layer inside a ``with`` block.
+
+**Details**
+
+```text
+Inside the block each :class:`LoRALinear` (and
+:class:`~nnx.peft.DoRALinear`) returns ``base(x)``, so the output
+equals the model before the adapters were applied. On exit, normal
+or by an exception, every layer gets back the flag it had, so the
+blocks nest. No weight or ``requires_grad`` flag changes. IA3,
+prefix and prompt tuners are not affected.
+
+Raises:
+    RuntimeError: a layer is merged (its base weight holds the
+        adapter, so the base alone is not available); call
+        :func:`unmerge_lora` first.
+
+Yields:
+    The number of LoRA / DoRA layers in ``module``.
+```
+
+
 ### 9.2. DoRA
 
 #### `nnx.peft.dora.DoRALinear`

@@ -1787,6 +1787,10 @@ A layer merely named `lora_A_projection` or `scaling_projection` therefore never
 
 The allowlist is built from the *destination*, and the loaded count reports only accepted adapter tensors. A wrong-shaped owned key still raises the native size-mismatch error. An adapter file is the trainable delta only, not a resumable model checkpoint. DoRA's `magnitude`, for instance, still needs the full `state_dict()`.
 
+**Merge, unmerge and disable.** `merge_lora(module)` adds each LoRA layer's `scaling · B @ A` into its base weight, so the layer runs as one `Linear`; it returns the number of layers it merged and skips layers already merged. `unmerge_lora(module)` subtracts the same product. Merge for inference; train, save and load only unmerged layers. A merged layer refuses `state_dict()` and `load_state_dict()`, so `save_lora_weights`, `load_lora_weights` and checkpointing raise until you unmerge. `merge_lora` refuses, before changing anything, a `DoRALinear` (its magnitude cannot be unmerged), a layer inside `disable_adapters`, and a base weight it cannot rewrite in place: a tied weight (`TransformerNN`'s output head shares `tok_embed.weight`, so select `"blocks.*"`, not `"*"`), a parametrized or pruned weight, or a quantized one.
+
+`with disable_adapters(module):` runs every LoRA and DoRA layer as its base layer, so the block computes the model as it was before the adapters were applied. Use it for a reference model in preference or RL training without keeping a second copy. Blocks nest, and every layer's flag comes back on exit, also after an exception.
+
 After wrapping, parameter names gain a `.base.` segment: `layers.0.weight` becomes `layers.0.base.weight`. Code that did `model.net.layers[0].weight` should switch to `model.net.layers[0].base.weight` or use `model.net.layers[0].base` for the wrapped Linear.
 
 ### 11.2. Adapter layers

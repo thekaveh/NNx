@@ -29,7 +29,15 @@ from __future__ import annotations
 from .adapters import AdapterLayer
 from .dora import DoRALinear, apply_dora_to
 from .ia3 import IA3Linear, apply_ia3_to, load_ia3_weights, save_ia3_weights
-from .lora import LoRALinear, apply_lora_to, load_lora_weights, save_lora_weights
+from .lora import (
+    LoRALinear,
+    apply_lora_to,
+    disable_adapters,
+    load_lora_weights,
+    merge_lora,
+    save_lora_weights,
+    unmerge_lora,
+)
 from .prefix import PrefixTuner, load_prefix_weights, save_prefix_weights
 from .prompt import PromptTuner, load_prompt_weights, save_prompt_weights
 
@@ -38,6 +46,9 @@ __all__ = [
     "apply_lora_to",
     "save_lora_weights",
     "load_lora_weights",
+    "merge_lora",
+    "unmerge_lora",
+    "disable_adapters",
     "AdapterLayer",
     "DoRALinear",
     "apply_dora_to",

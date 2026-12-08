@@ -241,14 +241,17 @@ from .peft import (
     apply_dora_to,
     apply_ia3_to,
     apply_lora_to,
+    disable_adapters,
     load_ia3_weights,
     load_lora_weights,
     load_prefix_weights,
     load_prompt_weights,
+    merge_lora,
     save_ia3_weights,
     save_lora_weights,
     save_prefix_weights,
     save_prompt_weights,
+    unmerge_lora,
 )
 from .plans import ExperimentPlan, FitResult
 from .precision import PrecisionPolicy, PrecisionUnsupportedError, ResolvedPrecision, precision_support
@@ -582,6 +585,9 @@ __all__ = [
     "apply_lora_to",
     "save_lora_weights",
     "load_lora_weights",
+    "merge_lora",
+    "unmerge_lora",
+    "disable_adapters",
     "DoRALinear",
     "apply_dora_to",
     "IA3Linear",
