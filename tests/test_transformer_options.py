@@ -1,0 +1,202 @@
+"""NNTransformerParams architecture options.
+
+Every option is omitted from ``state()`` at its default, so a default TRANSFORMER config keeps the
+run id it had before the option existed.
+
+- ``causal`` (FEAT-168): False builds a bidirectional encoder.
+"""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+import torch
+import torch.nn.functional as F
+
+from nnx import (
+    Devices,
+    GenerativeNNModel,
+    Losses,
+    Nets,
+    NNCheckpoint,
+    NNModel,
+    NNModelParams,
+    NNRun,
+    NNTrainParams,
+    NNTransformerParams,
+    PrefixTuner,
+    TransformerNN,
+)
+from nnx.nn.net.transformer_layers import MultiHeadCausalAttention, apply_rotary
+
+PINNED_DEFAULT_RUN_ID = "2d3da00e676b666e759ffecc3f28693f"  # computed at 747ac31, before any architecture option
+
+
+def _params(**overrides) -> NNTransformerParams:
+    defaults = dict(
+        input_dim=32,
+        output_dim=32,
+        dropout_prob=0.0,
+        vocab_size=32,
+        n_layers=2,
+        n_heads=4,
+        d_model=32,
+        ffn_mult=4,
+        max_seq_len=16,
+    )
+    defaults.update(overrides)
+    return NNTransformerParams(**defaults)
+
+
+def _model_params() -> NNModelParams:
+    return NNModelParams(net=Nets.TRANSFORMER, device=Devices.CPU, loss=Losses.CROSS_ENTROPY)
+
+
+def _net(causal: bool, seed: int = 0) -> TransformerNN:
+    torch.manual_seed(seed)
+    return TransformerNN(_params(causal=causal)).eval()
+
+
+def test_a_default_transformer_run_keeps_its_pinned_id():
+    run = NNRun(net=_params(), model=_model_params(), train=NNTrainParams(n_epochs=1))
+    assert run.id == PINNED_DEFAULT_RUN_ID
+
+
+def test_causal_is_omitted_from_state_at_its_default_and_round_trips():
+    assert "causal" not in _params().state()
+    assert "causal" not in _params(causal=True).state()
+    assert _params(causal=False).state()["causal"] is False
+    for params in (_params(), _params(causal=False)):
+        assert NNTransformerParams.from_state(params.state()) == params
+    built = (
+        NNTransformerParams.builder()
+        .vocab(32)
+        .layers(n=2, heads=4, d_model=32)
+        .context(max_seq_len=16)
+        .causal(False)
+        .build()
+    )
+    assert built.causal is False
+
+
+@pytest.mark.parametrize("value", ["no", 0, None])
+def test_causal_must_be_a_bool(value):
+    with pytest.raises(ValueError, match="NNTransformerParams.causal must be a bool"):
+        _params(causal=value)
+
+
+def test_the_builder_causal_setter_is_last_call_wins():
+    built = NNTransformerParams.builder().vocab(32).layers(n=2, heads=4, d_model=32).context(max_seq_len=16)
+    built = built.causal(False).causal(True).build()
+    assert built == _params()
+    assert "causal" not in built.state()
+
+
+def test_a_bidirectional_net_reads_later_tokens_and_a_causal_net_does_not():
+    causal = _net(causal=True)
+    bidirectional = _net(causal=False)
+    first = torch.tensor([[1, 2, 3, 4, 5, 6]])
+    changed = torch.tensor([[1, 2, 3, 4, 5, 7]])
+    with torch.no_grad():
+        assert torch.allclose(causal(first)[:, :5], causal(changed)[:, :5])
+        assert not torch.allclose(bidirectional(first)[:, :5], bidirectional(changed)[:, :5])
+
+
+@pytest.mark.parametrize("attn_dropout", [0.0, 0.1])
+def test_bidirectional_attention_is_unmasked_attention(attn_dropout):
+    torch.manual_seed(0)
+    attention = MultiHeadCausalAttention(32, 4, 16, attn_dropout=attn_dropout, causal=False).eval()
+    x = torch.randn(2, 5, 32)
+    with torch.no_grad():
+        out, _ = attention(x)
+        qkv = attention.w_qkv(x)
+        q, k, v = qkv.chunk(3, dim=-1)
+        shape = (2, 5, 4, 8)
+        q = q.view(shape).transpose(1, 2)
+        k = k.view(shape).transpose(1, 2)
+        v = v.view(shape).transpose(1, 2)
+        cos, sin = attention.rope(seq_len=5, offset=0)
+        q = apply_rotary(q, cos, sin)
+        k = apply_rotary(k, cos, sin)
+        reference = F.scaled_dot_product_attention(q, k, v)
+        reference = attention.w_o(reference.transpose(1, 2).contiguous().view(2, 5, 32))
+    torch.testing.assert_close(out, reference, rtol=1e-5, atol=1e-6)
+
+    attention.train()
+    base = torch.randn(1, 4, 32)
+    changed = base.clone()
+    changed[:, -1] += 1.0
+    torch.manual_seed(1)
+    first, _ = attention(base)
+    torch.manual_seed(1)
+    second, _ = attention(changed)
+    assert not torch.allclose(first[:, 0], second[:, 0])
+
+
+def test_a_bidirectional_net_reloads_bidirectional(tmp_path):
+    net = _net(causal=False)
+    checkpoint = NNCheckpoint(
+        idp=None, model_params=_model_params(), net_params=_params(causal=False), net_state=net.state_dict()
+    )
+    path = str(tmp_path / "bidirectional.pt")
+    checkpoint.to_file(path)
+    restored = NNModel.from_checkpoint(NNCheckpoint.from_file(path))
+    assert restored.net_params.causal is False
+    tokens = torch.tensor([[1, 2, 3, 4, 5]])
+    with torch.no_grad():
+        torch.testing.assert_close(restored.net(tokens), net(tokens))
+
+
+def test_forward_with_cache_refuses_a_bidirectional_net():
+    net = _net(causal=False)
+    with pytest.raises(ValueError, match="forward_with_cache needs a causal net"):
+        net.forward_with_cache(torch.tensor([[1, 2, 3]]))
+
+
+def test_generative_nn_model_refuses_a_bidirectional_net():
+    with pytest.raises(ValueError, match="GenerativeNNModel decodes left to right"):
+        GenerativeNNModel(net_params=_params(causal=False), params=_model_params())
+
+
+def test_the_causal_lm_task_refuses_a_bidirectional_net():
+    # Imported here: another test reloads nnx.lm_tasks, which would make a module-level class stale.
+    from nnx.lm_tasks import CausalLMTask, LMTaskError
+
+    task = CausalLMTask(vocab_size=32)
+    bidirectional = NNModel(net_params=_params(causal=False), params=_model_params())
+    causal = NNModel(net_params=_params(), params=_model_params())
+    inputs, targets = task.split(torch.tensor([[1, 2, 3, 4]]))[:2]
+    with pytest.raises(LMTaskError, match="needs a causal net"):
+        task.objective().check_run(bidirectional, optimizers={}, callbacks=[])
+    with pytest.raises(LMTaskError, match="needs a causal net"):
+        task.logits(bidirectional, inputs, targets)
+    task.objective().check_run(causal, optimizers={}, callbacks=[])
+
+
+_PREFIX_REFUSED_OPTIONS = [("causal", False)]
+
+
+@pytest.mark.parametrize(("option", "value"), _PREFIX_REFUSED_OPTIONS)
+def test_prefix_tuner_refuses_a_non_default_attention_option(option, value):
+    net = TransformerNN(_params(**{option: value}))
+    with pytest.raises(ValueError, match=re.escape(f"NNTransformerParams({option}={value!r})")):
+        PrefixTuner(net, n_prefix=2)
+
+
+def test_a_pickle_written_before_the_causal_option_restores_a_causal_net():
+    params = _params()
+    restored = NNTransformerParams.__new__(NNTransformerParams)
+    restored.__setstate__(params.__getstate__()[:-1])
+    assert restored == params
+    assert restored.causal is True
+
+    net = _net(causal=True)
+    tokens = torch.tensor([[1, 2, 3, 4]])
+    with torch.no_grad():
+        before = net(tokens)
+    for block in net.blocks:
+        del block.attn.__dict__["causal"]
+    with torch.no_grad():
+        after = net(tokens)
+    torch.testing.assert_close(after, before)

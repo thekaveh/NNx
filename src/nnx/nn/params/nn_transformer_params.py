@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 
 from ..._validation import plain_real, require_count, require_finite_real, shown
 from ..enum.activations import Activations
+from ._pickling import pickle_with_trailing_defaults
 from .nn_params import NNParams, _is_probability, _per_layer_from_state
 
 if TYPE_CHECKING:
@@ -55,6 +56,12 @@ class NNTransformerParams(NNParams):
     # data scale, not dropout). Omitted from state() at default.
     attn_dropout: float = 0.0
     resid_dropout: float = 0.0
+    # Attention direction. True: each position attends to itself and earlier
+    # positions (a decoder). False: every position attends to every position
+    # (a bidirectional encoder, e.g. a masked-diffusion denoiser). New fields
+    # are appended after this one: positional pickles restore a missing
+    # trailing field with its default (pickle_with_trailing_defaults below).
+    causal: bool = True
 
     def __post_init__(self):
         # Initialize the base-class _dims slot first. We call the
@@ -96,6 +103,8 @@ class NNTransformerParams(NNParams):
             object.__setattr__(self, name, plain_real(value))
         if not isinstance(self.tie_embeddings, bool):  # a truthy string would tie while run.yaml recorded it
             raise ValueError(f"NNTransformerParams.tie_embeddings must be a bool, got {self.tie_embeddings!r}")
+        if not isinstance(self.causal, bool):  # a truthy string would mask while run.yaml recorded it
+            raise ValueError(f"NNTransformerParams.causal must be a bool, got {self.causal!r}")
         if self.d_model % self.n_heads != 0:
             raise ValueError(f"d_model={self.d_model} must be divisible by n_heads={self.n_heads}")
         # RoPE rotates pairs of head channels, so the head width must be
@@ -142,6 +151,8 @@ class NNTransformerParams(NNParams):
             d["attn_dropout"] = self.attn_dropout
         if self.resid_dropout != 0.0:
             d["resid_dropout"] = self.resid_dropout
+        if self.causal is not True:
+            d["causal"] = self.causal
         return d
 
     @staticmethod
@@ -190,6 +201,7 @@ class NNTransformerParams(NNParams):
             tie_embeddings=state.get("tie_embeddings", True),
             attn_dropout=state.get("attn_dropout", 0.0),
             resid_dropout=state.get("resid_dropout", 0.0),
+            causal=state.get("causal", True),
         )
 
     def __str__(self) -> str:
@@ -204,3 +216,8 @@ class NNTransformerParams(NNParams):
         from .nn_transformer_params_builder import NNTransformerParamsBuilder
 
         return NNTransformerParamsBuilder()
+
+
+# A whole-module pickle written before a trailing field existed restores that
+# field's default instead of leaving the slot unset (FEAT-168).
+pickle_with_trailing_defaults(NNTransformerParams)

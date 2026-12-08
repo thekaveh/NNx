@@ -1153,3 +1153,18 @@ def test_an_untied_parametrized_head_or_embedding_still_exports_its_weight(tmp_p
         with torch.no_grad():
             expected = module.weight.detach().numpy()
         np.testing.assert_array_equal(stored[name].reshape(expected.shape), expected)
+
+
+_GGUF_REFUSED_OPTIONS = [("causal", False)]
+
+
+@pytest.mark.parametrize(("option", "value"), _GGUF_REFUSED_OPTIONS)
+def test_write_gguf_refuses_an_option_gguf_cannot_express(tmp_path, option, value):
+    import dataclasses
+
+    from nnx.interop.gguf import write_gguf
+
+    net = TransformerNN(params=dataclasses.replace(_tiny_transformer().params, **{option: value}))
+    with pytest.raises(TypeError, match=re.escape(f"no key or tensor for NNTransformerParams({option}={value!r})")):
+        write_gguf(net, None, tmp_path / "gguf" / "model.gguf")
+    assert not (tmp_path / "gguf").exists()

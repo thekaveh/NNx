@@ -1,6 +1,6 @@
 """Builder for NNTransformerParams — LM-path config.
 
-Six fluent methods present the TransformerNN-shaped knobs without
+Fluent setters present the TransformerNN-shaped knobs without
 exposing the dead parent-NNParams fields (`hidden_dims`, `activation`,
 `dropout_prob`) the dataclass inherits but the transformer path
 doesn't use. `.layers(n, heads, d_model)` enforces
@@ -20,7 +20,7 @@ from .nn_transformer_params import NNTransformerParams
 class NNTransformerParamsBuilder:
     """Builder for `NNTransformerParams`.
 
-    Reach via `NNTransformerParams.builder()`. The six methods can be
+    Reach via `NNTransformerParams.builder()`. The setters can be
     chained in any order; `.build()` collects them, fills in the
     LM-path defaults for the dead parent-NNParams fields, and
     constructs the dataclass.
@@ -52,6 +52,7 @@ class NNTransformerParamsBuilder:
         "tie_embeddings",
         "attn_dropout",
         "resid_dropout",
+        "causal",
     )
     # Configuration containers a branch owns (carried by `from_params`).
     _CONTAINER_FIELDS: ClassVar[tuple[str, ...]] = ("hidden_dims", "activations", "dropout_probs")
@@ -208,6 +209,16 @@ class NNTransformerParamsBuilder:
         prior `.tied_embeddings(False)` followed by `.tied_embeddings(True)`
         leaves the dataclass at the default (which `state()` then omits)."""
         self._fields["tie_embeddings"] = value
+        return self
+
+    def causal(self, value: bool) -> NNTransformerParamsBuilder:
+        """Choose the attention direction. Default is True: each position
+        attends to itself and earlier positions (a decoder). False builds a
+        bidirectional encoder: every position attends to every position.
+        The fluent contract is "last call wins" — `.causal(False)` followed
+        by `.causal(True)` leaves the dataclass at the default (which
+        `state()` then omits)."""
+        self._fields["causal"] = value
         return self
 
     def build(self) -> NNTransformerParams:

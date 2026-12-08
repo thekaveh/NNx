@@ -18,7 +18,7 @@ training is out of scope.
 |---|---|
 | `nnx.Nets.TRANSFORMER` | Enum variant; dispatches to `TransformerNN` via `NNModelParams.net`. |
 | `nnx.TransformerNN` | `nn.Module` — decoder-only stack: token embed + N blocks + final RMSNorm + tied LM head. |
-| `nnx.NNTransformerParams` | Frozen dataclass (subclass of `NNParams`) — `vocab_size`, `n_layers`, `n_heads`, `d_model`, `ffn_mult`, `max_seq_len`, `rope_base`, `tie_embeddings`, `attn_dropout`, `resid_dropout`. Every optional field omits itself from `state()` when at its default. Construction validates the integer counts and head width; see the rules in [§3](#3-quickstart). |
+| `nnx.NNTransformerParams` | Frozen dataclass (subclass of `NNParams`) — `vocab_size`, `n_layers`, `n_heads`, `d_model`, `ffn_mult`, `max_seq_len`, `rope_base`, `tie_embeddings`, `attn_dropout`, `resid_dropout`, `causal`. Every optional field omits itself from `state()` when at its default. Construction validates the integer counts and head width; see the rules in [§3](#3-quickstart). |
 | `nnx.NNTokenizerParams` | Wraps `tokenizers.Tokenizer`; `state()` returns `{"path": "<tokenizer.json>"}`. Available when `thekaveh-nnx[lm]` is installed. |
 | `nnx.train_bpe(...)` | Quick BPE training helper (Whitespace pre-tokenizer + BPE + BpeTrainer). |
 | `nnx.GenerativeNNModel` | `NNModel` subclass adding `generate(prompt, max_new_tokens, temperature, top_k, top_p, repetition_penalty, stop, seed, use_cache, logits_chain, on_token, logits_pipeline)`. Also `generate_ids(prompt_ids, ..., stop_token_ids) -> list[int]` on token ids, and a registered net with `forward_with_cache` (§4.7). `sample(prompts_ids, num_generations, ...) -> SampleBatch` decodes a batch (§4.8). |
@@ -506,6 +506,15 @@ offline.
   `forward_with_cache`, followed by incremental token-by-token decoding.
   A fixed 256-token CPU regression threshold requires at least 1.2× over
   full recomputation. Results on other workloads and hardware vary.
+- **Architecture options** — `NNTransformerParams` fields that change the
+  blocks. Each is left out of `state()` at its default, so a default config
+  keeps its run id; `run.yaml`, NNx checkpoints and `save_pretrained` keep
+  every option.
+    - `causal=False` (builder: `.causal(False)`) builds a bidirectional
+      encoder: every position attends to every position, as a masked
+      diffusion LM's denoiser or a masked LM needs. `forward_with_cache`,
+      `GenerativeNNModel`, `CausalLMTask`, `PrefixTuner` and GGUF export
+      refuse it; `PromptTuner` supports it.
 - **Left-padded batches** — `TransformerNN.forward_with_cache(tokens, past_kvs,
   attention_mask=mask)` runs prompts of different lengths in one batch. Pad
   each prompt on the left; `mask` is a `(batch, cached + new)` bool tensor,

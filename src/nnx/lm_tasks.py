@@ -85,6 +85,19 @@ class LMTaskError(ValueError):
     """A task configuration or a batch the task rejects."""
 
 
+_BIDIRECTIONAL_REFUSAL = (
+    "CausalLMTask trains and scores next-token prediction, which needs a causal net: with "
+    "NNTransformerParams(causal=False) position t attends to token t + 1, the target it predicts. "
+    "Train a bidirectional net with an objective of your own."
+)
+
+
+def _refuse_bidirectional(model: Any) -> None:
+    """Refuse a model whose net sees the token it predicts (FEAT-168)."""
+    if getattr(getattr(model, "net_params", None), "causal", True) is False:
+        raise LMTaskError(_BIDIRECTIONAL_REFUSAL)
+
+
 def _integer(value: Any, what: str) -> int:
     return require_integer(value, what, error=LMTaskError)
 
@@ -431,6 +444,7 @@ class CausalLMTask:
 
     def logits(self, model: Any, inputs: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
         """The model's logits ``(B, T, V)`` for ``inputs``, checked."""
+        _refuse_bidirectional(model)
         inputs = inputs.to(model.device)
         session = getattr(model, "_compile_session", None)  # FEAT-152: a compiled fit's forward
         raw = model.net(inputs) if session is None else session.forward(inputs)
@@ -552,6 +566,13 @@ class CausalLMObjective(Objective):
             raise LMTaskError(f"a CausalLMTask is needed, got {type(task).__name__}")
         self.task = task
         self.tokens = 0  # valid target tokens scored in this run (restored on resume)
+
+    def check_run(
+        self, model: Any, *, optimizers: Mapping[str, torch.optim.Optimizer], callbacks: Sequence[Any]
+    ) -> None:
+        """Refuse, before any run is reserved, a net that sees the token it
+        predicts (``NNTransformerParams(causal=False)``)."""
+        _refuse_bidirectional(model)
 
     def spec(self) -> dict[str, Any]:
         """The task's state (its vocabulary, alignment and smoothing): part of the run id (FIX-161)."""

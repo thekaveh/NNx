@@ -9630,6 +9630,14 @@ class nnx.lm_tasks.CausalLMObjective(task: 'CausalLMTask', *, nonfinite: 'str' =
 
 The task's training objective (see `CausalLMTask.objective`): a ``"token_ce"`` term per microbatch — the cross-entropy sum over valid positions (smoothed when the task smooths) over the valid count. Its record's ``loss`` is that microbatch's term value and ``metrics`` its unsmoothed ``nll`` and ``token_accuracy``. Checkpointed as component ``"lm.causal_task"``: the task configuration and the valid tokens the run's objective has scored (counted from 0 for each fresh run, restored on a stateful resume; a window the engine then skips — a non-finite loss, an AMP overflow — is still counted). Pass a fresh objective to a ``weights_only`` resume: it restores no component state, so a reused instance keeps its own count.
 
+##### `nnx.lm_tasks.CausalLMObjective.check_run`
+
+```python
+nnx.lm_tasks.CausalLMObjective.check_run(self, model: 'Any', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
+```
+
+Refuse, before any run is reserved, a net that sees the token it predicts (``NNTransformerParams(causal=False)``).
+
 ##### `nnx.lm_tasks.CausalLMObjective.spec`
 
 ```python
@@ -11278,7 +11286,7 @@ Raises:
 #### `nnx.nn.params.nn_transformer_params.NNTransformerParams`
 
 ```python
-class nnx.nn.params.nn_transformer_params.NNTransformerParams(*, dropout_prob: 'float', n_heads: 'Optional[int]' = None, activation: 'Optional[Activations]' = leaky_relu, activations: 'Optional[list[Activations]]' = None, dropout_probs: 'Optional[list[float]]' = None, input_dim: 'int', output_dim: 'int', hidden_dims: 'Optional[list[int]]' = None, vocab_size: 'int', n_layers: 'int', d_model: 'int', max_seq_len: 'int', ffn_mult: 'int' = 4, rope_base: 'float' = 10000.0, tie_embeddings: 'bool' = True, attn_dropout: 'float' = 0.0, resid_dropout: 'float' = 0.0) -> 'None'
+class nnx.nn.params.nn_transformer_params.NNTransformerParams(*, dropout_prob: 'float', n_heads: 'Optional[int]' = None, activation: 'Optional[Activations]' = leaky_relu, activations: 'Optional[list[Activations]]' = None, dropout_probs: 'Optional[list[float]]' = None, input_dim: 'int', output_dim: 'int', hidden_dims: 'Optional[list[int]]' = None, vocab_size: 'int', n_layers: 'int', d_model: 'int', max_seq_len: 'int', ffn_mult: 'int' = 4, rope_base: 'float' = 10000.0, tie_embeddings: 'bool' = True, attn_dropout: 'float' = 0.0, resid_dropout: 'float' = 0.0, causal: 'bool' = True) -> 'None'
 ```
 
 Architecture of the decoder-only `TransformerNN`: vocabulary size, depth, width, attention heads and the maximum sequence length.
@@ -11319,7 +11327,7 @@ Builder for `NNTransformerParams`.
 **Details**
 
 ```text
-Reach via `NNTransformerParams.builder()`. The six methods can be
+Reach via `NNTransformerParams.builder()`. The setters can be
 chained in any order; `.build()` collects them, fills in the
 LM-path defaults for the dead parent-NNParams fields, and
 constructs the dataclass.
@@ -11445,6 +11453,14 @@ nnx.nn.params.nn_transformer_params_builder.NNTransformerParamsBuilder.tied_embe
 ```
 
 Toggle weight-tying between input embeddings and LM head. Default is True. The fluent contract is "last call wins" — a prior `.tied_embeddings(False)` followed by `.tied_embeddings(True)` leaves the dataclass at the default (which `state()` then omits).
+
+##### `nnx.nn.params.nn_transformer_params_builder.NNTransformerParamsBuilder.causal`
+
+```python
+nnx.nn.params.nn_transformer_params_builder.NNTransformerParamsBuilder.causal(self, value: 'bool') -> 'NNTransformerParamsBuilder'
+```
+
+Choose the attention direction. Default is True: each position attends to itself and earlier positions (a decoder). False builds a bidirectional encoder: every position attends to every position. The fluent contract is "last call wins" — `.causal(False)` followed by `.causal(True)` leaves the dataclass at the default (which `state()` then omits).
 
 ##### `nnx.nn.params.nn_transformer_params_builder.NNTransformerParamsBuilder.build`
 
@@ -18313,6 +18329,8 @@ Raises:
     ImportError: when ``gguf`` is not installed, or when a
         quantization is requested that requires ``llama-quantize``.
     ValueError: when an unknown quantization label is passed.
+    TypeError: when the network was built with an NNTransformerParams option GGUF cannot express
+        (``causal=False``).
     TypeError: when the network carries a PEFT adapter (LoRA / DoRA /
         IA3 / prefix tuning), or a projection (``w_qkv`` / ``w_o`` /
         ``w1``–``w3`` / ``lm_head``) is not a plain ``nn.Linear`` (a

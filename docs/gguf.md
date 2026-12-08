@@ -96,6 +96,12 @@ the `TypeError` names every such key. Remove the entry from the network before
 exporting. A refused export
 writes no `.gguf`, `model.gguf` or Modelfile.
 
+They also refuse a `TransformerNN` built with an `NNTransformerParams`
+option that GGUF has no key or tensor for, with a `TypeError` naming the
+option. Save such a model with `NNModel.save_pretrained` instead:
+
+- `causal=False` (a bidirectional net).
+
 An untied copy of a tied net holds both of its weights, so its file computes
 what the net computes. Copy in the weights the net's forward reads (a
 parametrized module's `.weight` is the computed one). The weights of `net` are not changed, and the snippet's `net.eval()` switches its mode. Remove a legacy norm, and bake a prune mask, first.
