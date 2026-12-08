@@ -114,6 +114,7 @@ def _full_transformer(**overrides) -> NNTransformerParams:
         tie_embeddings=False,
         attn_dropout=0.1,
         resid_dropout=0.2,
+        causal=False,
     )
     kwargs.update(overrides)
     return NNTransformerParams(**kwargs)  # type: ignore[arg-type]

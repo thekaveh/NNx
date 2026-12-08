@@ -54,6 +54,29 @@ def _weight(module) -> torch.Tensor:
     return w
 
 
+# NNTransformerParams options GGUF has no key or tensor for, each with the one
+# value an export accepts (its default). Any other value is refused (FEAT-168).
+_UNEXPORTABLE_OPTIONS: dict[str, object] = {"causal": True}
+
+
+def _refuse_unexportable_options(net: torch.nn.Module) -> None:
+    """GGUF describes the default decoder only: refuse a net built with an
+    NNTransformerParams option no GGUF key or tensor carries, which a GGUF
+    reader would silently rebuild as a different model."""
+    params = getattr(net, "params", None)
+    off = [
+        f"{name}={getattr(params, name, default)!r}"
+        for name, default in _UNEXPORTABLE_OPTIONS.items()
+        if getattr(params, name, default) != default
+    ]
+    if off:
+        raise TypeError(
+            f"GGUF export has no key or tensor for NNTransformerParams({', '.join(off)}), so a GGUF reader "
+            "would rebuild a different model. Save the model with NNModel.save_pretrained instead: it keeps "
+            "every NNTransformerParams option."
+        )
+
+
 def _refuse_adapters(net: torch.nn.Module) -> None:
     """GGUF stores plain weights: a PEFT-wrapped projection has no weight of
     its own, and a prefix tuner's learned prefix has no GGUF slot, so
@@ -222,6 +245,7 @@ def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
             :func:`nnx.interop.gguf.write_gguf`), or a ``state_dict`` entry that no
             tensor of the map carries (it would be dropped; the error names every such key).
     """
+    _refuse_unexportable_options(net)
     _refuse_adapters(net)
     # A weight that a forward pre-hook recomputes is stale in storage.
     _refuse_reparameterized(net)

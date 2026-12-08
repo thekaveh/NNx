@@ -62,6 +62,11 @@ class GenerativeNNModel(NNModel):
             raise TypeError(
                 f"GenerativeNNModel hosts a built-in Nets.TRANSFORMER or a registered ModelSpec net, got {params.net}"
             )
+        if getattr(net_params, "causal", True) is False:
+            raise ValueError(
+                "GenerativeNNModel decodes left to right and needs a causal TransformerNN; "
+                "NNTransformerParams(causal=False) builds a bidirectional one. Wrap it in NNModel instead."
+            )
         super().__init__(net_params=net_params, params=params)
         if not self.params.builtin:
             _require_generative_net(self.net, owner=f"GenerativeNNModel({self.params.net})")

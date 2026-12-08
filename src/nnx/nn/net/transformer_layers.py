@@ -300,7 +300,14 @@ class MultiHeadCausalAttention(nn.Module):
     path) — the seam is exercised by ``TransformerNN.forward_with_cache``
     which threads cached ``(k, v)`` tuples through every block on
     behalf of ``GenerativeNNModel.generate``.
+
+    ``causal=False`` drops the causal mask: every query attends to every key (a bidirectional encoder).
+    Use it without a cache.
     """
+
+    # Class-level default: a module pickled whole before the option existed
+    # has no instance attribute and stays causal.
+    causal: bool = True
 
     def __init__(
         self,
@@ -309,6 +316,8 @@ class MultiHeadCausalAttention(nn.Module):
         max_seq_len: int,
         rope_base: float = 10000.0,
         attn_dropout: float = 0.0,
+        *,
+        causal: bool = True,
     ):
         super().__init__()
         if d_model % n_heads != 0:
@@ -317,6 +326,7 @@ class MultiHeadCausalAttention(nn.Module):
         self.n_heads = n_heads
         self.head_dim = d_model // n_heads
         self.attn_dropout = attn_dropout
+        self.causal = causal
 
         # Fused QKV projection: 3x faster on small models than three separate
         # Linear layers. bias=False matches LLaMA conventions.
@@ -384,12 +394,13 @@ class MultiHeadCausalAttention(nn.Module):
         kv_len = k.size(-2)
         mask: Optional[torch.Tensor] = None
         is_causal = False
-        if attn_mask is not None:
-            mask = attn_mask
-        elif t == kv_len:
-            is_causal = True
-        elif t > 1:
-            mask = build_causal_mask(seq_len=kv_len, device=x.device)[-t:, :]
+        if self.causal:  # causal=False: no mask, every query attends to every key
+            if attn_mask is not None:
+                mask = attn_mask
+            elif t == kv_len:
+                is_causal = True
+            elif t > 1:
+                mask = build_causal_mask(seq_len=kv_len, device=x.device)[-t:, :]
 
         attn_out = multi_head_causal_attention(
             q, k, v, mask, dropout_p=self.attn_dropout if self.training else 0.0, is_causal=is_causal
@@ -418,6 +429,8 @@ class TransformerBlock(nn.Module):
         rope_base: float = 10000.0,
         attn_dropout: float = 0.0,
         resid_dropout: float = 0.0,
+        *,
+        causal: bool = True,
     ):
         super().__init__()
         if d_model % n_heads != 0:
@@ -429,6 +442,7 @@ class TransformerBlock(nn.Module):
             max_seq_len=max_seq_len,
             rope_base=rope_base,
             attn_dropout=attn_dropout,
+            causal=causal,
         )
         self.norm2 = RMSNorm(d_model)
         self.ffn = SwiGLU(d_model=d_model, ffn_mult=ffn_mult)

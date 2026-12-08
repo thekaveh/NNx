@@ -60,6 +60,10 @@ from ._source import _refuse_shape_mismatch, _resolve_source_to_state_dict
 from .ia3 import IA3Linear
 from .lora import LoRALinear
 
+# NNTransformerParams attention options the prefix-injecting forward does not
+# implement, each with the one value it accepts (its default) (FEAT-168).
+_DEFAULT_ATTENTION_OPTIONS: dict[str, object] = {"causal": True}
+
 
 class PrefixTuner(nn.Module):
     """Wrap a :class:`TransformerNN` with learnable per-layer K/V prefixes.
@@ -143,6 +147,17 @@ class PrefixTuner(nn.Module):
                 "TransformerNN (deep-copy the model before tuning it to keep both)."
             )
 
+        off = [
+            f"{name}={getattr(model.params, name)!r}"
+            for name, default in _DEFAULT_ATTENTION_OPTIONS.items()
+            if getattr(model.params, name) != default
+        ]
+        if off:
+            raise ValueError(
+                f"PrefixTuner: this TransformerNN was built with NNTransformerParams({', '.join(off)}), but the "
+                "prefix-injecting attention forward implements only the default attention. Use PromptTuner or "
+                "apply_lora_to for this net."
+            )
         self.model = model
         self.n_prefix = n_prefix
 

@@ -61,6 +61,7 @@ class TransformerNN(nn.Module):
                     rope_base=params.rope_base,
                     attn_dropout=params.attn_dropout,
                     resid_dropout=params.resid_dropout,
+                    causal=params.causal,
                 )
                 for _ in range(params.n_layers)
             ]
@@ -159,6 +160,12 @@ class TransformerNN(nn.Module):
             raise ValueError(
                 "attention_mask and position_ids need TransformerNN's own attention forward; a block's attention "
                 "forward is replaced on the instance (PrefixTuner)"
+            )
+        if not self.params.causal:
+            raise ValueError(
+                "TransformerNN.forward_with_cache needs a causal net: with NNTransformerParams(causal=False) "
+                "earlier positions attend to later ones, so the cached keys and values of a prefix go stale "
+                "as tokens arrive. Call forward() on the whole sequence instead."
             )
         b, t = tokens.shape
         layer_kvs: list[LayerKV] = [None for _ in self.blocks] if past_kvs is None else past_kvs

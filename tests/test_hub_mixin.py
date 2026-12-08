@@ -912,3 +912,31 @@ def test_the_hub_refusal_checks_read_the_state_dict_once(monkeypatch):
     model._refuse_unloadable_hub_artifact("save_pretrained refused before writing anything")
     # One snapshot for the checks, and one inside the topology comparison (_topology_problems).
     assert len(calls) == 2
+
+
+def test_hub_round_trip_keeps_a_bidirectional_transformer(tmp_path):
+    from nnx import NNTransformerParams
+
+    params = NNTransformerParams(
+        input_dim=64,
+        output_dim=64,
+        dropout_prob=0.0,
+        vocab_size=64,
+        n_layers=1,
+        n_heads=2,
+        d_model=16,
+        max_seq_len=16,
+        causal=False,
+    )
+    model = NNModel(
+        net_params=params,
+        params=NNModelParams(net=Nets.TRANSFORMER, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
+    )
+    model.save_pretrained(str(tmp_path))
+    restored = NNModel.from_pretrained(str(tmp_path))
+    assert restored.net_params.causal is False
+    tokens = torch.tensor([[1, 2, 3, 4, 5]])
+    model.net.eval()
+    restored.net.eval()
+    with torch.no_grad():
+        torch.testing.assert_close(restored.net(tokens), model.net(tokens))
