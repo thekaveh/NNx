@@ -2,7 +2,7 @@
 
 Each processor takes the current logits tensor (shape ``(batch, vocab)``)
 plus the token history so far and returns an adjusted logits tensor of
-the same shape. Composing them into a chain — apply_chain — gives the
+the same shape. Every built-in processor works row by row, so one call adjusts a whole batch. The history is one ``list[int]`` shared by every row (what ``GenerativeNNModel.generate`` passes) or a ``(batch, T)`` integer tensor with one history per row, where entries below 0 are padding (:data:`TokenHistory`). Composing them into a chain — apply_chain — gives the
 classic repetition-penalty / top-k / top-p / temperature decoding setup
 without coupling sampling logic into the model (see LogitsChain for the
 canonical composition order).
@@ -10,23 +10,29 @@ canonical composition order).
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Protocol, Union
 
 import torch
 
 from .._validation import require_count, require_finite_real, shown
 
+TokenHistory = Union[list[int], torch.Tensor]
+"""The token history a processor receives: one ``list[int]`` shared by every
+row of the logits, or a ``(rows, T)`` integer tensor with one history per
+row, padded with negative entries (which name no token)."""
+
 
 class LogitsProcessor(Protocol):
     """Callable protocol: ``logits, token_history -> adjusted_logits``.
 
-    ``token_history`` is a flat list of int token ids generated so far
-    (across batch dim 0 — we assume a single-sequence batch in
-    ``GenerativeNNModel.generate``). Processors that don't care about
-    history (temperature, top-k, top-p) simply ignore the arg.
+    ``token_history`` is a :data:`TokenHistory`: a flat list of int token ids shared by every row
+    (``GenerativeNNModel.generate`` passes the prompt and the ids generated so far), or a ``(rows, T)``
+    integer tensor with one history per logits row, padded with negative entries. Processors that don't
+    care about history (temperature, top-k, top-p) simply ignore the arg. NNx's own decoding loops pass a
+    list to custom processors.
     """
 
-    def __call__(self, logits: torch.Tensor, token_history: list[int]) -> torch.Tensor: ...
+    def __call__(self, logits: torch.Tensor, token_history: TokenHistory) -> torch.Tensor: ...
 
 
 class TemperatureScaling:
@@ -54,7 +60,7 @@ class TemperatureScaling:
             domain_message=f"temperature must be a finite number >= 0, got {shown(temperature, real=True)}",
         )
 
-    def __call__(self, logits: torch.Tensor, token_history: list[int]) -> torch.Tensor:
+    def __call__(self, logits: torch.Tensor, token_history: TokenHistory) -> torch.Tensor:
         if self.temperature == 0.0:
             out = torch.full_like(logits, float("-inf"))
             argmax = logits.argmax(dim=-1, keepdim=True)
@@ -72,18 +78,21 @@ class TemperatureScaling:
             logits = logits.float()
         scaled = logits / self.temperature
         finite = torch.isfinite(logits)
-        overflowed = (torch.isposinf(scaled) & finite).any()
-        emptied = (finite.any(dim=-1) & ~torch.isfinite(scaled).any(dim=-1)).any()
-        if overflowed or emptied:
-            # Even fp32 overflows for a tiny T: several +inf would read as
-            # the greedy marker and resolve to the first, and a row left
-            # all -inf samples token 0, not the argmax. (A very negative
-            # logit that underflows to -inf had no probability anyway.)
-            # Such a T is greedy in effect, so mark the argmax as T=0 does.
-            out = torch.full_like(logits, float("-inf"))
-            out.scatter_(dim=-1, index=logits.argmax(dim=-1, keepdim=True), value=float("inf"))
-            return out
-        return scaled
+        # Per row: an overflow in one row of a batch leaves the others alone.
+        overflowed = (torch.isposinf(scaled) & finite).any(dim=-1)
+        emptied = finite.any(dim=-1) & ~torch.isfinite(scaled).any(dim=-1)
+        greedy_rows = overflowed | emptied
+        if not bool(greedy_rows.any()):
+            return scaled
+        # Even fp32 overflows for a tiny T: several +inf would read as
+        # the greedy marker and resolve to the first, and a row left
+        # all -inf samples token 0, not the argmax. (A very negative
+        # logit that underflows to -inf had no probability anyway.)
+        # Such a T is greedy in effect for that row, so mark its argmax
+        # as T=0 does.
+        out = torch.full_like(logits, float("-inf"))
+        out.scatter_(dim=-1, index=logits.argmax(dim=-1, keepdim=True), value=float("inf"))
+        return torch.where(greedy_rows.unsqueeze(-1), out, scaled)
 
 
 class TopKFilter:
@@ -98,7 +107,7 @@ class TopKFilter:
         # As LogitsStage.top_k: a float, bool or NaN failed mid-decode in torch.topk.
         self.top_k = require_count(top_k, "top_k", owner="TopKFilter", minimum=1)
 
-    def __call__(self, logits: torch.Tensor, token_history: list[int]) -> torch.Tensor:
+    def __call__(self, logits: torch.Tensor, token_history: TokenHistory) -> torch.Tensor:
         k = min(self.top_k, logits.size(-1))
         topk_vals, _ = torch.topk(logits, k=k, dim=-1)
         # threshold[i] = smallest of the top-k values in row i.
@@ -131,7 +140,7 @@ class TopPFilter:
             domain_message=f"top_p must be in (0, 1], got {shown(top_p, real=True)}",
         )
 
-    def __call__(self, logits: torch.Tensor, token_history: list[int]) -> torch.Tensor:
+    def __call__(self, logits: torch.Tensor, token_history: TokenHistory) -> torch.Tensor:
         if self.top_p >= 1.0:  # the whole support; a float32 cumsum can round past 1.0
             return logits
         sorted_logits, sorted_idx = torch.sort(logits, dim=-1, descending=True)
@@ -156,6 +165,9 @@ class RepetitionPenalty:
       * if ``logits[..., i] < 0``: multiply by penalty (increases
         magnitude → further decreases relative mass after softmax).
 
+    A list history applies to every row. A ``(rows, T)`` tensor history penalizes each row by its own
+    ids (negative entries are padding).
+
     A penalty of 1.0 is a no-op (the back-compat default).
     """
 
@@ -169,12 +181,14 @@ class RepetitionPenalty:
             domain_message=f"repetition_penalty must be a finite number >= 1.0, got {shown(penalty, real=True)}",
         )
 
-    def __call__(self, logits: torch.Tensor, token_history: list[int]) -> torch.Tensor:
+    def __call__(self, logits: torch.Tensor, token_history: TokenHistory) -> torch.Tensor:
+        if isinstance(token_history, torch.Tensor):
+            return self._per_row(logits, _checked_history(logits, token_history, owner="RepetitionPenalty"))
         if not token_history or self.penalty == 1.0:
             return logits
         out = logits.clone()
-        # We assume batch size 1 throughout GenerativeNNModel.generate;
-        # multi-batch generation would need a per-row history.
+        # A list history is shared by every row (GenerativeNNModel.generate decodes one sequence);
+        # a tensor history goes through _per_row.
         idx = torch.tensor(sorted(set(token_history)), dtype=torch.long, device=logits.device)
         # Apply penalty per-token: divide positive, multiply negative.
         selected = out[..., idx]
@@ -183,14 +197,54 @@ class RepetitionPenalty:
         out[..., idx] = adjusted
         return out
 
+    def _per_row(self, logits: torch.Tensor, history: torch.Tensor) -> torch.Tensor:
+        """Penalize row ``r`` of ``logits`` at the ids in ``history[r]``."""
+        if self.penalty == 1.0 or history.size(-1) == 0:
+            return logits
+        vocab = logits.size(-1)
+        # Padding (< 0) is routed to an extra column that is dropped, so a
+        # row's padding never marks token 0 as seen.
+        index = torch.where(history >= 0, history, torch.full_like(history, vocab))
+        seen = torch.zeros(logits.size(0), vocab + 1, dtype=torch.bool, device=logits.device)
+        seen.scatter_(-1, index, True)
+        seen = seen[:, :vocab]
+        adjusted = torch.where(logits > 0, logits / self.penalty, logits * self.penalty)
+        return torch.where(seen, adjusted, logits)
+
+
+def _checked_history(logits: torch.Tensor, history: torch.Tensor, *, owner: str) -> torch.Tensor:
+    """``history`` once it is a ``(rows, T)`` integer tensor matching 2-D
+    ``logits`` row for row, on their device, with no id >= the vocab width."""
+    if logits.dim() != 2:
+        raise ValueError(
+            f"{owner}: a tensor token_history needs 2-D (rows, vocab) logits, got shape {tuple(logits.shape)}"
+        )
+    if history.dim() != 2 or history.dtype == torch.bool or history.is_floating_point() or history.is_complex():
+        raise ValueError(
+            f"{owner}: a tensor token_history must be a 2-D integer tensor (rows, T), "
+            f"got a {history.dim()}-D {history.dtype} tensor"
+        )
+    if history.size(0) != logits.size(0):
+        raise ValueError(f"{owner}: token_history has {history.size(0)} rows but the logits have {logits.size(0)}")
+    if history.device != logits.device:
+        raise ValueError(f"{owner}: token_history is on {history.device} but the logits are on {logits.device}")
+    if history.numel() and bool((history >= logits.size(-1)).any()):
+        raise ValueError(f"{owner}: token_history holds a token id >= the vocabulary width {logits.size(-1)}")
+    return history.long()
+
 
 def apply_chain(
     logits: torch.Tensor,
     *,
-    token_history: list[int],
+    token_history: TokenHistory,
     processors: list[LogitsProcessor],
 ) -> torch.Tensor:
-    """Apply every processor in order. No-op when ``processors`` is empty."""
+    """Apply every processor in order. No-op when ``processors`` is empty.
+
+    A tensor ``token_history`` is checked against ``logits`` once, before any processor runs (one history
+    row per logits row)."""
+    if isinstance(token_history, torch.Tensor):
+        _checked_history(logits, token_history, owner="apply_chain")
     for proc in processors:
         logits = proc(logits, token_history)
     return logits

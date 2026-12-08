@@ -110,6 +110,7 @@ from .generation import (
     register_logits_stage_codec,
     registered_logits_stage_codecs,
     sample_next_token,
+    sample_next_tokens,
     unregister_logits_stage_codec,
 )
 from .loggers import CSVLogger, MLflowLogger
@@ -438,6 +439,7 @@ __all__ = [
     "RepetitionPenalty",
     "apply_chain",
     "sample_next_token",
+    "sample_next_tokens",
     # Ordered logits pipelines (FEAT-037)
     "OrderedLogitsPipeline",
     "LogitsStage",

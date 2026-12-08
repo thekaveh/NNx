@@ -18603,11 +18603,21 @@ Callable protocol: ``logits, token_history -> adjusted_logits``.
 **Details**
 
 ```text
-``token_history`` is a flat list of int token ids generated so far
-(across batch dim 0 — we assume a single-sequence batch in
-``GenerativeNNModel.generate``). Processors that don't care about
-history (temperature, top-k, top-p) simply ignore the arg.
+``token_history`` is a :data:`TokenHistory`: a flat list of int token ids shared by every row
+(``GenerativeNNModel.generate`` passes the prompt and the ids generated so far), or a ``(rows, T)``
+integer tensor with one history per logits row, padded with negative entries. Processors that don't
+care about history (temperature, top-k, top-p) simply ignore the arg. NNx's own decoding loops pass a
+list to custom processors.
 ```
+
+
+#### `nnx.generation.TokenHistory`
+
+```python
+type alias nnx.generation.TokenHistory
+```
+
+Public type alias.
 
 
 #### `nnx.generation.logits_chain`
@@ -19058,6 +19068,9 @@ For each token id ``i`` in ``token_history``:
   * if ``logits[..., i] < 0``: multiply by penalty (increases
     magnitude → further decreases relative mass after softmax).
 
+A list history applies to every row. A ``(rows, T)`` tensor history penalizes each row by its own
+ids (negative entries are padding).
+
 A penalty of 1.0 is a no-op (the back-compat default).
 ```
 
@@ -19065,10 +19078,17 @@ A penalty of 1.0 is a no-op (the back-compat default).
 #### `nnx.generation.apply_chain`
 
 ```python
-nnx.generation.apply_chain(logits: 'torch.Tensor', *, token_history: 'list[int]', processors: 'list[LogitsProcessor]') -> 'torch.Tensor'
+nnx.generation.apply_chain(logits: 'torch.Tensor', *, token_history: 'TokenHistory', processors: 'list[LogitsProcessor]') -> 'torch.Tensor'
 ```
 
 Apply every processor in order. No-op when ``processors`` is empty.
+
+**Details**
+
+```text
+A tensor ``token_history`` is checked against ``logits`` once, before any processor runs (one history
+row per logits row).
+```
 
 
 #### `nnx.generation.sample_next_token`
@@ -19091,6 +19111,40 @@ Args:
 
 Returns:
     An int token id.
+```
+
+
+#### `nnx.generation.sample_next_tokens`
+
+```python
+nnx.generation.sample_next_tokens(logits: 'torch.Tensor', *, generator: 'Optional[torch.Generator]' = None) -> 'torch.Tensor'
+```
+
+Draw one token id per row from ``softmax(logits)``.
+
+**Details**
+
+```text
+Each row is decided on its own, with the rules of
+:func:`sample_next_token`:
+
+* a row holding ``+inf`` (``TemperatureScaling(0)``'s greedy marker)
+  takes its first ``+inf`` position;
+* a row that is all ``±inf`` (top-k / top-p left nothing finite), or
+  whose softmax is NaN or sums to 0, takes ``argmax`` of its logits;
+* every other row is drawn with ``torch.multinomial`` from its softmax.
+
+``torch.multinomial`` runs once for the whole batch, and only when at
+least one row is drawn, so a one-row call consumes ``generator`` exactly
+as ``sample_next_token`` does.
+
+Args:
+    logits: shape ``(rows, vocab)`` with ``rows >= 1`` and ``vocab >= 1``.
+    generator: optional ``torch.Generator`` (on the logits' device) for
+        reproducible sampling; ``None`` uses the default RNG.
+
+Returns:
+    A ``torch.long`` tensor of shape ``(rows,)`` on the logits' device.
 ```
 
 
