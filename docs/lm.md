@@ -18,7 +18,7 @@ training is out of scope.
 |---|---|
 | `nnx.Nets.TRANSFORMER` | Enum variant; dispatches to `TransformerNN` via `NNModelParams.net`. |
 | `nnx.TransformerNN` | `nn.Module` — decoder-only stack: token embed + N blocks + final RMSNorm + tied LM head. |
-| `nnx.NNTransformerParams` | Frozen dataclass (subclass of `NNParams`) — `vocab_size`, `n_layers`, `n_heads`, `d_model`, `ffn_mult`, `max_seq_len`, `rope_base`, `tie_embeddings`, `attn_dropout`, `resid_dropout`, `causal`, `qk_norm`. Every optional field omits itself from `state()` when at its default. Construction validates the integer counts and head width; see the rules in [§3](#3-quickstart). |
+| `nnx.NNTransformerParams` | Frozen dataclass (subclass of `NNParams`) — `vocab_size`, `n_layers`, `n_heads`, `d_model`, `ffn_mult`, `max_seq_len`, `rope_base`, `tie_embeddings`, `attn_dropout`, `resid_dropout`, `causal`, `qk_norm`, `attn_gate`. Every optional field omits itself from `state()` when at its default. Construction validates the integer counts and head width; see the rules in [§3](#3-quickstart). |
 | `nnx.NNTokenizerParams` | Wraps `tokenizers.Tokenizer`; `state()` returns `{"path": "<tokenizer.json>"}`. Available when `thekaveh-nnx[lm]` is installed. |
 | `nnx.train_bpe(...)` | Quick BPE training helper (Whitespace pre-tokenizer + BPE + BpeTrainer). |
 | `nnx.GenerativeNNModel` | `NNModel` subclass adding `generate(prompt, max_new_tokens, temperature, top_k, top_p, repetition_penalty, stop, seed, use_cache, logits_chain, on_token, logits_pipeline)`. Also `generate_ids(prompt_ids, ..., stop_token_ids) -> list[int]` on token ids, and a registered net with `forward_with_cache` (§4.7). `sample(prompts_ids, num_generations, ...) -> SampleBatch` decodes a batch (§4.8). |
@@ -521,6 +521,10 @@ offline.
       `blocks.{i}.attn.q_norm.weight` and `k_norm.weight`, each `head_dim`
       wide. Cached decoding is unchanged. `PrefixTuner` and GGUF export
       refuse it.
+    - `attn_gate="elementwise"` or `"headwise"` (builder: `.attn_gate(...)`) multiplies the attention output by
+      `sigmoid(w_gate(x))` before the output projection, as in "Gated Attention for Large Language Models"
+      (NeurIPS 2025) and Qwen3-Next. `w_gate` has `d_model` outputs (elementwise) or `n_heads` outputs
+      (headwise). Cached decoding is unchanged. `PrefixTuner` and GGUF export refuse it.
 - **Left-padded batches** — `TransformerNN.forward_with_cache(tokens, past_kvs,
   attention_mask=mask)` runs prompts of different lengths in one batch. Pad
   each prompt on the left; `mask` is a `(batch, cached + new)` bool tensor,

@@ -62,7 +62,7 @@ from .lora import LoRALinear
 
 # NNTransformerParams attention options the prefix-injecting forward does not
 # implement, each with the one value it accepts (its default) (FEAT-168).
-_DEFAULT_ATTENTION_OPTIONS: dict[str, object] = {"causal": True, "qk_norm": False}
+_DEFAULT_ATTENTION_OPTIONS: dict[str, object] = {"causal": True, "qk_norm": False, "attn_gate": "none"}
 
 
 class PrefixTuner(nn.Module):

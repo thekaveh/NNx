@@ -5,6 +5,7 @@ run id it had before the option existed.
 
 - ``causal`` (FEAT-168): False builds a bidirectional encoder.
 - ``qk_norm`` (FEAT-169): RMSNorm over each head's query and key before RoPE.
+- ``attn_gate`` (FEAT-170): a sigmoid gate on the attention output.
 """
 
 from __future__ import annotations
@@ -175,7 +176,7 @@ def test_the_causal_lm_task_refuses_a_bidirectional_net():
     task.objective().check_run(causal, optimizers={}, callbacks=[])
 
 
-_PREFIX_REFUSED_OPTIONS = [("causal", False), ("qk_norm", True)]
+_PREFIX_REFUSED_OPTIONS = [("causal", False), ("qk_norm", True), ("attn_gate", "headwise")]
 
 
 @pytest.mark.parametrize(("option", "value"), _PREFIX_REFUSED_OPTIONS)
@@ -260,6 +261,68 @@ def test_qk_norm_normalizes_each_head_before_rope():
 def test_qk_norm_cached_decoding_matches_the_full_forward():
     torch.manual_seed(0)
     net = TransformerNN(_params(qk_norm=True)).eval()
+    tokens = torch.tensor([[3, 1, 4, 1, 5, 9, 2, 6]])
+    with torch.no_grad():
+        full = net(tokens)
+        logits, cache = net.forward_with_cache(tokens[:, :5])
+        pieces = [logits]
+        for index in range(5, 8):
+            step, cache = net.forward_with_cache(tokens[:, index : index + 1], past_kvs=cache)
+            pieces.append(step)
+    torch.testing.assert_close(torch.cat(pieces, dim=1), full, rtol=1e-5, atol=1e-5)
+
+
+# ---------------- attn_gate (FEAT-170) ----------------
+
+
+def test_attn_gate_is_omitted_from_state_at_its_default_and_round_trips():
+    assert "attn_gate" not in _params().state()
+    for kind in ("elementwise", "headwise"):
+        params = _params(attn_gate=kind)
+        assert params.state()["attn_gate"] == kind
+        assert NNTransformerParams.from_state(params.state()) == params
+
+
+@pytest.mark.parametrize("kind", ["sigmoid", "", None, True])
+def test_attn_gate_must_be_a_known_kind(kind):
+    with pytest.raises(ValueError, match="NNTransformerParams.attn_gate must be one of"):
+        _params(attn_gate=kind)
+
+
+def test_attn_gate_stores_a_numpy_string_as_plain_text():
+    np = pytest.importorskip("numpy")
+    params = _params(attn_gate=np.str_("headwise"))
+    assert type(params.attn_gate) is str
+    assert type(params.state()["attn_gate"]) is str
+
+
+@pytest.mark.parametrize(("kind", "gates"), [("elementwise", 32), ("headwise", 4)])
+def test_attn_gate_multiplies_each_head_output_before_the_projection(kind, gates):
+    torch.manual_seed(0)
+    attention = MultiHeadCausalAttention(32, 4, 16, attn_gate=kind).eval()
+    assert attention.w_gate.weight.shape == (gates, 32)
+    x = torch.randn(2, 6, 32)
+    with torch.no_grad():
+        out, _ = attention(x)
+        q, k, v = attention.w_qkv(x).chunk(3, dim=-1)
+        shape = (2, 6, 4, 8)
+        q = q.view(shape).transpose(1, 2)
+        k = k.view(shape).transpose(1, 2)
+        v = v.view(shape).transpose(1, 2)
+        cos, sin = attention.rope(seq_len=6, offset=0)
+        q = apply_rotary(q, cos, sin)
+        k = apply_rotary(k, cos, sin)
+        attended = F.scaled_dot_product_attention(q, k, v, is_causal=True).transpose(1, 2)  # (B, T, H, D)
+        gate = torch.sigmoid(attention.w_gate(x))
+        gate = gate.view(2, 6, 4, 8) if kind == "elementwise" else gate.unsqueeze(-1)
+        reference = attention.w_o((attended * gate).reshape(2, 6, 32))
+    torch.testing.assert_close(out, reference, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("kind", ["elementwise", "headwise"])
+def test_attn_gate_cached_decoding_matches_the_full_forward(kind):
+    torch.manual_seed(0)
+    net = TransformerNN(_params(attn_gate=kind)).eval()
     tokens = torch.tensor([[3, 1, 4, 1, 5, 9, 2, 6]])
     with torch.no_grad():
         full = net(tokens)
