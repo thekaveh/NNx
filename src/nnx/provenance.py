@@ -53,7 +53,7 @@ import numpy as np
 from . import _atomic_io
 from ._artifacts import check_keys, file_digest
 from ._config import _canonical_json
-from ._json_depth import MAX_JSON_DEPTH, too_deep
+from ._json_depth import MAX_JSON_DEPTH, loads_within, too_deep
 from ._probability import CONTAINER_ITERATORS, class_labels
 from ._validation import require_count
 from ._warnings import _warn_at_user_frame, _warn_while_failing
@@ -588,10 +588,8 @@ def _load_json(handle: Any) -> Any:
     """Parse a provenance file, refusing nesting past ``MAX_JSON_DEPTH``
     on every Python version (the parser's own limit varies by version and
     stack size), the bound :class:`ExperimentManifest` applies when built."""
-    value = json.load(handle)
-    if too_deep(value, MAX_JSON_DEPTH):
-        raise RecursionError("provenance JSON is nested too deeply")
-    return value
+    # The sentinel load_provenance turns into its "nested too deeply" ValueError.
+    return loads_within(handle.read(), lambda: RecursionError("provenance JSON is nested too deeply"))
 
 
 def _load_provenance(run_id: str, root: Optional[str]) -> Optional[ProvenanceRecord]:
