@@ -704,6 +704,20 @@ Through Optuna (extra `optuna`); see Concepts §29.
 
 @api nnx.link_tasks.LinkTaskError
 
+### 2.32. Split-conformal prediction sets (`nnx.conformal`)
+
+@api nnx.conformal.fit_conformal_sets
+
+@api nnx.conformal.ConformalSets
+
+@api nnx.conformal.PredictionSets
+
+@api nnx.conformal.conformal_rank
+
+@api nnx.conformal.ConformalError
+
+@api nnx.conformal.ConformalMismatchError
+
 ## 3. Params
 
 ### 3.1. Params classes

@@ -37,6 +37,7 @@ from . import (
     comparison,
     compilation,
     components,
+    conformal,
     data_splits,
     distributed,
     ema,
@@ -504,6 +505,8 @@ __all__ = [
     "capture",
     # Abstention policies and risk-coverage evaluation (FEAT-008)
     "abstention",
+    # Split-conformal prediction sets (FEAT-201)
+    "conformal",
     # Portable, data-only run bundles (FEAT-015)
     "bundles",
     # Bounded training history with an append journal (FEAT-036)

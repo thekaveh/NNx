@@ -10906,6 +10906,175 @@ class nnx.link_tasks.LinkTaskError
 A split, batch or setting that would leak or cannot be served.
 
 
+### 2.32. Split-conformal prediction sets (`nnx.conformal`)
+
+#### `nnx.conformal.fit_conformal_sets`
+
+```python
+nnx.conformal.fit_conformal_sets(source: 'Any', targets: 'Any', *, score: 'str', alpha: 'float', split_id: 'str', test_split_id: 'str', train_split_id: 'Optional[str]' = None, labels: 'Optional[Sequence[str]]' = None, model_id: 'Optional[str]' = None, sample_ids: 'Any' = None, input_field: 'Optional[str]' = None, calibrator_id: 'Optional[str]' = None, seed: 'int' = 0) -> 'ConformalSets'
+```
+
+Fit split-conformal prediction sets on a held-out conformal calibration split.
+
+
+#### `nnx.conformal.ConformalSets`
+
+```python
+class nnx.conformal.ConformalSets(score: 'str', alpha: 'float', qhat: 'float', labels: 'tuple[str, ...]', model_id: 'str', split_id: 'str', test_split_id: 'str', n_calibration: 'int', rank: 'int', input_field: 'str' = 'probabilities', calibrator_id: 'Optional[str]' = None, train_split_id: 'Optional[str]' = None, seed: 'int' = 0) -> 'None'
+```
+
+A fitted split-conformal set predictor bound to its labels, model and splits.
+
+**Details**
+
+```text
+Build one with :func:`fit_conformal_sets`; reload one with :meth:`load`
+/ :meth:`from_state`. Equality, hashing and :attr:`id` follow the
+canonical state.
+```
+
+##### `nnx.conformal.ConformalSets.id`
+
+```python
+property nnx.conformal.ConformalSets.id
+```
+
+The artifact id: ``sha256:<hex>`` of the canonical state.
+
+##### `nnx.conformal.ConformalSets.expected_coverage`
+
+```python
+property nnx.conformal.ConformalSets.expected_coverage
+```
+
+``rank / (n_calibration + 1)``: the coverage guaranteed on average over calibration draws.
+
+##### `nnx.conformal.ConformalSets.predict`
+
+```python
+nnx.conformal.ConformalSets.predict(self, source: 'Any', *, labels: 'Optional[Sequence[str]]' = None, model_id: 'Optional[str]' = None, sample_ids: 'Any' = None, input_field: 'Optional[str]' = None, calibrator_id: 'Optional[str]' = None) -> 'PredictionSets'
+```
+
+The conformal set of every row of ``source``: each label whose score is at most ``qhat``.
+
+##### `nnx.conformal.ConformalSets.state`
+
+```python
+nnx.conformal.ConformalSets.state(self) -> 'dict[str, Any]'
+```
+
+No public description is currently available.
+
+##### `nnx.conformal.ConformalSets.from_state`
+
+```python
+nnx.conformal.ConformalSets.from_state(state: 'Mapping[str, Any]') -> 'ConformalSets'
+```
+
+Rebuild from `state`, rejecting anything malformed with `ConformalError`.
+
+##### `nnx.conformal.ConformalSets.from_json`
+
+```python
+nnx.conformal.ConformalSets.from_json(text: 'str') -> 'ConformalSets'
+```
+
+No public description is currently available.
+
+##### `nnx.conformal.ConformalSets.load`
+
+```python
+nnx.conformal.ConformalSets.load(path: 'Union[str, os.PathLike[str]]') -> 'ConformalSets'
+```
+
+No public description is currently available.
+
+##### `nnx.conformal.ConformalSets.canonical_bytes`
+
+```python
+nnx.conformal.ConformalSets.canonical_bytes(self) -> 'bytes'
+```
+
+No public description is currently available.
+
+##### `nnx.conformal.ConformalSets.to_json`
+
+```python
+nnx.conformal.ConformalSets.to_json(self) -> 'str'
+```
+
+No public description is currently available.
+
+##### `nnx.conformal.ConformalSets.save`
+
+```python
+nnx.conformal.ConformalSets.save(self, path: 'Union[str, os.PathLike[str]]') -> 'None'
+```
+
+Write `to_json` to ``path`` atomically.
+
+
+#### `nnx.conformal.PredictionSets`
+
+```python
+class nnx.conformal.PredictionSets(sets: 'np.ndarray', probabilities: 'np.ndarray', decoded: 'np.ndarray', sample_ids: 'np.ndarray', labels: 'tuple[str, ...]', model_id: 'str', input_field: 'str', calibrator_id: 'Optional[str]', conformal_id: 'str') -> 'None'
+```
+
+The conformal sets of ``N`` rows: ``sets[i, j]`` is True when label ``j`` is in row ``i``'s set.
+
+**Details**
+
+```text
+``probabilities`` is the float64 field the sets were computed from,
+``decoded`` the prediction's own class (the first class of maximal
+probability for bare arrays), and ``conformal_id`` the id of the
+:class:`ConformalSets` that made them. Every array is read-only.
+```
+
+##### `nnx.conformal.PredictionSets.sizes`
+
+```python
+property nnx.conformal.PredictionSets.sizes
+```
+
+The number of labels in each row's set (int64).
+
+##### `nnx.conformal.PredictionSets.coverage`
+
+```python
+nnx.conformal.PredictionSets.coverage(self, targets: 'Any') -> 'float'
+```
+
+The share of rows whose integer class target is in its set.
+
+
+#### `nnx.conformal.conformal_rank`
+
+```python
+nnx.conformal.conformal_rank(n: 'int', alpha: 'float') -> 'int'
+```
+
+The rank ``k = ceil((n + 1)(1 - alpha))`` of the conformal threshold among ``n`` calibration scores.
+
+
+#### `nnx.conformal.ConformalError`
+
+```python
+class nnx.conformal.ConformalError
+```
+
+Conformal inputs, configuration or a serialized state that cannot be used as declared.
+
+
+#### `nnx.conformal.ConformalMismatchError`
+
+```python
+class nnx.conformal.ConformalMismatchError
+```
+
+Probabilities whose labels, model, field or calibrator differ from the artifact's.
+
+
 ## 3. Params
 
 ### 3.1. Params classes

@@ -244,6 +244,10 @@ clipping.
 - **Abstention.** `nnx.abstention` accepts a prediction only above a
   probability or margin threshold; `select_threshold` tunes it against a risk
   ceiling. See `examples/abstention_offline.py`.
+- **Conformal prediction sets.** `nnx.conformal.fit_conformal_sets` fits a
+  split-conformal threshold (LAC or APS) on a held-out split; its sets hold
+  the true label with probability at least `1 - alpha`. See
+  [Concepts §30](concepts.md#30-conformal-prediction-sets-nnxconformal).
 - **Multi-seed comparisons.** `nnx.comparison` summarizes repeated runs
   without pooling incompatible observations and pairs two configurations by
   replicate key. See `examples/compare_seeds.py`.
