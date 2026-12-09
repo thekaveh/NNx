@@ -210,3 +210,32 @@ def test_the_training_state_sidecar_keeps_its_keys_order_and_values(build, pinne
     monkeypatch.chdir(tmp_path)
     state = _model_sidecar() if build == "model" else _trainer_sidecar()
     assert _sidecar_shape(state) == globals()[pinned], pprint.pformat(_sidecar_shape(state))
+
+
+def test_training_state_parts_give_the_singular_family_for_one_optimizer_and_the_plural_one_otherwise():
+    from nnx.nn.params.nn_checkpoint import _TrainingStateParts
+
+    one = _TrainingStateParts(
+        {"": "o"}, {"": "s"}, {"": "ot"}, {"": "st"}, {"": "t"}, {"": None}, {"": "oc"}, {"": "sc"}
+    )
+    assert one.single and one.save_keywords() == {
+        "optimizer_state": "o",
+        "scheduler_state": "s",
+        "optimizer_type": "ot",
+        "scheduler_type": "st",
+        "optimizer_topology": "t",
+        "optimizer_factory": None,
+        "optimizer_config": "oc",
+        "scheduler_config": "sc",
+    }
+    named = _TrainingStateParts({"a": "o"}, {}, {"a": "ot"}, {}, {"a": "t"}, {"a": None})
+    assert not named.single and named.save_keywords() == {
+        "optimizers_state": {"a": "o"},
+        "optimizer_types": {"a": "ot"},
+        "optimizer_topologies": {"a": "t"},
+        "optimizer_factories": {"a": None},
+        "optimizer_configs": None,
+        "scheduler_configs": None,
+        "schedulers_state": {},
+        "scheduler_types": {},
+    }
