@@ -1595,6 +1595,10 @@ See [`examples/08_diffusion_2d_mixture.py`](https://github.com/thekaveh/NNx/blob
 
 The noise, the times and the dropout draws come from the objective's own checkpointed generator (component `"flow_matching.objective"`), so a stateful resume continues the stream, and a resume with other settings is refused. `DiffusionMLP` embeds step-scale timesteps (`0 .. T-1`), so a flow net built on it scales `t` itself, for example by 1000.
 
+### 9.6. Flow sampling
+
+`ode_sample(model, shape, *, steps=50, solver="euler", generator=None)` samples a flow-matching model. It draws `x ~ N(0, I)` and integrates the net's velocity from `t = 0` to `t = 1` on `steps` equal steps. `solver="heun"` averages the slopes at both ends of each step (second order, two net calls) and takes an Euler last step, so the net is never called at `t = 1`. Pass `prediction="x"` (and the training `t_eps`) for a net trained to predict the clean sample. For a class-conditional net, `labels=` picks the class; `guidance_scale=w` with the training `null_label=` applies classifier-free guidance, `v_null + w · (v_label − v_null)`, at two net calls per evaluation. Like `sample`, it runs under `torch.no_grad()` in eval mode and restores the net's training modes; it is outside the precision policy (`nnx.diffusion.sampling` is in `NOT_COVERED`).
+
 ## 10. Training paradigms
 
 Most paradigms live in `nnx.paradigms` as `TrainStepFn` factories; `born_again_train` runs its generations itself, `nt_xent_loss` is a bare loss, and offline distillation (§10.1) is an objective. They cover Hinton-style knowledge distillation, FitNets-style feature distillation and SimCLR contrastive learning. They also cover Mixup and CutMix batch augmentation, sparse top-k Mixture-of-Experts, I-JEPA self-supervised pretraining, DPO preference fine-tuning, and Born-Again iterated self-distillation. Each factory plugs into `NNModel.train(train_step_fn=...)`:

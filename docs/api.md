@@ -16999,7 +16999,7 @@ Train with::
     model.train(NNTrainParams(...), objective=flow_matching_objective(seed=0))
 
 Sampling integrates ``dx/dt = v(x, t)`` from ``t = 0`` (noise) to
-``t = 1`` (data) with an ODE solver.
+``t = 1`` (data) with an ODE solver: :func:`~nnx.diffusion.ode_sample`.
 
 For each microbatch the objective returns one ``"velocity_mse"`` loss
 term: the **sum** of squared errors between the predicted and the target
@@ -17166,6 +17166,55 @@ Args:
 
 Returns:
     A tensor of shape ``shape`` carrying the generated samples.
+```
+
+
+#### `nnx.diffusion.sampling.ode_sample`
+
+```python
+nnx.diffusion.sampling.ode_sample(model: 'NNModel', shape: 'tuple[int, ...]', *, steps: 'int' = 50, solver: "Literal['euler', 'heun']" = 'euler', prediction: "Literal['velocity', 'x']" = 'velocity', t_eps: 'float' = 0.05, labels: 'Optional[torch.Tensor]' = None, null_label: 'Optional[int]' = None, guidance_scale: 'float' = 1.0, device: 'Optional[torch.device]' = None, generator: 'Optional[torch.Generator]' = None) -> 'torch.Tensor'
+```
+
+Integrate a flow-matching model's velocity from noise (``t = 0``) to data (``t = 1``).
+
+**Details**
+
+```text
+Starts from ``x ~ N(0, I)`` of ``shape`` and takes ``steps`` equal steps
+over ``t`` in ``[0, 1]``. ``solver="euler"`` calls the net once per step;
+``"heun"`` averages the slope at both ends of a step (two calls), except
+on the last step, which is an Euler step, so the net is never called at
+``t = 1``: ``2 * steps - 1`` calls in all. Classifier-free guidance
+doubles the calls.
+
+Args:
+    model: an :class:`NNModel` whose net was trained with
+        :func:`~nnx.diffusion.flow_matching_objective`: called as
+        ``net(x, t)``, or ``net(x, t, labels)`` when ``labels`` is
+        given, with ``t`` of shape ``(B,)``. Its return value is read
+        through the model's batch adapter's ``output()``.
+    shape: the tensor shape to generate, e.g. ``(256, 2)``.
+    steps: the number of steps (at least 1).
+    solver: ``"euler"`` or ``"heun"``.
+    prediction: what the net predicts, as in training: ``"velocity"``
+        or ``"x"`` (the clean sample, turned into the velocity
+        ``(out - x) / (1 - t)`` with ``1 - t`` clamped to at least
+        ``t_eps``).
+    t_eps: the clamp of ``1 - t`` for ``prediction="x"``.
+    labels: optional class labels, an int64 (or int32) tensor of shape
+        ``(shape[0],)``, for a class-conditional net.
+    null_label: the label id the net was trained to read as "no label"
+        (``flow_matching_objective(null_label=...)``); needed for
+        guidance.
+    guidance_scale: classifier-free guidance weight ``w``: the velocity
+        is ``v_null + w * (v_label - v_null)``. ``1.0`` (the default)
+        uses the conditional velocity alone, with one net call.
+    device: target device. Defaults to ``model.device``.
+    generator: optional ``torch.Generator`` for the starting noise, on
+        ``device``.
+
+Returns:
+    A tensor of shape ``shape`` in the net's floating dtype.
 ```
 
 

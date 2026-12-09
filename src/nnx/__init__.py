@@ -77,6 +77,7 @@ from .diffusion import (
     diffusion_objective,
     diffusion_train_step_factory,
     flow_matching_objective,
+    ode_sample,
     sample,
 )
 from .ema import EMACallback, EMATeacher, MomentumSchedule
@@ -569,6 +570,7 @@ __all__ = [
     "flow_matching_objective",
     "FlowMatchingObjective",
     "TimeSampler",
+    "ode_sample",
     "sample",
     # Training paradigms
     "paradigms",
