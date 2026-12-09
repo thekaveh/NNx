@@ -293,13 +293,13 @@ def decide_result(
             )
         policy._check(tuple(question.option_ids), cast(str, model_id), "probabilities", None)
     context = {"question": question.digest(), "provider": type(provider).__name__}
-    from .decisions.jobs import _check_results, _rows
+    from .decisions.jobs import check_results, input_rows
 
-    rows = _rows(inputs)  # None for a provider-specific input: its row count is the provider's
+    rows = input_rows(inputs)  # None for a provider-specific input: its row count is the provider's
     try:
         # Checked as DecisionJob checks an answer: one result of this
         # question per input row.
-        results = _check_results(question, provider.decide(question, inputs), rows, "provider.decide")
+        results = check_results(question, provider.decide(question, inputs), rows, "provider.decide")
     except UnsupportedCapability as error:
         return Err(BoundaryError("unsupported", where="provider.decide", context=context, cause=error))
     except InvalidDecisionResponse as error:  # before ProviderFailure: a malformed Jev answer is both
