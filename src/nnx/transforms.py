@@ -58,6 +58,7 @@ from typing import TYPE_CHECKING, Any, Literal, Optional
 from torch import nn
 
 from ._frozen import thaw_json
+from ._module_paths import WEIGHT_READING_PARENTS, registrations
 
 if TYPE_CHECKING:
     import torch
@@ -497,21 +498,17 @@ def _fresh_base(model: NNModel, *, dry_run: bool = False) -> NNModel:
 
 def _registration_paths(net: nn.Module) -> dict[int, list[str]]:
     """Every dotted path each module object is registered under."""
-    from .peft._targets import _registrations
-
     paths: dict[int, list[str]] = {}
-    for path, _, _, child in _registrations(net):
+    for path, _, _, child in registrations(net):
         paths.setdefault(id(child), []).append(path)
     return paths
 
 
 def _weight_reading_parents(net: nn.Module) -> dict[str, str]:
     """Paths whose parent reads the child's weight directly, with that parent's type."""
-    from .peft._targets import WEIGHT_READING_PARENTS, _registrations
-
     return {
         path: type(parent).__name__
-        for path, parent, _, _ in _registrations(net)
+        for path, parent, _, _ in registrations(net)
         if isinstance(parent, WEIGHT_READING_PARENTS)
     }
 
