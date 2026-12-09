@@ -46,7 +46,6 @@ from typing import Any, Optional, Union, cast
 import torch
 from torch import nn
 
-from .._artifacts import atomic_torch_save
 from .._validation import require_count
 from ..nn.net.transformer_layers import (
     MultiHeadCausalAttention,
@@ -56,7 +55,7 @@ from ..nn.net.transformer_layers import (
 )
 from ..nn.net.transformer_nn import TransformerNN
 from ._mode import inherit_training_mode
-from ._source import _refuse_shape_mismatch, _resolve_source_to_state_dict
+from ._source import _load_owned, _resolve_source_to_state_dict, _save_owned
 from .ia3 import IA3Linear
 from .lora import LoRALinear
 
@@ -293,8 +292,7 @@ def save_prefix_weights(tuner: PrefixTuner, path: Union[str, Path]) -> str:
         The path written, so calls can be chained.
     """
     sd = tuner.prefix_state_dict()
-    atomic_torch_save(sd, str(path))
-    return str(path)
+    return _save_owned(sd, path)
 
 
 def load_prefix_weights(tuner: PrefixTuner, source: Union[str, Path, dict]) -> int:
@@ -302,8 +300,9 @@ def load_prefix_weights(tuner: PrefixTuner, source: Union[str, Path, dict]) -> i
 
     Args:
         tuner: must already have the same prefix shape as the source
-            (same n_prefix, n_heads, head_dim, n_layers). Otherwise
-            ``load_state_dict`` will surface the mismatch.
+            (same n_prefix, n_heads, head_dim, n_layers). A wrong-shaped
+            prefix tensor raises a size-mismatch ``RuntimeError`` before
+            anything is copied.
         source: a path to a file produced by :func:`save_prefix_weights`,
             or a state-dict dict directly.
 
@@ -316,11 +315,7 @@ def load_prefix_weights(tuner: PrefixTuner, source: Union[str, Path, dict]) -> i
     # overwrite the frozen base.
     owned = tuner._owned_keys()
     sd = {k: v for k, v in sd.items() if k in owned}
-    _refuse_shape_mismatch(tuner, sd, "load_prefix_weights")
-    result = tuner.load_state_dict(sd, strict=False)
-    # strict=False silently drops keys that don't exist on the tuner —
-    # subtract them so the return value counts tensors that landed.
-    return len(sd) - len(result.unexpected_keys)
+    return _load_owned(tuner, sd, "load_prefix_weights")
 
 
 def _prefix_patched_forward(

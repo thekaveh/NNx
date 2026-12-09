@@ -51,13 +51,12 @@ import torch
 from torch import nn
 from torch.nn.utils import parametrize
 
-from .._artifacts import atomic_torch_save
 from .._reparameterization import legacy_reparameterizations
 from .._validation import require_count, require_finite_real, shown
 from .._warnings import _warn_at_user_frame
 from ._mode import inherit_training_mode
 from ._ownership import owned_adapter_keys, select_owned
-from ._source import _refuse_shape_mismatch, _resolve_source_to_state_dict
+from ._source import _load_owned, _resolve_source_to_state_dict, _save_owned
 from ._targets import wrap_selected_linears
 
 
@@ -416,8 +415,7 @@ def save_lora_weights(module: nn.Module, path: Union[str, Path]) -> str:
     sd = OrderedDict(_lora_keys_only(module, module.state_dict()))
     # Recorded as an attribute, not a key: every key stays a tensor and older readers load the file unchanged.
     setattr(sd, _LORA_METADATA_ATTR, _lora_metadata(module))
-    atomic_torch_save(sd, str(path))
-    return str(path)
+    return _save_owned(sd, path)
 
 
 def load_lora_weights(module: nn.Module, source: Union[str, Path, dict]) -> int:
@@ -468,12 +466,7 @@ def load_lora_weights(module: nn.Module, source: Union[str, Path, dict]) -> int:
             UserWarning,
             once_per_location=True,
         )
-    _refuse_shape_mismatch(module, sd, "load_lora_weights")
-    result = module.load_state_dict(sd, strict=False)
-    # strict=False silently drops keys that don't exist on the module
-    # (e.g. loading into an un-adapted model) — subtract them so the
-    # return value is the number of tensors that actually landed.
-    return len(sd) - len(result.unexpected_keys)
+    return _load_owned(module, sd, "load_lora_weights")
 
 
 def _weight_rewrite_problem(base: nn.Linear) -> str | None:

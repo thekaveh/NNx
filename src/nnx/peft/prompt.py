@@ -41,11 +41,10 @@ from typing import Union
 import torch
 from torch import nn
 
-from .._artifacts import atomic_torch_save
 from .._validation import require_count
 from ..nn.net.transformer_nn import TransformerNN
 from ._mode import inherit_training_mode
-from ._source import _resolve_source_to_state_dict
+from ._source import _load_owned, _resolve_source_to_state_dict, _save_owned
 
 
 class PromptTuner(nn.Module):
@@ -191,8 +190,7 @@ def save_prompt_weights(tuner: PromptTuner, path: Union[str, Path]) -> str:
         The path written, so calls can be chained.
     """
     sd = tuner.prompt_state_dict()
-    atomic_torch_save(sd, str(path))
-    return str(path)
+    return _save_owned(sd, path)
 
 
 def load_prompt_weights(tuner: PromptTuner, source: Union[str, Path, dict]) -> int:
@@ -200,8 +198,9 @@ def load_prompt_weights(tuner: PromptTuner, source: Union[str, Path, dict]) -> i
 
     Args:
         tuner: must already have the same prompt shape as the source
-            (same n_prompt_tokens, d_model). A shape mismatch is
-            surfaced by ``load_state_dict``.
+            (same n_prompt_tokens, d_model). A wrong-shaped soft
+            prompt raises a size-mismatch ``RuntimeError`` before anything
+            is copied.
         source: a path to a file produced by :func:`save_prompt_weights`,
             or a state-dict dict directly.
 
@@ -212,7 +211,4 @@ def load_prompt_weights(tuner: PromptTuner, source: Union[str, Path, dict]) -> i
     # Allowlist from the tuner's own registration: a full checkpoint (or
     # colliding ``model.*`` keys) can never overwrite the frozen base.
     sd = {k: v for k, v in sd.items() if k in PromptTuner._OWNED_KEYS}
-    result = tuner.load_state_dict(sd, strict=False)
-    # strict=False silently drops keys that don't exist on the tuner —
-    # subtract them so the return value counts tensors that landed.
-    return len(sd) - len(result.unexpected_keys)
+    return _load_owned(tuner, sd, "load_prompt_weights")

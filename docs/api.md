@@ -15940,8 +15940,9 @@ Load prefix tensors into ``tuner`` from ``source``.
 ```text
 Args:
     tuner: must already have the same prefix shape as the source
-        (same n_prefix, n_heads, head_dim, n_layers). Otherwise
-        ``load_state_dict`` will surface the mismatch.
+        (same n_prefix, n_heads, head_dim, n_layers). A wrong-shaped
+        prefix tensor raises a size-mismatch ``RuntimeError`` before
+        anything is copied.
     source: a path to a file produced by :func:`save_prefix_weights`,
         or a state-dict dict directly.
 
@@ -16071,8 +16072,9 @@ Load the soft-prompt tensor into ``tuner`` from ``source``.
 ```text
 Args:
     tuner: must already have the same prompt shape as the source
-        (same n_prompt_tokens, d_model). A shape mismatch is
-        surfaced by ``load_state_dict``.
+        (same n_prompt_tokens, d_model). A wrong-shaped soft
+        prompt raises a size-mismatch ``RuntimeError`` before anything
+        is copied.
     source: a path to a file produced by :func:`save_prompt_weights`,
         or a state-dict dict directly.
 
