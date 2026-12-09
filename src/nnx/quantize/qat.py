@@ -42,11 +42,11 @@ from typing import TYPE_CHECKING, Optional
 
 from torch import nn
 
+from .._module_paths import joined_paths, listed_paths, registrations
 from .._optional import require
 from .._validation import require_count, shown
 from ..nn.callbacks import Callback
 from ..nn.nn_model import TrainStepFn, default_train_step
-from ..peft._targets import _MAX_LISTED_PATHS, _listed, _registrations
 from ..peft.dora import DoRALinear
 from ..transforms import QAT_TRANSFORM
 
@@ -142,11 +142,11 @@ def _refuse_bypassed_linears(net: nn.Module, groupsize: int) -> None:
     A Linear QAT swaps is one the 8da4w quantizer selects: an ``nn.Linear``
     whose ``in_features`` ``groupsize`` divides. A Linear it leaves alone is
     not refused. Every registration path is checked, so an aliased layer is
-    named wherever it is read, the first ``_MAX_LISTED_PATHS`` of them listed."""
+    named wherever it is read, the first ``nnx._module_paths.MAX_LISTED_PATHS`` of them listed."""
     dora_layers: list[str] = []
     read: list[str] = []
     never_called = fast_path = False
-    for path, parent, attr, child in _registrations(net):
+    for path, parent, attr, child in registrations(net):
         if not isinstance(child, nn.Linear) or child.in_features % groupsize:
             continue
         if isinstance(parent, DoRALinear) and attr == "base":
@@ -160,7 +160,7 @@ def _refuse_bypassed_linears(net: nn.Module, groupsize: int) -> None:
             read.append(f"{path} (read by its parent TransformerEncoderLayer)")
             fast_path = True
     if dora_layers:
-        layers = f"layer {dora_layers[0]}" if len(dora_layers) == 1 else f"layers {_listed(dora_layers)}"
+        layers = f"layer {dora_layers[0]}" if len(dora_layers) == 1 else f"layers {listed_paths(dora_layers)}"
         raise TypeError(
             f"QAT cannot prepare the base of the DoRA {layers}: DoRA reads its base's weight and never calls the "
             "base, so it would bypass the fake-quantized layer QAT swaps in and fail on the converted one. Use "
@@ -180,8 +180,7 @@ def _refuse_bypassed_linears(net: nn.Module, groupsize: int) -> None:
             "weights directly, so the converted net's eval forward would fail"
         )
     if reasons:
-        extra = len(read) - _MAX_LISTED_PATHS
-        listed = ", ".join(read[:_MAX_LISTED_PATHS]) + (f", … and {extra} more" if extra > 0 else "")
+        listed = joined_paths(read)
         raise ValueError(f"QAT cannot prepare {listed}: {'; '.join(reasons)}. Nothing was modified.")
 
 
@@ -319,7 +318,7 @@ class QATLifecycleCallback(Callback):
             return
         net = ctx.model.net
         _refuse_bypassed_linears(net, self.groupsize)
-        slots = {(id(parent), attr): (parent, attr, child) for _, parent, attr, child in _registrations(net)}
+        slots = {(id(parent), attr): (parent, attr, child) for _, parent, attr, child in registrations(net)}
         before = [type(module) for module in net.modules()]
         self.quantizer.prepare(net)
         if [type(module) for module in net.modules()] == before:

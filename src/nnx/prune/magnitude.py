@@ -34,6 +34,7 @@ import torch
 import torch.nn.utils.prune as torch_prune
 from torch import nn
 
+from .._module_paths import WEIGHT_READING_PARENTS
 from .._reparameterization import weight_reparameterization
 from .._validation import require_finite_real, shown
 from ._select import _matched_linears, _patterns
@@ -182,8 +183,6 @@ def magnitude_prune(
         # The mask is applied by a forward pre-hook, which never runs when a
         # parent reads the Linear's weight directly (MultiheadAttention's
         # out_proj): its stale pruned weight breaks the second backward.
-        from ..peft._targets import WEIGHT_READING_PARENTS
-
         read_directly = [
             f"{name}.{child_name}" if name else child_name
             for name, parent in root.named_modules()

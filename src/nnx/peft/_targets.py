@@ -25,55 +25,19 @@ Internal; not part of the public API.
 from __future__ import annotations
 
 import fnmatch
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 
 from torch import nn
 
+from .._module_paths import MAX_LISTED_PATHS, WEIGHT_READING_PARENTS, listed_paths, registrations
 from ..seeding import _global_rng_state, _restore_rng_state
 
+# The old private names, kept for importers and pickles (moved to nnx._module_paths).
+_MAX_LISTED_PATHS = MAX_LISTED_PATHS
+_registrations = registrations
+_listed = listed_paths
+
 _Slot = tuple[int, str]
-_MAX_LISTED_PATHS = 10
-
-
-# Parents that read a child Linear's weight directly (MultiheadAttention's
-# out_proj; the Transformer layers' eval fast path over linear1 / linear2):
-# a wrapped or factorized child breaks them.
-WEIGHT_READING_PARENTS: tuple[type[nn.Module], ...] = (
-    nn.MultiheadAttention,
-    nn.TransformerEncoderLayer,
-    nn.TransformerDecoderLayer,
-)
-
-
-def _registrations(root: nn.Module) -> Iterator[tuple[str, nn.Module, str, nn.Module]]:
-    """Yield ``(path, parent, attr, child)`` for every registration path.
-
-    Unlike ``named_modules()`` repeated objects are not skipped; a module
-    already on the current ancestor chain is reported but not descended
-    into, so a cyclic registration cannot recurse forever. The number of
-    paths equals the number of distinct routes to each module, which is
-    linear for ordinary sharing (e.g. one block repeated in a list).
-    """
-    ancestors = {id(root)}
-
-    def walk(module: nn.Module, prefix: str) -> Iterator[tuple[str, nn.Module, str, nn.Module]]:
-        for attr, child in module._modules.items():
-            if child is None:
-                continue
-            path = f"{prefix}.{attr}" if prefix else attr
-            yield path, module, attr, child
-            if id(child) not in ancestors:
-                ancestors.add(id(child))
-                yield from walk(child, path)
-                ancestors.discard(id(child))
-
-    yield from walk(root, "")
-
-
-def _listed(paths: list[str]) -> str:
-    shown = ", ".join(paths[:_MAX_LISTED_PATHS])
-    extra = len(paths) - _MAX_LISTED_PATHS
-    return f"({shown}, … and {extra} more)" if extra > 0 else f"({shown})"
 
 
 def select_linear_slots(
@@ -101,7 +65,7 @@ def select_linear_slots(
     # slot -> (parent, every path reaching it); layer -> its slots.
     slots: dict[_Slot, tuple[nn.Module, list[str]]] = {}
     layer_slots: dict[int, list[_Slot]] = {}
-    for path, parent, attr, child in _registrations(module):
+    for path, parent, attr, child in registrations(module):
         if not isinstance(child, nn.Linear):
             continue
         slot = (id(parent), attr)
@@ -154,7 +118,7 @@ def select_linear_slots(
     if foreign:
         wrapper = type(slots[next(s for s in matched if isinstance(slots[s][0], refused))][0]).__name__
         raise ValueError(
-            f"{helper}: {_listed(foreign)} are the base of a {wrapper}, which reads its base's weight "
+            f"{helper}: {listed_paths(foreign)} are the base of a {wrapper}, which reads its base's weight "
             "directly; wrapping it would break that layer. Nothing was modified."
         )
     aliased: dict[int, list[str]] = {}
@@ -164,7 +128,7 @@ def select_linear_slots(
         if len(layer_slots[layer_id]) > 1:
             aliased[layer_id] = [path for other in layer_slots[layer_id] for path in slots[other][1]]
     if aliased:
-        groups = "; ".join(_listed(paths) for paths in aliased.values())
+        groups = "; ".join(listed_paths(paths) for paths in aliased.values())
         raise ValueError(
             f"{helper}: cannot wrap an nn.Linear registered under more than one name {groups}: wrapping "
             "one registration would split the shared layer into independent layers. Nothing was "

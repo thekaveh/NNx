@@ -1065,3 +1065,16 @@ def test_load_lora_weights_does_not_warn_for_a_plain_dict(recwarn):
     apply_lora_to(net, "layers.*", r=2, alpha=4.0)
     assert load_lora_weights(net, {k: v for k, v in net.state_dict().items() if k.endswith("lora_A")}) == 3
     assert not [w for w in recwarn if "records no LoRA settings" in str(w.message)]
+
+
+def test_the_moved_path_helpers_keep_their_old_names():
+    from nnx import _module_paths
+    from nnx.peft import _targets
+
+    assert _targets._registrations is _module_paths.registrations
+    assert _targets._listed is _module_paths.listed_paths
+    assert _targets._MAX_LISTED_PATHS == 10
+    assert _targets.WEIGHT_READING_PARENTS is _module_paths.WEIGHT_READING_PARENTS
+    paths = [f"p{i}" for i in range(12)]
+    assert _module_paths.listed_paths(paths).endswith("p9, … and 2 more)")
+    assert _module_paths.joined_paths(paths) == _module_paths.listed_paths(paths)[1:-1]
