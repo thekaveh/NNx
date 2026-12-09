@@ -160,3 +160,15 @@ def test_an_eager_net_around_a_scripted_submodule_still_names_its_own_unread_sta
             return self.head(self.inner(x))
 
     assert _unread_state_keys(_Wrapper().eval(), (torch.randn(2, 4),)) == ["unused"]
+
+
+def test_the_dropped_tensor_warning_is_given_on_every_export_at_the_callers_line(tmp_path):
+    """FEAT-084: one warning per export under the default filter, each at this file's line."""
+    model = _feed_forward()
+    model.net.register_buffer("class_prior", torch.tensor([0.25, 0.75]))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("default")
+        for _ in range(2):
+            model.to_onnx(str(tmp_path / "model.onnx"), torch.randn(2, 4), dynamic_batch=False)
+    dropped = [w for w in caught if "class_prior" in str(w.message)]
+    assert len(dropped) == 2 and all(w.filename == __file__ for w in dropped)

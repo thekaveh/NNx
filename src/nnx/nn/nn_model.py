@@ -12,7 +12,6 @@ import re
 import shutil
 import tempfile
 import uuid
-import warnings
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Sized
 from dataclasses import dataclass, field, replace
@@ -4555,11 +4554,10 @@ class NNModel(_HubMixinBase):
         if unread:
             # After the commit: a warnings-as-errors filter raises here, but the correct export is already in place.
             shown = ", ".join(unread[:5]) + (", ..." if len(unread) > 5 else "")
-            warnings.warn(
+            _warn_at_user_frame(
                 f"to_onnx(): the network's state holds {len(unread)} tensor(s) the forward pass never reads "
                 f"({shown}); the exported graph does not carry them",
                 UserWarning,
-                stacklevel=2,
             )
         return path
 

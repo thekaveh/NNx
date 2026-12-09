@@ -8,7 +8,6 @@ import json
 import os
 import shutil
 import tempfile
-import warnings
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -999,11 +998,9 @@ class NNRun:
             try:
                 return _journal_epoch_series(self.history, last_epoch)
             except (HistoryCorruptionError, OSError) as exc:
-                warnings.warn(
+                _warn_at_user_frame(
                     f"run {self.id}'s history journal is unreadable ({exc}); the chart shows only the "
                     f"{len(self.idps or [])} records in memory, and their oldest epoch may be partial",
-                    RuntimeWarning,
-                    stacklevel=3,
                 )
         epoch_buckets: dict[int, list[NNIterationDataPoint]] = defaultdict(list)
         for idp in cast(list[NNIterationDataPoint], self.idps or []):

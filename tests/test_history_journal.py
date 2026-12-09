@@ -1126,6 +1126,17 @@ def test_a_migration_flushes_once(tmp_path, monkeypatch):
     assert len(syncs) == 1  # not once per migrated epoch
 
 
+def test_the_unreadable_journal_warning_points_at_the_callers_line():
+    """FEAT-084: attributed to the user's call, not to NNRun._repr_html_."""
+    import shutil
+
+    run = _fit("model", HistoryJournal(retention=7, chunk_size=2))
+    shutil.rmtree(run.history)
+    with pytest.warns(RuntimeWarning, match="journal is unreadable") as caught:
+        run._repr_html_()
+    assert [w.filename for w in caught if "journal is unreadable" in str(w.message)] == [__file__]
+
+
 def test_the_chart_falls_back_to_the_window_when_the_journal_is_gone():
     import shutil
 
