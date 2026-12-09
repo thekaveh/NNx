@@ -53,6 +53,7 @@ import numpy as np
 from . import _atomic_io
 from ._artifacts import check_keys, file_digest
 from ._config import _canonical_json
+from ._frozen import thaw_json
 from ._json_depth import MAX_JSON_DEPTH, loads_within, too_deep
 from ._probability import CONTAINER_ITERATORS, class_labels
 from ._validation import require_count
@@ -287,12 +288,7 @@ def _freeze(value: Any) -> Any:
     return value
 
 
-def _thaw(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {key: _thaw(item) for key, item in value.items()}
-    if isinstance(value, tuple):
-        return [_thaw(item) for item in value]
-    return value
+_thaw = thaw_json
 
 
 @dataclass(frozen=True, eq=False)

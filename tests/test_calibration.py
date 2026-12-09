@@ -600,7 +600,7 @@ fit = module.fit_temperature(np.array([[2.0, 0.0]] * 3 + [[0.0, 2.0]]), np.array
 report = fit.require().report(np.array([[1.0, 0.0]]), np.array([0]), labels=("n", "p"), model_id="m", split_id="t")
 module.TemperatureCalibrator.from_json(fit.require().to_json())
 nnx_modules = sorted(name for name in sys.modules if name.split(".")[0] == "nnx")
-expected = ["nnx", "nnx._artifacts", "nnx._atomic_io", "nnx._config", "nnx._json_depth", "nnx._probability", "nnx._validation", "nnx.calibration"]
+expected = ["nnx", "nnx._artifacts", "nnx._atomic_io", "nnx._config", "nnx._frozen", "nnx._json_depth", "nnx._probability", "nnx._validation", "nnx.calibration"]
 assert nnx_modules == expected, nnx_modules
 heavy = sorted(name for name in sys.modules if name.split(".")[0] in {{"torch", "sklearn", "pandas"}})
 assert heavy == [], heavy
