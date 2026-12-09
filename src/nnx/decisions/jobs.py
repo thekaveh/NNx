@@ -78,11 +78,15 @@ from __future__ import annotations
 
 import asyncio
 import numbers
+import pickle
 import sys
 import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Optional, Union, cast
+
+import numpy as np
+import torch
 
 from .._validation import checked, require_count
 from ..abstention import AbstentionPolicy, AbstentionSchemaError
@@ -100,6 +104,7 @@ from .schema import (
     Score,
     ScoreResult,
     UnsupportedCapability,
+    question_from_state,
 )
 from .selective import decide
 
@@ -157,8 +162,6 @@ class JobError(DecisionError):
 
 
 def _round_trips(value: Any) -> bool:
-    import pickle
-
     try:
         pickle.loads(pickle.dumps(value))
     except Exception:
@@ -526,8 +529,6 @@ class DecisionJob:
 
 
 def _from_state(state: Mapping[str, Any]) -> DecisionJob:
-    from .schema import question_from_state
-
     if "ask" in state:
         policy = None
         if state.get("policy") is not None:
@@ -578,9 +579,6 @@ def _modality(state: Any) -> Optional[tuple[str, int]]:
     against, read from the state's :func:`_first` part, or ``None`` when NNx
     cannot tell: a provider-specific input or an empty batch (no row to
     tell it by, as in ``collect``), the provider's to judge."""
-    import numpy as np
-    import torch
-
     first = _first(state)
     if isinstance(first, (torch.Tensor, np.ndarray)) and getattr(first, "ndim", 0) >= 1:
         return "tensor", len(first)
@@ -611,9 +609,6 @@ def _one_value(state: Any) -> Optional[str]:
     0-d tensor / array (alone or as the first part of a tuple of several
     inputs) — else ``None``. NNx can tell its modality but it has no rows,
     so a provider without ``check()`` is refused it, never left to judge it."""
-    import numpy as np
-    import torch
-
     if isinstance(state, str):  # each character would be read as a row
         return "a job's state is a batch of inputs (a list of texts), not one str"
     first = _first(state)
