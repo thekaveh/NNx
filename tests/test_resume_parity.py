@@ -393,7 +393,6 @@ def test_a_named_save_walks_each_optimizer_topology_once(monkeypatch):
         schedulers={},
         factories={name: None for name in optimizers},
         hyperparameters={},
-        named=True,
     )
     walked: list[int] = []
     real_topology = nn_model._optimizer_topology
@@ -533,3 +532,16 @@ def test_a_stateful_resume_without_a_horizon_is_refused_before_the_schedule_is_b
                 .build()
             )
             Trainer(_model()).train(params=params, trainer_step_fn=_step)
+
+
+def test_single_or_named_is_derived_from_the_optimizer_names():
+    """FEAT-090: no flag; "" is NNModel.train's optimizer, any other name a Trainer's."""
+    net = _model().net
+    optimizer = torch.optim.SGD(net.parameters(), lr=0.1)
+    one = nn_model._Optimization(optimizers={"": optimizer}, schedulers={}, factories={"": None}, hyperparameters={})
+    named = nn_model._Optimization(
+        optimizers={"head": optimizer}, schedulers={}, factories={"head": None}, hyperparameters={}
+    )
+    assert not one.named and named.named
+    assert one.owner("") == "" and named.owner("head") == " for 'head'"
+    assert nn_model._owner("") == "" and nn_model._owner("head") == " for 'head'"

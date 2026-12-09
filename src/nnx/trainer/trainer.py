@@ -608,7 +608,7 @@ class Trainer:
         # a step function's updates are its own, so budgets are explicit.
         planned = planned_updates(train_loader, objective_window, params.n_epochs) if objective is not None else None
         scheduler_params = {name: params.schedulers.get(name, _DEFAULT_SCHEDULER_PARAMS) for name in optimizers}
-        _check_resume_horizons(params, scheduler_params, named=True)  # before any schedule refuses its own way
+        _check_resume_horizons(params, scheduler_params)  # before any schedule refuses its own way
         schedulers = {
             name: _monitored_plateau(
                 _build_scheduler(
@@ -686,7 +686,6 @@ class Trainer:
             schedulers=schedulers,
             factories=optimizer_factories,
             hyperparameters=hyperparameters,
-            named=True,
         )
         # #507/#536: from the restore until the first committed update a
         # failure hands the caller's model and RNG back, once (the resume's
