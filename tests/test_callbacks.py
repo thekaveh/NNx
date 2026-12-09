@@ -886,3 +886,18 @@ def test_warn_at_user_frame_passes_the_packages_it_is_told_to_skip():
         warnings.simplefilter("always")
         _warn_at_user_frame("past this module", UserWarning, skip=("nnx", __name__.split(".")[0]))
     assert len(caught) == 1 and caught[0].filename != __file__
+
+
+def test_warn_while_failing_warns_but_never_raises_under_an_error_filter():
+    """FEAT-083 (#507): a warning given while an error propagates never replaces it."""
+    import warnings
+
+    from nnx._warnings import _warn_while_failing
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _warn_while_failing("cleanup failed")
+    assert [(w.category, str(w.message)) for w in caught] == [(RuntimeWarning, "cleanup failed")]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _warn_while_failing("cleanup failed")  # dropped, not raised

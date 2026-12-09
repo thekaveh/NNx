@@ -49,7 +49,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional, Protocol, cast, runtime_checkable
 
 from ._validation import require_count, shown
-from ._warnings import _warn_at_user_frame
+from ._warnings import _warn_while_failing
 
 __all__ = [
     "COMPONENT_STATE_VERSION",
@@ -451,12 +451,9 @@ class ComponentRegistry:
                 except Exception as rollback_error:  # keep rolling the others back
                     failed.append(f"{name!r} ({type(rollback_error).__name__}: {rollback_error})")
             if failed:
-                try:  # an error filter (-W error) must not replace the original error either (#507)
-                    _warn_at_user_frame(
-                        f"component restore failed and could not roll back {', '.join(failed)}; "
-                        "their state is undefined",
-                    )
-                except Exception:
-                    pass
+                # an error filter (-W error) must not replace the original error either (#507)
+                _warn_while_failing(
+                    f"component restore failed and could not roll back {', '.join(failed)}; their state is undefined",
+                )
             raise
         return tuple(name for name, _, _, _ in plan.to_restore)

@@ -46,7 +46,7 @@ from .._scheduler_clock import (
 )
 from .._update_engine import UpdateEvent, gradients_finite, scale_in_place, scaler_step, warn_unowned_trainables
 from .._validation import is_sha256_hex
-from .._warnings import _warn_at_user_frame
+from .._warnings import _warn_at_user_frame, _warn_while_failing
 from ..compilation import CompileSpec, _CompileHolder, _CompileSession
 from ..components import _BUNDLE_ATTEMPT_PREFIX, ComponentRegistry, ComponentRestoreError, ResumeStatus
 from ..history import (
@@ -664,13 +664,11 @@ def _rollback_resume(
     try:
         net.load_state_dict(net_state)
     except Exception as error:
-        try:  # an error filter (-W error) must not replace the original error either (#507)
-            _warn_at_user_frame(
-                "the resume failed after its restore and the model could not be rolled back "
-                f"({type(error).__name__}: {error})",
-            )
-        except Exception:
-            pass
+        # an error filter (-W error) must not replace the original error either (#507)
+        _warn_while_failing(
+            "the resume failed after its restore and the model could not be rolled back "
+            f"({type(error).__name__}: {error})",
+        )
     finally:
         _restore_rng_state(rng_state, train_loader)
 
@@ -1516,22 +1514,18 @@ class _CallbackFinalizer:
 
         if exc is not None:
             for cleanup_error in cleanup_errors:
-                try:  # an error filter (-W error) must not replace the training error (#507)
-                    _warn_at_user_frame(
-                        f"on_train_end cleanup failed while handling {type(exc).__name__}: {cleanup_error}",
-                    )
-                except Exception:
-                    pass
+                # an error filter (-W error) must not replace the training error (#507)
+                _warn_while_failing(
+                    f"on_train_end cleanup failed while handling {type(exc).__name__}: {cleanup_error}",
+                )
             return False
 
         if cleanup_errors:
             for cleanup_error in cleanup_errors[1:]:
-                try:  # nor the first on_train_end error
-                    _warn_at_user_frame(
-                        f"additional on_train_end cleanup failed: {cleanup_error}",
-                    )
-                except Exception:
-                    pass
+                # nor the first on_train_end error
+                _warn_while_failing(
+                    f"additional on_train_end cleanup failed: {cleanup_error}",
+                )
             if self._keep_error:
                 self.error = cleanup_errors[0]
                 return False
@@ -2670,13 +2664,11 @@ def _with_attempt(
     try:
         recorder.complete()
     except Exception as record_error:  # the fit succeeded and is saved; do not lose it
-        try:  # an error filter (-W error) must not lose the saved run either
-            _warn_at_user_frame(
-                f"run {run.id} trained and saved, but its attempt could not be recorded as completed "
-                f"({record_error}); attempt.json still reads 'running'",
-            )
-        except Exception:
-            pass
+        # an error filter (-W error) must not lose the saved run either
+        _warn_while_failing(
+            f"run {run.id} trained and saved, but its attempt could not be recorded as completed "
+            f"({record_error}); attempt.json still reads 'running'",
+        )
     return result.with_provenance(recorder.record)
 
 
