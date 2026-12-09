@@ -12,12 +12,11 @@ from typing import TYPE_CHECKING, Union
 from torch import nn
 
 from .._optional import require
+from ._common import module_of
 
 if TYPE_CHECKING:
     import plotly.graph_objects as go
 
-
-if TYPE_CHECKING:
     from ..nn.nn_model import NNModel
 
 
@@ -48,10 +47,7 @@ def gradient_flow(model: Union[nn.Module, NNModel]) -> go.Figure:
             this function.
     """
     go = require("plotly.graph_objects", "nnx.viz.gradient_flow")
-    from ..nn.nn_model import NNModel
-
-    if isinstance(model, NNModel):
-        model = model.net
+    model = module_of(model)
 
     names: list[str] = []
     norms: list[float] = []

@@ -19,12 +19,14 @@ import torch
 from torch import nn
 
 from .._optional import require
+from ..models import KeywordInputs, default_batch_adapter
+from ..nn.nn_model import NNModel, _to_device
+from ..peft.dora import _tool_hooks
 from ..seeding import _global_rng_kept
+from ..utils import _capture_training_modes, _restore_training_modes
 
 if TYPE_CHECKING:
     from torchinfo import ModelStatistics
-
-    from ..nn.nn_model import NNModel
 
 
 def summary(
@@ -74,15 +76,10 @@ def summary(
     """
     _ti_summary = require("torchinfo", "nnx.viz.summary").summary
     # Accept NNModel directly — unwrap to .net so callers don't have to.
-    # Local import to avoid a circular import at package init time.
-    from ..nn.nn_model import NNModel
-
     adapter = None
     if isinstance(model, NNModel):
         adapter = getattr(model, "_batch_adapter", None)
         model = model.net
-
-    from ..models import KeywordInputs, default_batch_adapter
 
     kwargs: dict[str, Any] = {}
     if batch is not None:
@@ -107,9 +104,6 @@ def summary(
         input_data = _placed(input_data, tensor.device)
         kwargs = _placed(kwargs, tensor.device)
 
-    from ..peft.dora import _tool_hooks
-    from ..utils import _capture_training_modes, _restore_training_modes
-
     training_modes = _capture_training_modes(model)
     try:
         # torchinfo hooks every submodule for this one pass, a DoRA base included,
@@ -123,8 +117,6 @@ def summary(
 def _placed(value: Any, device: torch.device) -> Any:
     """``value`` with every tensor (or anything with ``.to``, e.g. a graph
     batch) in it, through lists, tuples and dicts, on ``device``."""
-    from ..nn.nn_model import _to_device
-
     if isinstance(value, dict):
         return {name: _placed(item, device) for name, item in value.items()}
     if isinstance(value, (list, tuple)):
