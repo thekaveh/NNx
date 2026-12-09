@@ -70,18 +70,21 @@ from typing import Any, Optional, Union
 import numpy as np
 import torch
 
-from .._artifacts import check_keys, read_jsonl, write_jsonl
+from .._artifacts import atomic_write, check_keys, parse_json, read_jsonl, read_text, write_jsonl
 from .._confusion import ConfusionCounts
 from .._frozen import FrozenMapping
 from .._json_depth import MAX_JSON_DEPTH, too_deep
 from .._probability import brier_terms, nll_terms
 from .._validation import checked, require_count, required_text
 from ..abstention import AbstentionPolicy, AbstentionSchemaError
+from ..calibration import _bins as calibration_bins
+from ..calibration import expected_calibration_error
 from .providers import _synchronous
 from .schema import (
     PROBABILITY_TOLERANCE,
     Boolean,
     Choice,
+    ChoiceResult,
     DecisionError,
     InvalidDecisionRequest,
     InvalidDecisionResponse,
@@ -230,8 +233,6 @@ def _fingerprint(value: Any) -> str:
     Anything else — a text without a UTF-8 encoding (a lone surrogate)
     included — has no stable digest: the caller must name the derived sample
     (``id=``)."""
-    import numpy as np
-
     if isinstance(value, str):
         try:
             encoded = value.encode("utf-8")
@@ -247,7 +248,7 @@ def _fingerprint(value: Any) -> str:
     if hasattr(value, "detach") and hasattr(value, "dtype"):  # a tensor
         tensor = value.detach().cpu().contiguous()
         header = f"tensor:{tensor.dtype}:{tuple(tensor.shape)}:".encode()
-        raw = tensor.reshape(-1).view(_byte_dtype()).numpy().tobytes() if tensor.numel() else b""
+        raw = tensor.reshape(-1).view(torch.uint8).numpy().tobytes() if tensor.numel() else b""
         return hashlib.sha256(header + raw).hexdigest()
     if isinstance(value, np.ndarray) and value.dtype != object:
         array = np.ascontiguousarray(value)
@@ -261,12 +262,6 @@ def _fingerprint(value: Any) -> str:
             f"an input of type {type(value).__name__} has no stable digest to derive a sample id from; pass id="
         ) from error
     return hashlib.sha256(f"json:{text}".encode()).hexdigest()
-
-
-def _byte_dtype() -> Any:
-    import torch
-
-    return torch.uint8
 
 
 def _derived(sample: Sample, kind: str, id: Optional[str] = None, **changes: Any) -> Sample:
@@ -621,8 +616,6 @@ def _batch_input(inputs: list[Any]) -> Any:
         return tuple(_batch_input(list(part)) for part in zip(*inputs, strict=True))
     if isinstance(first, torch.Tensor):
         return torch.stack(inputs)
-    import numpy as np
-
     if isinstance(first, np.ndarray):
         return np.stack(inputs)
     return list(inputs)
@@ -786,8 +779,6 @@ def collect(
 def _modality(inputs: Any) -> Optional[str]:
     """``"text"`` for a list of strings, ``"tensor"`` for a tensor or an
     array (the first part of several inputs), else ``None``: unknown."""
-    import numpy as np
-
     first = inputs[0] if isinstance(inputs, tuple) and inputs else inputs
     if isinstance(first, list) and first and all(isinstance(item, str) for item in first):
         return "text"
@@ -931,10 +922,6 @@ def _brier(rows: Sequence[_Row]) -> float:
 def _bins(rows: Sequence[_Row], n_bins: int) -> tuple[Any, ...]:
     """The calibration module's own reliability bins over each row's top-1
     confidence and correctness (rows may have different option counts)."""
-    import numpy as np
-
-    from ..calibration import _bins as calibration_bins
-
     confidence = np.array([row.probabilities[row.top] for row in rows], dtype=np.float64).reshape(-1, 1)
     p = np.concatenate([confidence, 1.0 - confidence], axis=1)
     correct = np.array([0 if row.correct else 1 for row in rows], dtype=np.int64)
@@ -1107,8 +1094,6 @@ def _metrics(
     metrics["nll"] = MetricValue("nll", _nll(rows, epsilon), n) if n else MetricValue("nll", None, 0, empty)
     bins = _bins(rows, n_bins)
     if n:
-        from ..calibration import expected_calibration_error
-
         metrics["ece"] = MetricValue("ece", expected_calibration_error(bins), n)
     else:
         metrics["ece"] = MetricValue("ece", None, 0, empty)
@@ -1123,8 +1108,6 @@ def _selective(rows: Sequence[_Row], policy: Any, model_id: Optional[str]) -> di
             "selective_coverage": MetricValue("selective_coverage", None, len(rows), reason),
             "selective_risk": MetricValue("selective_risk", None, 0, reason),
         }
-    from .schema import ChoiceResult
-
     if not rows:  # an empty slice (no held-out sample): not the policy's fault
         return {
             "selective_coverage": MetricValue("selective_coverage", None, 0, "no eligible rows"),
@@ -1415,8 +1398,6 @@ def bootstrap_interval(
     a drawn unit comes along — with ``numpy.random.default_rng(seed)``. The
     bounds are resampled values (no interpolation); a non-finite bound (an
     exact NLL of ``+inf``) flags the interval degenerate."""
-    import numpy as np
-
     if metric not in (*_STATISTICS, "nll"):
         raise BenchmarkError(f"bootstrap_interval() covers accuracy, macro_f1, nll and brier, not {metric!r}")
     _count(seed, "seed", minimum=0)
@@ -1596,15 +1577,11 @@ class BenchmarkReport:
     def save(self, path: Union[str, os.PathLike[str]]) -> None:
         """Write the JSON report atomically (serialized first: a report that
         cannot be written never replaces an existing file)."""
-        from .._artifacts import atomic_write
-
         atomic_write(path, self.to_json())
 
     @staticmethod
     def load_state(path: Union[str, os.PathLike[str]]) -> dict[str, Any]:
         """A saved report's JSON state (for :func:`compare_reports`)."""
-
-        from .._artifacts import parse_json, read_text
 
         try:
             state = parse_json(read_text(path, "report", BenchmarkError), "report", BenchmarkError)
