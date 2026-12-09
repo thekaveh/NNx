@@ -693,3 +693,18 @@ def test_alpha_1_with_a_declared_task_keeps_its_extra_metrics():
         "kd", student, teacher, tasks.X, tasks.MIXED, alpha=1.0, extra_metrics={"x": lambda y, p: 0.5}
     )
     assert "x" in record.extra
+
+
+def test_kd_objective_moved_but_keeps_its_import_paths():
+    import pickle
+
+    import nnx
+    import nnx.objectives as objectives
+    from nnx.paradigms import kd_objective as module
+
+    assert objectives.KDObjective is module.KDObjective is nnx.KDObjective
+    assert objectives.kd_objective is module.kd_objective is nnx.kd_objective
+    # A pickle written before the move names the class nnx.objectives.KDObjective.
+    assert pickle.loads(b"\x80\x02cnnx.objectives\nKDObjective\n.") is module.KDObjective
+    with pytest.raises(AttributeError):
+        objectives.no_such_name  # noqa: B018
