@@ -1850,3 +1850,11 @@ def test_observations_from_runs_builds_one_observation_per_run_through_one_helpe
     monkeypatch.setattr(module, "_observation", fake)
     out = module.observations_from_runs(["a", "b"], metric=module.Metric("loss", "minimize"))
     assert out == ["a", "b"] and seen[0][1:] == seen[1][1:]
+
+
+def test_a_run_yaml_that_is_not_a_mapping_is_a_malformed_run(tmp_path):
+    run_dir = tmp_path / "runs" / ("a" * 32)
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.yaml").write_text("- 1\n- 2\n", encoding="utf-8")
+    with pytest.raises(ComparisonError, match="malformed run.yaml for run a{32}"):
+        observations_from_runs(["a" * 32], metric=LOSS, root=str(tmp_path))

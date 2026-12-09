@@ -145,6 +145,7 @@ from .params.nn_run import (
     _discard_export_dir,
     _may_name_best_pointer,
     _print_run_saved,
+    _read_run_yaml,
     _recorded_attempt_token,
     _reserve_export_dir,
     _resolve_run_id,
@@ -2997,8 +2998,7 @@ def _source_hyperparameters(
     its parent's values while recording changed ones, so its ``run.yaml``
     is no record of what trained. The check is then skipped."""
     try:
-        with open(os.path.join(_runs_root(), _validate_run_id(run_id), "run.yaml"), encoding="utf-8") as handle:
-            rep = yaml.safe_load(handle)
+        rep = _read_run_yaml(os.path.join(_runs_root(), _validate_run_id(run_id)))
         if set(schedulers) != {""}:
             from ..trainer.params import NNTrainerParams
 

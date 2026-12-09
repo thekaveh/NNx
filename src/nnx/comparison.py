@@ -52,7 +52,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from fractions import Fraction
-from typing import Any, Optional, Union, cast
+from typing import Any, Optional, Union
 
 from ._artifacts import atomic_write, check_keys, parse_json, read_text
 from ._validation import required_text
@@ -1024,7 +1024,9 @@ def _resume_mode(run_path: str, run_id: str) -> Optional[str]:
     an unknown mode, is refused: the run's procedure would be unknown."""
     import yaml
 
-    path = os.path.join(run_path, "metadata.yaml")
+    from .history import _METADATA_YAML
+
+    path = os.path.join(run_path, _METADATA_YAML)
     if not os.path.isfile(path):
         return None
     try:
@@ -1427,19 +1429,18 @@ def _read_run_state(run_id: str, root: Optional[str]) -> tuple[Mapping[str, Any]
     """A run's ``run.yaml`` and its directory."""
     import yaml
 
-    from .nn.params.nn_run import _runs_root, _validate_run_id
+    from .nn.params.nn_run import _MalformedRunYaml, _read_run_yaml, _runs_root, _validate_run_id
 
     try:
         run_path = os.path.join(_runs_root(root), _validate_run_id(run_id))
     except (TypeError, ValueError) as error:
         raise ComparisonError(f"not a run id: {run_id!r} ({error})") from error
     try:
-        with open(os.path.join(run_path, "run.yaml"), encoding="utf-8") as handle:
-            run_state = yaml.safe_load(handle)
+        run_state = _read_run_yaml(run_path)
+    except _MalformedRunYaml:
+        raise ComparisonError(f"malformed run.yaml for run {run_id}") from None
     except (OSError, ValueError, yaml.YAMLError) as error:
         raise ComparisonError(f"run {run_id}: run.yaml is missing or unreadable: {error}") from error
-    if not isinstance(run_state, Mapping):
-        raise ComparisonError(f"malformed run.yaml for run {run_id}")
     for section in ("model", "train", "trainer"):
         if run_state.get(section) is not None and not isinstance(run_state[section], Mapping):
             raise ComparisonError(f"malformed run.yaml for run {run_id}: {section!r} is not a mapping")
@@ -1454,11 +1455,10 @@ def _read_run(
     filtered), whether that epoch is known, and its directory. Under the
     history protocol LAST commits the history, and the attempt record names
     LAST's epoch: no checkpoint is read."""
-    import pandas as pd
 
-    from .history import _own_records, has_journal
+    from .history import _IDPS_CSV, _own_records, has_journal
     from .nn.params.nn_iteration_data_point import NNIterationDataPoint
-    from .nn.params.nn_run import _HISTORY_PROTOCOL_FILE
+    from .nn.params.nn_run import _HISTORY_PROTOCOL_FILE, _read_idps_frame
 
     files = {} if files is None else files
     run_state, run_path = _cached_state(files, run_id, root)
@@ -1488,17 +1488,16 @@ def _read_run(
         idps = list(last_records.values())
         recorded = _recorded_names(idps)  # the journal keeps a NaN as NaN
     else:
-        csv_path = os.path.join(run_path, "idps.csv")
+        csv_path = os.path.join(run_path, _IDPS_CSV)
         try:
-            # round_trip: the default parser misreads about one float in five by one ULP.
-            frame = pd.read_csv(csv_path, float_precision=cast(Any, "round_trip")) if os.path.isfile(csv_path) else None
-            rows = [] if frame is None else frame.to_dict(orient="records")
+            # A run without idps.csv reads as an empty history (#522).
+            rows, columns = _read_idps_frame(csv_path) if os.path.isfile(csv_path) else ([], ())
             last_rows: dict[Any, Any] = {}
             for row in rows:  # only each epoch's last record is ever read
                 last_rows[row.get("epoch_idx")] = row
             idps = [NNIterationDataPoint.from_state(row) for row in last_rows.values()]
             # A NaN cell is read back as missing, but its column still names the value.
-            recorded = _recorded_names(idps, () if frame is None else frame.columns)
+            recorded = _recorded_names(idps, columns)
         except Exception as error:  # an empty or damaged history is not an empty one
             raise ComparisonError(f"run {run_id}: malformed idps.csv: {type(error).__name__}: {error}") from error
     return run_state, idps, recorded, provenance, committed, known, run_path

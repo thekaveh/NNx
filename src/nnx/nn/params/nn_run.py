@@ -27,6 +27,9 @@ from ..._warnings import _warn_at_user_frame
 from ...compilation import CompileRecord
 from ...components import ResumeStatus
 from ...history import (
+    _IDPS_CSV,
+    _METADATA_YAML,
+    _RUN_YAML,
     _SERIES,
     HISTORY_DIR,
     HistoryCorruptionError,
@@ -430,7 +433,7 @@ def _is_run_entry(runs_root: str, entry: str) -> bool:
     except ValueError:
         return False  # no reader opens it by this name (glob characters; a Windows alias on Windows)
     run_path = os.path.join(runs_root, entry)
-    return os.path.isdir(run_path) and os.path.isfile(os.path.join(run_path, "run.yaml"))
+    return os.path.isdir(run_path) and os.path.isfile(os.path.join(run_path, _RUN_YAML))
 
 
 def _read_run_idps(run_path: str) -> list[NNIterationDataPoint]:
@@ -439,7 +442,7 @@ def _read_run_idps(run_path: str) -> list[NNIterationDataPoint]:
     interrupt during its first save, after ``run.yaml`` and before
     ``idps.csv``, committed nothing (#522). Without the file, any other run
     is malformed. Shared by ``NNRun.load`` and ``nnx.history``."""
-    csv_path = os.path.join(run_path, "idps.csv")
+    csv_path = os.path.join(run_path, _IDPS_CSV)
     if not os.path.lexists(csv_path) and _uncommitted(run_path):
         return []
     return _read_idps_csv(csv_path)
@@ -450,6 +453,36 @@ def _idps_csv_text(idps: list[NNIterationDataPoint]) -> str:
     return pd.json_normalize(data=[idp.state() for idp in idps]).to_csv()
 
 
+class _MalformedRunYaml(ValueError):
+    """A ``run.yaml`` that does not hold a mapping (:func:`_read_run_yaml`)."""
+
+
+def _read_run_yaml(run_path: str) -> dict[str, Any]:
+    """The mapping the run at ``run_path`` records in ``run.yaml``. Read with
+    ``yaml.safe_load``, never FullLoader: a tampered file must not build
+    Python objects through ``!!python/object`` tags. A missing or unreadable
+    file raises ``OSError``, malformed YAML ``yaml.YAMLError``, and anything
+    but a mapping (an empty file loads as ``None``) :class:`_MalformedRunYaml`,
+    naming the file."""
+    yaml_path = os.path.join(run_path, _RUN_YAML)
+    with open(yaml_path, encoding="utf-8") as f:
+        rep = yaml.safe_load(f)
+    if not isinstance(rep, dict):
+        raise _MalformedRunYaml(f"malformed run.yaml at {yaml_path}: expected a mapping, got {type(rep).__name__}")
+    return rep
+
+
+def _read_idps_frame(csv_path: str) -> tuple[list[dict[Any, Any]], tuple[str, ...]]:
+    """The rows of an ``idps.csv`` (one dict per row) and its column names,
+    floats parsed round-trip: ``to_csv`` writes each float's shortest
+    round-trip repr, and pandas' default parser misreads about one in five
+    by one ULP. Raises what ``pandas.read_csv`` raises."""
+    # "round_trip" is accepted by every supported pandas, though pandas 2.x
+    # leaves it out of the parameter's annotation.
+    frame = pd.read_csv(csv_path, float_precision=cast(Any, "round_trip"))
+    return frame.to_dict(orient="records"), tuple(str(column) for column in frame.columns)
+
+
 def _read_idps_csv(csv_path: str) -> list[NNIterationDataPoint]:
     """Every record of an ``idps.csv``, its floats parsed round-trip, so a
     loaded run's finite values equal the trained run's bit for bit
@@ -458,10 +491,7 @@ def _read_idps_csv(csv_path: str) -> list[NNIterationDataPoint]:
     back as absent: ``None``, a dropped ``extra`` / ``metrics`` key, or no
     record when every value was NaN."""
     try:
-        # "round_trip" is accepted by every supported pandas, though pandas 2.x
-        # leaves it out of the parameter's annotation.
-        frame = pd.read_csv(csv_path, float_precision=cast(Any, "round_trip"))
-        raw_idps = frame.to_dict(orient="records")
+        raw_idps, _ = _read_idps_frame(csv_path)
     except FileNotFoundError as e:
         # A committed or legacy run that lost its history (#522): name the file.
         raise ValueError(f"missing idps.csv at {csv_path}: {e.strerror}") from e
@@ -760,7 +790,7 @@ def _recorded_attempt_token(run_path: str) -> Optional[str]:
     """The attempt token the run at ``run_path`` records in its
     ``metadata.yaml`` (#553); ``None`` for a run recorded without one, or
     when unreadable."""
-    status = _load_resume_status(_read_metadata(os.path.join(run_path, "metadata.yaml")))
+    status = _load_resume_status(_read_metadata(os.path.join(run_path, _METADATA_YAML)))
     return None if status is None else status.attempt_token
 
 
@@ -1189,9 +1219,9 @@ class NNRun:
         run_path = os.path.join(runs_root, self.id)
         best_run_path = os.path.join(runs_root, _BEST_POINTER)
 
-        csv_path = os.path.join(run_path, "idps.csv")
-        yaml_path = os.path.join(run_path, "run.yaml")
-        metadata_path = os.path.join(run_path, "metadata.yaml")
+        csv_path = os.path.join(run_path, _IDPS_CSV)
+        yaml_path = os.path.join(run_path, _RUN_YAML)
+        metadata_path = os.path.join(run_path, _METADATA_YAML)
 
         if not os.path.exists(run_path):
             os.makedirs(run_path)
@@ -1330,24 +1360,9 @@ class NNRun:
             raise _no_best_pointer(root)
         id = resolved
         run_path = os.path.join(_runs_root(root), id)
-        yaml_path = os.path.join(run_path, "run.yaml")
+        yaml_path = os.path.join(run_path, _RUN_YAML)
 
-        with open(yaml_path, encoding="utf-8") as f:
-            # safe_load — never FullLoader. NNRun.state() is a plain dict
-            # of primitive types (strings / ints / floats / lists / nested
-            # dicts), so safe_load round-trips it losslessly. Using
-            # FullLoader would let a tampered or attacker-supplied
-            # run.yaml instantiate arbitrary Python objects via the
-            # `!!python/object/...` tag — defense-in-depth even though
-            # the file is normally application-written. Matches the
-            # safe_dump/safe_load pair the sibling metadata.yaml has
-            # always used (see seeding.py's "yaml.safe_load-compatible"
-            # comment for the metadata round-trip).
-            rep = yaml.safe_load(f)
-        if not isinstance(rep, dict):
-            # An empty / truncated-to-zero file safe_loads to None and
-            # would otherwise die on rep.get(...) with no file context.
-            raise ValueError(f"malformed run.yaml at {yaml_path}: expected a mapping, got {type(rep).__name__}")
+        rep = _read_run_yaml(run_path)
 
         journal = _JournalReader(os.path.join(run_path, HISTORY_DIR)) if has_journal(run_path) else None
         idps: list[NNIterationDataPoint] = []
@@ -1376,7 +1391,7 @@ class NNRun:
                 trainer = None
 
             model = NNModelParams.from_state(rep["model"])
-            metadata = _read_metadata(os.path.join(run_path, "metadata.yaml")) if sidecars else None
+            metadata = _read_metadata(os.path.join(run_path, _METADATA_YAML)) if sidecars else None
             return NNRun(
                 # resolve_from_state: a TRANSFORMER run's net params must
                 # come back as NNTransformerParams, not be downgraded to
