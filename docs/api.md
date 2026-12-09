@@ -16673,6 +16673,64 @@ nnx.quantize.qat.QATLifecycleCallback.checkpoint_transforms(self) -> 'tuple[NNCh
 Describe the completed conversion so checkpoint loaders can replay it.
 
 
+### 12.2. Calibration capture (`nnx.capture`)
+
+Inputs and their streaming statistics for every matched `nn.Linear`, over calibration batches: the data GPTQ, SparseGPT and Wanda start from.
+
+#### `nnx.capture.capture`
+
+```python
+nnx.capture.capture(model: 'Union[NNModel, nn.Module]', data: 'Any', targets: 'Union[str, Sequence[str]]' = ('blocks.*',), stats: 'Sequence[str]' = ('inputs', 'input_sq_sum', 'hessian'), max_batches: 'Optional[int]' = None) -> 'dict[str, InputStats]'
+```
+
+Record the inputs of every matched ``nn.Linear`` over calibration data.
+
+**Details**
+
+```text
+Args:
+    model: an :class:`~nnx.NNModel` (its ``net`` runs; each batch is read
+        as :meth:`~nnx.NNModel.predict` reads a loader batch and moved to
+        ``model.device``) or a bare ``nn.Module`` (a tensor batch is the
+        input; an ``(inputs, targets, ...)`` tuple's first item is; it
+        moves to the device of the module's first parameter).
+    data: one input batch as a tensor, or an iterable of batches (a
+        ``DataLoader``). Targets in a batch are ignored.
+    targets: fnmatch globs against the dotted paths of ``model.net``;
+        one string is one glob. Every ``nn.Linear`` (subclasses
+        included) one of whose registration paths matches is hooked,
+        once. The default selects every Linear under ``blocks``
+        (``TransformerNN``'s and ``ViTNN``'s blocks).
+    stats: which statistics to record, a non-empty subset of
+        :data:`STATS`; see the module docstring.
+    max_batches: stop after this many batches; ``None`` reads all of
+        ``data``.
+
+Returns:
+    ``{path: InputStats}`` in registration order.
+
+Raises:
+    TypeError: ``model`` is neither an ``NNModel`` nor an ``nn.Module``;
+        ``data`` is not a tensor or an iterable; ``targets`` or
+        ``stats`` holds a non-string; a bare module gets a batch that is
+        not a tensor or an ``(inputs, ...)`` tuple.
+    ValueError: an unknown, repeated or empty ``stats``; no Linear
+        matches ``targets``; ``max_batches`` is not an integer ``>= 1``;
+        ``data`` holds no batch; a matched Linear never ran in the
+        forward; an input is not finite (the message names the Linear
+        and the batch index).
+```
+
+
+#### `nnx.capture.InputStats`
+
+```python
+class nnx.capture.InputStats(n_rows: 'int', inputs: 'Optional[torch.Tensor]' = None, input_sq_sum: 'Optional[torch.Tensor]' = None, hessian: 'Optional[torch.Tensor]' = None) -> 'None'
+```
+
+What `capture` recorded for one ``nn.Linear``: the number of input rows it saw, and each requested statistic (``None`` when not requested).
+
+
 ## 13. Diffusion (`nnx.diffusion`)
 
 ### 13.1. Schedules and samplers

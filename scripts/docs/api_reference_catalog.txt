@@ -962,6 +962,14 @@ PTQ INT8 weight-only + QAT 8da4w via [`torchao`](https://github.com/pytorch/ao) 
 
 @api nnx.quantize.qat.QATLifecycleCallback
 
+### 12.2. Calibration capture (`nnx.capture`)
+
+Inputs and their streaming statistics for every matched `nn.Linear`, over calibration batches: the data GPTQ, SparseGPT and Wanda start from.
+
+@api nnx.capture.capture
+
+@api nnx.capture.InputStats
+
 ## 13. Diffusion (`nnx.diffusion`)
 
 ### 13.1. Schedules and samplers

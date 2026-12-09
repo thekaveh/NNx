@@ -33,6 +33,7 @@ from . import (
     benchmarking,
     bundles,
     calibration,
+    capture,
     comparison,
     compilation,
     components,
@@ -499,6 +500,8 @@ __all__ = [
     "preprocessing",
     # Fitted classifier calibration (FEAT-007)
     "calibration",
+    # Activation statistics over named Linears (FEAT-194)
+    "capture",
     # Abstention policies and risk-coverage evaluation (FEAT-008)
     "abstention",
     # Portable, data-only run bundles (FEAT-015)
