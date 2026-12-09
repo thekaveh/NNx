@@ -74,7 +74,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, NamedTuple, Optional, Union
 
 from . import _atomic_io
-from ._json_depth import MAX_JSON_DEPTH, too_deep
+from ._json_depth import MAX_JSON_DEPTH, loads_within
 from ._warnings import _warn_at_user_frame
 
 if TYPE_CHECKING:
@@ -188,14 +188,9 @@ def _loads(data: Union[str, bytes], what: str) -> Any:
     varies by version and stack size, and below it a deep value parsed."""
     # FIX-083: a deep journal.json raised a raw RecursionError, and a valid
     # manifest with a deep extra key was silently accepted.
-    deep = f"{what} is nested more than {MAX_JSON_DEPTH} levels deep"
-    try:
-        value = json.loads(data)
-    except RecursionError:  # past the parser's own limit
-        raise HistoryCorruptionError(deep) from None
-    if too_deep(value, MAX_JSON_DEPTH):
-        raise HistoryCorruptionError(deep)
-    return value
+    return loads_within(
+        data, lambda: HistoryCorruptionError(f"{what} is nested more than {MAX_JSON_DEPTH} levels deep")
+    )
 
 
 def _record(line: bytes, what: str) -> NNIterationDataPoint:
