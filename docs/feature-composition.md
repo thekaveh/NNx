@@ -17,7 +17,7 @@ cell reads *unverified*.
 
 | ID | Features | Profile | Expected | Status | Evidence |
 |---|---|---|---|---|---|
-| TC-01 | gradient accumulation + trailing partial window | cpu / fp32 / core | Steps only at window ends; a trailing partial window steps once at the epoch boundary. | **unverified** — no evidence report | `tests/test_pass2_f_series.py::test_f2_accumulate_grad_batches_steps_trailing_partial_cycle` |
+| TC-01 | gradient accumulation + trailing partial window | cpu / fp32 / core | Steps only at window ends; a trailing partial window steps once at the epoch boundary. | **unverified** — no evidence report | `tests/test_training_features.py::test_f2_accumulate_grad_batches_steps_trailing_partial_cycle` |
 | TC-02 | update cap + gradient accumulation + budgeted search | cpu / fp32 / optuna | An update cap of 2 with accumulate_grad_batches=3 allows no third committed step; a partial window is no update. | **unverified** — no evidence report | `tests/test_search.py::test_an_update_cap_binds_and_a_partial_window_is_no_update` |
 | TC-03 | early stopping + stateful resume | cpu / fp32 / core | A resumed run's restored patience stops training at the epoch the uninterrupted run stopped at. | **unverified** — no evidence report | `tests/test_component_resume.py::test_restored_patience_stops_at_the_uninterrupted_epoch` |
 | TC-04 | DDP + gradient accumulation + uneven ignore_index + validation | cpu / fp32 / torch.distributed gloo | Two ranks equal one process on the union batch (updates and globally weighted records). | **unverified** — no evidence report | `tests/test_ddp_adapter.py::test_two_ranks_match_the_global_batch_reference` |

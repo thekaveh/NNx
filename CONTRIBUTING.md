@@ -59,7 +59,7 @@ Useful env vars:
 
 1. **Open an issue first** for non-trivial changes — saves churn if the design is off. Tiny fixes can go straight to PR.
 2. **Branch from `develop`.** Name branches descriptively (`fix/...`, `feat/...`, `docs/...`, `refactor/...`).
-3. **Write tests.** Every PR that changes behavior should land with a focused test that fails before the change and passes after it. The existing `tests/test_*_series.py` files (organized by audit pass) are good models.
+3. **Write tests.** Every PR that changes behavior should land with a focused test that fails before the change and passes after it. Put the test in the module named after the code it covers (for example `tests/test_calibration.py`).
 4. **Keep PRs small.** One coherent change per PR is much easier to review than a sweeping mix.
 
 ## 3. What we care about
@@ -80,7 +80,7 @@ Useful env vars:
 
 ```bash
 uv run pytest -n logical --dist loadgroup  # full suite, on every CPU (pytest-xdist)
-uv run pytest tests/test_pass2_n_series.py::test_n7_evaluate_aggregates_across_batches
+uv run pytest tests/test_evaluate_regressions.py::test_n7_evaluate_aggregates_across_batches
 uv run pytest -k "graph"               # name filter
 uv run pytest -n logical --dist loadgroup --cov=nnx --cov-report=term-missing  # with coverage
 ```
