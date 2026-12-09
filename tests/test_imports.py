@@ -624,3 +624,21 @@ def test_nnx_decisions_imports_abstention_only_at_module_level():
                 if isinstance(node, ast.ImportFrom) and node.level == 2 and node.module == "abstention":
                     local.append(f"{path.name}:{node.lineno}")
     assert local == []
+
+
+def test_the_lazy_module_descriptor_lives_in_nnx_models_and_stays_importable_from_nn_model():
+    """FEAT-078: nn_model re-exports the descriptor code nnx.models now owns."""
+    import nnx.models as models
+    import nnx.nn.nn_model as nn_model
+
+    for name in (
+        "_resolve_net_descriptor",
+        "_descriptor_mismatch",
+        "_match_lazy_module",
+        "_saved_dtypes",
+        "_fits_state",
+        "_LazyReload",
+        "_LAZY_RELOAD",
+        "_LAZY_RULE",
+    ):
+        assert getattr(nn_model, name) is getattr(models, name), name
