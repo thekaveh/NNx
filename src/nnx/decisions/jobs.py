@@ -85,6 +85,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Optional, Union, cast
 
 from .._validation import checked, require_count
+from ..abstention import AbstentionPolicy, AbstentionSchemaError
 from .providers import _synchronous
 from .schema import (
     Boolean,
@@ -100,6 +101,7 @@ from .schema import (
     ScoreResult,
     UnsupportedCapability,
 )
+from .selective import decide
 
 __all__ = [
     "DecisionJob",
@@ -424,15 +426,12 @@ class DecisionJob:
         if not isinstance(id, str) or not id.strip():
             raise InvalidJob(f"a question id must be a non-empty string, got {id!r}")
         if policy is not None:
-            from ..abstention import AbstentionPolicy
-
             if not isinstance(policy, AbstentionPolicy):
                 raise InvalidJob(f"policy must be an nnx.abstention.AbstentionPolicy, got {type(policy).__name__}")
             if not isinstance(model_id, str) or not model_id:
                 raise InvalidJob("an abstention policy needs the model_id it was tuned for")
             if isinstance(question, Boolean):
                 raise InvalidJob("an abstention policy applies to a Choice or Score, not a Boolean")
-            from ..abstention import AbstentionSchemaError
 
             try:  # the checks abstention.decide makes on each answer, made before any call
                 policy._check(tuple(question.option_ids), model_id, "probabilities", None)
@@ -532,8 +531,6 @@ def _from_state(state: Mapping[str, Any]) -> DecisionJob:
     if "ask" in state:
         policy = None
         if state.get("policy") is not None:
-            from ..abstention import AbstentionPolicy
-
             policy = AbstentionPolicy.from_state(state["policy"])
         return DecisionJob.ask(
             question_from_state(state["question"]), id=state["ask"], policy=policy, model_id=state.get("model_id")
@@ -597,7 +594,7 @@ def _modality(state: Any) -> Optional[tuple[str, int]]:
     return None
 
 
-def _rows(state: Any) -> Optional[int]:
+def input_rows(state: Any) -> Optional[int]:
     """The input rows an answer to ``state`` holds one result for: the
     batch size of a modality NNx can tell, none for an empty batch (whatever
     it would hold), else ``None``: a provider-specific input's row count is
@@ -628,7 +625,7 @@ def _one_value(state: Any) -> Optional[str]:
     return None
 
 
-def _check_results(question: Any, results: Any, rows: Optional[int], label: str) -> tuple[DecisionResult, ...]:
+def check_results(question: Any, results: Any, rows: Optional[int], label: str) -> tuple[DecisionResult, ...]:
     """``results`` checked as ``question``'s answers: a sequence of decision
     results, one per input row (when ``rows`` is known), each carrying the
     question's digest, kind and options in order."""
@@ -662,6 +659,11 @@ class _Ready:
     ask: _Ask
     state: Any
     group: int  # the state's group: questions batch only within one state
+
+
+# Former private names, kept importable.
+_rows = input_rows
+_check_results = check_results
 
 
 class _Runner:
@@ -926,9 +928,9 @@ class _Runner:
         answers = list(answered)
         if len(answers) != len(chunk):
             raise InvalidDecisionResponse(f"the provider answered {len(answers)} of {len(chunk)} questions in one call")
-        rows = _rows(chunk[0].state)
+        rows = input_rows(chunk[0].state)
         return [
-            _check_results(item.ask.question, results, rows, f"question {item.ask.id!r}")
+            check_results(item.ask.question, results, rows, f"question {item.ask.id!r}")
             for item, results in zip(chunk, answers, strict=True)
         ]
 
@@ -969,8 +971,6 @@ class _Runner:
                 rows = tuple(RowOutcome("answered", result) for result in results)
                 self.answers[ask.id] = results
             else:
-                from ..abstention import decide
-
                 decisions = tuple(decide(result, ask.policy, model_id=cast(str, ask.model_id)) for result in results)
                 rows = tuple(
                     RowOutcome("answered" if d.outcome.status == "accepted" else "abstained", d.result, d)

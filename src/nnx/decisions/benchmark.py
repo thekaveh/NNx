@@ -76,6 +76,7 @@ from .._frozen import FrozenMapping
 from .._json_depth import MAX_JSON_DEPTH, too_deep
 from .._probability import brier_terms, nll_terms
 from .._validation import checked, require_count, required_text
+from ..abstention import AbstentionPolicy, AbstentionSchemaError
 from .providers import _synchronous
 from .schema import (
     PROBABILITY_TOLERANCE,
@@ -89,6 +90,7 @@ from .schema import (
     UnsupportedCapability,
     validate_response,
 )
+from .selective import decide
 
 __all__ = [
     "FORMAT",
@@ -1121,7 +1123,6 @@ def _selective(rows: Sequence[_Row], policy: Any, model_id: Optional[str]) -> di
             "selective_coverage": MetricValue("selective_coverage", None, len(rows), reason),
             "selective_risk": MetricValue("selective_risk", None, 0, reason),
         }
-    from ..abstention import AbstentionSchemaError, decide
     from .schema import ChoiceResult
 
     if not rows:  # an empty slice (no held-out sample): not the policy's fault
@@ -1274,8 +1275,6 @@ def evaluate(
     _check_epsilon(epsilon)
     _count(n_bins, "n_bins", minimum=1, maximum=10_000)
     if policy is not None:
-        from ..abstention import AbstentionPolicy
-
         if not isinstance(policy, AbstentionPolicy):
             raise BenchmarkError(f"policy must be an nnx.abstention.AbstentionPolicy, got {type(policy).__name__}")
         if policy.tuning_split_id == split:

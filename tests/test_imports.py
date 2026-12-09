@@ -605,3 +605,22 @@ def test_the_warning_helper_is_standard_library_only_and_imported_at_module_leve
                 if isinstance(node, ast.ImportFrom) and any(a.name == "_warn_at_user_frame" for a in node.names):
                     local.append(f"{path.relative_to(root)}:{node.lineno}")
     assert local == []
+
+
+def test_nnx_decisions_imports_abstention_only_at_module_level():
+    """FEAT-060: abstention.decide's body lives in nnx.decisions.selective, so
+    nnx.decisions imports nnx.abstention at module level, never in a function."""
+    import ast
+    import pathlib
+
+    import nnx.decisions
+
+    root = pathlib.Path(nnx.decisions.__file__).parent
+    local = []
+    for path in sorted(root.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for function in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+            for node in ast.walk(function):
+                if isinstance(node, ast.ImportFrom) and node.level == 2 and node.module == "abstention":
+                    local.append(f"{path.name}:{node.lineno}")
+    assert local == []
