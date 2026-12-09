@@ -19,7 +19,7 @@ export without spawning a long-lived viewer process.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Union
+from typing import Union
 
 import numpy as np
 import torch
@@ -27,10 +27,8 @@ from torch import nn
 
 from .._onnx import example_inputs, export_kwargs
 from .._optional import require, require_onnx
+from ..nn.nn_model import NNModel
 from ..utils import _capture_training_modes, _restore_training_modes
-
-if TYPE_CHECKING:
-    from ..nn.nn_model import NNModel
 
 
 def netron_export(
@@ -71,9 +69,6 @@ def netron_export(
             `onnx_export_unsupported` (graph classifiers, link
             predictors); nothing is written.
     """
-    # Local import to avoid a circular import at package init time.
-    from ..nn.nn_model import NNModel
-
     if isinstance(model, NNModel):
         net = model.net
         device = model.device
