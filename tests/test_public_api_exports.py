@@ -62,6 +62,7 @@ def test_specialized_public_facades_are_available_from_top_level():
         "calibration",
         "comparison",
         "compilation",
+        "conformal",
         "data_splits",
         "decisions",
         "distributed",
@@ -239,6 +240,23 @@ def test_abstention_api_is_public_and_complete():
     }
     assert expected <= set(abstention.__all__)
     assert all(getattr(abstention, name, None) is not None for name in abstention.__all__)
+
+
+def test_conformal_api_is_public_and_complete():
+    from nnx import conformal
+
+    expected = {
+        "fit_conformal_sets",
+        "ConformalSets",
+        "PredictionSets",
+        "conformal_rank",
+        "ConformalError",
+        "ConformalMismatchError",
+        "FORMAT",
+        "SCORES",
+    }
+    assert set(conformal.__all__) == expected
+    assert all(getattr(conformal, name, None) is not None for name in conformal.__all__)
 
 
 def test_plans_api_is_public_and_complete():

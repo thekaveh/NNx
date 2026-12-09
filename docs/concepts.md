@@ -5,7 +5,7 @@ This document explains the design decisions behind NNx: the architecture and the
 - Tier-1 (§7–§11): `finetune`, `peft`, `diffusion`, `paradigms`, `trainer`.
 - Tier-2 (§12, §15–§16): `quantize`, `prune`, `surgery`, `embeddings`, `interop`, `viz`, `generation`.
 - The inference branch: `decisions` (§17).
-- Evaluation and experiment tooling (§18–§29). It covers calibration, abstention, experiment plans, streaming prediction and run bundles. It also covers multi-seed comparison, ranking, graph and link tasks, `Result` values, compilation and benchmarks, and budgeted search.
+- Evaluation and experiment tooling (§18–§30). It covers calibration, abstention, experiment plans, streaming prediction and run bundles. It also covers multi-seed comparison, ranking, graph and link tasks, `Result` values, compilation and benchmarks, and budgeted search, and conformal prediction sets.
 
 Sections are ordered from most fundamental to most specialized. Read top-to-bottom on a first pass; jump by anchor for reference.
 
@@ -2664,9 +2664,10 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
   reload. Loading rejects a non-positive or non-finite temperature,
   duplicate labels, a missing model id and a calibration split equal to the
   train or test split.
-- **Scope.** Categorical temperature scaling only. Conformal guarantees,
-  vector / matrix scaling, provider-confidence calibration and online
-  adaptation are out of scope.
+- **Scope.** Categorical temperature scaling only. Vector / matrix
+  scaling, provider-confidence calibration and online adaptation are out
+  of scope. For a coverage guarantee, fit conformal prediction sets on a
+  calibrated view (§30).
 - **Dependencies.** The module's own imports are NumPy, the standard library
   and NumPy-only internal helpers. It imports none of its consumers
   (predictions, monitors, provenance, decisions). The NLL / Brier terms and
@@ -3949,3 +3950,55 @@ process group of more than one rank (`torchrun`), `search()` raises
 `RuntimeError` before loading or creating a study. No rank therefore runs a
 study of its own. Samplers keep their own limits. See
 [`examples/search_offline.py`](https://github.com/thekaveh/NNx/blob/main/examples/search_offline.py).
+
+## 30. Conformal prediction sets (`nnx.conformal`)
+
+A calibrated probability says how confident the model is. It does not
+promise how often the true label is among the labels you keep.
+Split-conformal prediction does: `nnx.conformal` fits a threshold on a
+held-out split and returns, for every new row, the **set** of labels whose
+score is within it. When the calibration rows and the new rows are
+exchangeable (drawn the same way, in any order), a set holds the true
+label with probability at least `1 - alpha`, on average over rows and
+calibration draws.
+
+```text
+conformal-split probabilities + targets ──► fit_conformal_sets(score=..., alpha=..., split_id=..., test_split_id=...)
+                                             └──► ConformalSets (nnx.conformal/1: qhat, rank, split ids)
+new probabilities ──► sets.predict(..., labels=..., model_id=...) ──► PredictionSets (sets, sizes, coverage(targets))
+```
+
+- **Scores.** `"lac"` scores a label `1 - p` (Sadinle, Lei & Wasserman
+  2019): the smallest sets on average. `"aps"` scores it by the probability
+  of the labels ranked above it plus a uniform share of its own (Romano,
+  Sesia & Candès 2020): sets grow on hard rows and shrink on easy ones, and
+  can be empty. APS draws its uniform number from `(seed, sample id)`, so a
+  row gets the same set in any batch; pass stable `sample_ids=`.
+- **The threshold.** `qhat` is the `k`-th smallest calibration score, with
+  `k = ceil((n + 1)(1 - alpha))` computed exactly. The expected coverage is
+  `k / (n + 1)` (`ConformalSets.expected_coverage`), between `1 - alpha`
+  and `1 - alpha + 1 / (n + 1)`. A split with `k > n` cannot reach the
+  level and is refused: `alpha=0.1` needs at least 9 rows.
+- **Marginal, not conditional.** The guarantee is an average over rows and
+  calibration draws. One class, or one unlucky calibration split, can be
+  covered less often.
+- **Split separation.** Fit on a split used neither for training nor for
+  the final test, and not on the split a temperature calibrator was fitted
+  on (§18). `test_split_id` is required, `split_id` must differ from it and
+  from `train_split_id`, and a `CalibratedPrediction` whose
+  `calibration_split_id` equals `split_id` is refused. Split ids are
+  declared, not verified (`"disjointness": "unverified"`).
+- **Inputs.** As for abstention (§19): a `CalibratedPrediction` with
+  `input_field=`, a categorical `PredictionResult` (scored in float64 from
+  its logits) or bare `(N, C)` probabilities with `labels=` and
+  `model_id=`. `predict` raises `ConformalMismatchError` for input whose
+  labels, model id, field or calibrator differ from the artifact's.
+- **Serialization.** `ConformalSets` is primitive JSON (`nnx.conformal/1`,
+  `to_json` / `save` / `load`). Its `id` is the SHA-256 of its canonical
+  state, and every `PredictionSets` carries it as `conformal_id`. Loading
+  refuses a `rank` that contradicts `n_calibration` and `alpha`.
+- **Scope.** Classification sets with LAC and APS. Regularized APS,
+  per-class (Mondrian) thresholds, conformalized quantile regression and
+  verified split disjointness are out of scope.
+- **Dependencies.** NumPy and the standard library only: importing
+  `nnx.conformal` imports no torch.
