@@ -273,19 +273,31 @@ def _unpack_preference_batch(batch) -> tuple[torch.Tensor, torch.Tensor, torch.T
     return p, c, r
 
 
+def _first_empty_row(ids: torch.Tensor, pad_token_id: Optional[int]) -> Optional[tuple[int, str]]:
+    """The first batch row of ``ids`` that holds no valid token, with the
+    reason as the refusals word it — ``"it is empty"`` without a
+    ``pad_token_id`` (every position counts, so only a zero-width batch
+    qualifies), else ``"every position is the pad id <pad_token_id>"`` —
+    or ``None`` when every row holds one."""
+    if pad_token_id is None:
+        counts = ids.new_full((ids.shape[0],), ids.shape[1])
+    else:
+        counts = (ids != pad_token_id).sum(dim=-1)
+    empty = (counts == 0).nonzero(as_tuple=False)
+    if not empty.numel():
+        return None
+    reason = "it is empty" if pad_token_id is None else f"every position is the pad id {pad_token_id}"
+    return int(empty[0, 0]), reason
+
+
 def _require_response_tokens(response_ids: torch.Tensor, pad_token_id: Optional[int], name: str) -> None:
     """Refuse a batch holding a response with no valid token: every position
     is the pad id (or the response is empty). Its log-prob would be exactly
     0 with no gradient, yet it would still enter the batch mean as a
     preference pair. Without ``pad_token_id`` every position counts."""
-    if pad_token_id is None:
-        counts = response_ids.new_full((response_ids.shape[0],), response_ids.shape[1])
-    else:
-        counts = (response_ids != pad_token_id).sum(dim=-1)
-    empty = (counts == 0).nonzero(as_tuple=False)
-    if empty.numel():
-        row = int(empty[0, 0])
-        reason = "it is empty" if pad_token_id is None else f"every position is the pad id {pad_token_id}"
+    found = _first_empty_row(response_ids, pad_token_id)
+    if found is not None:
+        row, reason = found
         raise ValueError(
             f"DPO {name} response of batch row {row} has no valid tokens ({reason}): its log-prob would be 0 "
             "with no gradient yet still count as a preference pair. Drop that row from the dataset."
@@ -296,14 +308,9 @@ def _require_prompt_tokens(prompt_ids: torch.Tensor, pad_token_id: Optional[int]
     """Refuse a prompt row with no valid token under ``prompt_packing``. Packed,
     its response would start at position 0 with no earlier logit to predict
     it from, and the first response token would be silently left unscored."""
-    if pad_token_id is None:
-        counts = prompt_ids.new_full((prompt_ids.shape[0],), prompt_ids.shape[1])
-    else:
-        counts = (prompt_ids != pad_token_id).sum(dim=-1)
-    empty = (counts == 0).nonzero(as_tuple=False)
-    if empty.numel():
-        row = int(empty[0, 0])
-        reason = "it is empty" if pad_token_id is None else f"every position is the pad id {pad_token_id}"
+    found = _first_empty_row(prompt_ids, pad_token_id)
+    if found is not None:
+        row, reason = found
         raise ValueError(
             f"DPO prompt of batch row {row} has no valid tokens ({reason}): with prompt_packing the response "
             "is placed right after the prompt, so it needs a prompt token to be predicted from. "

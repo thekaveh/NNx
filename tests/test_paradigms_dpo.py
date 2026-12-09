@@ -1339,3 +1339,11 @@ def test_dpo_objective_spec_omits_defaults():
         "pad_token_id": 1,
         "prompt_packing": False,
     }
+
+
+def test_first_empty_row_names_the_row_and_the_reason():
+    from nnx.paradigms.dpo import _first_empty_row
+
+    assert _first_empty_row(torch.tensor([[2, 3], [1, 1]]), 1) == (1, "every position is the pad id 1")
+    assert _first_empty_row(torch.tensor([[2, 3]]), 1) is None
+    assert _first_empty_row(torch.zeros(2, 0, dtype=torch.long), None) == (0, "it is empty")
