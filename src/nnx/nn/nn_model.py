@@ -31,6 +31,7 @@ from .._artifacts import file_digest, parse_json
 from .._confusion import LabelCounts, label_counts, label_kind, record_scores
 from .._json_depth import MAX_JSON_DEPTH
 from .._metrics import _resolve_metric_with_provenance, _resolve_scheduler_metric, classification_edp
+from .._onnx import example_inputs, export_accepts_dynamo, export_kwargs
 from .._optional import require, require_onnx, require_onnxscript
 from .._reparameterization import UNNAMED, legacy_reparameterized_paths, qualified_name
 from .._scheduler_clock import (
@@ -4451,25 +4452,7 @@ class NNModel(_HubMixinBase):
             # naming no extra: refuse first, with an ImportError that does.
             require_onnx("to_onnx(dynamo=False)")
 
-        # Normalize a single Tensor / np.ndarray to a length-1 tuple, then
-        # coerce each element. Without the np.ndarray case in the singleton
-        # check, a 2-D array like ``np.zeros((2, 4))`` falls into the
-        # iterable branch and is unpacked row-by-row — torch.onnx.export
-        # then sees a model with `N = first-dim` separate inputs instead of
-        # the one input the caller meant.
-        if isinstance(example_input, (torch.Tensor, np.ndarray)):
-            example_input = (example_input,)
-        # As predict(): floating inputs take the net's floating dtype (a NumPy
-        # float64 example would otherwise fail against float32 weights).
-        net_dtype = next((param.dtype for param in self.net.parameters() if param.is_floating_point()), None)
-
-        def _example(e: Any) -> torch.Tensor:
-            tensor = e if isinstance(e, torch.Tensor) else torch.from_numpy(_writable(np.asarray(e)))
-            if net_dtype is not None and tensor.is_floating_point() and tensor.dtype != net_dtype:
-                tensor = tensor.to(net_dtype)
-            return tensor.to(self.device)
-
-        example_input = tuple(_example(e) for e in example_input)
+        example_input = example_inputs(example_input, net=self.net, device=self.device)
 
         in_names = input_names or [f"input_{i}" for i in range(len(example_input))]
         out_names = output_names or ["output"]
@@ -4492,6 +4475,11 @@ class NNModel(_HubMixinBase):
             else:
                 dynamic_axes = {n: {0: "batch"} for n in in_names + out_names}
 
+        # The export is staged in a new hidden directory beside ``path`` and moved onto it only once complete:
+        # torch's legacy writer opens its target with "wb", so a failed export would otherwise truncate an
+        # existing model.onnx, and the exporter names external data after the file it writes (``<name>.data``),
+        # so it must write under the final name.
+        staging, staged = _reserve_export_dir(path)
         # Snapshot training mode so the train → to_onnx → train-more pattern
         # doesn't silently strand the caller in .eval() (BatchNorm running-
         # stats / Dropout masking would then stay disabled on the next train
@@ -4500,11 +4488,6 @@ class NNModel(_HubMixinBase):
         # embed_texts / lr_finder / viz.activation_map / viz.attribute /
         # viz.netron_export). The bare `self.net.eval()` here was the lone
         # exception.
-        # The export is staged in a new hidden directory beside ``path`` and moved onto it only once complete:
-        # torch's legacy writer opens its target with "wb", so a failed export would otherwise truncate an
-        # existing model.onnx, and the exporter names external data after the file it writes (``<name>.data``),
-        # so it must write under the final name.
-        staging, staged = _reserve_export_dir(path)
         training_modes = _capture_training_modes(self.net)
         self.net.eval()
         unread: list[str] = []
@@ -4514,45 +4497,25 @@ class NNModel(_HubMixinBase):
         # the installed torch version — plain `pip install onnx` is enough.
         try:
             try:
-                export_accepts_dynamo = "dynamo" in inspect.signature(torch.onnx.export).parameters
-                if dynamo:
-                    if not export_accepts_dynamo:
-                        raise RuntimeError(
-                            "to_onnx(dynamo=True) requires torch>=2.5 (the dynamo-based "
-                            "ONNX exporter wasn't available before then). Upgrade torch or "
-                            "call with dynamo=False."
-                        )
-                    torch.onnx.export(
-                        self.net,
-                        example_input,
-                        staged,
+                if dynamo and not export_accepts_dynamo():
+                    raise RuntimeError(
+                        "to_onnx(dynamo=True) requires torch>=2.5 (the dynamo-based "
+                        "ONNX exporter wasn't available before then). Upgrade torch or "
+                        "call with dynamo=False."
+                    )
+                torch.onnx.export(
+                    self.net,
+                    example_input,
+                    staged,
+                    **export_kwargs(
                         input_names=in_names,
                         output_names=out_names,
+                        opset_version=opset_version,
+                        dynamic_axes=dynamic_axes,
                         dynamic_shapes=dynamic_shapes,
-                        opset_version=opset_version,
-                        dynamo=True,
-                    )
-                elif export_accepts_dynamo:
-                    torch.onnx.export(
-                        self.net,
-                        example_input,
-                        staged,
-                        input_names=in_names,
-                        output_names=out_names,
-                        dynamic_axes=dynamic_axes,
-                        opset_version=opset_version,
-                        dynamo=False,
-                    )
-                else:
-                    torch.onnx.export(
-                        self.net,
-                        example_input,
-                        staged,
-                        input_names=in_names,
-                        output_names=out_names,
-                        dynamic_axes=dynamic_axes,
-                        opset_version=opset_version,
-                    )
+                        dynamo=dynamo,
+                    ),
+                )
                 # Read while the net is still in eval mode, as the exporter traced it.
                 unread = _unread_state_keys(self.net, example_input)
             finally:

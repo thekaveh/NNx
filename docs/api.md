@@ -20658,8 +20658,9 @@ Args:
     path: Output filename, e.g. ``"model.onnx"``.
     example_input: A tensor (or tuple of tensors) with realistic
         shape / dtype used to trace the network.
-    launch: When True, call `netron.start(path)` to open the model
-        in Netron's browser viewer. Requires `pip install thekaveh-nnx[viz-interactive]`
+    launch: When True, call `netron.start(path)`, which starts a local
+        HTTP server that serves the file and opens it in the default
+        web browser (Netron's viewer). Requires `pip install thekaveh-nnx[viz-interactive]`
         (or `pip install netron`). Defaults to False so CI / tests
         can exercise export without spawning a long-lived process.
     opset_version: ONNX opset to target. 17 is broadly supported
