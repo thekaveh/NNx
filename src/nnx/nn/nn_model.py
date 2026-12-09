@@ -757,10 +757,15 @@ class _Optimization:
     schedulers: Mapping[str, Any]
     factories: Mapping[str, Optional[dict[str, Any]]]
     hyperparameters: Mapping[str, Mapping[str, Any]]
-    named: bool
+
+    @property
+    def named(self) -> bool:
+        """A Trainer's named optimizers: any name but ``""`` (NNTrainerParams
+        refuses an empty name)."""
+        return set(self.optimizers) != {""}
 
     def owner(self, name: str) -> str:
-        return _owner(name, named=self.named)
+        return _owner(name)
 
     def topologies(self, net: torch.nn.Module) -> dict[str, Any]:
         return {name: _optimizer_topology(optimizer, net) for name, optimizer in self.optimizers.items()}
@@ -798,13 +803,13 @@ class _Optimization:
         return {key: {"": training_state.get(key)} for key in _ONE_OPTIMIZER_KEYS}
 
 
-def _owner(name: str, *, named: bool) -> str:
-    """The suffix naming a Trainer's optimizer in a refusal (none for
-    ``NNModel.train``'s one)."""
-    return f" for {name!r}" if named else ""
+def _owner(name: str) -> str:
+    """The suffix naming a Trainer's optimizer in a refusal: none for
+    ``NNModel.train``'s one (named ``""``)."""
+    return f" for {name!r}" if name else ""
 
 
-def _check_resume_horizons(params: Any, scheduler_params: Mapping[str, Any], *, named: bool) -> None:
+def _check_resume_horizons(params: Any, scheduler_params: Mapping[str, Any]) -> None:
     """The first of :func:`_resume_fit`'s checks, which both loops run
     before they build their schedulers (#536), so a schedule's own refusal
     never hides the resume's: a stateful resume of a one-cycle /
@@ -814,7 +819,7 @@ def _check_resume_horizons(params: Any, scheduler_params: Mapping[str, Any], *, 
         return
     planned = getattr(params, "resume_epochs", "additional") == "planned"
     for name, sched_params in scheduler_params.items():
-        _check_resume_horizon(sched_params, n_epochs=params.n_epochs, owner=_owner(name, named=named), planned=planned)
+        _check_resume_horizon(sched_params, n_epochs=params.n_epochs, owner=_owner(name), planned=planned)
 
 
 _ONE_OPTIMIZER_KEYS = (
@@ -975,11 +980,9 @@ def _resume_fit(
             training_state,
             source.run_id,
             optimization.schedulers,
-            trainer=optimization.named,
             default_scheduler=default_scheduler,
         ),
         optimization.hyperparameters,
-        named=optimization.named,
     )
     completed = training_state.get("completed_epoch")
     start_epoch = int(completed) + 1 if completed is not None else source.checkpoint.idp.epoch_idx + 1
@@ -2947,7 +2950,7 @@ def _resume_hyperparameters(optim: Any, scheduler_params: Any, scheduler: Any) -
 
 
 def _source_hyperparameters(
-    run_id: str, schedulers: Mapping[str, Any], *, trainer: bool, default_scheduler: Any = None
+    run_id: str, schedulers: Mapping[str, Any], *, default_scheduler: Any = None
 ) -> dict[str, dict[str, Any]]:
     """For a sidecar written before #502: the hyperparameters the source
     run's ``run.yaml`` records, keyed like ``schedulers`` (``""`` for
@@ -2959,7 +2962,7 @@ def _source_hyperparameters(
     try:
         with open(os.path.join(_runs_root(), _validate_run_id(run_id), "run.yaml"), encoding="utf-8") as handle:
             rep = yaml.safe_load(handle)
-        if trainer:
+        if set(schedulers) != {""}:
             from ..trainer.params import NNTrainerParams
 
             source = NNTrainerParams.from_state(rep["trainer"])
@@ -2981,7 +2984,7 @@ def _source_hyperparameters(
 
 
 def _check_resume_hyperparameters(
-    saved: Mapping[str, Mapping[str, Any]], built: Mapping[str, Mapping[str, Any]], *, named: bool
+    saved: Mapping[str, Mapping[str, Any]], built: Mapping[str, Mapping[str, Any]]
 ) -> None:
     """Refuse a stateful resume whose configured optimizer or scheduler
     hyperparameters differ from the ones the checkpoint was trained with
@@ -3004,7 +3007,7 @@ def _check_resume_hyperparameters(
             for key in [*after, *(key for key in before if key not in after)]:
                 old, new = before.get(key), after.get(key)
                 if json.dumps(old, sort_keys=True) != json.dumps(new, sort_keys=True):
-                    owner = f"{component} {name!r}" if named else component
+                    owner = f"{component} {name!r}" if name else component
                     differences.append(f"{owner} {key} (checkpoint {old!r}, configuration {new!r})")
     if differences:
         raise ValueError(
@@ -3020,13 +3023,13 @@ def _saved_hyperparameters(
     run_id: str,
     schedulers: Mapping[str, Any],
     *,
-    trainer: bool,
     default_scheduler: Any = None,
 ) -> dict[str, dict[str, Any]]:
     """The hyperparameters a training-state sidecar records (#502), keyed
     like ``schedulers``; a sidecar written before them falls back to the
     source run's ``run.yaml``."""
-    if trainer:
+    named = set(schedulers) != {""}
+    if named:
         optimizer_configs = training_state.get("optimizer_configs")
         if optimizer_configs is not None:
             scheduler_configs = training_state.get("scheduler_configs") or {}
@@ -3038,7 +3041,7 @@ def _saved_hyperparameters(
         return {
             "": {"optimizer": training_state["optimizer_config"], "scheduler": training_state.get("scheduler_config")}
         }
-    return _source_hyperparameters(run_id, schedulers, trainer=trainer, default_scheduler=default_scheduler)
+    return _source_hyperparameters(run_id, schedulers, default_scheduler=default_scheduler)
 
 
 def _monitoring_preflight(
@@ -5545,7 +5548,7 @@ class NNModel(_HubMixinBase):
         # The default step, passed explicitly (qat_train_step_factory returns it) or not.
         uses_default_step = objective is None and train_step_fn in (None, default_train_step)
         train_metrics = params.metrics if uses_default_step else ()
-        _check_resume_horizons(params, {"": params.scheduler}, named=False)
+        _check_resume_horizons(params, {"": params.scheduler})
         # FEAT-014: an optimizer_update clock steps on committed updates; its
         # default horizon is the planned updates when NNx owns the windows
         # (the default step or an objective) and the loader has a length.
@@ -5600,7 +5603,6 @@ class NNModel(_HubMixinBase):
             schedulers={"": scheduler},
             factories={"": optimizer_factory_state(params.optim)},
             hyperparameters={"": _resume_hyperparameters(params.optim, params.scheduler, scheduler)},  # #502
-            named=False,
         )
 
         # Warm resume restores every stateful training component when the
