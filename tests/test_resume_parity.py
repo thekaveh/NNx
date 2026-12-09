@@ -405,11 +405,11 @@ def test_a_named_save_walks_each_optimizer_topology_once(monkeypatch):
     monkeypatch.setattr(nn_model, "_optimizer_topology", counting_topology)
     state = optimization.save_state(net)
     assert sorted(walked) == sorted(id(opt) for opt in optimizers.values())
-    assert state["optimizer_topologies"] == {name: real_topology(opt, net) for name, opt in optimizers.items()}
+    assert state.topologies == {name: real_topology(opt, net) for name, opt in optimizers.items()}
 
     walked.clear()
     given = {"a": ["given a"], "b": ["given b"]}
-    assert optimization.save_state(net, given)["optimizer_topologies"] == given and walked == []
+    assert optimization.save_state(net, given).topologies == given and walked == []
 
 
 # --- one topology preflight ----------------------------------------------------------------------------------

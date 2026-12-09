@@ -529,6 +529,55 @@ def _idp_from_nested_state(state: dict) -> NNIterationDataPoint:
     )
 
 
+@dataclass(frozen=True)
+class _TrainingStateParts:
+    """A fit's optimizers and schedulers for one checkpoint, keyed by optimizer
+    name: ``""`` for NNModel.train's one optimizer, a Trainer's names
+    otherwise (SMELL-10). :meth:`save_keywords` gives the
+    :meth:`NNCheckpoint.save` keywords of the on-disk sidecar format."""
+
+    optimizers: Mapping[str, Any]
+    schedulers: Mapping[str, Any]
+    optimizer_types: Mapping[str, Any]
+    scheduler_types: Mapping[str, Any]
+    topologies: Mapping[str, Any]
+    factories: Mapping[str, Any]
+    optimizer_configs: Optional[Mapping[str, Any]] = None
+    scheduler_configs: Optional[Mapping[str, Any]] = None
+
+    @property
+    def single(self) -> bool:
+        """NNModel.train's one unnamed optimizer (key ``""``)."""
+        return set(self.optimizers) == {""}
+
+    def save_keywords(self) -> dict[str, Any]:
+        """The singular ``optimizer_*`` / ``scheduler_*`` keywords for one
+        unnamed optimizer, the name-keyed plural ones otherwise."""
+        if self.single:
+            optimizer_configs = self.optimizer_configs or {}
+            scheduler_configs = self.scheduler_configs or {}
+            return {
+                "optimizer_state": self.optimizers[""],
+                "scheduler_state": self.schedulers[""],
+                "optimizer_type": self.optimizer_types[""],
+                "scheduler_type": self.scheduler_types[""],
+                "optimizer_topology": self.topologies[""],
+                "optimizer_factory": self.factories[""],
+                "optimizer_config": optimizer_configs.get(""),
+                "scheduler_config": scheduler_configs.get(""),
+            }
+        return {
+            "optimizers_state": dict(self.optimizers),
+            "optimizer_types": dict(self.optimizer_types),
+            "optimizer_topologies": dict(self.topologies),
+            "optimizer_factories": dict(self.factories),
+            "optimizer_configs": None if self.optimizer_configs is None else dict(self.optimizer_configs),
+            "scheduler_configs": None if self.scheduler_configs is None else dict(self.scheduler_configs),
+            "schedulers_state": dict(self.schedulers),
+            "scheduler_types": dict(self.scheduler_types),
+        }
+
+
 @dataclass(frozen=True, kw_only=True, slots=True)
 class NNCheckpoint:
     """Model state plus the recipes needed to rebuild its module topology.

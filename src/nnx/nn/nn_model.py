@@ -130,6 +130,7 @@ from .params.nn_checkpoint import (
     _refuse_non_tensor_state,
     _snapshot_state_dict,
     _tensor_state_dict,
+    _TrainingStateParts,
 )
 from .params.nn_evaluation_data_point import NNEvaluationDataPoint
 from .params.nn_iteration_data_point import NNIterationDataPoint
@@ -238,35 +239,6 @@ def _optimizer_topology(optimizer: torch.optim.Optimizer, net: torch.nn.Module) 
         ]
         for group in optimizer.param_groups
     ]
-
-
-def _named_training_state(
-    net: torch.nn.Module,
-    optimizers: Mapping[str, torch.optim.Optimizer],
-    schedulers: Mapping[str, Any],
-    optimizer_factories: Optional[Mapping[str, Optional[dict[str, Any]]]] = None,
-    hyperparameters: Optional[Mapping[str, Mapping[str, Any]]] = None,
-    topologies: Optional[Mapping[str, Any]] = None,
-) -> dict[str, Any]:
-    """A ``Trainer``'s name-keyed optimizer / scheduler bundle, as
-    ``NNCheckpoint.save`` keyword arguments (FEAT-005): states, types,
-    parameter ``topologies`` (now, unless given), registered-factory
-    identities and configured hyperparameters (#502,
-    ``_resume_hyperparameters`` by name), so a resume can validate each
-    optimizer as ``NNModel.train`` validates its one."""
-    configured = hyperparameters or {}
-    if topologies is None:
-        topologies = {name: _optimizer_topology(opt, net) for name, opt in optimizers.items()}
-    return {
-        "optimizers_state": {name: opt.state_dict() for name, opt in optimizers.items()},
-        "optimizer_types": {name: _component_type(opt) for name, opt in optimizers.items()},
-        "optimizer_topologies": dict(topologies),
-        "optimizer_factories": {name: (optimizer_factories or {}).get(name) for name in optimizers},
-        "optimizer_configs": {name: configured[name]["optimizer"] for name in optimizers if name in configured} or None,
-        "scheduler_configs": {name: configured[name]["scheduler"] for name in optimizers if name in configured} or None,
-        "schedulers_state": {name: sch.state_dict() for name, sch in schedulers.items()},
-        "scheduler_types": {name: _component_type(sch) for name, sch in schedulers.items()},
-    }
 
 
 def _loader_num_workers(train_loader: Any) -> int:
@@ -793,25 +765,23 @@ class _Optimization:
     def topologies(self, net: torch.nn.Module) -> dict[str, Any]:
         return {name: _optimizer_topology(optimizer, net) for name, optimizer in self.optimizers.items()}
 
-    def save_state(self, net: torch.nn.Module, topologies: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
-        """The ``NNCheckpoint.save`` keywords of the optimizer and scheduler
-        states, types and parameter ``topologies`` (now, unless given)."""
+    def save_state(self, net: torch.nn.Module, topologies: Optional[Mapping[str, Any]] = None) -> _TrainingStateParts:
+        """The optimizer and scheduler states, types, parameter ``topologies``
+        (now, unless given), factories and configured hyperparameters (#502),
+        keyed by optimizer name, for ``NNCheckpoint.save``
+        (:meth:`_TrainingStateParts.save_keywords`)."""
         topologies = self.topologies(net) if topologies is None else topologies
-        if self.named:
-            return _named_training_state(
-                net, self.optimizers, self.schedulers, self.factories, self.hyperparameters, topologies
-            )
-        optimizer, scheduler = self.optimizers[""], self.schedulers[""]
-        return {
-            "optimizer_state": optimizer.state_dict(),
-            "scheduler_state": scheduler.state_dict(),
-            "optimizer_type": _component_type(optimizer),
-            "scheduler_type": _component_type(scheduler),
-            "optimizer_topology": topologies[""],
-            "optimizer_factory": self.factories[""],
-            "optimizer_config": self.hyperparameters[""]["optimizer"],
-            "scheduler_config": self.hyperparameters[""]["scheduler"],
-        }
+        configured = self.hyperparameters
+        return _TrainingStateParts(
+            optimizers={name: optimizer.state_dict() for name, optimizer in self.optimizers.items()},
+            schedulers={name: scheduler.state_dict() for name, scheduler in self.schedulers.items()},
+            optimizer_types={name: _component_type(optimizer) for name, optimizer in self.optimizers.items()},
+            scheduler_types={name: _component_type(scheduler) for name, scheduler in self.schedulers.items()},
+            topologies=dict(topologies),
+            factories={name: self.factories.get(name) for name in self.optimizers},
+            optimizer_configs={n: configured[n]["optimizer"] for n in self.optimizers if n in configured} or None,
+            scheduler_configs={n: configured[n]["scheduler"] for n in self.optimizers if n in configured} or None,
+        )
 
     def saved(self, training_state: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
         """A training-state bundle's optimizer and scheduler entries, keyed
@@ -6083,7 +6053,7 @@ class NNModel(_HubMixinBase):
         ).save(
             run=run.id,
             type=Checkpoints.LAST,
-            **optimization.save_state(self.net, topologies),
+            **optimization.save_state(self.net, topologies).save_keywords(),
             scaler_state=scaler.state_dict() if scaler is not None else None,
             precision=precision.record(),
             compile=_state_of(compile_session),
@@ -6856,7 +6826,7 @@ class NNModel(_HubMixinBase):
         # FEAT-029: and so does the compile record (None for an eager run).
         # FEAT-030: a DDP run's world, partitions and every rank's RNG.
         training_state: dict[str, Any] = {
-            **(optimization.save_state(self.net) if optimization is not None else {}),
+            **(optimization.save_state(self.net).save_keywords() if optimization is not None else {}),
             "scaler_state": scaler.state_dict() if scaler is not None else None,
             "rng_state": _capture_rng_state(train_loader),
             "completed_epoch": completed_epoch,
