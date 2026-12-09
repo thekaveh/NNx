@@ -41,8 +41,8 @@ import contextvars
 import hashlib
 import json
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any, Optional, cast
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Optional, cast
 
 import torch
 from torch import nn
@@ -51,6 +51,11 @@ from torch.nn.modules.module import register_module_module_registration_hook
 
 from ._config import _SLUG, _freeze_config, _thaw_config
 from ._validation import plain_str, require_count
+from .nn.enum.nets import Nets
+
+if TYPE_CHECKING:
+    from .nn.params.nn_model_params import NNModelParams
+    from .nn.params.nn_params import NNParams
 
 __all__ = [
     "BatchAdapter",
@@ -876,3 +881,251 @@ def default_batch_adapter(module: nn.Module) -> BatchAdapter:
     if callable(getattr(module, "unpack_batch", None)):
         return _UnpackBatch(module)
     return PositionalInputs(1)
+
+
+def _resolve_net_descriptor(
+    net_params: Optional[NNParams],
+    params: NNModelParams,
+    module: Optional[torch.nn.Module],
+    *,
+    state: Optional[Callable[[], Mapping[str, Any]]] = None,
+    reloading: bool = False,
+    explain_state: Optional[Callable[[ValueError, torch.nn.Module], Optional[Exception]]] = None,
+    descriptor: Optional[RuntimeModule] = None,
+) -> NNModelParams:
+    """Check how a model's network is described (FEAT-006) and return the
+    params to keep — with a wrapped module's :class:`RuntimeModule`
+    descriptor filled in. ``state`` (``from_checkpoint``'s saved weights,
+    read only when needed; ``reloading`` there) lets a lazy ``module`` match a descriptor taken
+    after materialization once they are checked against it (#562);
+    ``explain_state`` explains that check's refusal, never a descriptor
+    mismatch. Nothing here changes ``module``: the caller materializes it
+    after its own checks."""
+    net = params.net
+    if module is not None:
+        if not isinstance(module, torch.nn.Module):
+            raise TypeError(f"module must be a torch.nn.Module, got {type(module).__name__}")
+        if net_params is not None:
+            raise ValueError("pass net_params (a built-in net) or module= (a caller-owned module), not both")
+        descriptor = RuntimeModule.of(module) if descriptor is None else descriptor
+        if net is None:
+            return replace(params, net=descriptor)
+        if isinstance(net, RuntimeModule):
+            if net != descriptor:
+                _match_lazy_module(net, descriptor, module, state, reloading=reloading, explain_state=explain_state)
+            return params
+        raise ValueError(
+            f"module= wraps a caller-owned module, so NNModelParams.net must be None (or that module's "
+            f"RuntimeModule descriptor), got {net}"
+        )
+    if isinstance(net, Nets):
+        if net_params is None:
+            raise ValueError("net_params must not be None")
+        return params
+    if isinstance(net, ModelSpec):
+        if net_params is not None:
+            raise ValueError(f"a registered ModelSpec ({net}) builds from its own config; pass net_params=None")
+        return params
+    if isinstance(net, RuntimeModule):
+        raise MissingModelFactoryError(
+            f"{net} is a runtime-only module (reconstructible=False) that no factory can build; pass module= "
+            f"(a {net.module} with the same topology)"
+        )
+    raise ValueError(
+        "NNModelParams.net is required: a Nets member, a registered nnx.models.ModelSpec, or pass module= to "
+        "wrap a torch.nn.Module"
+    )
+
+
+_LAZY_RULE = (
+    "a lazy layer (nn.LazyLinear and the like) changes the topology when it materializes at its first forward, "
+    "so a run started before vs after materialization gets a different run id"
+)
+
+
+def _descriptor_mismatch(
+    descriptor: RuntimeModule,
+    net: RuntimeModule,
+    *,
+    after_load: Optional[str] = None,
+    loaded: Optional[str] = None,
+    lazy: bool = True,
+) -> str:
+    """The refusal of a module whose descriptor differs from ``net``; one of
+    the same class may differ only by lazy materialization, so the message
+    states that rule and its remedies (#562) — unless ``lazy`` is false: the
+    saved weights already rule that out. ``after_load`` names the weights a
+    lazy module was compared after materializing from; ``loaded`` (``"wrap"``
+    or ``"reload"``) refuses a module whose lazy layers hold loaded weights
+    for a descriptor taken before materialization."""
+    message = (
+        f"module {descriptor.module} (topology {descriptor.topology}) does not match the descriptor "
+        f"{net.module} (topology {net.topology})"
+    )
+    if not lazy or not _same_class_once_materialized(descriptor.module, net.module):
+        return message
+    if loaded is not None:
+        remedy = (
+            "Reload into a fresh, unmaterialized instance instead"
+            if loaded == "reload"
+            else "Pass a fresh, unmaterialized instance instead, or reload a checkpoint into one with "
+            "NNModel.from_checkpoint(checkpoint, module=...)"
+        )
+        return (
+            f"{message}: the descriptor was taken before its lazy layers materialized, but they hold loaded "
+            f"weights (load_state_dict before any forward), so they count as materialized: {_LAZY_RULE}. {remedy}"
+        )
+    if after_load is not None:
+        return (
+            f"{message}, even once its lazy layers materialize from {after_load} as a dry run would: the layer "
+            "hyperparameters, shapes or dtypes differ, or the descriptor's module was not described as "
+            "materialized by NNx: it had weights loaded and then ran a forward before it was wrapped (torch's "
+            "forward on loaded weights leaves the in_channels / num_features of lazy conv and norm layers at 0), "
+            "or it holds a lazy layer its forward never reached. For those, prepare this module the same way: "
+            "load the run's weights into it (load_state_dict), and for the former run one forward, before passing "
+            "it"
+        )
+    return (
+        f"{message}. If the net has lazy layers: {_LAZY_RULE}. Reload a checkpoint whose descriptor was taken "
+        "before materialization into a fresh, unmaterialized instance, and wrap a module for a descriptor taken "
+        "after it once a dry-run forward (module(example_input)) has materialized it"
+    )
+
+
+def _match_lazy_module(
+    net: RuntimeModule,
+    descriptor: RuntimeModule,
+    module: torch.nn.Module,
+    weights: Optional[Callable[[], Mapping[str, Any]]],
+    *,
+    reloading: bool,
+    explain_state: Optional[Callable[[ValueError, torch.nn.Module], Optional[Exception]]] = None,
+) -> None:
+    """Accept ``module`` for the descriptor ``net`` it does not match exactly
+    only when it is the same class once materialized, with lazy layers still
+    to materialize, and materializing them from ``weights`` (or from the
+    weights they already hold) — checked against the module first — gives
+    exactly ``net``, as a dry run would (NNx describes a materialized lazy
+    module in that form). Anything else is refused; ``explain_state``
+    explains only the refusal of that check. Only checks: the caller loads
+    the weights and finishes the materialization (#562)."""
+    if not _same_class_once_materialized(descriptor.module, net.module) or not _has_pending_lazy(module):
+        # A materialized module whose shapes or names differ from the saved
+        # weights differs by more than lazy materialization.
+        lazy = True
+        if weights is not None:
+            # Only for the message: a refusal of the saved weights themselves
+            # (exclude_submodules) is from_checkpoint's, after this one.
+            with contextlib.suppress(ValueError, TypeError):
+                lazy = _fits_state(module, weights())
+        raise ValueError(_descriptor_mismatch(descriptor, net, lazy=lazy))
+    state = None if weights is None else weights()
+    if state is not None:
+        try:
+            check_state_schema(module, state, what=f"checkpoint of {net}")
+        except ValueError as error:
+            explained = explain_state(error, module) if explain_state is not None else None
+            if explained is not None:
+                own = {name for name, _ in module.named_children()} | {
+                    key for key in module.state_dict() if "." not in key
+                }
+                trimmed = {key: value for key, value in state.items() if key.split(".", 1)[0] in own}
+                if _fits_state(module, trimmed) and _materialized_topology(module, trimmed) == net.topology:
+                    raise explained from error
+                # Excluding the attached names would not help: the architecture differs.
+                raise ValueError(_descriptor_mismatch(descriptor, net, lazy=False)) from error
+            raise
+    topology = _materialized_topology(module, state or {})
+    if topology is None:
+        dry_run = "materialize it with a dry-run forward (module(example_input)) before passing it as module="
+        if not _lazy_layers_emulable(module):
+            remedy = f"Lazy layers torch does not ship infer their attributes only at a forward, so {dry_run}"
+        elif reloading and state is not None:
+            # The run's module never fully materialized, so it kept the
+            # descriptor it was wrapped with.
+            remedy = (
+                "The saved weights hold uninitialized tensors for its lazy layers: a lazy layer the forward never "
+                "reached during that run, which kept the descriptor it was wrapped with. Reload into a module "
+                "prepared as the run's was when wrapped: a fresh, unmaterialized instance if it was wrapped "
+                "uninitialized, or one dry-run the same way (module(example_input)) if it was dry-run first, or "
+                "into the trained module. If such a module is refused too, the layer hyperparameters or shapes "
+                "differ. Keep every lazy layer on the forward path"
+            )
+        elif reloading:
+            # from_checkpoint gives no weights to check once the checkpoint
+            # recorded transforms: they fit only the transformed topology.
+            remedy = (
+                "The saved weights do not give the shapes of its lazy layers (a checkpoint with recorded "
+                f"transforms holds the transformed module's weights), so {dry_run}"
+            )
+        else:
+            remedy = (
+                "Materialize it with a dry-run forward (module(example_input)) or load the run's weights into it "
+                "(load_state_dict) before wrapping it, or reload a checkpoint into it with "
+                "NNModel.from_checkpoint(checkpoint, module=...), which materializes it from the saved weights. A "
+                "lazy layer the forward never reaches stays unmaterialized, and so does "
+                "the descriptor of a run with one: pass a fresh, unmaterialized instance for it, and keep every lazy "
+                "layer on the forward path"
+            )
+        raise ValueError(
+            f"module {descriptor.module} has lazy layers that are not materialized yet, so it cannot be compared "
+            f"with the descriptor {net.module} (topology {net.topology}): {_LAZY_RULE}. {remedy}"
+        )
+    if topology != net.topology:
+        if _unmaterialized_topology(module) == net.topology:
+            # A fresh instance of this module matches: the descriptor was taken
+            # before materialization, and these lazy layers hold loaded weights.
+            raise ValueError(_descriptor_mismatch(descriptor, net, loaded="reload" if reloading else "wrap"))
+        materialized = RuntimeModule(_materialized_class_name(descriptor.module), topology)
+        source = "its loaded weights" if state is None else "the saved weights"
+        message = _descriptor_mismatch(materialized, net, after_load=source)
+        cast_to = _saved_dtypes(module, state or {})
+        if cast_to:
+            message += (
+                f". The saved weights are {cast_to}, unlike the module: cast it the same way (module.to(dtype)) "
+                "before reloading"
+            )
+        raise ValueError(message)
+
+
+def _saved_dtypes(module: torch.nn.Module, state: Mapping[str, Any]) -> str:
+    """The dtypes of the saved tensors whose dtype differs from the
+    module's, for a refusal; empty when none does."""
+    own = module.state_dict()
+    return ", ".join(
+        sorted(
+            {
+                str(value.dtype)
+                for key, value in state.items()
+                if isinstance(value, torch.Tensor)
+                and isinstance(own.get(key), torch.Tensor)
+                and value.dtype != own[key].dtype
+            }
+        )
+    )
+
+
+def _fits_state(module: torch.nn.Module, state: Mapping[str, Any]) -> bool:
+    try:
+        check_state_schema(module, state, what="")
+    except ValueError:
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class _LazyReload:
+    """``from_checkpoint``'s saved weights (``None`` once transforms were
+    recorded: they fit only the transformed topology) and the explanation of
+    their check's refusal, for the module= check of the constructor it calls
+    (#562): that check runs on the module the constructor is given, which a
+    subclass may have adapted from the caller's. Only a constructor given
+    ``net``, the checkpoint's descriptor, uses them: another model a
+    subclass builds on the way is none of from_checkpoint's business."""
+
+    net: RuntimeModule
+    weights: Optional[Callable[[], Mapping[str, Any]]]
+    explain_state: Callable[[ValueError, torch.nn.Module], Optional[Exception]]
+
+
+_LAZY_RELOAD: contextvars.ContextVar[Optional[_LazyReload]] = contextvars.ContextVar("nnx_lazy_reload", default=None)
