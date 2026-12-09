@@ -13,6 +13,7 @@ from typing import Any
 
 import numpy as np
 
+from ._frozen import thaw_json
 from ._json_depth import MAX_JSON_DEPTH, too_deep
 
 # Identifier of a registered object (optimizer factory, metric) and of the
@@ -23,7 +24,10 @@ _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]*")
 
 class _FrozenConfig(Mapping[str, Any]):
     """Read-only, picklable / deep-copyable string-keyed mapping used for
-    a spec's ``config`` (``types.MappingProxyType`` cannot be copied)."""
+    a spec's ``config`` (``types.MappingProxyType`` cannot be copied).
+    Not :class:`nnx.transforms._FrozenConfig`, which sorts its keys and is
+    hashable (a recipe operation's config); both keep their names, which
+    pickles store."""
 
     __slots__ = ("_data",)
 
@@ -98,13 +102,7 @@ def _freeze_value(value: Any, path: str, owner: str) -> Any:
     )
 
 
-def _thaw_config(value: Any) -> Any:
-    """Plain YAML-safe copy (dicts / lists) of a frozen config value."""
-    if isinstance(value, Mapping):
-        return {key: _thaw_config(item) for key, item in value.items()}
-    if isinstance(value, tuple):
-        return [_thaw_config(item) for item in value]
-    return value
+_thaw_config = thaw_json  # a plain YAML-safe copy (dicts / lists) of a frozen config value
 
 
 def _canonical_json(value: Any) -> bytes:

@@ -57,6 +57,8 @@ from typing import TYPE_CHECKING, Any, Literal, Optional
 
 from torch import nn
 
+from ._frozen import thaw_json
+
 if TYPE_CHECKING:
     import torch
 
@@ -108,7 +110,9 @@ def _describe(index: Optional[int], op_id: str, target: Optional[str], reason: s
 
 class _FrozenConfig(Mapping):
     """An operation's read-only config: hashable, picklable, comparable to
-    a plain dict."""
+    a plain dict. Not :class:`nnx._config._FrozenConfig`, which keeps
+    insertion order and is unhashable (a registered object's spec config);
+    both keep their names, which pickles store."""
 
     __slots__ = ("_items",)
 
@@ -145,12 +149,7 @@ def _frozen(value: Any) -> Any:
     return value
 
 
-def _plain(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {k: _plain(v) for k, v in value.items()}
-    if isinstance(value, tuple):
-        return [_plain(v) for v in value]
-    return value
+_plain = thaw_json
 
 
 @dataclass(frozen=True)
