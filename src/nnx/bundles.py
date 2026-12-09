@@ -70,6 +70,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Optional, Union
 
 import numpy as np
 import torch
+from filelock import FileLock
 
 from . import _atomic_io
 from ._artifacts import parse_json
@@ -77,11 +78,28 @@ from ._config import _freeze_config
 from ._validation import is_sha256_hex
 from .calibration import _FINGERPRINT_SEED, TemperatureCalibrator, _fingerprint_header, _state_fingerprint
 from .components import ComponentRegistry, ComponentRestoreError
-from .models import BatchAdapter, MissingModelFactoryError, ModelFactory, ModelSpec, RuntimeModule
+from .models import (
+    BatchAdapter,
+    MissingModelFactoryError,
+    ModelFactory,
+    ModelSpec,
+    RuntimeModule,
+    _supplied_factories,
+    resolve_model_factory,
+)
+from .nn.nn_model import _IN_MEMORY_RESUME, NNModel, _excluded_names, _resume_checkpoint_type
+from .nn.params.nn_checkpoint import (
+    _TRAINING_STATE_FORMAT_VERSION,
+    NNCheckpoint,
+    NNCheckpointTransform,
+    _idp_from_nested_state,
+)
+from .nn.params.nn_model_params import NNModelParams
+from .nn.params.nn_params import NNParams
+from .nn.params.nn_run import _addresses_best_pointer, _validate_recorded_run_id
+from .transforms import _replayable, _unportable_transform
 
 if TYPE_CHECKING:
-    from .nn.nn_model import NNModel
-    from .nn.params.nn_checkpoint import NNCheckpoint
     from .nn.params.nn_run import NNRun
     from .nn.params.nn_train_params import NNTrainParams
 
@@ -222,8 +240,6 @@ class ReconstructedBundle:
         before anything changes, and so does a ``Trainer`` run's bundle (named
         optimizers): this continues ``NNModel.train`` runs. ``resume_mode`` is
         always ``"stateful"`` here."""
-        from .nn.nn_model import _IN_MEMORY_RESUME
-
         if self._training_state is None:
             raise BundleCapabilityError(
                 f"the run bundle {self.info.path!r} is inference-only: it holds no training state (optimizer, "
@@ -242,7 +258,6 @@ class ReconstructedBundle:
                 "submodules; to continue training, resume the original run (resume_from_run_id) on a model with "
                 "them attached"
             )
-        from .transforms import _replayable
 
         # A recorded recipe (LoRA, low-rank) is replayed on the rebuilt
         # model, so its training state fits; a train-end conversion (QAT)
@@ -828,7 +843,6 @@ def _check_state(state: Any, manifest: Mapping[str, Any]) -> dict[str, Any]:
         )
     if (capability == "resume") != (_TRAINING in manifest["payloads"]):
         raise BundleIntegrityError(f"the manifest's {_TRAINING} payload contradicts the {capability!r} capability")
-    from .nn.params.nn_run import _validate_recorded_run_id
 
     try:
         # Recorded, not opened: the Windows alias rule waits for a read of runs/<id>, so the bundle stays portable.
@@ -851,7 +865,6 @@ def _check_state(state: Any, manifest: Mapping[str, Any]) -> dict[str, Any]:
         body = training.get("$dict") if isinstance(training, dict) else None
         if not isinstance(body, dict):
             raise BundleIntegrityError(f"{_STATE}: training_state must be a mapping")
-        from .nn.params.nn_checkpoint import _TRAINING_STATE_FORMAT_VERSION
 
         version = body.get("nnx_training_state_version")
         if type(version) is not int or not 0 <= version <= _TRAINING_STATE_FORMAT_VERSION:
@@ -905,10 +918,6 @@ def _component_entry(entry: Any) -> bool:
 
 def _checkpoint_parts(state: Mapping[str, Any]) -> dict[str, Any]:
     """The checkpoint section as NNx objects (no tensors, no factory)."""
-    from .nn.params.nn_checkpoint import NNCheckpointTransform, _idp_from_nested_state
-    from .nn.params.nn_model_params import NNModelParams
-    from .nn.params.nn_params import NNParams
-
     section = _decode(state["checkpoint"], None)
     try:
         model_params = NNModelParams.from_state(section["model_params"])
@@ -1185,12 +1194,6 @@ def export_bundle(
     ``bundle.json`` is replaced, it still names the previous generation and
     the new one is removed; after, the generation it replaced stays.
     """
-    from filelock import FileLock
-
-    from .nn.nn_model import _resume_checkpoint_type
-    from .nn.params.nn_checkpoint import NNCheckpoint
-    from .nn.params.nn_run import _addresses_best_pointer
-    from .transforms import _unportable_transform
 
     if _addresses_best_pointer(run_id, root):  # a moving alias: a bundle records the run it came from
         raise BundleError('export a run by its own id, not the "best" pointer (NNRun.best_id() names it)')
@@ -1441,9 +1444,6 @@ def reconstruct_bundle(
     any model is allocated. Calibrators with a fingerprint ``model_id`` are
     checked against the rebuilt weights.
     """
-    from .nn.nn_model import NNModel, _excluded_names
-    from .nn.params.nn_checkpoint import NNCheckpoint
-
     read = _read(path, full=True)
     parts = read.parts
     model_params = parts["model_params"]
@@ -1466,8 +1466,6 @@ def reconstruct_bundle(
             if (net.id, net.version) not in factories:
                 problems.append(f"model factory {net} is not among the supplied factories")
         else:
-            from .models import resolve_model_factory
-
             try:
                 resolve_model_factory(net)
             except MissingModelFactoryError as exc:
@@ -1496,7 +1494,6 @@ def reconstruct_bundle(
         training_state_id=None if training_state is None else read.info.generation,  # recorded as the parent's
         training_state_present=training_state is not None,
     )
-    from .models import _supplied_factories
 
     excluded = _excluded_names(exclude_submodules)
     with _supplied_factories(factories):
