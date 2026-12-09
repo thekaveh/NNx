@@ -1296,6 +1296,42 @@ def _declared_module(
     return module
 
 
+def _load_hub_state(
+    module: torch.nn.Module,
+    state: Mapping[str, Any],
+    *,
+    net_params: Optional[NNParams],
+    params: NNModelParams,
+    transforms: Sequence[Any],
+    excluded: Any,
+    strict: bool,
+    call: str,
+    before_build: bool,
+) -> None:
+    """Load a Hub artifact's ``state`` into ``module`` as ``from_pretrained``
+    does: a transformed topology with no recorded recipe is refused first
+    (strict loads only), a registered module's state is checked against its
+    schema, then the state loads. A strict refusal that top-level submodules
+    or tensors explain gets the ``exclude_submodules`` hint (``call``: the
+    entry point, formatted with ``names``). ``before_build`` (the preflight,
+    on the meta module) prefixes the strict load's refusals with "refused
+    before the network was built: "; the recipe refusal is never prefixed."""
+    if not transforms and strict:
+        _refuse_unrecorded_recipe_state(state, module.state_dict())
+    try:
+        if net_params is None and strict:
+            check_state_schema(module, state, what=f"Hub artifact of {params.net}")
+        module.load_state_dict(state, strict=strict)
+    except (RuntimeError, ValueError) as error:
+        explained = _attached_submodules_error(error, module, state, call, excluded) if strict else None
+        if before_build:
+            refusal = explained if explained is not None else error
+            raise type(refusal)(f"refused before the network was built: {refusal}") from error
+        if explained is not None:
+            raise explained from error
+        raise
+
+
 def _refuse_shapes_before_build(
     weights_path: str,
     net_params: Optional[NNParams],
@@ -1319,16 +1355,17 @@ def _refuse_shapes_before_build(
         name: torch.empty(shape, device="meta")
         for name, shape in _without_submodules(_safetensors_shapes(weights_path), excluded).items()
     }
-    if not transforms and strict:
-        _refuse_unrecorded_recipe_state(state, module.state_dict())
-    try:
-        if net_params is None and strict:
-            check_state_schema(module, state, what=f"Hub artifact of {params.net}")
-        module.load_state_dict(state, strict=strict)
-    except (RuntimeError, ValueError) as error:
-        explained = _attached_submodules_error(error, module, state, call, excluded) if strict else None
-        refusal = explained if explained is not None else error
-        raise type(refusal)(f"refused before the network was built: {refusal}") from error
+    _load_hub_state(
+        module,
+        state,
+        net_params=net_params,
+        params=params,
+        transforms=transforms,
+        excluded=excluded,
+        strict=strict,
+        call=call,
+        before_build=True,
+    )
 
 
 # FEAT-086: the shared digest; the old name stays for the Hub manifest code.
@@ -5117,17 +5154,17 @@ class NNModel(_HubMixinBase):
         _replay_transforms(model, transforms)
         model._topology_transforms = _canonical_transforms(transforms)
         state_dict = _without_submodules(load_file(weights_path, device=str(torch_load_device)), excluded)
-        if not transforms and strict:
-            _refuse_unrecorded_recipe_state(state_dict, model.net.state_dict())
-        try:
-            if net_params is None and strict:
-                check_state_schema(model.net, state_dict, what=f"Hub artifact of {params.net}")
-            model.net.load_state_dict(state_dict, strict=strict)
-        except (RuntimeError, ValueError) as error:
-            explained = _attached_submodules_error(error, model.net, state_dict, call, excluded) if strict else None
-            if explained is not None:
-                raise explained from error
-            raise
+        _load_hub_state(
+            model.net,
+            state_dict,
+            net_params=net_params,
+            params=params,
+            transforms=transforms,
+            excluded=excluded,
+            strict=strict,
+            call=call,
+            before_build=False,
+        )
         return model
 
     def freeze(self, *patterns: str) -> int:
