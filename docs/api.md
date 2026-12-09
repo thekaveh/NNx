@@ -3637,7 +3637,7 @@ The most probable option id (the first one on ties).
 class nnx.decisions.BooleanResult(question_digest: 'str', p_true: 'float', provider: 'Optional[str]' = None, raw: 'Any' = None, given_p_false: 'Optional[float]' = None) -> 'None'
 ```
 
-A validated answer to a `Boolean`: one ``p_true`` in ``[0, 1]``.
+A validated answer to a `Boolean`: one ``p_true`` in ``[0, 1]``. ``p_false`` is the provider's own false probability when it gave one (``given_p_false``, checked against ``p_true`` within `PROBABILITY_TOLERANCE`), else ``1 - p_true``.
 
 ##### `nnx.decisions.BooleanResult.p_false`
 
@@ -3645,7 +3645,7 @@ A validated answer to a `Boolean`: one ``p_true`` in ``[0, 1]``.
 property nnx.decisions.BooleanResult.p_false
 ```
 
-No public description is currently available.
+The false probability: ``given_p_false`` when the provider gave one, else ``1 - p_true``.
 
 
 #### `nnx.decisions.ScoreResult`
@@ -3702,7 +3702,9 @@ unlabeled (empty / non-string) id, a probability outside ``[0, 1]``
 distribution not summing to 1 within :data:`PROBABILITY_TOLERANCE`
 raise :class:`InvalidDecisionResponse` — a malformed distribution is
 never renormalized. For a :class:`Boolean`, ``response`` is ``p_true``
-or ``{"true": p, "false": 1 - p}``. ``raw`` (the provider's own output)
+or ``{"true": p, "false": q}`` with ``p + q`` within
+:data:`PROBABILITY_TOLERANCE` of 1 (``q`` is kept as ``p_false``).
+``raw`` (the provider's own output)
 and ``vendor_score`` (a :class:`Score` provider's own number) are kept
 apart from the normalized fields; a ``vendor_score`` for another kind
 of question raises :class:`InvalidDecisionResponse`.
@@ -4667,7 +4669,7 @@ No public description is currently available.
 #### `nnx.decisions.benchmark.Record`
 
 ```python
-class nnx.decisions.benchmark.Record(sample_id: 'str', question_digest: 'str', provider: 'str', status: 'str', distribution: 'Optional[tuple[tuple[str, float], ...]]' = None, p_true: 'Optional[float]' = None, reason: 'Optional[str]' = None, revision: 'Optional[str]' = None, prompt_identity: 'Optional[str]' = None, execution: 'Mapping[str, Any]' = <factory>) -> 'None'
+class nnx.decisions.benchmark.Record(sample_id: 'str', question_digest: 'str', provider: 'str', status: 'str', distribution: 'Optional[tuple[tuple[str, float], ...]]' = None, p_true: 'Optional[float]' = None, reason: 'Optional[str]' = None, revision: 'Optional[str]' = None, prompt_identity: 'Optional[str]' = None, execution: 'Mapping[str, Any]' = <factory>, p_false: 'Optional[float]' = None) -> 'None'
 ```
 
 One provider output for one sample.
@@ -4676,14 +4678,16 @@ One provider output for one sample.
 
 ```text
 ``status`` is ``"answered"`` (with ``distribution`` for a Choice or
-Score, ``p_true`` for a Boolean), ``"unsupported"`` (the provider
-declared it cannot serve the request) or ``"failed"`` (the call raised);
-the latter two carry a ``reason``. ``revision`` is the model revision,
-``prompt_identity`` how the provider rendered the question (a digest of
-its settings), ``execution`` free JSON metadata (batch, timing, whether
-the budget cut the batch short). ``execution`` is a read-only copy at
-every depth, its lists as tuples (``state()`` gives the plain JSON), so
-equal records hash equal.
+Score, ``p_true`` for a Boolean, plus ``p_false`` when the provider gave
+its own), ``"unsupported"`` (the provider declared it cannot serve the
+request) or ``"failed"`` (the call raised); the latter two carry a
+``reason``. ``revision`` is the model revision, ``prompt_identity`` how
+the provider rendered the question (a digest of its settings),
+``execution`` free JSON metadata (batch, timing, whether the budget cut
+the batch short). ``execution`` is a read-only copy at every depth, its
+lists as tuples (``state()`` gives the plain JSON), so equal records
+hash equal. ``state()`` writes ``p_false`` only when it is set, so a
+record without one reads in NNx 0.5.0.
 ```
 
 ##### `nnx.decisions.benchmark.Record.state`

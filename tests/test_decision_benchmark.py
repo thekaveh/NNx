@@ -1503,3 +1503,51 @@ def test_an_unknown_report_version_is_refused(version):
     state = {**evaluate(samples, records, split="x").state(), "report_version": version}
     with pytest.raises(BenchmarkError, match=r"report_version 1 \(absent\) or 2"):
         compare_reports(state, state)
+
+
+class _GivenFalseProvider(KeywordProvider):
+    """Gives its own false probability, 0.3000005, for every Boolean text."""
+
+    def decide(self, question, texts):
+        self.calls += 1
+        return [validate_response(question, {"true": 0.7, "false": 0.3000005}) for _ in texts]
+
+
+def test_a_boolean_records_and_replays_the_given_false_probability(tmp_path):
+    question = Boolean("Is it a goal?")
+    samples = [Sample("s0", question, "text 0", True), Sample("s1", question, "text 1", False)]
+    records = collect(_GivenFalseProvider(), samples, provider_id="p", budget=Budget(max_calls=1)).records
+    assert all(record.p_false == 0.3000005 for record in records)
+    path = tmp_path / "records.jsonl"
+    write_records(path, records)
+    assert read_records(path) == list(records)
+    assert all(json.loads(line)["p_false"] == 0.3000005 for line in path.read_text(encoding="utf-8").splitlines())
+    report = evaluate(samples, records, split="t")
+    assert metric(report, "nll").value == pytest.approx((-math.log(0.7) - math.log(0.3000005)) / 2, rel=1e-12)
+
+
+def test_a_boolean_record_without_a_given_false_probability_keeps_the_0_5_0_keys():
+    state = Record("b0", Boolean("Q?").digest(), "p", "answered", p_true=0.7).state()
+    assert set(state) == {
+        "format",
+        "sample_id",
+        "question_digest",
+        "provider",
+        "status",
+        "distribution",
+        "p_true",
+        "reason",
+        "revision",
+        "prompt_identity",
+        "execution",
+    }
+
+
+def test_a_record_refuses_a_false_probability_that_does_not_complete_it():
+    digest = Boolean("Q?").digest()
+    with pytest.raises(BenchmarkError, match="not 1"):
+        Record("b0", digest, "p", "answered", p_true=0.7, p_false=0.31)
+    with pytest.raises(BenchmarkError, match="p_false needs p_true"):
+        Record("c0", digest, "p", "answered", distribution=(("a", 0.5), ("b", 0.5)), p_false=0.5)
+    with pytest.raises(BenchmarkError, match="p_false needs p_true"):
+        Record("f0", digest, "p", "failed", reason="x", p_false=0.5)

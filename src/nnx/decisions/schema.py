@@ -351,15 +351,17 @@ class ChoiceResult:
 @dataclass(frozen=True)
 class BooleanResult:
     """A validated answer to a :class:`Boolean`: one ``p_true`` in
-    ``[0, 1]``."""
+    ``[0, 1]``. ``p_false`` is the provider's own false probability when it
+    gave one (``given_p_false``, checked against ``p_true`` within
+    :data:`PROBABILITY_TOLERANCE`), else ``1 - p_true``."""
 
     question_digest: str
     p_true: float
     provider: Optional[str] = None
     raw: Any = field(default=None, compare=False, repr=False)
-    # The provider's own p_false when it gave one: kept as given, and checked against p_true within
-    # PROBABILITY_TOLERANCE. Left None, p_false is 1 - p_true.
-    given_p_false: Optional[float] = field(default=None, compare=False)
+    # The provider's own p_false when it gave one: kept as given, checked against p_true within
+    # PROBABILITY_TOLERANCE, and part of equality. Left None, p_false is 1 - p_true.
+    given_p_false: Optional[float] = None
     kind: ClassVar[str] = "boolean"
 
     def __post_init__(self) -> None:
@@ -374,6 +376,7 @@ class BooleanResult:
 
     @property
     def p_false(self) -> float:
+        """The false probability: ``given_p_false`` when the provider gave one, else ``1 - p_true``."""
         return self.given_p_false if self.given_p_false is not None else 1.0 - self.p_true
 
 
@@ -448,7 +451,9 @@ def validate_response(
     distribution not summing to 1 within :data:`PROBABILITY_TOLERANCE`
     raise :class:`InvalidDecisionResponse` — a malformed distribution is
     never renormalized. For a :class:`Boolean`, ``response`` is ``p_true``
-    or ``{"true": p, "false": 1 - p}``. ``raw`` (the provider's own output)
+    or ``{"true": p, "false": q}`` with ``p + q`` within
+    :data:`PROBABILITY_TOLERANCE` of 1 (``q`` is kept as ``p_false``).
+    ``raw`` (the provider's own output)
     and ``vendor_score`` (a :class:`Score` provider's own number) are kept
     apart from the normalized fields; a ``vendor_score`` for another kind
     of question raises :class:`InvalidDecisionResponse`.
