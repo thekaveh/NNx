@@ -19,15 +19,15 @@ export without spawning a long-lived viewer process.
 
 from __future__ import annotations
 
-import inspect
 from typing import TYPE_CHECKING, Union
 
 import numpy as np
 import torch
 from torch import nn
 
+from .._onnx import example_inputs, export_kwargs
 from .._optional import require, require_onnx
-from ..utils import _capture_training_modes, _restore_training_modes, _writable
+from ..utils import _capture_training_modes, _restore_training_modes
 
 if TYPE_CHECKING:
     from ..nn.nn_model import NNModel
@@ -49,8 +49,9 @@ def netron_export(
         path: Output filename, e.g. ``"model.onnx"``.
         example_input: A tensor (or tuple of tensors) with realistic
             shape / dtype used to trace the network.
-        launch: When True, call `netron.start(path)` to open the model
-            in Netron's browser viewer. Requires `pip install thekaveh-nnx[viz-interactive]`
+        launch: When True, call `netron.start(path)`, which starts a local
+            HTTP server that serves the file and opens it in the default
+            web browser (Netron's viewer). Requires `pip install thekaveh-nnx[viz-interactive]`
             (or `pip install netron`). Defaults to False so CI / tests
             can exercise export without spawning a long-lived process.
         opset_version: ONNX opset to target. 17 is broadly supported
@@ -88,21 +89,7 @@ def netron_export(
     if unsupported:  # refused before anything is written, NNModel or bare module alike
         raise NotImplementedError(f"netron_export(): {unsupported}")
 
-    # As to_onnx / predict: floating inputs take the net's floating dtype
-    # (a NumPy float64 example would otherwise fail against float32 weights),
-    # cast before the move, since MPS has no float64.
-    net_dtype = next((p.dtype for p in net.parameters() if p.is_floating_point()), None)
-
-    def _placed(value: object) -> torch.Tensor:
-        tensor = value if isinstance(value, torch.Tensor) else torch.from_numpy(_writable(np.asarray(value)))
-        if net_dtype is not None and tensor.is_floating_point() and tensor.dtype != net_dtype:
-            tensor = tensor.to(net_dtype)
-        return tensor.to(device)
-
-    if isinstance(example_input, (torch.Tensor, np.ndarray)):
-        example_input = (_placed(example_input),)
-    else:
-        example_input = tuple(_placed(e) for e in example_input)
+    example_input = example_inputs(example_input, net=net, device=device)
 
     in_names = [f"input_{i}" for i in range(len(example_input))]
     out_names = ["output"]
@@ -121,28 +108,14 @@ def netron_export(
         # Mirror NNModel.to_onnx — pin to the legacy TorchScript path so
         # plain `pip install onnx` is enough; the dynamo path needs
         # `onnxscript` which we keep off the viz dep set.
-        export_accepts_dynamo = "dynamo" in inspect.signature(torch.onnx.export).parameters
-        if export_accepts_dynamo:
-            torch.onnx.export(
-                net,
-                example_input,
-                path,
-                input_names=in_names,
-                output_names=out_names,
-                dynamic_axes=dynamic_axes,
-                opset_version=opset_version,
-                dynamo=False,
-            )
-        else:
-            torch.onnx.export(
-                net,
-                example_input,
-                path,
-                input_names=in_names,
-                output_names=out_names,
-                dynamic_axes=dynamic_axes,
-                opset_version=opset_version,
-            )
+        torch.onnx.export(
+            net,
+            example_input,
+            path,
+            **export_kwargs(
+                input_names=in_names, output_names=out_names, opset_version=opset_version, dynamic_axes=dynamic_axes
+            ),
+        )
     finally:
         _restore_training_modes(training_modes)
 
