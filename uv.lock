@@ -4679,6 +4679,10 @@ embeddings = [
     { name = "faiss-cpu" },
     { name = "sentence-transformers" },
 ]
+flow-ot = [
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
 gguf-write = [
     { name = "gguf" },
 ]
@@ -4790,6 +4794,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6,<0.18" },
     { name = "safetensors", marker = "extra == 'hub'", specifier = ">=0.7.0" },
     { name = "scikit-learn", specifier = ">=1.3" },
+    { name = "scipy", marker = "extra == 'flow-ot'", specifier = ">=1.10" },
     { name = "sentence-transformers", marker = "extra == 'embeddings'", specifier = ">=2.7" },
     { name = "tensorboard", marker = "extra == 'dev'", specifier = ">=2.15" },
     { name = "tensorboard", marker = "extra == 'tensorboard'", specifier = ">=2.15" },
@@ -4805,7 +4810,7 @@ requires-dist = [
     { name = "typesafe-sdk", marker = "extra == 'jev'", specifier = ">=0.7,<0.8" },
     { name = "wandb", marker = "extra == 'wandb'", specifier = ">=0.16" },
 ]
-provides-extras = ["vision", "graph", "plots", "domains", "dev", "tensorboard", "notebook", "wandb", "mlflow", "onnx", "onnx-dynamo", "onnx-runtime", "viz", "viz-interactive", "quantize", "hub", "embeddings", "lm", "gguf-write", "jev", "optuna", "docs"]
+provides-extras = ["vision", "graph", "plots", "domains", "dev", "tensorboard", "notebook", "wandb", "mlflow", "onnx", "onnx-dynamo", "onnx-runtime", "viz", "viz-interactive", "quantize", "hub", "embeddings", "lm", "gguf-write", "jev", "optuna", "flow-ot", "docs"]
 
 [package.metadata.requires-dev]
 docs-publish = [

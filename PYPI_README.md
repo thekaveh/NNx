@@ -112,6 +112,7 @@ pip install "thekaveh-nnx[viz]"                 # nnx.viz: summary + weight_hist
 pip install "thekaveh-nnx[viz-interactive]"     # adds Netron browser viewer for nnx.viz.netron_export(launch=True)
 pip install "thekaveh-nnx[jev]"                 # nnx.decisions.JevProvider (hosted Jev models)
 pip install "thekaveh-nnx[optuna]"              # nnx.search: budgeted experiment search
+pip install "thekaveh-nnx[flow-ot]"             # flow_matching_objective(coupling="ot"): SciPy's assignment solver
 pip install "thekaveh-nnx[notebook]"            # IPython clear_output for legacy function callbacks in notebooks
 pip install "thekaveh-nnx[docs]"                # local documentation build toolchain
 ```

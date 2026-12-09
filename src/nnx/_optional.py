@@ -4,14 +4,15 @@ Every optional package NNx imports is registered in :data:`DOMAIN_EXTRAS`
 with the extra that installs it: the graph (``torch_geometric``), vision
 (``torchvision``) and plotting (``plotly``) stacks, and the packages behind
 the ``quantize``, ``gguf-write``, ``jev``, ``embeddings``, ``viz``,
-``viz-interactive``, ``optuna``, ``hub``, ``onnx``, ``onnx-dynamo``,
+``viz-interactive``, ``optuna``, ``flow-ot``, ``hub``, ``onnx``, ``onnx-dynamo``,
 ``onnx-runtime``, ``lm``, ``tensorboard``, ``wandb``, ``mlflow`` and ``notebook``
 extras. ``tests/test_optional_extras.py`` derives that set from the imports
 in ``src/nnx``, so a new optional import cannot skip the registry.
 ``import nnx`` loads none of them except ``huggingface_hub`` (``NNModel``
-subclasses its mixin when it is installed) and ``tokenizers`` (the module
-behind ``nnx.NNTokenizerParams`` imports it when it is installed); the
-others are imported when a feature that uses them runs. :func:`require`
+subclasses its mixin when it is installed), ``tokenizers`` (the module
+behind ``nnx.NNTokenizerParams`` imports it when it is installed) and
+``scipy`` (scikit-learn, a core dependency, imports it); the others are
+imported when a feature that uses them runs. :func:`require`
 imports a registered package on use: it names the extra to install when the
 package itself is missing, and lets an ``ImportError`` raised from *inside*
 an installed package (one of its own dependencies missing or broken)
@@ -50,6 +51,7 @@ DOMAIN_EXTRAS: dict[str, tuple[str, str]] = {
     "wandb": ("wandb", "wandb"),
     "mlflow": ("mlflow", "'mlflow-skinny>=3.0'"),
     "IPython": ("notebook", "ipython"),
+    "scipy": ("flow-ot", "'scipy>=1.10'"),
 }
 
 

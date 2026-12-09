@@ -982,6 +982,14 @@ PTQ INT8 weight-only + QAT 8da4w via [`torchao`](https://github.com/pytorch/ao) 
 
 @api nnx.diffusion.objective.DiffusionObjective
 
+@api nnx.diffusion.flow members=
+
+@api nnx.diffusion.flow.flow_matching_objective
+
+@api nnx.diffusion.flow.FlowMatchingObjective
+
+@api nnx.diffusion.flow.TimeSampler
+
 @api nnx.diffusion.sampling.sample
 
 ## 14. Training paradigms (`nnx.paradigms`)

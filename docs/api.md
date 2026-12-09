@@ -16976,6 +16976,168 @@ nnx.diffusion.objective.DiffusionObjective.resume_spec(self) -> 'dict[str, Any]'
 What a resume must match: the loss term and the schedule's length and fingerprint (the identity saved since #257).
 
 
+#### `nnx.diffusion.flow`
+
+```python
+module nnx.diffusion.flow
+```
+
+Flow matching (rectified flow) as an objective.
+
+**Details**
+
+```text
+Flow matching trains a net ``v(x_t, t)`` to predict the velocity of a
+straight path from a noise sample ``x_0 ~ N(0, I)`` to a data sample
+``x_1``::
+
+    x_t = t * x_1 + (1 - t) * x_0        (t = 0 is noise, t = 1 is data)
+    target velocity = x_1 - x_0
+
+Train with::
+
+    model.train(NNTrainParams(...), objective=flow_matching_objective(seed=0))
+
+Sampling integrates ``dx/dt = v(x, t)`` from ``t = 0`` (noise) to
+``t = 1`` (data) with an ODE solver.
+
+For each microbatch the objective returns one ``"velocity_mse"`` loss
+term: the **sum** of squared errors between the predicted and the target
+velocity over every element, normalized by the element count, so
+microbatches ``[2, 1]`` take the update of the full batch of 3 for
+the same draws. ``coupling="ot"`` pairs noise and data inside each
+microbatch and is therefore batch-coupled: the engine refuses it with
+gradient accumulation.
+
+The noise, the times and the label-dropout coin flips come from the
+objective's own checkpointed CPU generator (:class:`~nnx.StochasticObjective`):
+a stateful warm resume continues the stream.
+
+The net is called ``net(x_t, t)``, or ``net(x_t, t, labels)`` when
+``null_label`` is set; ``t`` is a float tensor of shape ``(B,)`` in
+``[0, 1]`` in the input's dtype. :class:`DiffusionMLP` embeds step-scale
+timesteps (``0 .. T-1``), so a net built on it scales ``t`` itself (for
+example by 1000).
+```
+
+
+#### `nnx.diffusion.flow.flow_matching_objective`
+
+```python
+nnx.diffusion.flow.flow_matching_objective(*, prediction: "Literal['velocity', 'x']" = 'velocity', time_sampler: 'Optional[TimeSampler]' = None, coupling: "Literal['independent', 'ot']" = 'independent', label_dropout: 'float' = 0.0, null_label: 'Optional[int]' = None, t_eps: 'float' = 0.05, seed: 'Optional[int]' = None, noise_fn: 'Optional[FlowNoiseFn]' = None, nonfinite: 'str' = 'fail') -> 'FlowMatchingObjective'
+```
+
+Conditional flow matching as an objective (see `FlowMatchingObjective`).
+
+
+#### `nnx.diffusion.flow.FlowMatchingObjective`
+
+```python
+class nnx.diffusion.flow.FlowMatchingObjective(*, prediction: "Literal['velocity', 'x']" = 'velocity', time_sampler: 'Optional[TimeSampler]' = None, coupling: "Literal['independent', 'ot']" = 'independent', label_dropout: 'float' = 0.0, null_label: 'Optional[int]' = None, t_eps: 'float' = 0.05, seed: 'Optional[int]' = None, noise_fn: 'Optional[FlowNoiseFn]' = None, nonfinite: 'str' = 'fail') -> 'None'
+```
+
+Conditional flow matching as an objective — see the module docstring.
+
+**Details**
+
+```text
+Callable as an objective and a checkpointable component named
+``"flow_matching.objective"``: its state is the objective spec and the
+generator's state, so a stateful resume draws what an uninterrupted
+run would have drawn. A resume with other settings is refused before
+anything is restored.
+
+Args:
+    prediction: ``"velocity"`` (the net predicts ``x_1 - x_0``) or
+        ``"x"`` (the net predicts the clean sample ``x_1``; the loss is
+        taken on the velocity it implies, ``(out - x_t) / (1 - t)``,
+        with ``1 - t`` clamped to at least ``t_eps``).
+    time_sampler: the distribution of ``t``; ``None`` is
+        :meth:`TimeSampler.uniform`.
+    coupling: ``"independent"`` (each data sample keeps its own noise)
+        or ``"ot"`` (exact minibatch optimal-transport pairing by
+        squared Euclidean distance; needs SciPy, extra ``flow-ot``;
+        batch-coupled, so accumulation is refused).
+    label_dropout: the probability, per sample, of replacing its label
+        with ``null_label`` (classifier-free guidance training). Needs
+        ``null_label``.
+    null_label: ``None`` trains an unconditional net ``net(x_t, t)``.
+        An integer trains a class-conditional net ``net(x_t, t,
+        labels)`` on ``(x, labels)`` batches; it is the label id the
+        net reads as "no label".
+    t_eps: the clamp of ``1 - t`` for ``prediction="x"``.
+    seed: seeds the objective's generator; ``None`` draws one seed from
+        the global RNG at first use.
+    noise_fn: optional ``(x_1, generator) -> (t, x_0)``: ``t`` shaped
+        ``(B,)`` in ``[0, 1]``, ``x_0`` shaped and typed like ``x_1``.
+        Replaces the default draws (noise first, then times).
+    nonfinite: the engine's non-finite policy (``"fail"`` / ``"skip"``).
+```
+
+##### `nnx.diffusion.flow.FlowMatchingObjective.draw`
+
+```python
+nnx.diffusion.flow.FlowMatchingObjective.draw(self, x_1: 'torch.Tensor') -> 'tuple[torch.Tensor, torch.Tensor]'
+```
+
+This microbatch's noise ``x_0`` and times ``t``, on ``x_1``'s device and dtype.
+
+##### `nnx.diffusion.flow.FlowMatchingObjective.spec`
+
+```python
+nnx.diffusion.flow.FlowMatchingObjective.spec(self) -> 'dict[str, Any]'
+```
+
+The loss term and every setting that changes the draws or the loss, ``seed`` and ``noise_fn`` included: part of the run id (FIX-161 (#1180)) and what a resume must match.
+
+
+#### `nnx.diffusion.flow.TimeSampler`
+
+```python
+class nnx.diffusion.flow.TimeSampler(kind: 'str' = 'uniform', mean: 'float' = 0.0, std: 'float' = 1.0) -> 'None'
+```
+
+The distribution of flow-matching times ``t`` in ``[0, 1]`` (``t = 1`` is data).
+
+**Details**
+
+```text
+Build one with :meth:`uniform` or :meth:`logit_normal`.
+```
+
+##### `nnx.diffusion.flow.TimeSampler.uniform`
+
+```python
+nnx.diffusion.flow.TimeSampler.uniform() -> 'TimeSampler'
+```
+
+``t ~ Uniform(0, 1)``.
+
+##### `nnx.diffusion.flow.TimeSampler.logit_normal`
+
+```python
+nnx.diffusion.flow.TimeSampler.logit_normal(mean: 'float' = 0.0, std: 'float' = 1.0) -> 'TimeSampler'
+```
+
+``t = sigmoid(mean + std * n)`` with ``n ~ N(0, 1)``.
+
+##### `nnx.diffusion.flow.TimeSampler.draw`
+
+```python
+nnx.diffusion.flow.TimeSampler.draw(self, n: 'int', generator: 'torch.Generator') -> 'torch.Tensor'
+```
+
+``n`` float32 times from ``generator``, on its device.
+
+##### `nnx.diffusion.flow.TimeSampler.spec`
+
+```python
+nnx.diffusion.flow.TimeSampler.spec(self) -> 'dict[str, Any]'
+```
+
+The sampler's settings, for the objective's spec.
+
+
 #### `nnx.diffusion.sampling.sample`
 
 ```python
