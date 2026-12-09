@@ -77,13 +77,13 @@ from .._probability import SUM_TOLERANCE
 from .._step_helpers import full_precision
 from .._validation import checked, require_count, required_text, shown
 from ..components import ComponentSpec
-from ..monitors import _register_task_owned_metrics
+from ..monitors import MetricSpec, _register_task_owned_metrics
+from ..nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
 from ..objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult
-from ..utils import _writable
+from ..utils import _capture_training_modes, _restore_training_modes, _writable
 
 if TYPE_CHECKING:
     from ..nn.nn_model import NNModel
-    from ..nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
 
 __all__ = [
     "OBJECTIVE_VERSION",
@@ -464,8 +464,6 @@ class TeacherDataset(torch.utils.data.Dataset):
         computes them; the default evaluation path refuses them. Without
         labelled validation records the label metrics are unavailable, so
         they never win BEST."""
-        from ..monitors import MetricSpec
-
         _register_metrics()
         return [MetricSpec(f"offline.{name}", name=name) for name in _METRICS]
 
@@ -568,8 +566,6 @@ class OfflineDistillationObjective(Objective):
         }
 
     def __call__(self, ctx: ObjectiveContext) -> ObjectiveResult:
-        from ..nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
-
         who = "the offline distillation objective"
         batch = _teacher_batch(ctx.batch, self.schema_digest, self.candidates, who)
         rows = int(batch.teacher.shape[0])
@@ -734,8 +730,6 @@ class _Tally:
 def _score(
     model: NNModel, batches: Iterable[Any], schema_digest: str, candidates: tuple[str, ...], who: str
 ) -> DistillationReport:
-    from ..utils import _capture_training_modes, _restore_training_modes
-
     tally = _Tally()
     modes = _capture_training_modes(model.net)
     try:
@@ -788,8 +782,6 @@ class OfflineDistillationEval:
         self.candidates = _ids(candidates, "the evaluation's candidates")
 
     def __call__(self, ctx: Any) -> NNEvaluationDataPoint:
-        from ..nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
-
         report = _score(ctx.model, ctx.val_loader, self.schema_digest, self.candidates, "the offline evaluation")
         measures = {
             "teacher_kl": report.imitation_loss,
