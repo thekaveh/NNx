@@ -68,13 +68,24 @@ import subprocess
 import warnings
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from importlib import metadata
 from typing import Any, Optional, Union
 
 import numpy as np
 import torch
 
-from ._artifacts import file_sha256
+from . import __version__
+from ._artifacts import atomic_write, file_sha256
 from ._validation import is_sha256_hex
+from .nn.enum.activations import Activations
+from .nn.enum.devices import Devices
+from .nn.enum.losses import Losses
+from .nn.enum.nets import Nets
+from .nn.nn_model import NNModel
+from .nn.params.nn_conv_params import NNConvParams
+from .nn.params.nn_model_params import NNModelParams
+from .nn.params.nn_params import NNParams
+from .nn.params.nn_transformer_params import NNTransformerParams
 
 __all__ = [
     "EXIT_CODES",
@@ -274,7 +285,6 @@ def _finite(value: Any) -> bool:
 
 def _check_model(config: Any) -> None:
     """Refuse a model config :func:`build_model` cannot build exactly."""
-    from .nn.enum.activations import Activations
 
     def positive(value: Any) -> bool:
         return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_DIM
@@ -474,16 +484,6 @@ _TESTED = {name: _profile_settings(profile) for name, profile in PROFILES.items(
 def build_model(config: Mapping[str, Any] = MODEL) -> Any:
     """The profile's ``NNModel`` (CPU, FP32) with deterministic weights; the
     caller's global RNG streams are left untouched."""
-    from .nn.enum.activations import Activations
-    from .nn.enum.devices import Devices
-    from .nn.enum.losses import Losses
-    from .nn.enum.nets import Nets
-    from .nn.nn_model import NNModel
-    from .nn.params.nn_conv_params import NNConvParams
-    from .nn.params.nn_model_params import NNModelParams
-    from .nn.params.nn_params import NNParams
-    from .nn.params.nn_transformer_params import NNTransformerParams
-
     if config.get("net") not in _MODELS:
         raise ConformanceError(
             f"conformance profiles export a {', '.join(sorted(_MODELS))} net, got {config.get('net')!r}"
@@ -580,8 +580,6 @@ def _import_problem(name: str) -> Optional[str]:
 
 
 def _version(distribution: str) -> Optional[str]:
-    from importlib import metadata
-
     try:
         return metadata.version(distribution)
     except metadata.PackageNotFoundError:
@@ -589,8 +587,6 @@ def _version(distribution: str) -> Optional[str]:
 
 
 def _versions() -> dict[str, Any]:
-    from . import __version__
-
     return {
         "python": platform.python_version(),
         "platform": platform.platform(),
@@ -628,8 +624,6 @@ def _source(revision: Optional[str]) -> dict[str, Any]:
     """The source revision: given, or from the git checkout this very
     package is imported from (``None`` when there is none — an installed
     copy, whatever repository or CI it runs in)."""
-    from . import __version__
-
     dirty: Optional[bool] = None
     origin = "given"
     if revision is None:
@@ -642,7 +636,7 @@ def _source(revision: Optional[str]) -> dict[str, Any]:
 
 def _external_locations(model: Any) -> set[str]:
     """Files the model's tensors live in (``external_data`` locations)."""
-    import onnx
+    import onnx  # optional extra: onnx
 
     locations: set[str] = set()
 
@@ -691,7 +685,7 @@ def _relative(path: Any) -> str:
 
 
 def _manifest(directory: str) -> list[dict[str, Any]]:
-    import onnx
+    import onnx  # optional extra: onnx
 
     model = onnx.load(os.path.join(directory, MODEL_FILE), load_external_data=False)
     external = {_relative(location) for location in _external_locations(model)}
@@ -840,7 +834,7 @@ def _export(profile: Profile, model: Any, root: str) -> tuple[dict[str, Any], Op
 
 
 def _signature(values: Iterable[Any]) -> list[dict[str, Any]]:
-    import onnx
+    import onnx  # optional extra: onnx
 
     out = []
     for value in values:
@@ -856,7 +850,7 @@ def _signature(values: Iterable[Any]) -> list[dict[str, Any]]:
 
 
 def _check(root: str) -> tuple[dict[str, Any], Optional[dict], Optional[list]]:
-    import onnx
+    import onnx  # optional extra: onnx
 
     path = os.path.join(root, MODEL_FILE)
     try:
@@ -885,7 +879,7 @@ def _load(record: Mapping[str, Any], directory: str, provider: str) -> tuple[dic
     except ConformanceError as error:  # changed, missing, unlisted or unreadable: unverified
         return _stage("failed", "hash-mismatch", f"{type(error).__name__}: {error}"), None
     try:
-        import onnxruntime as ort
+        import onnxruntime as ort  # optional extra: onnx-runtime
 
         options = ort.SessionOptions()
         settings = _session_options()
@@ -916,7 +910,7 @@ def _parity(
     """Run every case: a valid batch must give the native raw logits within
     tolerance; an invalid one must be refused by the runtime as an invalid
     argument. Any other runtime failure is a ``runtime-error``."""
-    from onnxruntime.capi.onnxruntime_pybind11_state import InvalidArgument
+    from onnxruntime.capi.onnxruntime_pybind11_state import InvalidArgument  # optional extra: onnx-runtime
 
     rtol, atol = float(tolerances["rtol"]), float(tolerances["atol"])
     feed = session.get_inputs()[0].name
@@ -1176,8 +1170,6 @@ def exit_code(report: Mapping[str, Any]) -> int:
 
 def save_report(report: Mapping[str, Any], path: Union[str, os.PathLike[str]]) -> None:
     """Write the report as strict, sorted JSON (atomically)."""
-    from ._artifacts import atomic_write
-
     for record in report["profiles"]:
         validate_record(record)
     atomic_write(path, json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n")
