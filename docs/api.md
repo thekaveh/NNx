@@ -7202,7 +7202,7 @@ Logits whose label schema or model id differ from the calibrator's, without a na
 #### `nnx.abstention.AbstentionPolicy`
 
 ```python
-class nnx.abstention.AbstentionPolicy(kind: 'str', threshold: 'float', labels: 'tuple[str, ...]', model_id: 'str', tuning_split_id: 'str', input_field: 'str' = 'probabilities', calibrator_id: 'Optional[str]' = None) -> 'None'
+class nnx.abstention.AbstentionPolicy(kind: 'str', threshold: 'float', labels: 'tuple[str, ...]', model_id: 'str', tuning_split_id: 'str', input_field: 'str' = 'probabilities', calibrator_id: 'Optional[str]' = None, conformal_id: 'Optional[str]' = None) -> 'None'
 ```
 
 Accept a row when its score reaches ``threshold``; abstain otherwise.
@@ -7211,9 +7211,10 @@ Accept a row when its score reaches ``threshold``; abstain otherwise.
 
 ```text
 Args:
-    kind: ``"max_probability"`` or ``"margin"``.
+    kind: ``"max_probability"``, ``"margin"`` or ``"set_size"``.
     threshold: a finite number in ``[0, 1]``; a row is accepted when its
         score is at or above it.
+        For ``"set_size"``, the largest accepted conformal set size, an integer in ``[1, len(labels) - 1]``.
     labels: the ordered class names the probabilities' columns carry.
     model_id: the model the probabilities must come from.
     tuning_split_id: the validation split the threshold was chosen on.
@@ -7221,9 +7222,20 @@ Args:
         ``"calibrated_probabilities"``.
     calibrator_id: the calibrator of a calibrated field (required
         then, and ``None`` for raw probabilities).
+    conformal_id: the id of the ``nnx.conformal.ConformalSets`` whose
+        sets a ``"set_size"`` policy reads (required then, and ``None``
+        for the other kinds).
 
 Equality, hashing and :attr:`id` follow the canonical state.
 ```
+
+##### `nnx.abstention.AbstentionPolicy.from_conformal`
+
+```python
+nnx.abstention.AbstentionPolicy.from_conformal(sets: 'Any', *, max_set_size: 'int' = 1) -> 'AbstentionPolicy'
+```
+
+A set_size policy that accepts a row when its conformal set holds 1 to ``max_set_size`` labels.
 
 ##### `nnx.abstention.AbstentionPolicy.id`
 
@@ -7262,6 +7274,13 @@ calibrated ones), scored as given. The declared schema must equal
 the policy's — otherwise :class:`AbstentionSchemaError`, before any
 probability is read. Malformed probabilities raise
 :class:`AbstentionError`. The input is never modified.
+
+A ``set_size`` policy reads the ``PredictionSets`` of the
+``ConformalSets`` named by its ``conformal_id`` instead (the keywords
+must then be omitted): a row is accepted when its set holds at least
+one and at most ``threshold`` labels; its prediction is the set's
+most probable label (the decoded class for an empty set) and its
+score the set size.
 ```
 
 ##### `nnx.abstention.AbstentionPolicy.state`

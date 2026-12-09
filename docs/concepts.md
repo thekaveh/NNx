@@ -2694,6 +2694,21 @@ test probabilities ──► policy.apply(...) ──► AbstentionResult (accep
   is the top probability, or the gap between the top two (a tied top two
   gives 0). A row is accepted when its score is **at or above** the
   threshold, so 1.0 still accepts a score of exactly 1.
+
+- **Set-size policies.** `AbstentionPolicy.from_conformal(sets,
+  max_set_size=1)` builds a `kind="set_size"` policy from a `ConformalSets`
+  artifact (§30). It reads that artifact's `PredictionSets`
+  (`sets.predict(...)`), not probabilities: a row is accepted when its set
+  holds at least one and at most `threshold` labels, so the default accepts
+  singletons only. The prediction is the most probable label of the set,
+  the score is the set size, and the reason is `"conformal_set_size"`. With
+  `max_set_size=1` an accepted row is wrong only when the true label is
+  outside its set, so `P(accepted and wrong) <= alpha`. The policy records
+  the artifact's id as `conformal_id`; sets from another artifact raise
+  `AbstentionSchemaError`. `scores`, `risk_coverage_curve` and
+  `select_threshold` have no set-size score and refuse the kind. Typed
+  decisions carry no conformal sets, so `decide`, `decide_result`,
+  `DecisionJob` and the benchmark refuse a set-size policy before any call.
 - **Float scores.** Scores are float64, so a margin of `0.7 - 0.2` is
   `0.49999999999999994`, and a hand-picked threshold of 0.5 abstains on it.
   Thresholds from `select_threshold` are actual scores.

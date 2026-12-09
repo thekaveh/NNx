@@ -1284,6 +1284,11 @@ def evaluate(
                 "the evaluation split must differ from the tuning split"
             )
         _text(model_id, "model_id")
+        if policy.kind == "set_size":
+            raise BenchmarkError(
+                "a set_size policy reads conformal prediction sets (nnx.conformal), which decision records do "
+                "not carry; evaluate a max_probability or margin policy"
+            )
     if resources is not None and not isinstance(resources, Resources):
         raise BenchmarkError(f"resources must be a Resources, got {type(resources).__name__}")
     joined, extra = _join(samples, records)
