@@ -56,7 +56,7 @@ from ._config import _canonical_json
 from ._json_depth import MAX_JSON_DEPTH, too_deep
 from ._probability import CONTAINER_ITERATORS, class_labels
 from ._validation import require_count
-from ._warnings import _warn_at_user_frame
+from ._warnings import _warn_at_user_frame, _warn_while_failing
 
 if TYPE_CHECKING:
     from .nn.params.nn_run import NNRun
@@ -771,10 +771,8 @@ class _AttemptRecorder:
         try:
             self._finish(status, error)
         except BaseException as record_error:  # never mask the training error
-            try:  # an error filter (-W error) must not replace the training error either
-                _warn_at_user_frame(f"could not record the {status} attempt {self.attempt.attempt_id}: {record_error}")
-            except Exception:
-                pass
+            # an error filter (-W error) must not replace the training error either
+            _warn_while_failing(f"could not record the {status} attempt {self.attempt.attempt_id}: {record_error}")
 
 
 # --- comparison ------------------------------------------------------------------------------
