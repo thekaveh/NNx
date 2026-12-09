@@ -3250,6 +3250,130 @@ class _ObjectiveStep:
         )
 
 
+class _UpdateAnnouncer:
+    """Counts each committed update on ``ctx`` and calls its update listeners
+    (FEAT-033), and delivers an update event to the callbacks that override
+    ``on_optimizer_update`` (FEAT-153). Under DDP, ``ddp_listening`` is agreed
+    at each epoch's start (#768); while it is set, a listener's or a hook's
+    error is held in ``errors`` until the batch's stop gather, which every
+    rank reaches (#540)."""
+
+    def __init__(self, ctx: Any, callbacks: Sequence[Any]) -> None:
+        self.ctx = ctx
+        self.callbacks = callbacks
+        self.ddp_listening = False
+        self.errors: list[BaseException] = []
+
+    def __call__(self) -> None:
+        # FEAT-033: count the committed update and tell the listeners.
+        ctx = self.ctx
+        ctx.committed_updates += 1
+        for listener in list(ctx.update_listeners):
+            if not self.ddp_listening:
+                listener(ctx)
+                continue
+            try:
+                listener(ctx)
+            except Exception as error:
+                self.errors.append(error)
+                break
+
+    def deliver(self, event: UpdateEvent) -> None:
+        """Hand ``event`` to every callback's ``on_optimizer_update`` (FEAT-153)."""
+        if not self.ddp_listening:
+            _dispatch_update(self.callbacks, self.ctx, event)
+            return
+        try:  # #540: held until the batch's stop gather, as a listener's error
+            _dispatch_update(self.callbacks, self.ctx, event)
+        except Exception as error:
+            self.errors.append(error)
+
+
+class _ReportUpdate:
+    """The step's ``report_update``: the hooked callbacks' update event
+    (FEAT-153), the clock's report (refusing an optimizer name, as ever), then
+    the update listeners. ``listening`` says whether anything needs a judged
+    step (``listens``), and ``skip_window()`` counts a built-in step's window
+    with nothing to learn from, which reports no update (#513)."""
+
+    def __init__(
+        self,
+        clock_report: Callable[..., None],
+        resume_window: Any,
+        ctx: Any,
+        announcer: _UpdateAnnouncer,
+        *,
+        hooked: bool,
+    ) -> None:
+        self.clock_report = clock_report
+        self.resume_window = resume_window
+        self.ctx = ctx
+        self.announcer = announcer
+        self.hooked = hooked
+        self.skipped_windows = 0
+        self.epoch_idx = 0
+        self.batch_idx = 0
+        self.window_start = 0  # the open window's first batch
+
+    def at(self, epoch_idx: int, batch_idx: int) -> None:
+        """Called before each batch's step (FEAT-153)."""
+        if batch_idx == 0:
+            self.window_start = 0
+        self.epoch_idx, self.batch_idx = epoch_idx, batch_idx
+
+    def skip_window(self) -> None:
+        self.skipped_windows += 1
+        self.window_start = self.batch_idx + 1
+
+    def __call__(self, *names: Any) -> None:
+        # A refused report is no update: refuse before the window
+        # closes, as Trainer checks its name first (#507).
+        refuse_optimizer_name(names)
+        self.resume_window.close()  # an update NNx sees: a resume's rollback window ends (#507)
+        if self.hooked:
+            # Before the clock steps the schedule: the callbacks see
+            # the learning rate the update was taken with, as in an
+            # objective run.
+            self.announcer.deliver(
+                UpdateEvent(
+                    optimizer="default",
+                    update_idx=self.ctx.committed_updates + 1,
+                    epoch_idx=self.epoch_idx,
+                    batch_idx=self.batch_idx,
+                    microbatches=self.batch_idx - self.window_start + 1,
+                    losses={},
+                    loss=None,
+                )
+            )
+        self.window_start = self.batch_idx + 1
+        self.clock_report(*names)
+        self.announcer()
+
+    @property
+    def listening(self) -> bool:
+        return listens(self.clock_report) or bool(self.ctx.update_listeners) or self.hooked
+
+
+def _stop_at_update(ctx: Any, ddp: Any, announcer: _UpdateAnnouncer, *, idx_epoch: int, is_last_batch: bool) -> bool:
+    """After each batch: agree a stop requested at an update on every rank
+    (gathered only when some rank listens; a held listener error is agreed
+    too, #540). A stop on the epoch's last batch sets ``ctx.should_stop`` (the
+    epoch is committed, then the fit stops); a stop before it returns
+    ``True``: the caller discards the epoch in progress and stops (FEAT-033).
+    Under DDP with no rank listening, the epoch-end gather decides instead."""
+    if ddp is not None and announcer.ddp_listening:
+        held = announcer.errors.pop() if announcer.errors else None
+        ctx.stop_at_update = any(
+            ddp.gather_agreed(bool(ctx.stop_at_update), held, f"epoch {idx_epoch}'s update listeners")
+        )
+    if ctx.stop_at_update and (ddp is None or announcer.ddp_listening):
+        if is_last_batch:
+            ctx.should_stop = True  # the epoch is complete: commit it, then stop
+        else:
+            return True
+    return False
+
+
 def _objective_engine(
     objective: Callable[[Any], Any],
     *,
@@ -5584,21 +5708,7 @@ class NNModel(_HubMixinBase):
             # #540: under DDP, an update listener's error (a writer-only
             # callback's, say) is held until the batch's stop gather, which
             # every rank reaches, and agreed there.
-            listener_errors: list[BaseException] = []
-            ddp_listening = False  # agreed at each epoch's start, below (#768)
-
-            def _announce_update() -> None:
-                # FEAT-033: count the committed update and tell the listeners.
-                ctx.committed_updates += 1
-                for listener in list(ctx.update_listeners):
-                    if not ddp_listening:
-                        listener(ctx)
-                        continue
-                    try:
-                        listener(ctx)
-                    except Exception as error:
-                        listener_errors.append(error)
-                        break
+            announcer = _UpdateAnnouncer(ctx, normalized_callbacks)
 
             # FEAT-153: the callbacks that override on_optimizer_update hear
             # every committed update, not only an objective's.
@@ -5609,74 +5719,14 @@ class NNModel(_HubMixinBase):
 
             batch_hooked = any(_hooks_batches(cb) for cb in normalized_callbacks)
 
-            def _deliver(event: UpdateEvent) -> None:
-                if not ddp_listening:
-                    _dispatch_update(normalized_callbacks, ctx, event)
-                    return
-                try:  # #540: held until the batch's stop gather, as a listener's error
-                    _dispatch_update(normalized_callbacks, ctx, event)
-                except Exception as error:
-                    listener_errors.append(error)
-
-            class _ReportUpdate:
-                """The step's ``report_update``: the clock's (refusing an
-                optimizer name, as ever), then the update listeners. ``listening``
-                says whether anything needs a judged step (``listens``), and
-                ``skip_window()`` counts a built-in step's window with nothing to
-                learn from, which reports no update (#513)."""
-
-                def __init__(self) -> None:
-                    self.skipped_windows = 0
-                    self.epoch_idx = 0
-                    self.batch_idx = 0
-                    self.window_start = 0  # the open window's first batch
-
-                def at(self, epoch_idx: int, batch_idx: int) -> None:
-                    """Called before each batch's step (FEAT-153)."""
-                    if batch_idx == 0:
-                        self.window_start = 0
-                    self.epoch_idx, self.batch_idx = epoch_idx, batch_idx
-
-                def skip_window(self) -> None:
-                    self.skipped_windows += 1
-                    self.window_start = self.batch_idx + 1
-
-                def __call__(self, *names: Any) -> None:
-                    # A refused report is no update: refuse before the window
-                    # closes, as Trainer checks its name first (#507).
-                    refuse_optimizer_name(names)
-                    resume_window.close()  # an update NNx sees: a resume's rollback window ends (#507)
-                    if hooked:
-                        # Before the clock steps the schedule: the callbacks see
-                        # the learning rate the update was taken with, as in an
-                        # objective run.
-                        _deliver(
-                            UpdateEvent(
-                                optimizer="default",
-                                update_idx=ctx.committed_updates + 1,
-                                epoch_idx=self.epoch_idx,
-                                batch_idx=self.batch_idx,
-                                microbatches=self.batch_idx - self.window_start + 1,
-                                losses={},
-                                loss=None,
-                            )
-                        )
-                    self.window_start = self.batch_idx + 1
-                    clock_report(*names)
-                    _announce_update()
-
-                @property
-                def listening(self) -> bool:
-                    return listens(clock_report) or bool(ctx.update_listeners) or hooked
-
-            update_reporter = _ReportUpdate()
+            update_reporter = _ReportUpdate(clock_report, resume_window, ctx, announcer, hooked=hooked)
             report_update: Callable[..., None] = update_reporter
 
             if engine is not None:
                 assert objective is not None
                 # Committed updates are announced to every callback.
                 engine.listeners.append(lambda event: _dispatch_update(normalized_callbacks, ctx, event))
-                engine.listeners.append(lambda event: _announce_update())
+                engine.listeners.append(lambda event: announcer())
                 if clock is not None:
                     # After the callbacks: they see the learning rate the update
                     # was taken with; the clock then steps the schedule.
@@ -5761,7 +5811,7 @@ class NNModel(_HubMixinBase):
                             cb.on_epoch_begin(ctx)
                     except Exception as caught:
                         start_error = caught
-                    ddp_listening = any(
+                    announcer.ddp_listening = any(
                         ddp.gather_agreed(
                             bool(ctx.update_listeners) or hooked or batch_hooked,
                             start_error,
@@ -5827,28 +5877,19 @@ class NNModel(_HubMixinBase):
 
                     if batch_hooked:
                         _dispatch_batch_end(
-                            normalized_callbacks, ctx, idx_batch, train_edp, listener_errors if ddp_listening else None
+                            normalized_callbacks,
+                            ctx,
+                            idx_batch,
+                            train_edp,
+                            announcer.errors if announcer.ddp_listening else None,
                         )
 
-                    if ddp is not None and ddp_listening:
-                        # FEAT-030: a stop request is decided on every rank alike
-                        # (gathered only when some rank listens for updates), and
-                        # so is a listener's failure (#540).
-                        held = listener_errors.pop() if listener_errors else None
-                        ctx.stop_at_update = any(
-                            ddp.gather_agreed(bool(ctx.stop_at_update), held, f"epoch {idx_epoch}'s update listeners")
-                        )
-                    # Under DDP a mid-epoch stop needs the agreed request (no
-                    # rank listened: the epoch-end gather decides it instead).
-                    if ctx.stop_at_update and (ddp is None or ddp_listening):
-                        if is_last_batch:
-                            ctx.should_stop = True  # the epoch is complete: commit it, then stop
-                        else:
-                            # FEAT-033: stop at this update boundary; the epoch in
-                            # progress is discarded, never committed.
-                            stopped_mid_epoch = True
-                            records.discard_epoch()
-                            break
+                    if _stop_at_update(ctx, ddp, announcer, idx_epoch=idx_epoch, is_last_batch=is_last_batch):
+                        # FEAT-033: stop at this update boundary; the epoch in
+                        # progress is discarded, never committed.
+                        stopped_mid_epoch = True
+                        records.discard_epoch()
+                        break
 
                 # FEAT-156: validate, call back, checkpoint and finish at the evaluation weights (a mid-epoch stop included).
                 optimizer_modes.eval()
@@ -5862,19 +5903,14 @@ class NNModel(_HubMixinBase):
                 # floats once, before validation, the callbacks and the commit.
                 records.settle_lrs()
 
-                if validate and compile_session is not None:
-                    compile_session.where = {"phase": "validation", "epoch": idx_epoch}
-                if validate and ddp is not None:
-                    # FEAT-030: each rank scores its own shard; one gather
-                    # gives every rank the same global record.
-                    val_edp = _distributed_validation(self, ddp, params)
-                elif validate and eval_step_fn is not None:
-                    val_edp = _eval_step_validation(self, params, eval_step_fn, idx_epoch)
-                elif validate:
-                    assert params.val_loader is not None
-                    val_edp = _default_validation(self, params, _TRAIN_VALIDATION_SCORING)
-                else:
-                    val_edp = None
+                val_edp = self._validate_epoch(
+                    params,
+                    validate=validate,
+                    ddp=ddp,
+                    eval_step_fn=eval_step_fn,
+                    compile_session=compile_session,
+                    idx_epoch=idx_epoch,
+                )
                 record = _close_epoch_records(records, val_edp, train_edp, epoch_summary, tracker, monitor, idx_epoch)
 
                 if clock is not None:
@@ -5914,57 +5950,31 @@ class NNModel(_HubMixinBase):
                 # is never allowed to get ahead of the history.
                 # FEAT-029: the run and the checkpoint carry the compile
                 # record as it stands now (an eager restart included).
-                run = run.with_compile(_record_of(compile_session))
-                ctx.run = run
-                # FEAT-030: every rank's RNG streams go into the writer's
-                # checkpoint (a collective, so every rank takes part).
-                distributed_state = (
-                    None
-                    if ddp is None
-                    else _distributed_state(
-                        ddp, train_loader, params.val_loader, ddp.gather(_capture_rng_state(train_loader))
-                    )
+                # Phase tags follow the plan's logical epochs on a
+                # planned resume (#394), the session's otherwise.
+                run, best_checkpoint = self._commit_epoch_everywhere(
+                    run=run,
+                    ctx=ctx,
+                    records=records,
+                    idx_epoch=idx_epoch,
+                    local_epoch=idx_epoch if params.resume_epochs == "planned" else local_epoch,
+                    params=params,
+                    counters={
+                        "global_step": idx_iter,
+                        "committed_updates": ctx.committed_updates,
+                        "planned_n_epochs": start_epoch + session_epochs,
+                    },
+                    best_checkpoint=best_checkpoint,
+                    optimization=optimization,
+                    scaler=scaler,
+                    precision=precision,
+                    compile_session=compile_session,
+                    train_loader=train_loader,
+                    registry=registry,
+                    record=record,
+                    writes=writes,
+                    ddp=ddp,
                 )
-                commit_error: Optional[BaseException] = None
-                try:
-                    if writes:
-                        # The in-memory best is the one the save reports it
-                        # published as BEST (#536); a DDP replica writes no
-                        # checkpoint and tracks none.
-                        best_checkpoint = self._commit_epoch(
-                            records=records,
-                            run=run,
-                            ctx=ctx,
-                            idx_epoch=idx_epoch,
-                            # Phase tags follow the plan's logical epochs on a
-                            # planned resume (#394), the session's otherwise.
-                            local_epoch=idx_epoch if params.resume_epochs == "planned" else local_epoch,
-                            params=params,
-                            counters={
-                                "global_step": idx_iter,
-                                "committed_updates": ctx.committed_updates,
-                                "planned_n_epochs": start_epoch + session_epochs,
-                            },
-                            best_checkpoint=best_checkpoint,
-                            optimization=optimization,
-                            scaler=scaler,
-                            precision=precision,
-                            compile_session=compile_session,
-                            train_loader=train_loader,
-                            registry=registry,
-                            record=record,
-                            distributed_state=distributed_state,
-                        )
-                except Exception as caught:
-                    if ddp is None:
-                        raise
-                    commit_error = caught
-                if ddp is not None:
-                    from ..distributed import agree
-
-                    # The writer's commit, agreed: a failure stops every rank,
-                    # and replicas never run ahead of what is on disk.
-                    agree(commit_error, f"committing epoch {idx_epoch}")
 
                 self._update_tqdm_postfix(tqdm_bar, optimizer, val_edp, train_edp, record)
 
@@ -6641,6 +6651,109 @@ class NNModel(_HubMixinBase):
         """
         resolved = self.resolved_precision if isinstance(self, NNModel) else resolve_precision(self.params, self.device)
         return resolved.build_scaler()
+
+    def _validate_epoch(
+        self,
+        params: NNTrainParams,
+        *,
+        validate: bool,
+        ddp: Any,
+        eval_step_fn: Any,
+        compile_session: Optional[_CompileSession],
+        idx_epoch: int,
+    ) -> Optional[NNEvaluationDataPoint]:
+        """The epoch's validation record, or ``None`` when the fit does not
+        validate: each rank's shard gathered under DDP (FEAT-030), the caller's
+        ``eval_step_fn`` in eval mode (#86), or the default validation."""
+        if validate and compile_session is not None:
+            compile_session.where = {"phase": "validation", "epoch": idx_epoch}
+        if validate and ddp is not None:
+            # FEAT-030: each rank scores its own shard; one gather
+            # gives every rank the same global record.
+            val_edp = _distributed_validation(self, ddp, params)
+        elif validate and eval_step_fn is not None:
+            val_edp = _eval_step_validation(self, params, eval_step_fn, idx_epoch)
+        elif validate:
+            assert params.val_loader is not None
+            val_edp = _default_validation(self, params, _TRAIN_VALIDATION_SCORING)
+        else:
+            val_edp = None
+
+        return val_edp
+
+    def _commit_epoch_everywhere(
+        self,
+        *,
+        run: NNRun,
+        ctx: Any,
+        records: Any,
+        idx_epoch: int,
+        local_epoch: int,
+        params: Any,
+        counters: Optional[dict[str, Any]],
+        best_checkpoint: Optional[NNCheckpoint],
+        optimization: _Optimization,
+        scaler: Any,
+        precision: ResolvedPrecision,
+        compile_session: Optional[_CompileSession],
+        train_loader: Any,
+        registry: ComponentRegistry,
+        record: Any,
+        writes: bool,
+        ddp: Any,
+    ) -> tuple[NNRun, Optional[NNCheckpoint]]:
+        """Commit the epoch: stamp the run with the compile record as it stands
+        (FEAT-029), gather every rank's RNG streams under DDP (FEAT-030), let
+        the writer commit (history first, then the checkpoint, the commit
+        marker; #536), and agree the writer's outcome on every rank. Returns
+        the stamped run and the best checkpoint (unchanged on a replica)."""
+        run = run.with_compile(_record_of(compile_session))
+        ctx.run = run
+        # FEAT-030: every rank's RNG streams go into the writer's
+        # checkpoint (a collective, so every rank takes part).
+        distributed_state = (
+            None
+            if ddp is None
+            else _distributed_state(ddp, train_loader, params.val_loader, ddp.gather(_capture_rng_state(train_loader)))
+        )
+        commit_error: Optional[BaseException] = None
+        try:
+            if writes:
+                # The in-memory best is the one the save reports it
+                # published as BEST (#536); a DDP replica writes no
+                # checkpoint and tracks none.
+                best_checkpoint = self._commit_epoch(
+                    records=records,
+                    run=run,
+                    ctx=ctx,
+                    idx_epoch=idx_epoch,
+                    # Phase tags follow the plan's logical epochs on a
+                    # planned resume (#394), the session's otherwise.
+                    local_epoch=idx_epoch if params.resume_epochs == "planned" else local_epoch,
+                    params=params,
+                    counters=counters,
+                    best_checkpoint=best_checkpoint,
+                    optimization=optimization,
+                    scaler=scaler,
+                    precision=precision,
+                    compile_session=compile_session,
+                    train_loader=train_loader,
+                    registry=registry,
+                    record=record,
+                    distributed_state=distributed_state,
+                )
+        except Exception as caught:
+            if ddp is None:
+                raise
+            commit_error = caught
+        if ddp is not None:
+            from ..distributed import agree
+
+            # The writer's commit, agreed: a failure stops every rank,
+            # and replicas never run ahead of what is on disk.
+            agree(commit_error, f"committing epoch {idx_epoch}")
+
+        return run, best_checkpoint
 
     def _commit_epoch(
         self,
