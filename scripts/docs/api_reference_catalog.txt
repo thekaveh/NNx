@@ -992,6 +992,8 @@ PTQ INT8 weight-only + QAT 8da4w via [`torchao`](https://github.com/pytorch/ao) 
 
 @api nnx.diffusion.sampling.sample
 
+@api nnx.diffusion.sampling.ode_sample
+
 ## 14. Training paradigms (`nnx.paradigms`)
 
 Each factory returns a `TrainStepFn` for the `train_step_fn=` hook on `NNModel.train`. The training loop, checkpoint cadence, callbacks, and persistence are unchanged — only the per-batch update is swapped.

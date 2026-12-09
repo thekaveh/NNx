@@ -12,7 +12,7 @@ Train with::
     model.train(NNTrainParams(...), objective=flow_matching_objective(seed=0))
 
 Sampling integrates ``dx/dt = v(x, t)`` from ``t = 0`` (noise) to
-``t = 1`` (data) with an ODE solver.
+``t = 1`` (data) with an ODE solver: :func:`~nnx.diffusion.ode_sample`.
 
 For each microbatch the objective returns one ``"velocity_mse"`` loss
 term: the **sum** of squared errors between the predicted and the target
