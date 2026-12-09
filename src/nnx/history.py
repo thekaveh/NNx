@@ -94,6 +94,10 @@ __all__ = [
 JOURNAL_FORMAT = "nnx.history-journal"
 JOURNAL_VERSION = 1
 HISTORY_DIR = "history"
+# The run directory's own files (NNRun.save), named once for every reader.
+_RUN_YAML = "run.yaml"
+_METADATA_YAML = "metadata.yaml"
+_IDPS_CSV = "idps.csv"
 _MANIFEST = "journal.json"
 _INDEX = "index.jsonl"
 _EPOCHS = "epochs.jsonl"
@@ -808,7 +812,7 @@ class _EagerHistory:
             # written from (no later epoch changes them), or, before the
             # first epoch, gone. Nothing is read back from disk each epoch.
             committed = self.records[: self._epoch_start]
-            csv_path = os.path.join(_run_directory(run), "idps.csv")
+            csv_path = os.path.join(_run_directory(run), _IDPS_CSV)
             _atomic_io.quietly(lambda: _unpublish(csv_path, _idps_csv_text(committed) if committed else None))
             raise
 
@@ -1111,7 +1115,7 @@ def _first_epoch(
     if reader is not None:
         return reader.first_epoch(committed)
     try:
-        frame = pd.read_csv(os.path.join(_run_path(run_id, root), "idps.csv"), nrows=1)
+        frame = pd.read_csv(os.path.join(_run_path(run_id, root), _IDPS_CSV), nrows=1)
     except (OSError, ValueError, pd.errors.EmptyDataError):
         return None
     if frame.empty or "epoch_idx" not in frame.columns:
@@ -1129,22 +1133,16 @@ def _parent(run_id: str, root: Optional[str]) -> tuple[Optional[str], Any, Optio
     from (#553; ``None`` before it did). Runs written before resume status
     fall back to the lineage in their ``run.yaml``. No checkpoint and no
     history is read."""
-    import yaml
-
-    from .nn.params.nn_run import _load_resume_status, _read_metadata
+    from .nn.params.nn_run import _load_resume_status, _read_metadata, _read_run_yaml
 
     run_path = _run_path(run_id, root)
-    status = _load_resume_status(_read_metadata(os.path.join(run_path, "metadata.yaml")))
+    status = _load_resume_status(_read_metadata(os.path.join(run_path, _METADATA_YAML)))
     if status is not None:
         if status.mode == "fresh" or status.source_run_id is None:
             return None, None, None, None
         source = status.source_run_id, status.source_checkpoint or "last"
         return (*source, status.source_epoch, status.source_attempt_token)
-    path = os.path.join(run_path, "run.yaml")
-    with open(path, encoding="utf-8") as handle:
-        state = yaml.safe_load(handle)
-    if not isinstance(state, dict):
-        raise ValueError(f"malformed run.yaml at {path}: expected a mapping")
+    state = _read_run_yaml(run_path)
     for section in (state.get("trainer"), state.get("train")):
         if isinstance(section, dict) and section.get("parent_run_id") is not None:
             return str(section["parent_run_id"]), section.get("parent_checkpoint") or "last", None, None
@@ -1281,7 +1279,7 @@ def _parent_prefix(
         )
         return
     parent_path = _run_path(parent, root)
-    if not os.path.isfile(os.path.join(parent_path, "run.yaml")):
+    if not os.path.isfile(os.path.join(parent_path, _RUN_YAML)):
         _warn_at_user_frame(
             f"run {run_id} resumed from run {parent}, which is no longer saved: its lineage starts at {run_id}",
         )
@@ -1372,7 +1370,7 @@ def migrate_history(
     if _addresses_best_pointer(run_id, root):  # its lease is keyed by the run's own id
         raise ValueError("migrate a run by its own id, not through the runs/best pointer")
     run_path = _run_path(run_id, root)
-    if not os.path.isfile(os.path.join(run_path, "run.yaml")):
+    if not os.path.isfile(os.path.join(run_path, _RUN_YAML)):
         raise ValueError(f"no saved run {run_id} under {_runs_root(root)}")
     lease_path = _lease_path(_runs_root(root), run_id)  # the lock a training session holds
     os.makedirs(os.path.dirname(lease_path), exist_ok=True)
@@ -1404,7 +1402,7 @@ def _migrate_locked(
 
     from .nn.params.nn_run import _committed_epoch, _read_idps_csv
 
-    csv_path = os.path.join(run_path, "idps.csv")
+    csv_path = os.path.join(run_path, _IDPS_CSV)
     directory = os.path.join(run_path, HISTORY_DIR)
     if has_journal(run_path) and not os.path.isfile(csv_path):
         raise ValueError(f"run {run_id} already keeps its history in a journal")
