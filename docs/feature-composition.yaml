@@ -50,7 +50,7 @@ scenarios:
     profile: {device: cpu, dtype: fp32, dependencies: []}
     expected: Steps only at window ends; a trailing partial window steps once at the epoch boundary.
     tests:
-      - tests/test_pass2_f_series.py::test_f2_accumulate_grad_batches_steps_trailing_partial_cycle
+      - tests/test_training_features.py::test_f2_accumulate_grad_batches_steps_trailing_partial_cycle
     rationale: Exact step counts under accumulation, asserted on the optimizer.
     status: verified
   - id: TC-02

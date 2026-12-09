@@ -83,7 +83,7 @@ def test_nn_dataset_seeded_split_is_deterministic(tmp_path):
 def test_nn_dataset_seed_none_follows_global_rng(tmp_path):
     """`seed=None` falls back to the *global* torch RNG, so
     torch.manual_seed controls the split — the same contract the
-    tabular/preference datasets pin in test_pass2_f_series.py."""
+    tabular/preference datasets pin in test_training_features.py."""
     torch.manual_seed(123)
     a = NNDataset(ds_class=_TinyVision, root_dir=str(tmp_path), download=False)
     torch.manual_seed(123)

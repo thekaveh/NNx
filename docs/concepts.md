@@ -62,8 +62,8 @@ New fields added to an existing params class **must omit themselves from `state(
 
 - `mixed_precision` / `precision` / `kind` / `trainer`: `tests/test_params_round_trip.py`.
 - `param_groups`: `tests/test_finetune_param_groups.py`.
-- `seed`: `tests/test_trainer_params.py` and `tests/test_pass2_v_series.py`.
-- `save_phase_checkpoints`: `tests/test_trainer_params.py` and `tests/test_pass2_ou_series.py`.
+- `seed`: `tests/test_trainer_params.py` and `tests/test_seed_reproducibility.py`.
+- `save_phase_checkpoints`: `tests/test_trainer_params.py` and `tests/test_predict_api_and_ux.py`.
 - `schedulers`: `tests/test_trainer_params.py`.
 
 ### 2.3. Finite numeric domains
