@@ -41,6 +41,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **`TemperatureScaling` falls back to greedy per row.** Below temperature 1, a row whose scaled logits overflow, or all underflow, becomes greedy on its own; before, one such row made every row of the batch greedy. One-row decoding (`generate`) is unchanged.
 - **`write_gguf` accepts only the `nnx_transformer` and `llama` architecture labels.** Any other label raises `ValueError` before anything is written, instead of writing a file no runtime implements.
 - **An objective's `check_accumulation` now runs before its `check_run`.** A refused update window no longer runs `check_run` (which may freeze a teacher or restart a generator) before the refusal.
+- **`load_prompt_weights` refuses a wrong-shaped soft prompt before loading, like the other PEFT loaders.** The `RuntimeError` now reads `load_prompt_weights: size mismatch, nothing was loaded: soft_prompt: <source shape> vs <target shape>` instead of torch's `load_state_dict` message.
 
 ### Fixed
 
