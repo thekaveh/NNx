@@ -1502,3 +1502,18 @@ def test_llama_cpps_graph_on_a_block_quantized_file_computes_the_stored_weights(
     with torch.no_grad():
         expected = _rebuilt_from_gguf(path, net.params)(ids)
     assert torch.allclose(_llama_cpp_reference_logits(path, ids), expected, atol=1e-4, rtol=1e-4)
+
+
+def test_write_gguf_exports_an_activation_checkpointed_net_unchanged(tmp_path):
+    import dataclasses
+    from pathlib import Path
+
+    from nnx.interop.gguf import write_gguf
+
+    plain = _tiny_transformer()
+    checkpointed = TransformerNN(params=dataclasses.replace(plain.params, activation_checkpointing=True))
+    checkpointed.load_state_dict(plain.state_dict())
+    tokenizer = _tiny_tokenizer(tmp_path)
+    a = write_gguf(plain, tokenizer, str(tmp_path / "plain.gguf"), quantization="F32")
+    b = write_gguf(checkpointed, tokenizer, str(tmp_path / "checkpointed.gguf"), quantization="F32")
+    assert Path(a).read_bytes() == Path(b).read_bytes()

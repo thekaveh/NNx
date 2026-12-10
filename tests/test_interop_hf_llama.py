@@ -220,3 +220,13 @@ def test_write_hf_llama_refuses_an_option_llama_cannot_express(tmp_path, option,
     with pytest.raises(ValueError, match=f"write_hf_llama cannot express {option} in a Hugging Face Llama checkpoint"):
         write_hf_llama(net, _tokenizer(tmp_path), tmp_path / "out")
     assert not (tmp_path / "out").exists()
+
+
+def test_write_hf_llama_exports_an_activation_checkpointed_net_unchanged(tmp_path):
+    plain = _net()
+    checkpointed = TransformerNN(params=dataclasses.replace(plain.params, activation_checkpointing=True))
+    checkpointed.load_state_dict(plain.state_dict())
+    a = write_hf_llama(plain, _tokenizer(tmp_path), tmp_path / "plain")
+    b = write_hf_llama(checkpointed, _tokenizer(tmp_path), tmp_path / "checkpointed")
+    for name in ("config.json", "model.safetensors"):
+        assert (Path(a) / name).read_bytes() == (Path(b) / name).read_bytes()

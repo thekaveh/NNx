@@ -19,7 +19,7 @@ training is out of scope.
 | `nnx.Nets.TRANSFORMER` | Enum variant; dispatches to `TransformerNN` via `NNModelParams.net`. |
 | `nnx.TransformerNN` | `nn.Module` — decoder-only stack: token embed + N blocks + final RMSNorm (or DyT) + tied LM head. |
 | `nnx.StaticKVCache` | Preallocated KV cache: `StaticKVCache(capacity)` passed as `past_kvs` to `TransformerNN.forward_with_cache` is written in place; `.length`, `.reset()`. `generate`, `generate_ids` and `sample` use one for a built-in `TransformerNN`. |
-| `nnx.NNTransformerParams` | Frozen dataclass (subclass of `NNParams`) — `vocab_size`, `n_layers`, `n_heads`, `d_model`, `ffn_mult`, `max_seq_len`, `rope_base`, `tie_embeddings`, `attn_dropout`, `resid_dropout`, `causal`, `qk_norm`, `attn_gate`, `n_kv_heads`. Every optional field omits itself from `state()` when at its default. Construction validates the integer counts and head width; see the rules in [§3](#3-quickstart). |
+| `nnx.NNTransformerParams` | Frozen dataclass (subclass of `NNParams`) — `vocab_size`, `n_layers`, `n_heads`, `d_model`, `ffn_mult`, `max_seq_len`, `rope_base`, `tie_embeddings`, `attn_dropout`, `resid_dropout`, `causal`, `qk_norm`, `attn_gate`, `n_kv_heads`, `norm`, `activation_checkpointing`. Every optional field omits itself from `state()` when at its default. Construction validates the integer counts and head width; see the rules in [§3](#3-quickstart). |
 | `nnx.NNTokenizerParams` | Wraps `tokenizers.Tokenizer`; `state()` returns `{"path": "<tokenizer.json>"}`. Available when `thekaveh-nnx[lm]` is installed. |
 | `nnx.train_bpe(...)` | Quick BPE training helper (Whitespace pre-tokenizer + BPE + BpeTrainer). |
 | `nnx.GenerativeNNModel` | `NNModel` subclass adding `generate(prompt, max_new_tokens, temperature, top_k, top_p, repetition_penalty, stop, seed, use_cache, logits_chain, on_token, logits_pipeline)`. Also `generate_ids(prompt_ids, ..., stop_token_ids) -> list[int]` on token ids, and a registered net with `forward_with_cache` (§4.7). `sample(prompts_ids, num_generations, ...) -> SampleBatch` decodes a batch (§4.8). |
@@ -552,6 +552,15 @@ offline.
       with a starting alpha of 2.0), so compare it against RMSNorm on
       your own task. QK-norm (`qk_norm=True`) stays an RMSNorm. GGUF and
       Hugging Face Llama exports refuse it.
+    - `activation_checkpointing=True` (builder:
+      `.activation_checkpointing(True)`) recomputes each block's
+      activations during backward instead of keeping them
+      (`torch.utils.checkpoint`, non-reentrant), so training holds about
+      one block's intermediates at a time. It costs about one extra
+      forward pass per step. Loss and gradients are unchanged, dropout
+      included; evaluation, `generate` and the KV cache are unaffected.
+      The setting is recorded in `state()`, so it gives the run its own
+      id; exports ignore it.
 - **Left-padded batches** — `TransformerNN.forward_with_cache(tokens, past_kvs,
   attention_mask=mask)` runs prompts of different lengths in one batch. Pad
   each prompt on the left; `mask` is a `(batch, cached + new)` bool tensor,

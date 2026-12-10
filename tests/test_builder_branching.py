@@ -119,6 +119,7 @@ def _full_transformer(**overrides) -> NNTransformerParams:
         attn_gate="headwise",
         n_kv_heads=1,
         norm="dyt",
+        activation_checkpointing=True,
     )
     kwargs.update(overrides)
     return NNTransformerParams(**kwargs)  # type: ignore[arg-type]

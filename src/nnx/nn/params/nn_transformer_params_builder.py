@@ -56,6 +56,7 @@ class NNTransformerParamsBuilder:
         "qk_norm",
         "attn_gate",
         "norm",
+        "activation_checkpointing",
         "n_kv_heads",
     )
     # Configuration containers a branch owns (carried by `from_params`).
@@ -261,6 +262,16 @@ class NNTransformerParamsBuilder:
         call wins" — `.norm("dyt")` followed by `.norm("rms")` leaves the
         dataclass at the default (which `state()` then omits)."""
         self._fields["norm"] = kind
+        return self
+
+    def activation_checkpointing(self, value: bool) -> NNTransformerParamsBuilder:
+        """Toggle activation checkpointing: each block recomputes its
+        activations during backward instead of keeping them. Default is
+        False. The fluent contract is "last call wins" —
+        `.activation_checkpointing(True)` followed by
+        `.activation_checkpointing(False)` leaves the dataclass at the
+        default (which `state()` then omits)."""
+        self._fields["activation_checkpointing"] = value
         return self
 
     def build(self) -> NNTransformerParams:

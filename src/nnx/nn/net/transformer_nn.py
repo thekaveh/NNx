@@ -73,6 +73,7 @@ class TransformerNN(nn.Module):
                     attn_gate=params.attn_gate,
                     n_kv_heads=params.n_kv_heads,
                     norm=params.norm,
+                    activation_checkpointing=params.activation_checkpointing,
                 )
                 for _ in range(params.n_layers)
             ]

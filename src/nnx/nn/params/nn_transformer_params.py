@@ -83,6 +83,11 @@ class NNTransformerParams(NNParams):
     # The block and output normalization: "rms" (RMSNorm) or "dyt" (Dynamic
     # Tanh, weight * tanh(alpha * x) + bias). Omitted from state() when "rms".
     norm: Literal["rms", "dyt"] = "rms"
+    # Recompute each block's activations during backward instead of keeping
+    # them (torch.utils.checkpoint), in training only. Same gradients, less
+    # activation memory, about one more block forward per step. Omitted from
+    # state() when False.
+    activation_checkpointing: bool = False
 
     def __post_init__(self):
         # Initialize the base-class _dims slot first. We call the
@@ -145,6 +150,10 @@ class NNTransformerParams(NNParams):
         if not isinstance(self.norm, str) or self.norm not in NORMS:
             raise ValueError(f"NNTransformerParams.norm must be one of {NORMS}, got {self.norm!r}")
         object.__setattr__(self, "norm", plain_str(self.norm))
+        if not isinstance(self.activation_checkpointing, bool):
+            raise ValueError(
+                f"NNTransformerParams.activation_checkpointing must be a bool, got {self.activation_checkpointing!r}"
+            )
         if self.d_model % self.n_heads != 0:
             raise ValueError(f"d_model={self.d_model} must be divisible by n_heads={self.n_heads}")
         # RoPE rotates pairs of head channels, so the head width must be
@@ -201,6 +210,8 @@ class NNTransformerParams(NNParams):
             d["n_kv_heads"] = self.n_kv_heads
         if self.norm != "rms":  # omitted at the default, so existing run ids do not change
             d["norm"] = self.norm
+        if self.activation_checkpointing is not False:
+            d["activation_checkpointing"] = self.activation_checkpointing
         return d
 
     @staticmethod
@@ -254,6 +265,7 @@ class NNTransformerParams(NNParams):
             attn_gate=state.get("attn_gate", "none"),
             n_kv_heads=state.get("n_kv_heads"),
             norm=state.get("norm", "rms"),
+            activation_checkpointing=state.get("activation_checkpointing", False),
         )
 
     @property
