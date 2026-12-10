@@ -360,3 +360,70 @@ combine with `"orpo"`, whose loss already holds that term.
   `b·(P - R)`, or `b·P/n` for `"simpo"` and `"orpo"`.
 - `dpo_train_step_factory` is unchanged. The default `dpo_objective`
   (`"sigmoid"`, no smoothing) trains exactly as the factory does.
+
+## 10. Unpaired feedback: `kto_objective`
+
+KTO (Ethayarajh et al., 2024) trains on completions labelled desirable or
+undesirable one at a time, with no paired alternative.
+`nnx.NNUnpairedPreferenceDataset` yields `(prompt_ids, completion_ids, labels)`
+batches, with `labels` a `torch.bool` tensor (`True` = desirable), and
+`nnx.kto_objective` trains on them:
+
+```python
+import copy
+from nnx import NNOptimParams, NNTrainParams, NNUnpairedPreferenceDataset, Optims, kto_objective
+
+feedback = NNUnpairedPreferenceDataset(
+    prompts=["...", "..."],
+    completions=["...", "..."],
+    labels=[True, False],
+    tokenizer=tokenizer,
+    max_prompt_len=64,
+    max_completion_len=64,
+    pad_token_id=1,  # "<pad>"
+    batch_sizes=(8, 8, 8),
+    seed=0,
+)
+ref_model = copy.deepcopy(policy)  # before training
+policy.train(
+    params=NNTrainParams(
+        n_epochs=5,
+        train_loader=feedback.train_loader,
+        optim=NNOptimParams(name=Optims.ADAM, max_lr=5e-5,
+                            momentum=(0.9, 0.999), weight_decay=0.0),
+    ),
+    objective=kto_objective(
+        ref_model,
+        beta=0.1,
+        undesirable_weight=feedback.n_desirable / feedback.n_undesirable,
+        pad_token_id=1,
+    ),
+)
+```
+
+With `r = P - R` (the policy's minus the reference's summed log-probability
+of the completion), `b = beta` and `σ` the logistic sigmoid, each row's loss
+is `desirable_weight · (1 - σ(b·(r - z0)))` for a desirable completion and
+`undesirable_weight · (1 - σ(b·(z0 - r)))` for an undesirable one, averaged
+over the rows. `z0` is the batch's KL reference point, as in TRL 1.19's
+`KTOTrainer`: each prompt is paired with the previous row's completion, and
+`z0 = max(0, mean(P' - R'))` over those mismatched pairs, with no gradient.
+
+- `z0` is estimated per microbatch, so every training batch needs at least
+  2 rows. The dataset refuses a train batch size that leaves a batch of
+  one row, and the objective refuses a one-row microbatch.
+- TRL builds the mismatched pairs once, when it prepares the dataset, and
+  requires sequential sampling. Here they are built inside each
+  microbatch, so a shuffled loader works.
+- Weights: the KTO paper recommends
+  `desirable_weight · n_desirable / (undesirable_weight · n_undesirable)`
+  in `[1, 4/3]`. `feedback.n_desirable` and `feedback.n_undesirable` count
+  the training split.
+- The record carries `kl` (the batch's `z0`), and `reward_desirable` /
+  `reward_undesirable`: the mean `b·r` of each label present in the
+  microbatch.
+- Gradient accumulation and mixed precision work as for `dpo_objective`
+  (§9). The reference is frozen when training starts and checkpointed
+  once per run as the component `"kto.reference"`.
+- A KTO batch passed to `dpo_train_step_factory` or `dpo_objective` is
+  refused before any forward, with a message that names `kto_objective`.

@@ -257,7 +257,7 @@ def _unpack_preference_batch(batch) -> tuple[torch.Tensor, torch.Tensor, torch.T
         if ids.ndim != 2 or ids.dtype != torch.long:
             unpaired = (
                 "; a 1-D third entry is an unpaired (prompt, completion, label) batch, which DPO cannot train: "
-                "every row needs a chosen and a rejected response"
+                "every row needs a chosen and a rejected response; train it with kto_objective"
                 if name == "rejected_ids" and ids.ndim == 1
                 else ""
             )
