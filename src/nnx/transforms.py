@@ -903,10 +903,11 @@ def _topology_problems(
                 continue  # reported as missing tensors
             if op.id == LORA:
                 dropout = getattr(getattr(module, "lora_dropout", None), "p", 0.0)
-                if not isinstance(module, LoRALinear) or (module.r, module.alpha, dropout) != (
+                if not isinstance(module, LoRALinear) or (module.r, module.alpha, dropout, module.use_rslora) != (
                     op.config["r"],
                     op.config["alpha"],
                     op.config["dropout"],
+                    False,
                 ):
                     problems.append(f"{path} is not the LoRA wrapper its recipe records ({dict(op.config)})")
             elif op.id == PRUNE_MASK:

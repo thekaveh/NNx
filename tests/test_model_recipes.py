@@ -417,6 +417,15 @@ def test_a_shape_only_change_outside_the_recipe_is_refused():
         lora_model._assert_reconstructible_topology()
 
 
+def test_an_rslora_layer_is_not_the_recipes_lora_wrapper():
+    """The recipe's lora op records no rsLoRA (FEAT-184), so a layer switched to it is unrecorded surgery."""
+    lora_model = TransformRecipe([lora("layers.0", r=4, alpha=8.0)]).materialize(_model())
+    layer = lora_model.net.layers[0]
+    layer.use_rslora, layer.scaling = True, layer.alpha / 2.0  # alpha / sqrt(r) for r=4
+    with pytest.raises(ValueError, match="is not the LoRA wrapper its recipe records"):
+        lora_model._assert_reconstructible_topology()
+
+
 def test_a_custom_step_on_a_recipe_model_is_checked_too():
     model = _recipe().materialize(_model())
     model.net.layers[2] = low_rank_factorize(model.net.layers[2], rank=2)
