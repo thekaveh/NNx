@@ -223,6 +223,7 @@ from .optimizers import (
 from .paradigms import (
     DPO_LOSS_TYPES,
     DPOObjective,
+    GRPOObjective,
     JEPAObjective,
     JEPAPredictor,
     JEPATrainStep,
@@ -233,6 +234,7 @@ from .paradigms import (
     dpo_objective,
     dpo_train_step_factory,
     feature_kd_train_step_factory,
+    grpo_objective,
     jepa_objective,
     jepa_train_step_factory,
     kd_train_step_factory,
@@ -605,6 +607,9 @@ __all__ = [
     "NNViTParams",
     "ViTBlock",
     "dpo_train_step_factory",
+    # On-policy RL (GRPO family)
+    "grpo_objective",
+    "GRPOObjective",
     "response_logprobs",
     "DPOObjective",
     "dpo_objective",

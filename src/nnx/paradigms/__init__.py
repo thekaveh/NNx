@@ -26,6 +26,10 @@ Public surface — re-exported from the top-level ``nnx`` package:
     objective: the shared update engine owns the update and the
     EMA target advances once per committed update.
   - :func:`dpo_train_step_factory` — Direct Preference Optimization
+  - :func:`grpo_objective` / :class:`GRPOObjective` — GRPO, DAPO,
+    Dr. GRPO, GSPO and CISPO as an objective: rollouts from
+    :meth:`GenerativeNNModel.sample`, group-relative advantages and
+    TRL 1.19's loss normalizations.
   - :func:`response_logprobs` — summed or per-token log-probabilities
     of responses given their prompts, as the DPO step scores them.
   - :func:`dpo_objective` / :class:`DPOObjective` — the DPO loss
@@ -75,6 +79,7 @@ from .offline_distillation import (
     read_teacher_records,
     write_teacher_records,
 )
+from .rl import GRPOObjective, grpo_objective
 
 __all__ = [
     "kd_train_step_factory",
@@ -94,6 +99,8 @@ __all__ = [
     "jepa_objective",
     "JEPATrainStep",
     "dpo_train_step_factory",
+    "grpo_objective",
+    "GRPOObjective",
     "response_logprobs",
     "DPOObjective",
     "dpo_objective",

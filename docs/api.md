@@ -19239,6 +19239,134 @@ nnx.paradigms.kto_objective.KTOObjective.check_run(self, model: 'NNModel', *, op
 Refuse, before any run is reserved or anything is frozen, a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
 
 
+### 14.7. On-policy RL (GRPO family)
+
+Walkthrough at [Language modeling §8](lm.md#8-on-policy-rl-grpo-and-its-variants).
+
+#### `nnx.paradigms.rl`
+
+```python
+module nnx.paradigms.rl
+```
+
+On-policy reinforcement learning for language models: the GRPO family as an objective.
+
+**Details**
+
+```text
+:func:`grpo_objective` samples ``num_generations`` completions per prompt
+with :meth:`GenerativeNNModel.sample`, scores them with a reward function,
+turns the rewards into group-relative advantages and returns the clipped
+policy-gradient loss as :class:`~nnx.objectives.LossTerm` s, so NNx's
+shared update engine owns backward, accumulation, mixed precision,
+clipping and the optimizer step. The names, defaults and normalizations
+follow TRL 1.19's ``GRPOTrainer`` (``loss_type``, ``scale_rewards``,
+``beta``, ``epsilon``, ``epsilon_high``, ``num_iterations``,
+``importance_sampling_level``, ``mask_truncated_completions``).
+```
+
+
+#### `nnx.paradigms.rl.grpo_objective`
+
+```python
+nnx.paradigms.rl.grpo_objective(reward_fn: 'Callable[[Any, Any], torch.Tensor]', ref_model: 'Optional[NNModel]' = None, *, num_generations: 'int' = 8, max_new_tokens: 'int' = 256, loss_type: 'str' = 'dapo', importance_sampling_level: 'str' = 'token', scale_rewards: 'str' = 'group', beta: 'float' = 0.0, epsilon: 'float' = 0.2, epsilon_high: 'Optional[float]' = None, num_iterations: 'int' = 1, mask_truncated_completions: 'bool' = False, temperature: 'float' = 1.0, top_k: 'Optional[int]' = None, top_p: 'Optional[float]' = None, stop_token_ids: 'Sequence[int]' = (), seed: 'int' = 0, nonfinite: 'str' = 'fail') -> 'GRPOObjective'
+```
+
+GRPO, DAPO, Dr. GRPO, GSPO and CISPO as an objective, with TRL 1.19's names and normalizations.
+
+
+#### `nnx.paradigms.rl.GRPOObjective`
+
+```python
+class nnx.paradigms.rl.GRPOObjective(reward_fn: 'Callable[[Any, Any], torch.Tensor]', ref_model: 'Optional[NNModel]' = None, *, num_generations: 'int' = 8, max_new_tokens: 'int' = 256, loss_type: 'str' = 'dapo', importance_sampling_level: 'str' = 'token', scale_rewards: 'str' = 'group', beta: 'float' = 0.0, epsilon: 'float' = 0.2, epsilon_high: 'Optional[float]' = None, num_iterations: 'int' = 1, mask_truncated_completions: 'bool' = False, temperature: 'float' = 1.0, top_k: 'Optional[int]' = None, top_p: 'Optional[float]' = None, stop_token_ids: 'Sequence[int]' = (), seed: 'int' = 0, nonfinite: 'str' = 'fail') -> 'None'
+```
+
+Group Relative Policy Optimization and its variants as an objective (see `grpo_objective`).
+
+##### `nnx.paradigms.rl.GRPOObjective.check_run`
+
+```python
+nnx.paradigms.rl.GRPOObjective.check_run(self, model: 'NNModel', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
+```
+
+Refuse a model that cannot sample, and a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
+
+##### `nnx.paradigms.rl.GRPOObjective.check_accumulation`
+
+```python
+nnx.paradigms.rl.GRPOObjective.check_accumulation(self, accumulate_grad_batches: 'int') -> 'None'
+```
+
+Refuse an update window this objective cannot train: called by ``NNModel.train`` and ``Trainer.train`` with the run's ``accumulate_grad_batches`` (microbatches per committed update), before any run is reserved. Raise to refuse; the default accepts every window.
+
+##### `nnx.paradigms.rl.GRPOObjective.spec`
+
+```python
+nnx.paradigms.rl.GRPOObjective.spec(self) -> 'dict[str, Any]'
+```
+
+The rollout and loss settings: part of the run id (FIX-161 (#1180)).
+
+##### `nnx.paradigms.rl.GRPOObjective.component_spec`
+
+```python
+nnx.paradigms.rl.GRPOObjective.component_spec(self) -> 'ComponentSpec'
+```
+
+No public description is currently available.
+
+##### `nnx.paradigms.rl.GRPOObjective.component_state`
+
+```python
+nnx.paradigms.rl.GRPOObjective.component_state(self) -> 'dict[str, Any]'
+```
+
+No public description is currently available.
+
+##### `nnx.paradigms.rl.GRPOObjective.check_component_state`
+
+```python
+nnx.paradigms.rl.GRPOObjective.check_component_state(self, state: 'Mapping[str, Any]', *, version: 'int') -> 'list[str]'
+```
+
+No public description is currently available.
+
+##### `nnx.paradigms.rl.GRPOObjective.load_component_state`
+
+```python
+nnx.paradigms.rl.GRPOObjective.load_component_state(self, state: 'Mapping[str, Any]', *, version: 'int') -> 'None'
+```
+
+No public description is currently available.
+
+
+#### `nnx.paradigms.rl.group_advantages`
+
+```python
+nnx.paradigms.rl.group_advantages(rewards: 'torch.Tensor', num_generations: 'int', scale_rewards: 'str') -> 'torch.Tensor'
+```
+
+``(N,)`` advantages: each reward minus its prompt group's mean, divided by the group's (``"group"``) or the whole batch's (``"batch"``) Bessel-corrected standard deviation plus ``1e-4``; ``"none"`` does not divide. Rows are grouped ``num_generations`` at a time, in order.
+
+
+#### `nnx.paradigms.rl.grpo_token_loss`
+
+```python
+nnx.paradigms.rl.grpo_token_loss(logp: 'torch.Tensor', old_logp: 'torch.Tensor', advantages: 'torch.Tensor', mask: 'torch.Tensor', *, loss_type: 'str', importance_sampling_level: 'str', epsilon_low: 'float', epsilon_high: 'float', beta: 'float', ref_logp: 'Optional[torch.Tensor]') -> 'tuple[torch.Tensor, torch.Tensor]'
+```
+
+The masked ``(N, C)`` per-token loss and the ``(N, 1)`` or ``(N, C)`` importance weight ``coef_1``, exactly as TRL 1.19's ``_compute_loss``.
+
+
+#### `nnx.paradigms.rl.grpo_loss_term`
+
+```python
+nnx.paradigms.rl.grpo_loss_term(per_token: 'torch.Tensor', mask: 'torch.Tensor', *, loss_type: 'str', max_new_tokens: 'int') -> 'LossTerm'
+```
+
+The ``"policy"`` term for one microbatch, so the engine's window value ``Σ numerators / Σ denominators`` is TRL 1.19's loss over the window.
+
+
 ## 15. Embeddings (`nnx.embeddings`)
 
 ### 15.1. Embedding classes
