@@ -16,19 +16,24 @@ The integration is intentionally thin:
 - :class:`QATLifecycleCallback` does the heavy lifting on the training
   boundaries:
 
-  * ``on_train_begin``: ``quantizer.prepare(model.net)`` — swap every
-    eligible ``nn.Linear`` for its fake-quantized counterpart, in place.
-  * ``on_train_end``: ``quantizer.convert(model.net)`` — replace the
-    fake-quantized linears with truly-quantized ones (int4 weights
-    packed, int8 activations) for inference.
+  * ``on_train_begin``: ``quantize_(model.net, QATConfig(base_config,
+    step="prepare"))`` — swap every eligible ``nn.Linear`` for its
+    fake-quantized counterpart, in place.
+  * ``on_train_end``: ``quantize_(model.net, QATConfig(base_config,
+    step="convert"))`` — replace the fake-quantized linears with
+    truly-quantized ones (int4 weight codes, int8 dynamic activations),
+    then store each as a torchao ``Int8DynActInt4WeightLinear`` with plain
+    tensors, so the converted net saves and reloads.
 
 The two pieces are companions: dropping the callback while keeping the
 factory yields a normal FP32 training run; the factory is only useful
 *with* the callback in :meth:`NNModel.train`'s callbacks list.
 
 Currently the only supported config is the standard "8da4w" recipe
-(int8 dynamic per-token activations, int4 grouped per-channel weights)
-backed by ``torchao.quantization.qat.Int8DynActInt4WeightQATQuantizer``.
+(int8 dynamic per-token activations, int4 grouped per-channel weights):
+``torchao.quantization.qat.QATConfig`` around
+``Int8DynamicActivationIntxWeightConfig(weight_dtype=torch.int4,
+weight_granularity=PerGroup(groupsize))``. It needs torchao 0.17 or later.
 Other configs will land here as future PRs.
 
 Install the ``torchao`` runtime dependency with::
@@ -38,9 +43,13 @@ Install the ``torchao`` runtime dependency with::
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional
+from collections.abc import Callable
+from types import ModuleType
+from typing import TYPE_CHECKING, Any, Optional
 
+import torch
 from torch import nn
+from torch.torch_version import TorchVersion
 
 from .._module_paths import joined_paths, listed_paths, registrations
 from .._optional import require
@@ -65,11 +74,11 @@ def _check_groupsize(groupsize: object) -> int:
     """``groupsize`` as a plain ``int`` > 0 (NumPy integers included).
 
     Fail fast: groupsize is the int4 weight grouping width. A negative value
-    builds a silently mis-quantized model (the quantizer accepts it), and 0
+    builds a silently mis-quantized model (torchao accepts it), and 0
     surfaces only as a cryptic ZeroDivisionError deep inside
-    prepare()/model.train(). Validated in ``_build_quantizer`` — the single
-    chokepoint both QATLifecycleCallback and qat_train_step_factory route
-    through. The plain ``int`` is what the checkpoint transform's options
+    prepare()/model.train(). Validated in ``_base_config`` — the single
+    chokepoint QATLifecycleCallback, qat_train_step_factory and a
+    checkpoint's replay route through. The plain ``int`` is what the checkpoint transform's options
     (JSON in safetensors metadata) store."""
     return require_count(
         groupsize,
@@ -83,26 +92,153 @@ def _check_groupsize(groupsize: object) -> int:
     )
 
 
-def _build_quantizer(qat_config: str, *, groupsize: int = 32):
-    """Resolve a config shortcut to a torchao quantizer instance.
+# The torchao release whose QATConfig, Int8DynamicActivationIntxWeightConfig,
+# IntxUnpackedToInt8Tensor and Int8DynActInt4WeightLinear this module uses
+# (the ``quantize`` extra's floor in pyproject.toml).
+_TORCHAO_FLOOR = "0.17"
 
-    Centralized so the factory and the callback share one source of
-    truth for *which* recipe ``qat_config`` maps to. Raises ImportError
-    with a pointer to the pip extra when torchao isn't installed and
-    ValueError when the recipe name isn't recognized.
+
+def _torchao_quantization() -> ModuleType:
+    """``torchao.quantization`` once torchao is installed at :data:`_TORCHAO_FLOOR` or later.
+
+    Raises:
+        ImportError: torchao is missing (the message names the
+            ``quantize`` extra), or older than the floor.
+    """
+    torchao = require("torchao", "QAT")
+    found = getattr(torchao, "__version__", "0")
+    if TorchVersion(found) < _TORCHAO_FLOOR:
+        raise ImportError(
+            f"QAT needs torchao>={_TORCHAO_FLOOR} (QATConfig), found {found}: pip install -U 'torchao>={_TORCHAO_FLOOR}'"
+        )
+    return require("torchao.quantization", "QAT")
+
+
+def _base_config(qat_config: str, *, groupsize: int = 32) -> Any:
+    """The torchao post-training config a QAT recipe shortcut fake-quantizes
+    toward and converts with.
+
+    Centralized so the factory, the callback and a checkpoint's replay share
+    one source of truth for *which* recipe ``qat_config`` maps to. Raises
+    ImportError with a pointer to the pip extra when torchao is missing or
+    older than :data:`_TORCHAO_FLOOR`, and ValueError when the recipe name
+    isn't recognized.
     """
     groupsize = _check_groupsize(groupsize)
-    Int8DynActInt4WeightQATQuantizer = require("torchao.quantization.qat", "QAT").Int8DynActInt4WeightQATQuantizer
-
+    ao = _torchao_quantization()
     if qat_config == "8da4w":
         # int8 dynamic per-token activations + int4 grouped per-channel
         # weights — the standard torchao recipe. groupsize=32 is small
         # enough to fit toy nets in the test suite (width 64 is divisible
         # by 32) while still being a real-world setting for production
         # models.
-        return Int8DynActInt4WeightQATQuantizer(groupsize=groupsize)
-
+        return ao.Int8DynamicActivationIntxWeightConfig(
+            # torch.int4 exists on every torch torchao 0.17 runs on (>= 2.11);
+            # torch's type stubs omit it.
+            weight_dtype=torch.int4,  # pyright: ignore[reportAttributeAccessIssue]
+            weight_granularity=ao.PerGroup(groupsize),
+        )
     raise ValueError(f"unknown qat_config {qat_config!r}; supported: {_SUPPORTED_CONFIGS}")
+
+
+def _quantize(
+    net: nn.Module, base_config: Any, step: str, filter_fn: Optional[Callable[[nn.Module, str], bool]] = None
+) -> None:
+    """Run one QATConfig step (``"prepare"`` or ``"convert"``) on ``net`` in place."""
+    ao = _torchao_quantization()
+    qat_config = require("torchao.quantization.qat", "QAT").QATConfig(base_config, step=step)
+    ao.quantize_(net, qat_config, filter_fn=filter_fn)
+
+
+def _swappable(groupsize: int) -> Callable[[nn.Module, str], bool]:
+    """The Linears QAT swaps: every ``nn.Linear`` (subclasses included) whose
+    ``in_features`` ``groupsize`` divides — the selection of the torchao
+    quantizer NNx used before QATConfig, so old checkpoints rebuild the
+    same layers. torchao never replaces the root module it is given."""
+    return lambda module, fqn: isinstance(module, nn.Linear) and module.in_features % groupsize == 0
+
+
+def _int8da_int4w_linear(
+    in_features: int, out_features: int, *, bias: bool, groupsize: int, precision: torch.dtype
+) -> nn.Module:
+    """An empty torchao ``Int8DynActInt4WeightLinear``: plain buffers
+    ``weight`` (int8, ``(out, in)``), ``scales`` and ``zeros`` (float32,
+    ``(out, in // groupsize)``) and ``bias``, the layout every QAT checkpoint
+    stores."""
+    ao = _torchao_quantization()
+    return ao.Int8DynActInt4WeightLinear(
+        in_features,
+        out_features,
+        bias=bias,
+        groupsize=groupsize,
+        precision=precision,
+        scales_precision=torch.float32,
+    )
+
+
+def _to_plain_buffers(net: nn.Module, groupsize: int) -> None:
+    """Replace each Linear that QATConfig's convert step left with an
+    ``IntxUnpackedToInt8Tensor`` weight by an ``Int8DynActInt4WeightLinear``
+    holding the same codes, scales and zero points as plain tensors, so the
+    converted net saves to safetensors and the Hub and reloads through
+    :func:`_replay_conversion`. The forward is unchanged: both dequantize
+    ``(code - zero) * scale`` per group and quantize activations per token."""
+    ao = _torchao_quantization()
+    built: dict[int, nn.Module] = {}
+    for _, parent, attr, child in list(registrations(net)):
+        if not isinstance(child, nn.Linear):
+            continue
+        weight: Any = child.weight
+        if not isinstance(weight, ao.IntxUnpackedToInt8Tensor):
+            continue
+        if id(child) not in built:
+            plain = _int8da_int4w_linear(
+                child.in_features,
+                child.out_features,
+                bias=child.bias is not None,
+                groupsize=groupsize,
+                precision=weight.dtype,
+            )
+            plain.weight = weight.qdata.detach().clone()
+            plain.scales = weight.scale.detach().to(torch.float32).clone()
+            plain.zeros = weight.zero_point.detach().to(torch.float32).clone()
+            if child.bias is not None:
+                plain.bias = child.bias
+            built[id(child)] = plain
+        setattr(parent, attr, built[id(child)])
+
+
+def _replay_conversion(net: nn.Module, qat_config: str, groupsize: int) -> None:
+    """Rebuild a converted QAT topology on a freshly built ``net`` before its
+    saved tensors load: every Linear :func:`_swappable` selects becomes an
+    empty ``Int8DynActInt4WeightLinear``. No quantization runs, so the
+    replay is the same for a checkpoint converted by torchao's former
+    ``Int8DynActInt4WeightQATQuantizer`` and for one converted through
+    ``QATConfig``: both store ``weight`` (int8), ``scales``, ``zeros`` and
+    ``bias`` under the same keys."""
+    _base_config(qat_config, groupsize=groupsize)  # validates both options and torchao
+    swappable = _swappable(groupsize)
+
+    def visit(module: nn.Module) -> None:
+        for name, child in list(module.named_children()):
+            if swappable(child, name):
+                assert isinstance(child, nn.Linear)
+                replacement = _int8da_int4w_linear(
+                    child.in_features,
+                    child.out_features,
+                    bias=child.bias is not None,
+                    groupsize=groupsize,
+                    precision=child.weight.dtype,
+                )
+                if child.bias is not None:
+                    # The fresh layer's bias Parameter, as the converted layer
+                    # holds the trained one: still trainable after a reload.
+                    replacement.bias = child.bias
+                setattr(module, name, replacement)
+            else:
+                visit(child)
+
+    visit(net)
 
 
 def _takes_eval_fast_path(layer: nn.TransformerEncoderLayer) -> bool:
@@ -139,7 +275,7 @@ def _refuse_bypassed_linears(net: nn.Module, groupsize: int) -> None:
     can never take it call ``linear1`` / ``linear2``, so QAT fake-quantizes
     and converts them as any other Linear.
 
-    A Linear QAT swaps is one the 8da4w quantizer selects: an ``nn.Linear``
+    A Linear QAT swaps is one :func:`_swappable` selects: an ``nn.Linear``
     whose ``in_features`` ``groupsize`` divides. A Linear it leaves alone is
     not refused. Every registration path is checked, so an aliased layer is
     named wherever it is read, the first ``nnx._module_paths.MAX_LISTED_PATHS`` of them listed."""
@@ -231,12 +367,13 @@ def qat_train_step_factory(
     Raises:
         ValueError: if ``qat_config`` is not in
             :data:`_SUPPORTED_CONFIGS`.
-        ImportError: if ``torchao`` is not installed.
+        ImportError: if ``torchao`` is not installed, or is older than
+            0.17.
     """
     # Validate eagerly — fail at factory construction time so the
     # caller's `model.train(...)` invocation doesn't blow up two minutes
     # into a long-running data load.
-    _build_quantizer(qat_config)
+    _base_config(qat_config)
 
     return base_step if base_step is not None else default_train_step
 
@@ -253,10 +390,13 @@ class QATLifecycleCallback(Callback):
 
     The mutation is **in place** on ``model.net``: after training,
     ``model.net`` IS the converted model. The callback exposes the
-    quantizer instance as ``self.quantizer`` for callers who want to
-    pickle quantizer-specific state alongside their checkpoint, and
+    torchao post-training config it fake-quantizes toward as
+    ``self.base_config`` (an ``Int8DynamicActivationIntxWeightConfig``), and
     tracks the prepare/convert phase via ``self.is_prepared`` and
-    ``self.is_converted`` for downstream inspection.
+    ``self.is_converted`` for downstream inspection. Between the two phases
+    the swapped layers are torchao ``FakeQuantizedLinear`` modules; after
+    convert they are ``Int8DynActInt4WeightLinear`` modules holding int8
+    ``weight`` codes and float32 ``scales`` and ``zeros``.
 
     QAT refuses, before ``prepare`` changes anything, a net where it would
     swap a Linear whose parent reads its weight instead of calling it: the
@@ -277,7 +417,7 @@ class QATLifecycleCallback(Callback):
     Args:
         qat_config: torchao recipe shortcut. See
             :func:`qat_train_step_factory`.
-        groupsize: group size for the int4 weight quantizer. 32 is the
+        groupsize: group size of the int4 weight quantization. 32 is the
             default — small enough to apply to toy nets in tests
             (where hidden_dim=64) while being a real-world setting.
             Larger groupsizes (128, 256) give better compression at
@@ -286,12 +426,12 @@ class QATLifecycleCallback(Callback):
 
     def __init__(self, qat_config: str = "8da4w", *, groupsize: int = 32):
         self.qat_config = qat_config
-        # Resolve the quantizer eagerly so a torchao ImportError or a
+        # Resolve the config eagerly so a torchao ImportError or a
         # bad config name surfaces at callback construction, not on
         # ``on_train_begin`` (which would otherwise crash mid-train).
-        # ``_build_quantizer`` validates groupsize; the plain ``int`` is
+        # ``_base_config`` validates groupsize; the plain ``int`` is
         # stored for the checkpoint transform's options.
-        self.quantizer = _build_quantizer(qat_config, groupsize=groupsize)
+        self.base_config = _base_config(qat_config, groupsize=groupsize)
         self.groupsize = int(groupsize)
         self.is_prepared: bool = False
         self.is_converted: bool = False
@@ -320,7 +460,7 @@ class QATLifecycleCallback(Callback):
         _refuse_bypassed_linears(net, self.groupsize)
         slots = {(id(parent), attr): (parent, attr, child) for _, parent, attr, child in registrations(net)}
         before = [type(module) for module in net.modules()]
-        self.quantizer.prepare(net)
+        _quantize(net, self.base_config, "prepare", filter_fn=_swappable(self.groupsize))
         if [type(module) for module in net.modules()] == before:
             # No Linear was swapped: a "QAT" run would silently train plain FP32.
             raise ValueError(
@@ -363,7 +503,8 @@ class QATLifecycleCallback(Callback):
                 setattr(parent, attr, child)
             self.is_prepared = False
             return
-        self.quantizer.convert(ctx.model.net)
+        _quantize(ctx.model.net, self.base_config, "convert")
+        _to_plain_buffers(ctx.model.net, self.groupsize)
         self.is_converted = True
 
     def checkpoint_transforms(self) -> tuple[NNCheckpointTransform, ...]:

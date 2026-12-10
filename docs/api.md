@@ -16994,7 +16994,8 @@ Returns:
 Raises:
     ValueError: if ``qat_config`` is not in
         :data:`_SUPPORTED_CONFIGS`.
-    ImportError: if ``torchao`` is not installed.
+    ImportError: if ``torchao`` is not installed, or is older than
+        0.17.
 ```
 
 
@@ -17018,10 +17019,13 @@ suitable for inference / export.
 
 The mutation is **in place** on ``model.net``: after training,
 ``model.net`` IS the converted model. The callback exposes the
-quantizer instance as ``self.quantizer`` for callers who want to
-pickle quantizer-specific state alongside their checkpoint, and
+torchao post-training config it fake-quantizes toward as
+``self.base_config`` (an ``Int8DynamicActivationIntxWeightConfig``), and
 tracks the prepare/convert phase via ``self.is_prepared`` and
-``self.is_converted`` for downstream inspection.
+``self.is_converted`` for downstream inspection. Between the two phases
+the swapped layers are torchao ``FakeQuantizedLinear`` modules; after
+convert they are ``Int8DynActInt4WeightLinear`` modules holding int8
+``weight`` codes and float32 ``scales`` and ``zeros``.
 
 QAT refuses, before ``prepare`` changes anything, a net where it would
 swap a Linear whose parent reads its weight instead of calling it: the
@@ -17042,7 +17046,7 @@ converted torchao topology before loading its quantized tensors.
 Args:
     qat_config: torchao recipe shortcut. See
         :func:`qat_train_step_factory`.
-    groupsize: group size for the int4 weight quantizer. 32 is the
+    groupsize: group size of the int4 weight quantization. 32 is the
         default — small enough to apply to toy nets in tests
         (where hidden_dim=64) while being a real-world setting.
         Larger groupsizes (128, 256) give better compression at

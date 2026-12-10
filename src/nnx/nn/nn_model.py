@@ -1082,16 +1082,14 @@ def _replay_checkpoint_transform(
         # saved tensors are loaded.
         return _replay_on(net, transform, recorded)
     if _is_qat_conversion(transform):
-        from ..quantize.qat import _build_quantizer
+        from ..quantize.qat import _replay_conversion
 
         try:
             qat_config = transform.options["qat_config"]
             groupsize = transform.options["groupsize"]
         except KeyError as error:
             raise ValueError(f"invalid torchao_qat checkpoint transform: missing option {error.args[0]!r}") from error
-        quantizer = _build_quantizer(qat_config, groupsize=groupsize)
-        quantizer.prepare(net)
-        quantizer.convert(net)
+        _replay_conversion(net, qat_config, groupsize)
         return None
 
     raise ValueError(

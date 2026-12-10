@@ -91,7 +91,7 @@ def test_qat_lifecycle_callback_rejects_non_positive_groupsize(bad_groupsize):
     """``groupsize`` is the int4 weight grouping width. A negative value
     silently builds a mis-quantized model and 0 surfaces only as a cryptic
     ZeroDivisionError deep inside prepare(); both fail fast at construction
-    via the shared ``_build_quantizer`` chokepoint — the
+    via the shared ``_base_config`` chokepoint — the
     [[params-boundary-validation]] class."""
     with pytest.raises(ValueError, match="groupsize must be a positive int"):
         QATLifecycleCallback(qat_config="8da4w", groupsize=bad_groupsize)
@@ -196,11 +196,11 @@ def test_qat_lifecycle_callback_prepares_and_converts(tiny_model):
 
     cb.on_train_begin(ctx)
     assert cb.is_prepared and not cb.is_converted
-    # Post-prepare: torchao swaps in Int8DynActInt4WeightQATLinear (a
+    # Post-prepare: torchao's QATConfig swaps in FakeQuantizedLinear (a
     # subclass of nn.Linear) — identify by class name to stay decoupled
     # from torchao's internal symbol path.
     prepared_types = _module_class_names(tiny_model.net)
-    assert any("QAT" in t and "Linear" in t for t in prepared_types), f"no QAT-wrapped Linear found: {prepared_types}"
+    assert "FakeQuantizedLinear" in prepared_types, f"no fake-quantized Linear found: {prepared_types}"
 
     # Forward pass still works on the prepared model — fake-quant is
     # transparent to the standard forward.
@@ -761,6 +761,118 @@ def test_a_fit_failing_after_an_update_still_converts(loop, tmp_path, monkeypatc
 
     assert callback.is_prepared and callback.is_converted
     assert _types(model.net)["layers.0"] == "Int8DynActInt4WeightLinear"
+
+
+# -------------------------------------------------------------------------
+# QATConfig migration (FEAT-199): old checkpoints, plain tensors, floor
+# -------------------------------------------------------------------------
+
+
+class _LegacyQuantizerQAT(QATLifecycleCallback):
+    """The callback as NNx shipped it before QATConfig: torchao's
+    Int8DynActInt4WeightQATQuantizer prepares and converts. It records the
+    same ("torchao_qat", 1) transform, so its LAST checkpoint is the
+    checkpoint an earlier NNx release wrote."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        qat = pytest.importorskip("torchao.quantization.qat")
+        if not hasattr(qat, "Int8DynActInt4WeightQATQuantizer"):
+            pytest.skip("this torchao no longer ships Int8DynActInt4WeightQATQuantizer")
+        self._legacy = qat.Int8DynActInt4WeightQATQuantizer(groupsize=self.groupsize)
+
+    def on_train_begin(self, ctx) -> None:
+        if not self.is_prepared:
+            self._legacy.prepare(ctx.model.net)
+            self.is_prepared = True
+
+    def on_train_end(self, ctx) -> None:
+        if self.is_prepared and not self.is_converted:
+            self._legacy.convert(ctx.model.net)
+            self.is_converted = True
+
+
+def _qat_fit(callback: QATLifecycleCallback):
+    torch.manual_seed(0)
+    model = _make_model(hidden_dims=[64, 64])
+    run = model.train(
+        params=NNTrainParams(
+            n_epochs=1,
+            train_loader=DataLoader(_make_loader(n=32, seed=0).dataset, batch_size=16),
+            optim=NNOptimParams(name=Optims.SGD, max_lr=1e-2, momentum=0.0, weight_decay=0.0),
+            overwrite_existing=True,
+        ),
+        callbacks=[callback],
+        train_step_fn=qat_train_step_factory(),
+        salt=type(callback).__name__,
+    )
+    return model, run
+
+
+def _layout(net: torch.nn.Module) -> dict[str, tuple[type, torch.dtype, tuple[int, ...]]]:
+    return {key: (type(value), value.dtype, tuple(value.shape)) for key, value in net.state_dict().items()}
+
+
+def test_a_checkpoint_converted_by_the_legacy_quantizer_still_loads(tmp_path, monkeypatch):
+    """FEAT-199: a LAST checkpoint converted by Int8DynActInt4WeightQATQuantizer
+    reloads through from_checkpoint and from_pretrained with the outputs it
+    had, and holds the very keys, dtypes and shapes a QATConfig run writes."""
+    from nnx.nn.enum.checkpoints import Checkpoints
+    from nnx.nn.params.nn_checkpoint import NNCheckpoint, NNCheckpointTransform
+
+    monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
+    monkeypatch.chdir(tmp_path)
+    legacy, run = _qat_fit(_LegacyQuantizerQAT())
+    current, _ = _qat_fit(QATLifecycleCallback())
+    assert _layout(legacy.net) == _layout(current.net)
+    checkpoint = NNCheckpoint.load(run=run.id, type=Checkpoints.LAST)
+    assert checkpoint is not None
+    assert checkpoint.transforms == (
+        NNCheckpointTransform(name="torchao_qat", version=1, options={"qat_config": "8da4w", "groupsize": 32}),
+    )
+    legacy.save_pretrained(str(tmp_path / "hub"))
+    probe = torch.randn(4, 32, generator=torch.Generator().manual_seed(1))
+    legacy.net.eval()
+    with torch.no_grad():
+        expected = legacy.net(probe)
+    for reloaded in (NNModel.from_checkpoint(checkpoint), NNModel.from_pretrained(str(tmp_path / "hub"))):
+        reloaded.net.eval()
+        with torch.no_grad():
+            assert torch.equal(reloaded.net(probe), expected)
+
+
+def test_the_converted_net_equals_the_legacy_quantizers(tiny_model):
+    """FEAT-199: QATConfig plus the plain-tensor storage gives the converted
+    net the legacy quantizer gave, bit for bit, with plain tensors only."""
+    import copy
+
+    class _Ctx:
+        def __init__(self, model):
+            self.model = model
+
+    legacy = copy.deepcopy(tiny_model)
+    callback = _LegacyQuantizerQAT()
+    callback.on_train_begin(_Ctx(legacy))
+    callback.on_train_end(_Ctx(legacy))
+    current = QATLifecycleCallback()
+    current.on_train_begin(_Ctx(tiny_model))
+    current.on_train_end(_Ctx(tiny_model))
+    assert _layout(tiny_model.net) == _layout(legacy.net)
+    for key, value in tiny_model.net.state_dict().items():
+        assert type(value) is torch.Tensor and torch.equal(value, legacy.net.state_dict()[key]), key
+    probe = torch.randn(8, 32, generator=torch.Generator().manual_seed(2))
+    with torch.no_grad():
+        assert torch.equal(tiny_model.net(probe), legacy.net(probe))
+
+
+def test_qat_refuses_a_torchao_older_than_the_floor(monkeypatch):
+    """FEAT-199: QATConfig needs torchao 0.17; an older install is named."""
+    import torchao
+
+    monkeypatch.setattr(torchao, "__version__", "0.16.0")
+    for build in (QATLifecycleCallback, qat_train_step_factory):
+        with pytest.raises(ImportError, match=r"QAT needs torchao>=0\.17 \(QATConfig\), found 0\.16\.0"):
+            build()
 
 
 def test_qat_without_torchao_names_the_extra(monkeypatch):
