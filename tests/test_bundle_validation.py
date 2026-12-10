@@ -622,7 +622,7 @@ def test_an_interruption_after_the_manifest_rename_keeps_the_new_generation(bund
     assert os.path.isdir(os.path.join(bundle, f"g-{published.generation}"))
 
 
-def test_a_staged_generation_readers_would_reject_is_never_published(bundle):
+def test_a_staged_generation_readers_would_reject_is_never_published(bundle, monkeypatch):
     from nnx.nn.callbacks import Callback
 
     class _Deep(Callback):
@@ -643,6 +643,8 @@ def test_a_staged_generation_readers_would_reject_is_never_published(bundle):
     before = validate_bundle(bundle)
     model = _classifier()
     run = _train(model, "deep", callbacks=[_Deep()])
+    # Past the export's pre-check: the staged read-back is the last guard.
+    monkeypatch.setattr(bundles, "too_deep", lambda value, limit: False)
     with pytest.raises(BundleIntegrityError, match=r"the state\.json file nests more than 64 levels"):
         export_bundle(run.id, bundle)
     assert validate_bundle(bundle).generation == before.generation  # the previous bundle is still published
@@ -1097,3 +1099,22 @@ def test_a_bundle_of_a_run_windows_would_rename_validates_and_resumes_under_wind
     assert resumed.resume_status.mode == "stateful"
     with pytest.raises(ValueError, match="must not end in a space or a dot"):
         NNRun.load("legacy.")
+
+
+def test_a_config_nested_past_the_bundle_bound_is_refused_before_anything_is_written():
+    deep = {"width": 5}
+    for _ in range(40):  # 41 mapping levels: about 90 JSON levels once encoded in state.json
+        deep = {"inner": deep}
+    register_model_factory("tests.deep_config", 1, lambda config: _Encoder(width=5))
+    try:
+        model = NNModel(
+            params=NNModelParams(
+                net=ModelSpec("tests.deep_config", 1, deep), device=Devices.CPU, loss=Losses.CROSS_ENTROPY
+            )
+        )
+        run = _train(model, "deep-config")
+        with pytest.raises(BundleError, match=r"state\.json would nest more than 64 JSON levels"):
+            export_bundle(run.id, "bundle")
+    finally:
+        unregister_model_factory("tests.deep_config", 1)
+    assert not os.path.exists("bundle")  # refused before the destination was created
