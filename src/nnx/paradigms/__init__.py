@@ -32,6 +32,9 @@ Public surface — re-exported from the top-level ``nnx`` package:
     family (DPO, cDPO, IPO, robust DPO, SLiC hinge, SimPO, ORPO, RPO)
     as an objective: accumulation and mixed precision work, and the
     reference is checkpointed once per run.
+  - :func:`kto_objective` / :class:`KTOObjective` — KTO on unpaired
+    desirable / undesirable completions
+    (:class:`nnx.NNUnpairedPreferenceDataset`), as an objective.
     (Rafailov et al., 2023): chosen-vs-rejected log-ratio objective
     against a frozen reference policy.
 
@@ -62,6 +65,7 @@ from .jepa import (
     update_ema,
 )
 from .jepa_objective import JEPAObjective, jepa_objective
+from .kto_objective import KTOObjective, kto_objective
 from .moe import moe_train_step_factory
 from .offline_distillation import (
     OfflineDistillationObjective,
@@ -94,6 +98,8 @@ __all__ = [
     "DPOObjective",
     "dpo_objective",
     "DPO_LOSS_TYPES",
+    "KTOObjective",
+    "kto_objective",
     "TeacherRecord",
     "TeacherDataset",
     "OfflineDistillationObjective",

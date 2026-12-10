@@ -818,6 +818,8 @@ Through Optuna (extra `optuna`); see Concepts §29.
 
 @api nnx.nn.dataset.nn_preference_dataset.NNPreferenceDataset
 
+@api nnx.nn.dataset.nn_preference_dataset.NNUnpairedPreferenceDataset
+
 ## 6. Enums
 
 ### 6.1. Enums
@@ -1107,6 +1109,12 @@ Walkthrough at [DPO](dpo.md).
 @api nnx.paradigms.dpo_objective.dpo_objective
 
 @api nnx.paradigms.dpo_objective.DPOObjective
+
+@api nnx.paradigms.kto_objective members=
+
+@api nnx.paradigms.kto_objective.kto_objective
+
+@api nnx.paradigms.kto_objective.KTOObjective
 
 ## 15. Embeddings (`nnx.embeddings`)
 

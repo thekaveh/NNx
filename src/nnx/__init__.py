@@ -152,7 +152,7 @@ from .nn.callbacks import (
     WandbCallback,
 )
 from .nn.dataset.nn_dataset_base import NNDatasetBase
-from .nn.dataset.nn_preference_dataset import NNPreferenceDataset
+from .nn.dataset.nn_preference_dataset import NNPreferenceDataset, NNUnpairedPreferenceDataset
 from .nn.dataset.nn_tabular_dataset import NNTabularDataset
 from .nn.enum.activations import Activations
 from .nn.enum.checkpoints import Checkpoints
@@ -226,6 +226,7 @@ from .paradigms import (
     JEPAObjective,
     JEPAPredictor,
     JEPATrainStep,
+    KTOObjective,
     born_again_train,
     build_target_encoder,
     cutmix_train_step_factory,
@@ -235,6 +236,7 @@ from .paradigms import (
     jepa_objective,
     jepa_train_step_factory,
     kd_train_step_factory,
+    kto_objective,
     mixup_train_step_factory,
     moe_train_step_factory,
     nt_xent_loss,
@@ -479,6 +481,7 @@ __all__ = [
     "NNTabularDataset",
     "NNDatasetBase",
     "NNPreferenceDataset",
+    "NNUnpairedPreferenceDataset",
     # Helpers
     "Utils",
     "VisUtils",
@@ -606,6 +609,8 @@ __all__ = [
     "DPOObjective",
     "dpo_objective",
     "DPO_LOSS_TYPES",
+    "KTOObjective",
+    "kto_objective",
     # Mixture-of-Experts
     "MoELinear",
     "moe_train_step_factory",

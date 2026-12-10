@@ -13911,6 +13911,39 @@ an option only when it differs from its default.
 ```
 
 
+#### `nnx.nn.dataset.nn_preference_dataset.NNUnpairedPreferenceDataset`
+
+```python
+class nnx.nn.dataset.nn_preference_dataset.NNUnpairedPreferenceDataset(*, prompts: 'list[str]', completions: 'list[str]', labels: 'list[bool]', tokenizer: 'object', max_prompt_len: 'int' = 64, max_completion_len: 'int' = 64, pad_token_id: 'int' = 0, batch_sizes: 'tuple[Optional[int], Optional[int], Optional[int]]' = (None, None, None), val_proportion: 'float' = 0.1, test_proportion: 'float' = 0.1, name_override: 'Optional[str]' = None, seed: 'Optional[int]' = None) -> 'None'
+```
+
+Wrap parallel lists of (prompt, completion, label) rows as KTO loaders.
+
+**Details**
+
+```text
+Unpaired binary feedback: each completion is labelled desirable
+(``True``) or undesirable (``False``) on its own, with no paired
+alternative. Tokenizes every row through ``tokenizer.encode`` once,
+pads/truncates to fixed lengths (right side, with ``pad_token_id``)
+and splits into train / val / test ``DataLoader``s, as
+:class:`NNPreferenceDataset` does. Each batch is
+``(prompt_ids, completion_ids, labels)``: ``(B, max_prompt_len)`` and
+``(B, max_completion_len)`` ``torch.long`` tensors and a ``(B,)``
+``torch.bool`` tensor, the shape :func:`nnx.paradigms.kto_objective`
+trains on.
+
+``kto_objective`` pairs each row with another row's completion of the
+same batch, so a training batch of one row cannot train: a train
+batching that leaves one is refused. ``n_desirable`` /
+``n_undesirable`` count the training split's labels, for choosing
+``kto_objective``'s ``desirable_weight`` / ``undesirable_weight``.
+
+The other fields are :class:`NNPreferenceDataset`'s, with
+``max_completion_len`` for its ``max_response_len``.
+```
+
+
 ## 6. Enums
 
 ### 6.1. Enums
@@ -19081,6 +19114,110 @@ The hyperparameters that define the loss (FIX-161 (#1180)'s run-id spec): ``loss
 
 ```python
 nnx.paradigms.dpo_objective.DPOObjective.check_run(self, model: 'NNModel', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
+```
+
+Refuse, before any run is reserved or anything is frozen, a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
+
+
+#### `nnx.paradigms.kto_objective`
+
+```python
+module nnx.paradigms.kto_objective
+```
+
+KTO (Kahneman-Tversky Optimization) as an objective.
+
+**Details**
+
+```text
+KTO trains on **unpaired** binary feedback: each row is one completion
+labelled desirable or undesirable, with no paired alternative, as
+:class:`nnx.NNUnpairedPreferenceDataset` yields it::
+
+    reference = copy.deepcopy(policy)  # before training
+    data = NNUnpairedPreferenceDataset(prompts=..., completions=..., labels=..., tokenizer=..., pad_token_id=pad)
+    policy.train(params=NNTrainParams(train_loader=data.train_loader, ...), objective=kto_objective(reference, pad_token_id=pad))
+
+Per row, with ``r = log π(y|x) − log π_ref(y|x)`` (summed completion
+log-probabilities) and ``β = beta``, the loss is
+
+::
+
+    desirable:    desirable_weight   · (1 − σ(β · (r − z0)))
+    undesirable:  undesirable_weight · (1 − σ(β · (z0 − r)))
+
+averaged over the rows. ``z0`` is the batch's KL reference point, as in
+TRL 1.19's ``KTOTrainer``: each prompt is paired with the completion of
+the previous row (the batch's completions rolled by one), and
+``z0 = max(0, mean(log π(y'|x) − log π_ref(y'|x)))`` over those
+mismatched pairs, with no gradient. It is estimated per microbatch, as
+TRL estimates it per device batch.
+```
+
+
+#### `nnx.paradigms.kto_objective.kto_objective`
+
+```python
+nnx.paradigms.kto_objective.kto_objective(ref_model: 'NNModel', *, beta: 'float' = 0.1, desirable_weight: 'float' = 1.0, undesirable_weight: 'float' = 1.0, pad_token_id: 'Optional[int]' = None, prompt_packing: 'bool' = True, nonfinite: 'str' = 'fail') -> 'KTOObjective'
+```
+
+KTO (Kahneman-Tversky Optimization) on unpaired desirable / undesirable completions, as an objective.
+
+**Details**
+
+```text
+Args:
+    ref_model: the frozen reference policy, a model kept apart from the
+        policy (``copy.deepcopy(policy)`` before training). Frozen by
+        ``check_run`` and checkpointed once per run as the component
+        ``"kto.reference"``.
+    beta: the inverse temperature ``β`` (> 0).
+    desirable_weight: ``λ_D`` (> 0), the weight of a desirable row.
+    undesirable_weight: ``λ_U`` (> 0), the weight of an undesirable
+        row. TRL recommends ``desirable_weight · n_desirable /
+        (undesirable_weight · n_undesirable)`` in ``[1, 4/3]``
+        (``NNUnpairedPreferenceDataset`` counts both).
+    pad_token_id: the padding id of the batches; ``None`` when nothing
+        is padded.
+    prompt_packing: the response layout, as in
+        :func:`~nnx.paradigms.dpo_train_step_factory`.
+    nonfinite: the update engine's policy for a non-finite loss or
+        gradient (``"fail"`` or ``"skip"``).
+
+Returns:
+    A :class:`KTOObjective` returning the loss term ``"kto"``
+    (normalised by the number of rows) and a record with ``kl`` (the
+    batch's ``z0``), ``reward_desirable`` and ``reward_undesirable``
+    (the mean ``β · r`` of each label present in the microbatch).
+
+Raises:
+    TypeError: if ``ref_model`` has no ``net`` module.
+    ValueError: if ``beta``, ``desirable_weight``,
+        ``undesirable_weight``, ``pad_token_id`` or ``prompt_packing``
+        is outside its domain.
+```
+
+
+#### `nnx.paradigms.kto_objective.KTOObjective`
+
+```python
+class nnx.paradigms.kto_objective.KTOObjective(ref_model: 'NNModel', *, beta: 'float' = 0.1, desirable_weight: 'float' = 1.0, undesirable_weight: 'float' = 1.0, pad_token_id: 'Optional[int]' = None, prompt_packing: 'bool' = True, nonfinite: 'str' = 'fail') -> 'None'
+```
+
+KTO as an objective (see `kto_objective`).
+
+##### `nnx.paradigms.kto_objective.KTOObjective.spec`
+
+```python
+nnx.paradigms.kto_objective.KTOObjective.spec(self) -> 'dict[str, Any]'
+```
+
+The hyperparameters that define the loss (FIX-161 (#1180)'s run-id spec): ``beta`` always, the others only when not at their default.
+
+##### `nnx.paradigms.kto_objective.KTOObjective.check_run`
+
+```python
+nnx.paradigms.kto_objective.KTOObjective.check_run(self, model: 'NNModel', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
 ```
 
 Refuse, before any run is reserved or anything is frozen, a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
