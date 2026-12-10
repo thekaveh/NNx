@@ -3688,7 +3688,10 @@ LinkTask(split).loader(name, x, batch_size)  ─►  Data(x, edge_index = traini
   their loss. The BCE therefore comes from the logits (the NLL from their
   log-softmax), and AUROC / AP rank the logits themselves.
 - **Scoring outside the evaluator.** `link_metrics(probabilities, targets)` scores bare probabilities;
-  `from_logits=True` scores logits as the evaluator does.
+  `from_logits=True` scores logits as the evaluator does. Bare probabilities
+  are floored at `1e-300` before the logarithm (a zero true-class probability
+  costs about 690.8), not at the named `nll` metric's `1e-12`; logits need no
+  floor.
 - **Recipe.** `link_predictor_spec(...)` is rebuilt on reload. Its encoder
   is GCN / GraphSAGE / GAT with no activation after its last layer. A
   `"dot"` decoder's logits can therefore be negative; an `"mlp"` decoder is
