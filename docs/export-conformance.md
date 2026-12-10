@@ -35,6 +35,7 @@ Every other export stays at the level its evidence supports:
 |---|---|---|
 | Any other `to_onnx` export (other configurations or architectures, registered modules) | `onnx.checker`; `examples/04_onnx_export.py` labels a run `executed` only when ONNX Runtime ran it | structural (checker-only) unless you execute it |
 | Quantized INT8 export (`examples/12_quantize_int8.py`, Phase 5) | the file is written | structural — no parity claimed |
+| `.pt2` package (`NNModel.to_pt2`, torch ≥ 2.6) | `tests/test_to_pt2.py` loads it with `torch._inductor.aoti_load_package` and compares every logit for the feed-forward, transformer and conv models above at batches 1, 2, 3 and 7 (`rtol=1e-4`, `atol=1e-5`) | executed by PyTorch's AOTInductor runtime (not ONNX; no conformance record) |
 | Netron artifact (`nnx.viz.netron_export`) | the file is written for a viewer | structural |
 | GGUF / Ollama ([Experimental GGUF export](gguf.md)) | NNx's own parser round trip; stock llama.cpp, Ollama and LM Studio do not implement `nnx_transformer` | container-only |
 | FAISS index export ([Embeddings](embeddings.md)) | reloaded and searched by FAISS in `tests/test_embeddings_faiss_export.py` | executed by FAISS (not ONNX) |

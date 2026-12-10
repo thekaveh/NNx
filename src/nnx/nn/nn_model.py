@@ -4529,6 +4529,104 @@ class NNModel(_HubMixinBase):
             )
         return path
 
+    def to_pt2(
+        self,
+        path: Union[str, os.PathLike[str]],
+        example_input: Union[torch.Tensor, tuple, np.ndarray],
+        *,
+        dynamic_batch: bool = True,
+    ) -> str:
+        """Compile the network ahead of time into a ``torch.export`` / AOTInductor ``.pt2`` package.
+
+        The package runs without NNx or Python model code: load it with
+        ``torch._inductor.aoti_load_package(path)`` in Python, or with
+        ``torch::inductor::AOTIModelPackageLoader`` in C++, and call it with
+        the same positional tensors as the network.
+
+        Args:
+            path: output file; must end in ``.pt2``. Missing parent
+                directories are created.
+            example_input: a tensor (or tuple of tensors for multi-input
+                nets) with realistic shape and dtype, as for :meth:`to_onnx`.
+                Floating inputs take the network's dtype; tensors move to
+                the model's device, which the package is compiled for.
+            dynamic_batch: when True (default), dimension 0 of every input
+                is dynamic, so the package accepts any batch size; the
+                example then needs a batch of 2 or more (``torch.export``
+                fixes a batch of 1 as a constant). When False, the package
+                accepts only the example's shapes.
+
+        Returns the path written. The network is put in eval mode for the
+        capture and every module's mode is restored afterwards. The package
+        is written beside ``path`` and renamed onto it only once complete,
+        so a failed compile leaves an existing file untouched.
+
+        Compiling needs a C++ compiler (AOTInductor builds a shared library)
+        and takes tens of seconds even for a small network. The package
+        checks no input shapes beyond what the kernels need: a wrong
+        feature width fails inside a kernel, not with a shape message.
+
+        Raises:
+            RuntimeError: torch older than 2.6 (no
+                ``torch._inductor.aoti_compile_and_package``).
+            TypeError: a mapping example (keyword inputs).
+            ValueError: a ``path`` not ending in ``.pt2``, or
+                ``dynamic_batch=True`` with an example batch smaller than 2.
+            Nothing is written on any of these refusals.
+        """
+        import torch._inductor  # not loaded by `import torch` on every version
+
+        compile_and_package = getattr(torch._inductor, "aoti_compile_and_package", None)
+        if compile_and_package is None:
+            raise RuntimeError(
+                f"to_pt2() requires torch>=2.6 (torch._inductor.aoti_compile_and_package); this is torch "
+                f"{torch.__version__}. Upgrade torch, or export with to_onnx()."
+            )
+        if isinstance(example_input, Mapping) or (
+            isinstance(example_input, (tuple, list)) and any(isinstance(e, Mapping) for e in example_input)
+        ):
+            raise TypeError(
+                "to_pt2() passes positional tensor inputs only; export a keyword-input module through a wrapper "
+                "module whose forward takes them positionally"
+            )
+        target = os.fspath(path)
+        if not target.endswith(".pt2"):
+            raise ValueError(f"to_pt2() writes a .pt2 package; got path {target!r}")
+        example = example_inputs(example_input, net=self.net, device=self.device)
+        dynamic_shapes = None
+        if dynamic_batch:
+            if any(tensor.dim() == 0 or tensor.shape[0] < 2 for tensor in example):
+                raise ValueError(
+                    "to_pt2(dynamic_batch=True) needs an example batch of 2 or more rows: torch.export "
+                    "specializes a batch of 1 to a constant. Pass a larger example, or dynamic_batch=False."
+                )
+            from torch.export import Dim
+
+            batch = Dim("batch", min=1)
+            dynamic_shapes = tuple({0: batch} for _ in example)
+        Path(target).parent.mkdir(parents=True, exist_ok=True)
+        partial = _atomic_io.reserve_partial(target)
+        training_modes = _capture_training_modes(self.net)
+        self.net.eval()
+        try:
+            try:
+                program = torch.export.export(self.net, example, dynamic_shapes=dynamic_shapes)
+            finally:
+                _restore_training_modes(training_modes)
+            staged = partial + ".pt2"  # AOTInductor writes the package itself, to a path ending in .pt2
+            try:
+                compile_and_package(program, package_path=staged)
+                os.replace(staged, partial)
+            except BaseException:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(staged)
+                raise
+            _atomic_io.commit_partial(partial, target)
+        except BaseException:
+            _atomic_io.discard_partial(partial)
+            raise
+        return target
+
     @classmethod
     def from_checkpoint(
         cls,

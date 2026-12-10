@@ -300,6 +300,54 @@ Raises:
         is written.
 ```
 
+##### `nnx.nn.nn_model.NNModel.to_pt2`
+
+```python
+nnx.nn.nn_model.NNModel.to_pt2(self, path: 'Union[str, os.PathLike[str]]', example_input: 'Union[torch.Tensor, tuple, np.ndarray]', *, dynamic_batch: 'bool' = True) -> 'str'
+```
+
+Compile the network ahead of time into a ``torch.export`` / AOTInductor ``.pt2`` package.
+
+**Details**
+
+```text
+The package runs without NNx or Python model code: load it with
+``torch._inductor.aoti_load_package(path)`` in Python, or with
+``torch::inductor::AOTIModelPackageLoader`` in C++, and call it with
+the same positional tensors as the network.
+
+Args:
+    path: output file; must end in ``.pt2``. Missing parent
+        directories are created.
+    example_input: a tensor (or tuple of tensors for multi-input
+        nets) with realistic shape and dtype, as for :meth:`to_onnx`.
+        Floating inputs take the network's dtype; tensors move to
+        the model's device, which the package is compiled for.
+    dynamic_batch: when True (default), dimension 0 of every input
+        is dynamic, so the package accepts any batch size; the
+        example then needs a batch of 2 or more (``torch.export``
+        fixes a batch of 1 as a constant). When False, the package
+        accepts only the example's shapes.
+
+Returns the path written. The network is put in eval mode for the
+capture and every module's mode is restored afterwards. The package
+is written beside ``path`` and renamed onto it only once complete,
+so a failed compile leaves an existing file untouched.
+
+Compiling needs a C++ compiler (AOTInductor builds a shared library)
+and takes tens of seconds even for a small network. The package
+checks no input shapes beyond what the kernels need: a wrong
+feature width fails inside a kernel, not with a shape message.
+
+Raises:
+    RuntimeError: torch older than 2.6 (no
+        ``torch._inductor.aoti_compile_and_package``).
+    TypeError: a mapping example (keyword inputs).
+    ValueError: a ``path`` not ending in ``.pt2``, or
+        ``dynamic_batch=True`` with an example batch smaller than 2.
+    Nothing is written on any of these refusals.
+```
+
 ##### `nnx.nn.nn_model.NNModel.from_checkpoint`
 
 ```python
