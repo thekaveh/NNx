@@ -1340,7 +1340,9 @@ def export_history_csv(
     import pandas as pd
 
     records = [record.state() for record in iter_history(run_id, root, lineage=lineage)]
-    _atomic_io.atomic_write_text(os.fspath(path), pd.json_normalize(data=records).to_csv(), full_flush=True)
+    _atomic_io.atomic_write_text(
+        os.fspath(path), pd.json_normalize(data=records).to_csv(), plain_mode=True, full_flush=True
+    )
     return len(records)
 
 

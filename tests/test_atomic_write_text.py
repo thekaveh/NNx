@@ -475,3 +475,25 @@ def test_a_real_full_flush_error_fails_a_standalone_write_before_the_rename(tmp_
     assert caught.value.errno == errno.EIO
     assert sorted(p.name for p in tmp_path.iterdir()) == ["split.json"]
     assert target.read_text(encoding="utf-8") == "old"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_user_exports_get_the_plain_mode_and_run_files_stay_private(tmp_path):
+    from nnx._artifacts import atomic_write
+    from nnx.decisions.benchmark import write_records
+    from nnx.preprocessing import Standardizer
+
+    old = os.umask(0o022)
+    try:
+        atomic_write(tmp_path / "export.json", "{}\n", plain_mode=True)
+        atomic_write(tmp_path / "internal.json", "{}\n")
+        Standardizer.fit([[1.0], [3.0]], rows=[0, 1], dtype="float64").save(tmp_path / "standardizer.json")
+        write_records(tmp_path / "records.jsonl", [])
+    finally:
+        os.umask(old)
+
+    def mode(name):
+        return stat.S_IMODE((tmp_path / name).stat().st_mode)
+
+    assert mode("export.json") == mode("standardizer.json") == mode("records.jsonl") == 0o644
+    assert mode("internal.json") == 0o600  # the default, which run files use

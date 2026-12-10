@@ -70,9 +70,10 @@ def override_record(value: Any, *, error: type[Exception], what: str = "an overr
     return frozen_json(value, "override", error, enclosing=1)  # a top-level key of every file that holds one
 
 
-def atomic_write(path: Union[str, os.PathLike[str]], text: str) -> None:
-    """:func:`nnx._atomic_io.atomic_write_text`: 0600, flushed with ``full_fsync``, renamed into place."""
-    _atomic_io.atomic_write_text(path, text, full_flush=True)
+def atomic_write(path: Union[str, os.PathLike[str]], text: str, *, plain_mode: bool = False) -> None:
+    """:func:`nnx._atomic_io.atomic_write_text`, flushed with ``full_fsync`` and renamed into place: 0600, or
+    with ``plain_mode=True`` (a file the caller names) the mode a plain write gives under the umask."""
+    _atomic_io.atomic_write_text(path, text, plain_mode=plain_mode, full_flush=True)
 
 
 def read_text(path: Union[str, os.PathLike[str]], what: str, error: type[Exception]) -> str:
@@ -148,7 +149,7 @@ def write_jsonl(path: Union[str, os.PathLike[str]], states: Iterable[Mapping[str
     atomically: every line is serialized first, and an interrupted write
     never leaves half a file."""
     lines = [json.dumps(state, sort_keys=True, allow_nan=False) for state in states]
-    atomic_write(path, "".join(line + "\n" for line in lines))
+    atomic_write(path, "".join(line + "\n" for line in lines), plain_mode=True)
 
 
 def read_jsonl(
@@ -201,7 +202,7 @@ class JsonArtifact:
 
     def save(self, path: Union[str, os.PathLike[str]]) -> None:
         """Write :meth:`to_json` to ``path`` atomically."""
-        atomic_write(path, self.to_json())
+        atomic_write(path, self.to_json(), plain_mode=True)
 
 
 def file_digest(path: Union[str, os.PathLike[str]], chunk_size: int = 1 << 20) -> tuple[str, int]:

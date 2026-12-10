@@ -1619,7 +1619,7 @@ class BenchmarkReport:
     def save(self, path: Union[str, os.PathLike[str]]) -> None:
         """Write the JSON report atomically (serialized first: a report that
         cannot be written never replaces an existing file)."""
-        atomic_write(path, self.to_json())
+        atomic_write(path, self.to_json(), plain_mode=True)
 
     @staticmethod
     def load_state(path: Union[str, os.PathLike[str]]) -> dict[str, Any]:
