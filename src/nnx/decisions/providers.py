@@ -196,6 +196,18 @@ def _batch(inputs: Any) -> tuple[str, int]:
     )
 
 
+def _input_modality(inputs: Any) -> Optional[str]:
+    """``"text"`` for a list of strings, ``"tensor"`` for a tensor or an
+    array, read from the first part of several inputs (a tuple), else
+    ``None``: unknown, the provider's to judge."""
+    first = inputs[0] if isinstance(inputs, tuple) and inputs else inputs
+    if isinstance(first, list) and first and all(isinstance(item, str) for item in first):
+        return "text"
+    if isinstance(first, np.ndarray) or (hasattr(first, "detach") and hasattr(first, "dtype")):
+        return "tensor"
+    return None
+
+
 def _refuse_hinge(loss_fn: Any) -> None:
     """Raise :class:`UnsupportedCapability` for a hinge ``loss_fn``, with or
     without a task: no loss_fn or TaskSpec turns a margin score into a

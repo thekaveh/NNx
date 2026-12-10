@@ -1551,3 +1551,12 @@ def test_a_record_refuses_a_false_probability_that_does_not_complete_it():
         Record("c0", digest, "p", "answered", distribution=(("a", 0.5), ("b", 0.5)), p_false=0.5)
     with pytest.raises(BenchmarkError, match="p_false needs p_true"):
         Record("f0", digest, "p", "failed", reason="x", p_false=0.5)
+
+
+def test_collect_and_jobs_share_one_modality_rule():
+    from nnx.decisions import benchmark, jobs, providers
+
+    for value in (["a", "b"], ("a", "b"), (["a"], ["b"]), torch.zeros(2, 3), [{"x": 1}], []):
+        assert benchmark._modality(value) == providers._input_modality(value)
+        modality = jobs._modality(value)
+        assert (None if modality is None else modality[0]) == providers._input_modality(value)
