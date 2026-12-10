@@ -263,7 +263,9 @@ def _check_placement(stages: tuple[Stage, ...]) -> None:
 class OrderedLogitsPipeline:
     """Decoding stages run exactly in declared order. See the module
     docstring for immutability, validation, the terminal greedy rule,
-    custom stages and serialization."""
+    custom stages and serialization. For NNx's canonical order
+    (penalty → top-k → top-p → temperature, whatever the call order), use
+    ``LogitsChain.builder()``."""
 
     stages: tuple[Stage, ...] = ()
 
