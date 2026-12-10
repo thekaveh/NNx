@@ -243,7 +243,26 @@ This page does not promise untracked roadmap work. Future capabilities should
 appear here only after they ship or when they have a linked, approved public
 issue.
 
-## 6. Primary comparison sources
+## 6. What NNx does not do, and when that may change
+
+The rows below record deliberate non-goals and deferred work. A non-goal is
+not planned; a deferred item is reconsidered only when its condition is met.
+None of them is scheduled.
+
+| Area | Decision | What would change it |
+|---|---|---|
+| Full ports of NNx to other languages | Not planned. Programs in other languages read NNx's saved artifacts (safetensors files, run bundles, ONNX exports) instead | Not foreseen: NNx is too small to maintain a second implementation, and no demand for one has been seen |
+| Tensor, context, pipeline or expert parallelism; multi-node or sharded (FSDP / DeepSpeed) training | Not planned. Use Accelerate, Lightning Fabric or torchtitan; NNx keeps single-node data parallelism (`nnx.distributed`) | Not foreseen: these strategies are built together with compilation and low-precision training, and rebuilding them would reach into NNx's checkpoint and resume guarantees |
+| NNx-owned CUDA kernels, including fused dequantize-attention | Not planned. Use torchao and dedicated kernel libraries | Not foreseen: kernel libraries maintain them for each GPU generation |
+| Production RLHF with asynchronous remote rollouts | Not planned. Use TRL with a vLLM rollout server | Not foreseen |
+| Diffusion pipelines at the scale of HF diffusers (Stable Diffusion, SDXL, ControlNet) | Not planned. `nnx.diffusion` stays teaching-scale; use HF diffusers | Not foreseen |
+| Direct TensorRT, OpenVINO and Core ML adapters | Not planned. TensorRT and OpenVINO load the file `NNModel.to_onnx` writes; coremltools converts the PyTorch module `model.net` directly | Not foreseen |
+| Mojo | Not now | Mojo's Python interoperability matures |
+| An optional Rust (PyO3) accelerator for NNx's Python code | Deferred | A profiled real workload shows one Python-bound NNx path above about 20% of wall time, measured after the per-step overhead work on the roadmap (metric recording, attention masks, fused optimizers, gradient rescaling, data loading) has shipped |
+| TypeScript, then Rust, readers for NNx artifacts (run bundles, calibrators, abstention policies) | Deferred | Users ask to consume NNx artifacts outside Python |
+| FP8 / MXFP8 training | Deferred | `compile=` works with bf16 training (today it is FP32-only), and a GPU benchmark shows a gain at the model sizes NNx targets |
+
+## 7. Primary comparison sources
 
 - [Lightning checkpoint resume](https://lightning.ai/docs/pytorch/stable/common/checkpointing_basic.html),
   [Lightning `Tuner.lr_find`](https://lightning.ai/docs/pytorch/stable/api/pytorch_lightning.tuner.tuning.Tuner.html),
