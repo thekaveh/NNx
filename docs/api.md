@@ -19367,6 +19367,109 @@ nnx.paradigms.rl.grpo_loss_term(per_token: 'torch.Tensor', mask: 'torch.Tensor',
 The ``"policy"`` term for one microbatch, so the engine's window value ``Σ numerators / Σ denominators`` is TRL 1.19's loss over the window.
 
 
+### 14.8. On-policy distillation
+
+Walkthrough at [Language modeling §9](lm.md#9-on-policy-distillation).
+
+#### `nnx.paradigms.onpolicy_distillation`
+
+```python
+module nnx.paradigms.onpolicy_distillation
+```
+
+On-policy distillation for language models: the student samples, the teacher scores every token.
+
+**Details**
+
+```text
+:func:`onpolicy_distill_objective` samples completions from the student
+(the model being trained) with :meth:`GenerativeNNModel.sample`, runs a
+frozen teacher over the same tokens, and pulls the student toward the
+teacher on its own trajectories:
+
+* ``mode="reverse_kl"`` — the sampled per-token reverse KL as a per-token
+  advantage, discount 0 (Thinking Machines, "On-Policy Distillation", 2025);
+* ``mode="gkd"`` — the generalized Jensen-Shannon divergence over the full
+  vocabulary with ``beta`` (Agarwal et al., 2024), as TRL 1.19's
+  ``DistillationTrainer`` computes it (``beta`` defaults to 1.0, reverse KL).
+```
+
+
+#### `nnx.paradigms.onpolicy_distillation.onpolicy_distill_objective`
+
+```python
+nnx.paradigms.onpolicy_distillation.onpolicy_distill_objective(teacher: 'NNModel', *, mode: 'str' = 'reverse_kl', beta: 'Optional[float]' = None, num_generations: 'int' = 1, max_new_tokens: 'int' = 256, temperature: 'float' = 1.0, top_k: 'Optional[int]' = None, top_p: 'Optional[float]' = None, stop_token_ids: 'Sequence[int]' = (), seed: 'int' = 0, nonfinite: 'str' = 'fail') -> 'OnPolicyDistillObjective'
+```
+
+Distill a frozen teacher into the student on the student's own samples.
+
+
+#### `nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective`
+
+```python
+class nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective(teacher: 'NNModel', *, mode: 'str' = 'reverse_kl', beta: 'Optional[float]' = None, num_generations: 'int' = 1, max_new_tokens: 'int' = 256, temperature: 'float' = 1.0, top_k: 'Optional[int]' = None, top_p: 'Optional[float]' = None, stop_token_ids: 'Sequence[int]' = (), seed: 'int' = 0, nonfinite: 'str' = 'fail') -> 'None'
+```
+
+On-policy distillation as an objective (see `onpolicy_distill_objective`).
+
+##### `nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.check_run`
+
+```python
+nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.check_run(self, model: 'NNModel', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
+```
+
+Refuse a model that cannot sample, and a teacher that is the student's net, lies inside it or shares a parameter with it; then freeze the teacher.
+
+##### `nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.spec`
+
+```python
+nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.spec(self) -> 'dict[str, Any]'
+```
+
+The rollout and loss settings: part of the run id (FIX-161 (#1180)).
+
+##### `nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.component_spec`
+
+```python
+nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.component_spec(self) -> 'ComponentSpec'
+```
+
+No public description is currently available.
+
+##### `nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.component_state`
+
+```python
+nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.component_state(self) -> 'dict[str, Any]'
+```
+
+No public description is currently available.
+
+##### `nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.check_component_state`
+
+```python
+nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.check_component_state(self, state: 'Mapping[str, Any]', *, version: 'int') -> 'list[str]'
+```
+
+No public description is currently available.
+
+##### `nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.load_component_state`
+
+```python
+nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.load_component_state(self, state: 'Mapping[str, Any]', *, version: 'int') -> 'None'
+```
+
+No public description is currently available.
+
+
+#### `nnx.paradigms.onpolicy_distillation.generalized_jsd`
+
+```python
+nnx.paradigms.onpolicy_distillation.generalized_jsd(student_logp: 'torch.Tensor', teacher_logp: 'torch.Tensor', beta: 'float') -> 'torch.Tensor'
+```
+
+Per-token generalized JSD summed over the vocabulary, ``(N, C)``: ``beta=0`` is ``KL(teacher ‖ student)``, ``beta=1`` is ``KL(student ‖ teacher)``, otherwise ``beta · KL(teacher ‖ m) + (1 − beta) · KL(student ‖ m)`` with ``m = (1 − beta) · student + beta · teacher``.
+
+
 ## 15. Embeddings (`nnx.embeddings`)
 
 ### 15.1. Embedding classes

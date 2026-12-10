@@ -600,6 +600,7 @@ The decoder-only LM path covers:
     - `PrefixTuner` / `PromptTuner` PEFT for frozen `TransformerNN` (see [Concepts §11](concepts.md#11-parameter-efficient-fine-tuning-lora-dora-ia3-prefix-prompt-adapters)).
     - `dpo_train_step_factory` preference fine-tuning (see [`docs/dpo.md`](dpo.md)).
     - `grpo_objective` on-policy RL: GRPO, DAPO, Dr. GRPO, GSPO and CISPO (see [§8](#8-on-policy-rl-grpo-and-its-variants)).
+    - `onpolicy_distill_objective` on-policy distillation from a frozen teacher (see [§9](#9-on-policy-distillation)).
     - Experimental NNx-tagged GGUF export for inspection or patched runtimes (see
       [`docs/gguf.md`](gguf.md)).
 
@@ -662,3 +663,39 @@ Other options:
 Each step's record (`NNEvaluationDataPoint.extra`) holds `reward`, `reward_std`, `frac_reward_zero_std` (the share of groups whose rewards are all equal, which teach nothing), `completion_length`, `clip_ratio` and, with a reference, `kl`.
 
 Scope: rollouts are sampled in the training process, one batch at a time, by the model being trained. There is no separate inference server, no asynchronous or off-policy rollout queue, no value model (PPO), no dynamic sampling and no overlong shaping option (write length penalties into `reward_fn`).
+
+## 9. On-policy distillation
+
+`onpolicy_distill_objective(teacher, ...)` distills a frozen teacher into a `GenerativeNNModel` on the student's own samples. Pass it as `objective=` to `NNModel.train` or `Trainer.train`. Batches are prompt ids, as in [§8](#8-on-policy-rl-grpo-and-its-variants). For every batch the objective:
+
+1. samples `num_generations` completions per prompt from the student with `GenerativeNNModel.sample` (§4.8);
+2. runs the student and the frozen teacher over the same prompt and completion tokens;
+3. returns the per-token loss summed over completion tokens, which the shared update engine divides by the update window's completion-token count.
+
+```python
+import torch
+from nnx import NNOptimParams, NNTrainParams, onpolicy_distill_objective
+
+student = ...  # a GenerativeNNModel after supervised fine-tuning
+teacher = ...  # a larger GenerativeNNModel with the same tokenizer and vocabulary
+
+objective = onpolicy_distill_objective(teacher, mode="reverse_kl", num_generations=4, max_new_tokens=64)
+prompts = [(torch.randint(8, 16, (4, 3)),) for _ in range(20)]  # 20 batches of 4 prompts, 3 tokens each
+student.train(
+    params=NNTrainParams(n_epochs=1, train_loader=prompts, optim=NNOptimParams.builder().adamw(max_lr=1e-5).build()),
+    objective=objective,
+)
+```
+
+| `mode` | Per-token loss on the student's samples |
+|---|---|
+| `"reverse_kl"` (the default) | The sampled reverse KL `log p_student(token) − log p_teacher(token)` as a per-token penalty with no discount, trained as a policy gradient. It needs only the two models' log-probabilities of the sampled tokens. |
+| `"gkd"` | The generalized Jensen-Shannon divergence over the whole vocabulary, as in TRL 1.19's `DistillationTrainer`. `beta=0.0` is the forward KL(teacher ‖ student), `beta=1.0` (the default) the reverse KL(student ‖ teacher), and a value between them uses the mixture `(1 − beta)·student + beta·teacher`. |
+
+- `temperature` divides both models' logits, for sampling and in the loss.
+- The teacher must use the student's tokenizer and vocabulary. A teacher whose vocabulary size differs is refused on the first batch, and a teacher that is the student's net, lies inside it or shares a parameter with it is refused when training starts.
+- The teacher is frozen when training starts and stored once per run, not in every checkpoint.
+- Each step's record (`NNEvaluationDataPoint.extra`) holds `sampled_reverse_kl`, the mean of `log p_student − log p_teacher` over sampled tokens, which falls toward 0 as the student matches the teacher, and `completion_length`.
+- `mode="gkd"` holds both models' full `(completions, length, vocabulary)` log-probabilities in memory. `"reverse_kl"` reads only the sampled tokens', so it is the cheaper mode for a large vocabulary.
+
+Scope: the student generates every completion. There is no mix of dataset and student completions (the `lmbda` of TRL's experimental `GKDTrainer`), no reward-to-go variant, and no teacher with a different tokenizer.

@@ -228,6 +228,7 @@ from .paradigms import (
     JEPAPredictor,
     JEPATrainStep,
     KTOObjective,
+    OnPolicyDistillObjective,
     born_again_train,
     build_target_encoder,
     cutmix_train_step_factory,
@@ -242,6 +243,7 @@ from .paradigms import (
     mixup_train_step_factory,
     moe_train_step_factory,
     nt_xent_loss,
+    onpolicy_distill_objective,
     random_block_mask,
     response_logprobs,
     simclr_train_step_factory,
@@ -607,9 +609,11 @@ __all__ = [
     "NNViTParams",
     "ViTBlock",
     "dpo_train_step_factory",
-    # On-policy RL (GRPO family)
+    # On-policy RL (GRPO family) and on-policy distillation
     "grpo_objective",
     "GRPOObjective",
+    "onpolicy_distill_objective",
+    "OnPolicyDistillObjective",
     "response_logprobs",
     "DPOObjective",
     "dpo_objective",
