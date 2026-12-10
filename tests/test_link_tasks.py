@@ -1293,3 +1293,10 @@ def test_a_permuted_message_graph_is_accepted_and_a_leak_or_wrong_topology_is_re
     sorts.clear()  # a permutation or another integer dtype is not the split's tensor: the exact check sorts it
     assert split._is_message_graph(graphs["permuted"]) and split._is_message_graph(graphs["int32"])
     assert len(sorts) == 2
+
+
+def test_bare_probabilities_are_floored_at_1e_300():
+    categorical = link_metrics([[0.0, 1.0], [1.0, 0.0]], [0, 0])
+    assert categorical["nll"].value == pytest.approx(-math.log(1e-300) / 2, rel=1e-12)
+    binary = link_metrics([0.0, 1.0], [1, 0])
+    assert binary["bce"].value == pytest.approx((-math.log(1e-300) - math.log1p(-(1.0 - 1e-16))) / 2, rel=1e-12)

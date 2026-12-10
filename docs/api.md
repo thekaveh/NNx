@@ -10904,6 +10904,12 @@ float32, 36.7 in float64), tying candidates the logits tell apart and
 clipping their loss; logits stay exact at any confidence. The task's
 evaluation scores the logits.
 
+Bare probabilities are clipped before the logarithm: to ``[1e-300, 1]``
+for the NLL and to ``[1e-300, 1 - 1e-16]`` for the BCE. A true class or
+positive given probability 0 costs ``-log(1e-300)`` ≈ 690.8, and a
+negative given probability 1 about 36.7. This is not the named ``nll``
+metric's floor of ``1e-12``; logits need none.
+
 The scores are ``(K,)`` (binary) or ``(K, C)`` with ``C >= 2``
 (categorical), and the targets are always ``(K,)``: one 0 / 1 label or
 class index per candidate, as :class:`LinkPrediction` holds them. Any

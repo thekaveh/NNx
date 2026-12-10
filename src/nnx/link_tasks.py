@@ -85,6 +85,11 @@ __all__ = [
     "split_links",
 ]
 
+# link_metrics' floor and BCE ceiling for bare probabilities (from_logits=False): as close to the exact value
+# as float64 allows. Not the named nll metric's NLL_EPSILON (1e-12); logits need no floor.
+_PROBABILITY_FLOOR = 1e-300
+_PROBABILITY_CEILING = 1.0 - 1e-16
+
 FORMAT = "nnx.link-split/1"
 FACTORY_ID = "nnx.link_predictor"
 KIND = "link"
@@ -623,6 +628,12 @@ def link_metrics(probabilities: Any, targets: Any, *, from_logits: bool = False)
     clipping their loss; logits stay exact at any confidence. The task's
     evaluation scores the logits.
 
+    Bare probabilities are clipped before the logarithm: to ``[1e-300, 1]``
+    for the NLL and to ``[1e-300, 1 - 1e-16]`` for the BCE. A true class or
+    positive given probability 0 costs ``-log(1e-300)`` ≈ 690.8, and a
+    negative given probability 1 about 36.7. This is not the named ``nll``
+    metric's floor of ``1e-12``; logits need none.
+
     The scores are ``(K,)`` (binary) or ``(K, C)`` with ``C >= 2``
     (categorical), and the targets are always ``(K,)``: one 0 / 1 label or
     class index per candidate, as :class:`LinkPrediction` holds them. Any
@@ -668,7 +679,7 @@ def link_metrics(probabilities: Any, targets: Any, *, from_logits: bool = False)
             shifted = p - p.max(axis=1, keepdims=True)  # the max-shifted log-softmax
             nll = -(shifted[rows] - np.log(np.exp(shifted).sum(axis=1)))
         else:
-            nll = -np.log(np.clip(p[rows], 1e-300, 1.0))
+            nll = -np.log(np.clip(p[rows], _PROBABILITY_FLOOR, 1.0))
         return {
             "nll": MetricValue(float(nll.mean())),
             "accuracy": MetricValue(float((p.argmax(axis=1) == y).mean())),
@@ -684,7 +695,7 @@ def link_metrics(probabilities: Any, targets: Any, *, from_logits: bool = False)
         ranks = np.unique(p, return_inverse=True)[1].reshape(p.shape).astype(np.float64)
         scores = np.where(np.isnan(p), np.nan, ranks)
     else:
-        clipped = np.clip(p, 1e-300, 1.0 - 1e-16)
+        clipped = np.clip(p, _PROBABILITY_FLOOR, _PROBABILITY_CEILING)
         bce = float(-(y * np.log(clipped) + (1 - y) * np.log1p(-clipped)).mean())
         decided, scores = p >= 0.5, p
     out = {"bce": MetricValue(bce), "accuracy": MetricValue(float((decided == (y == 1)).mean()))}
