@@ -90,7 +90,7 @@ import torch
 
 from .._validation import checked, require_count
 from ..abstention import AbstentionPolicy, AbstentionSchemaError
-from .providers import _synchronous
+from .providers import _input_modality, _synchronous
 from .schema import (
     Boolean,
     BooleanResult,
@@ -572,8 +572,8 @@ class _ProviderError(Exception):
 
 def _first(state: Any) -> Any:
     """The part of ``state`` holding its rows: the first part of a tuple of
-    several inputs (a tuple of texts is one batch of texts), else the state."""
-    return state[0] if isinstance(state, tuple) and state and not isinstance(state[0], str) else state
+    several inputs, else the state."""
+    return state[0] if isinstance(state, tuple) and state else state
 
 
 def _modality(state: Any) -> Optional[tuple[str, int]]:
@@ -581,17 +581,11 @@ def _modality(state: Any) -> Optional[tuple[str, int]]:
     against, read from the state's :func:`_first` part, or ``None`` when NNx
     cannot tell: a provider-specific input or an empty batch (no row to
     tell it by, as in ``collect``), the provider's to judge."""
+    modality = _input_modality(state)
     first = _first(state)
-    if isinstance(first, (torch.Tensor, np.ndarray)) and getattr(first, "ndim", 0) >= 1:
-        return "tensor", len(first)
-    if (
-        isinstance(first, Sequence)
-        and not isinstance(first, str)
-        and len(first) > 0
-        and all(isinstance(x, str) for x in first)
-    ):
-        return "text", len(first)
-    return None
+    if modality is None or getattr(first, "ndim", 1) == 0:  # a 0-d value has no rows to count
+        return None
+    return modality, len(first)
 
 
 def input_rows(state: Any) -> Optional[int]:

@@ -79,7 +79,7 @@ from .._validation import checked, require_count, required_text
 from ..abstention import AbstentionPolicy, AbstentionSchemaError
 from ..calibration import _bins as calibration_bins
 from ..calibration import expected_calibration_error
-from .providers import _synchronous
+from .providers import _input_modality, _synchronous
 from .schema import (
     PROBABILITY_TOLERANCE,
     Boolean,
@@ -807,12 +807,7 @@ def collect(
 def _modality(inputs: Any) -> Optional[str]:
     """``"text"`` for a list of strings, ``"tensor"`` for a tensor or an
     array (the first part of several inputs), else ``None``: unknown."""
-    first = inputs[0] if isinstance(inputs, tuple) and inputs else inputs
-    if isinstance(first, list) and first and all(isinstance(item, str) for item in first):
-        return "text"
-    if isinstance(first, np.ndarray) or (hasattr(first, "detach") and hasattr(first, "dtype")):
-        return "tensor"
-    return None
+    return _input_modality(inputs)
 
 
 def _batch_cap(provider: Any, batch_size: int) -> int:
