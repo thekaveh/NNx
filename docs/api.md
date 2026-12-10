@@ -15372,7 +15372,7 @@ LoRA + DoRA + IA3 + Prefix-Tuning + Prompt-Tuning + Adapters. The `apply_*_to` h
 #### `nnx.peft.lora.LoRALinear`
 
 ```python
-class nnx.peft.lora.LoRALinear(base: 'nn.Linear', *, r: 'int' = 8, alpha: 'float' = 16.0, dropout: 'float' = 0.0)
+class nnx.peft.lora.LoRALinear(base: 'nn.Linear', *, r: 'int' = 8, alpha: 'float' = 16.0, dropout: 'float' = 0.0, use_rslora: 'bool' = False)
 ```
 
 Linear layer wrapped with a LoRA low-rank residual.
@@ -15380,6 +15380,8 @@ Linear layer wrapped with a LoRA low-rank residual.
 **Details**
 
 ```text
+``use_rslora=True`` sets ``scaling = alpha / sqrt(r)`` (rsLoRA) instead of ``alpha / r``.
+
 The original :class:`nn.Linear` lives at ``self.base`` with its
 parameters frozen (``requires_grad=False``) on construction.
 ``lora_A`` and ``lora_B`` are trainable; ``lora_A`` uses
@@ -15439,7 +15441,7 @@ No public description is currently available.
 #### `nnx.peft.lora.apply_lora_to`
 
 ```python
-nnx.peft.lora.apply_lora_to(module: 'nn.Module', *name_patterns: 'str', r: 'int' = 8, alpha: 'float' = 16.0, dropout: 'float' = 0.0) -> 'int'
+nnx.peft.lora.apply_lora_to(module: 'nn.Module', *name_patterns: 'str', r: 'int' = 8, alpha: 'float' = 16.0, dropout: 'float' = 0.0, use_rslora: 'bool' = False, init: 'str' = 'default', freeze_others: 'bool' = False) -> 'int'
 ```
 
 Wrap every `nn.Linear` submodule whose dotted name matches any of ``name_patterns`` with a `LoRALinear`. Returns the number of layers wrapped.
@@ -15491,6 +15493,18 @@ Args:
     alpha: LoRA scaling numerator, a finite real > 0 — passed through.
     dropout: dropout on the LoRA path, a finite real in ``[0, 1)`` —
         passed through.
+    use_rslora: ``True`` scales the residual by ``alpha / sqrt(r)``
+        (rsLoRA) instead of ``alpha / r``. A ``bool``.
+    init: ``"default"`` (Kaiming-uniform ``lora_A``, zero ``lora_B``:
+        the output is unchanged at step 0) or ``"pissa"``: ``lora_A``
+        and ``lora_B`` take the base weight's top-``r`` singular
+        directions and the base keeps the rest, so the output is
+        unchanged up to rounding. A PiSSA layer cannot be saved
+        adapter-only (:func:`save_lora_weights` refuses it).
+    freeze_others: ``True`` sets ``requires_grad=False`` on every
+        parameter of ``module`` except each LoRA layer's ``lora_A`` /
+        ``lora_B`` and each DoRA layer's ``magnitude``, whether
+        wrapped by this call or earlier. A ``bool``.
 
 Returns:
     The count of layers wrapped — unique registration slots, so a
@@ -15498,13 +15512,13 @@ Returns:
     match).
 
 Raises:
-    ValueError: if ``r``, ``alpha`` or ``dropout`` is invalid (a
+    ValueError: if ``r``, ``alpha``, ``dropout``, ``use_rslora``, ``init`` or ``freeze_others`` is invalid (a
         ``bool``, a string, ``None``, a non-integral ``r``, NaN or out of
         range; the message names the field), if ``name_patterns`` is
         empty, if a selected Linear is registered under more than one
         name, or if its parent reads its weight directly
         (``nn.MultiheadAttention.out_proj``, a torch Transformer layer's
-        ``linear1`` / ``linear2``); nothing is modified.
+        ``linear1`` / ``linear2``), if ``init="pissa"`` meets a weight it cannot rewrite (tied, parametrized, pruned, quantized, on the meta device, NaN / infinite) or one with fewer rows or columns than ``r``, or if ``freeze_others=True`` finds no LoRA layer; nothing is modified.
 
 **Idempotency note:** if a layer is already a :class:`LoRALinear`,
 its inner ``.base`` is skipped — re-applying ``apply_lora_to``
@@ -15537,6 +15551,8 @@ recipe) first.
 A ``DoRALinear`` layer's learned ``magnitude`` is not LoRA state and is
 not saved; the call warns (``UserWarning``) and names those layers.
 Persist a DoRA adapter with the full ``state_dict()``.
+
+A layer initialised with ``init="pissa"`` is refused (``ValueError``, nothing written): its base weight no longer holds the original values, so persist it with the full ``state_dict()``.
 
 The saved dict also records each wrapper's settings as its ``nnx_lora``
 attribute: ``{"format": "nnx.lora", "version": 1, "layers": {path:
