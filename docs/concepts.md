@@ -1940,6 +1940,7 @@ The sweep stops early when the loss diverges. That happens when the smoothed los
 - `nnx.embeddings.embed_texts`
 - `nnx.viz.activation_map`, `nnx.viz.netron_export`, `nnx.viz.attribute`, `nnx.viz.summary(batch=...)`
 - `NNModel.to_onnx`
+- `NNModel.to_pt2`
 
 Each restores every module's original mode rather than flattening a mixed-mode tree to the root flag. Restoration runs inside `try/finally`, so the contract holds even when the body raises mid-call.
 

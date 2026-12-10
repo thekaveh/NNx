@@ -216,6 +216,13 @@ clipping.
   configuration under each exporter; other configurations have no
   executed-parity test. See
   [Export conformance](export-conformance.md).
+- **`.pt2` export** (torch ≥ 2.6, no extra). `NNModel.to_pt2(path, example_input)`
+  captures the network with `torch.export` and compiles it with AOTInductor
+  into one `.pt2` package that Python (`torch._inductor.aoti_load_package`)
+  and C++ (`torch::inductor::AOTIModelPackageLoader`) load without NNx.
+  Compiling needs a C++ compiler. `tests/test_to_pt2.py` matches every logit
+  of the three models of [Export conformance](export-conformance.md) §1 at
+  batches 1, 2, 3 and 7.
 - **Experimental GGUF** (`gguf-write` extra). `nnx.interop.write_gguf` writes an NNx-tagged GGUF file by default, which stock llama.cpp, Ollama and LM Studio do not implement, or llama.cpp's stock `llama` architecture with `architecture="llama"`. See [Experimental GGUF export](gguf.md).
 - **Embeddings** (`embeddings` extra). `nnx.embeddings` trains a text embedder
   from `(anchor, positive)` pairs and exports a FAISS index for downstream
