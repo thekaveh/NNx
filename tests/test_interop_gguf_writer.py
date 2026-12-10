@@ -886,7 +886,10 @@ def _rebuilt_from_gguf(path, params: NNTransformerParams) -> TransformerNN:
     import numpy as np
     import torch
 
-    stored = {t.name: torch.from_numpy(np.array(t.data)) for t in gguf.GGUFReader(str(path)).tensors}
+    stored = {
+        t.name: torch.from_numpy(np.array(gguf.quants.dequantize(t.data, t.tensor_type), dtype=np.float32))
+        for t in gguf.GGUFReader(str(path)).tensors
+    }
     net = TransformerNN(params=params)
 
     def put(module: torch.nn.Module, name: str, rows: slice = slice(None)) -> None:
@@ -1192,7 +1195,9 @@ def _llama_cpp_reference_logits(path, tokens, *, rope_type="norm"):
         return reader.get_field(f"{arch}.{name}").contents()
 
     w = {
-        t.name: torch.from_numpy(np.array(t.data)).float().reshape([int(d) for d in reversed(t.shape)])
+        t.name: torch.from_numpy(np.array(gguf.quants.dequantize(t.data, t.tensor_type), dtype=np.float32)).reshape(
+            [int(d) for d in reversed(t.shape)]
+        )
         for t in reader.tensors
     }
     n_head, eps, base = key("attention.head_count"), key("attention.layer_norm_rms_epsilon"), key("rope.freq_base")
@@ -1394,3 +1399,106 @@ def test_a_llama_gguf_computes_a_grouped_query_network(tmp_path):
     assert reader.get_field("llama.attention.head_count_kv").contents() == 2
     ids = _llama_tokens(2)
     torch.testing.assert_close(_llama_cpp_reference_logits(path, ids), net(ids), atol=1e-4, rtol=1e-4)
+
+
+# -------------------- Q8_0 / Q4_0 --------------------
+
+
+def _block_friendly_transformer(*, tie_embeddings: bool = True) -> TransformerNN:
+    """Every weight row is a multiple of 32 values: d_model 96, SwiGLU hidden int(2 * 4 * 96 / 3) = 256."""
+    import torch
+
+    torch.manual_seed(0)
+    params = NNTransformerParams(
+        input_dim=64,
+        output_dim=64,
+        dropout_prob=0.0,
+        vocab_size=64,
+        n_layers=2,
+        n_heads=4,
+        d_model=96,
+        ffn_mult=4,
+        max_seq_len=16,
+        tie_embeddings=tie_embeddings,
+    )
+    return TransformerNN(params=params).eval()
+
+
+def _dequantized(path) -> dict:
+    import gguf
+    import numpy as np
+
+    out = {}
+    for t in gguf.GGUFReader(str(path)).tensors:
+        shape = [int(d) for d in reversed(t.shape)]
+        out[t.name] = (t.tensor_type.name, np.asarray(gguf.quants.dequantize(t.data, t.tensor_type)).reshape(shape))
+    return out
+
+
+@pytest.mark.parametrize("quantization", ["Q8_0", "Q4_0"])
+@pytest.mark.parametrize("tie_embeddings", [True, False])
+def test_block_quantizations_follow_llama_cpps_per_tensor_rules(tmp_path, quantization, tie_embeddings):
+    import warnings
+
+    import gguf
+    import numpy as np
+
+    from nnx.interop.gguf import write_gguf
+    from nnx.interop.gguf.tensor_name_map import map_tensors
+
+    net = _block_friendly_transformer(tie_embeddings=tie_embeddings)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        path = write_gguf(net, _tiny_tokenizer(tmp_path), tmp_path / "model.gguf", quantization=quantization)
+    reader = gguf.GGUFReader(path)
+    assert reader.get_field("general.file_type").contents() == int(
+        getattr(gguf.LlamaFileType, f"MOSTLY_{quantization}")
+    )
+    stored = _dequantized(path)
+    head = "token_embd.weight" if tie_embeddings else "output.weight"
+    for name, original in map_tensors(net).items():
+        kind, values = stored[name]
+        if name.endswith("_norm.weight"):
+            assert kind == "F32"
+            assert np.array_equal(values, original)
+            continue
+        expected = "Q8_0" if (quantization == "Q4_0" and name == head) else quantization
+        assert kind == expected, name
+        qtype = getattr(gguf.GGMLQuantizationType, expected)
+        assert np.array_equal(values, gguf.quants.dequantize(gguf.quants.quantize(original, qtype), qtype))
+
+
+@pytest.mark.parametrize("quantization", ["Q8_0", "Q4_0"])
+def test_a_row_that_is_not_a_whole_number_of_blocks_is_written_as_f16_with_a_warning(tmp_path, quantization):
+    import numpy as np
+
+    from nnx.interop.gguf import write_gguf
+    from nnx.interop.gguf.tensor_name_map import map_tensors
+
+    net = _tiny_transformer()  # d_model 32: ffn_down rows hold int(2 * 4 * 32 / 3) = 85 values
+    expected = (
+        rf"write_gguf\(quantization='{quantization}'\) wrote blk\.0\.ffn_down\.weight, blk\.1\.ffn_down\.weight as F16"
+    )
+    with pytest.warns(UserWarning, match=expected):
+        path = write_gguf(net, _tiny_tokenizer(tmp_path), tmp_path / "model.gguf", quantization=quantization)
+    stored = _dequantized(path)
+    assert stored["blk.0.ffn_down.weight"][0] == "F16"
+    original = map_tensors(net)["blk.0.ffn_down.weight"]
+    assert np.array_equal(stored["blk.0.ffn_down.weight"][1], original.astype(np.float16).astype(np.float32))
+
+
+@pytest.mark.parametrize("quantization", ["Q8_0", "Q4_0"])
+@pytest.mark.parametrize("tie_embeddings", [True, False])
+def test_llama_cpps_graph_on_a_block_quantized_file_computes_the_stored_weights(tmp_path, quantization, tie_embeddings):
+    import torch
+
+    from nnx.interop.gguf import write_gguf
+
+    net = _block_friendly_transformer(tie_embeddings=tie_embeddings)
+    path = write_gguf(
+        net, _tiny_tokenizer(tmp_path), tmp_path / "model.gguf", architecture="llama", quantization=quantization
+    )
+    ids = _llama_tokens(2)
+    with torch.no_grad():
+        expected = _rebuilt_from_gguf(path, net.params)(ids)
+    assert torch.allclose(_llama_cpp_reference_logits(path, ids), expected, atol=1e-4, rtol=1e-4)
