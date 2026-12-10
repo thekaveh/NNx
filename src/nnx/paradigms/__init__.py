@@ -30,6 +30,11 @@ Public surface — re-exported from the top-level ``nnx`` package:
     Dr. GRPO, GSPO and CISPO as an objective: rollouts from
     :meth:`GenerativeNNModel.sample`, group-relative advantages and
     TRL 1.19's loss normalizations.
+  - :func:`onpolicy_distill_objective` / :class:`OnPolicyDistillObjective`
+    — on-policy distillation: the student samples with
+    :meth:`GenerativeNNModel.sample` and a frozen teacher scores every
+    token (sampled reverse KL, or the generalized JSD of TRL 1.19's
+    ``DistillationTrainer``).
   - :func:`response_logprobs` — summed or per-token log-probabilities
     of responses given their prompts, as the DPO step scores them.
   - :func:`dpo_objective` / :class:`DPOObjective` — the DPO loss
@@ -79,6 +84,7 @@ from .offline_distillation import (
     read_teacher_records,
     write_teacher_records,
 )
+from .onpolicy_distillation import OnPolicyDistillObjective, onpolicy_distill_objective
 from .rl import GRPOObjective, grpo_objective
 
 __all__ = [
@@ -101,6 +107,8 @@ __all__ = [
     "dpo_train_step_factory",
     "grpo_objective",
     "GRPOObjective",
+    "onpolicy_distill_objective",
+    "OnPolicyDistillObjective",
     "response_logprobs",
     "DPOObjective",
     "dpo_objective",

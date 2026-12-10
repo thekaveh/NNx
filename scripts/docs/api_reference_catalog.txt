@@ -1132,6 +1132,18 @@ Walkthrough at [Language modeling §8](lm.md#8-on-policy-rl-grpo-and-its-variant
 
 @api nnx.paradigms.rl.grpo_loss_term
 
+### 14.8. On-policy distillation
+
+Walkthrough at [Language modeling §9](lm.md#9-on-policy-distillation).
+
+@api nnx.paradigms.onpolicy_distillation members=
+
+@api nnx.paradigms.onpolicy_distillation.onpolicy_distill_objective
+
+@api nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective
+
+@api nnx.paradigms.onpolicy_distillation.generalized_jsd
+
 ## 15. Embeddings (`nnx.embeddings`)
 
 ### 15.1. Embedding classes
