@@ -491,6 +491,19 @@ Safetensors checkpoints accept a device string or `torch.device`. Callable or
 mapping forms are rejected, because safetensors exposes device placement rather
 than PyTorch's storage-remapping callback contract.
 
+**File permissions.** A file NNx saves to a path you name gets the mode a
+plain `open(path, "w")` gives under the current umask: Hub files
+(`config.json`, `nnx_hub_manifest.json`, `tokenizer.json`), ONNX, GGUF and
+state-dict exports, PEFT adapter files, `FeedFwdNN.to_file` and
+`TransformerNN.to_file` weights, the Ollama `Modelfile`, run bundles, calibration,
+abstention, comparison and benchmark artifacts, benchmark and teacher
+records, split manifests, standardizers, export-conformance reports and
+`export_history_csv` output. Files inside `runs/<id>/` (`run.yaml`,
+`metadata.yaml`, `idps.csv`, the history journal, provenance, checkpoints,
+`runs/best`) and `NNCheckpoint.to_file` output are created 0600, readable by
+your user only. Saving over an existing export keeps that file's mode; a run
+file is always rewritten 0600.
+
 ### 4.3. Config vs environment
 
 `run.yaml` is the configuration; `metadata.yaml` is the environment. Two runs

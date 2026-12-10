@@ -1172,7 +1172,7 @@ def save_report(report: Mapping[str, Any], path: Union[str, os.PathLike[str]]) -
     """Write the report as strict, sorted JSON (atomically)."""
     for record in report["profiles"]:
         validate_record(record)
-    atomic_write(path, json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n")
+    atomic_write(path, json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n", plain_mode=True)
 
 
 # --- the record schema -----------------------------------------------------------------------------------------

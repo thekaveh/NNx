@@ -903,7 +903,7 @@ class ComparisonReport:
         return json.dumps(self.state(), sort_keys=True, indent=2, allow_nan=False) + "\n"
 
     def save(self, path: Union[str, os.PathLike[str]]) -> None:
-        atomic_write(path, self.to_json())
+        atomic_write(path, self.to_json(), plain_mode=True)
 
     @staticmethod
     def from_state(state: Mapping[str, Any]) -> ComparisonReport:
