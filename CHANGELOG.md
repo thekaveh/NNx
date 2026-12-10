@@ -44,6 +44,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **`load_prompt_weights` refuses a wrong-shaped soft prompt before loading, like the other PEFT loaders.** The `RuntimeError` now reads `load_prompt_weights: size mismatch, nothing was loaded: soft_prompt: <source shape> vs <target shape>` instead of torch's `load_state_dict` message.
 - **`export_bundle` refuses a run nested past the bundle bound before writing anything.** A bundle's JSON files nest at most 64 levels, and each mapping or tuple of a config or training state takes two, so a model config nested more than 28 levels cannot be bundled. The export now raises a `BundleError` naming the bound up front, instead of staging the files and failing their read-back.
 - **Saved artifacts get the mode a plain write gives.** Calibration, abstention, comparison and benchmark artifacts, benchmark and teacher records, split manifests, standardizers, export-conformance reports and `export_history_csv` output were created 0600; they now follow the umask, as the Hub, ONNX, GGUF and bundle exports do. Files inside `runs/<id>/` and checkpoints stay 0600.
+- **`DecisionJob` and `decide_result` read an input's modality as `collect` does.** A state that is a tuple, or another non-list sequence, of texts is now the provider's to judge, as `docs/decisions.md` describes: a provider without `check()` is no longer refused it by its declared modalities, and NNx no longer checks how many results it returns. Pass texts as a `list` to keep both checks.
 
 ### Fixed
 

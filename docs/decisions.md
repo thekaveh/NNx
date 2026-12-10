@@ -418,7 +418,8 @@ result.calls                                           # provider calls made
       when it has one, else `capabilities().check(...)` when NNx can tell
       the state's modality. A list of texts is text, and so is a tuple of
       several inputs whose first part is one; a tensor or array is a
-      tensor.
+      tensor. A tuple of texts, or any other sequence of texts that is not
+      a `list`, is the provider's to judge, as in `collect`.
 
       Any other state (images as dicts, say) is the provider's to
       judge, as in `collect` and `decide_result`. So is an empty list or

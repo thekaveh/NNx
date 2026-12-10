@@ -1299,3 +1299,8 @@ def test_no_limits_are_the_default_limits():
         assert result.outcomes["t"].kind == "answered"
     with pytest.raises(JobLimitExceeded, match=f"max_depth={Limits().max_depth}"):
         Job.ask(TOPIC, id="root").then(deeper(1)).run(TextProvider(), state=TEXTS, limits=None)
+
+
+def test_a_tuple_of_texts_is_the_providers_to_judge():
+    for result in _both(Job.ask(TOPIC, id="k"), ImageProvider(), state=tuple(TEXTS)):
+        assert result.outcomes["k"].kind == "answered" and len(result.value) == 2
