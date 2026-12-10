@@ -1910,18 +1910,13 @@ def _classification_edp_for_loss(
     scoring: _Scoring = _DEFAULT_STEP_SCORING,
 ) -> NNEvaluationDataPoint:
     """The classification record of one batch; ``loss`` may be ``None``
-    (an objective's all-masked microbatch has no loss of its own)."""
+    (an objective's all-masked microbatch has no loss of its own). A batch
+    whose every target is ignored has nothing to score: its ``f1``,
+    ``recall``, ``accuracy`` and ``precision`` stay ``None``, never ``0.0``."""
     _check_scorable_target(loss_fn, target, scoring=scoring)
     metric_target, metric_prediction = _classification_metric_tensors(loss_fn, target, prediction)
     if metric_target.numel() == 0:
-        return NNEvaluationDataPoint(
-            f1=0.0,
-            recall=0.0,
-            accuracy=0.0,
-            precision=0.0,
-            loss=loss,
-            error=None,
-        )
+        return NNEvaluationDataPoint(loss=loss)
     edp = classification_edp(
         Y=metric_target,
         Y_hat=metric_prediction,
