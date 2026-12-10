@@ -1849,6 +1849,27 @@ def test_early_stopping_on_the_training_loss_trains_through_an_all_masked_tail(t
     assert len({i.epoch_idx for i in run.idps}) == 3
 
 
+@pytest.mark.parametrize("name", ["default", "supervised", "kd-alpha-0"])
+def test_an_all_masked_microbatch_leaves_its_classification_metrics_unset(tmp_path, monkeypatch, name):
+    """FEAT-142: a microbatch whose every target is ignored has nothing to
+    score, so its record leaves f1, recall, accuracy and precision unset
+    instead of a fabricated 0.0, and a logging callback writes only its loss."""
+    from nnx.nn.callbacks import _edp_metric_iter
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
+    if name == "default":
+        params = NNTrainParams(n_epochs=1, train_loader=_MASKED_TAIL, optim=_sgd(2), save_phase_checkpoints=False)
+        run = _linear().train(params=params)
+    else:
+        run = _train_via("model", _linear(), _MASKED_TAIL, objective=_task_free_objective(name), optim=_sgd(2))
+    valid, masked = (i.train_edp for i in run.idps)
+    assert valid.accuracy == 0.5
+    assert (masked.f1, masked.recall, masked.accuracy, masked.precision) == (None, None, None, None)
+    assert masked.loss == pytest.approx(valid.loss)  # the window's running loss, unchanged
+    assert dict(_edp_metric_iter(masked)) == {"loss": masked.loss}
+
+
 # --- #512: stock-forward elementwise loss subclasses -------------------------
 
 
