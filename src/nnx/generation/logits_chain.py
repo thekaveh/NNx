@@ -18,6 +18,11 @@ from HF's transformers, which applies temperature before top-k/top-p
 (for temperature≠1 the nucleus token set can differ).
 Custom processors (added via `.custom(processor)`) are appended after
 TemperatureScaling — the "post-default" slot for user extensions.
+
+For an order of your own (temperature before the nucleus cut, a stage
+applied twice, a custom stage between built-ins) or a configuration to
+save, use :class:`~nnx.generation.OrderedLogitsPipeline`, which runs its
+stages exactly as declared (``docs/lm.md`` §5.1).
 """
 
 from __future__ import annotations
@@ -56,6 +61,8 @@ class LogitsChain:
     path; or construct directly from a list for advanced cases. The
     `.apply()` method runs the processors against a logits tensor in
     order, returning the adjusted tensor.
+    For stages in declared order, immutable and serializable, use
+    :class:`~nnx.generation.OrderedLogitsPipeline`.
     """
 
     processors: list[LogitsProcessor] = field(default_factory=list)
