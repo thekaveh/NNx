@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/thekaveh/NNx/main/schemas/run-bundle-state.v1.schema.json",
+  "title": "NNx run bundle state (<bundle>/g-<generation>/state.json, nnx.run-bundle version 1)",
+  "description": "Written by nnx.bundles.export_bundle. Read by inspect_bundle, validate_bundle and reconstruct_bundle. JSON cannot say tuple, integer key, NaN, infinity or tensor, so state values use one-key tagged objects: {\"$tuple\": [...]}, {\"$dict\": {...}}, {\"$intdict\": [[key, value], ...]}, {\"$float\": \"nan\" | \"inf\" | \"-inf\"} and {\"$tensor\": \"t<n>\"}, a reference into model.safetensors or training.safetensors. Readers also check what this schema cannot: generation equal to the manifest's, calibrators equal to the manifest's calibrator payloads, training.safetensors present exactly in a resume bundle, every tensor referenced once and matching its safetensors header, no repeated $intdict key, nesting at most 64 levels, pre-transform weights in training_state only with a recorded transform, integers written without a fractional part, the checkpoint section readable by this NNx's from_state readers, and a source run id with no glob metacharacters (*, ? or [).",
+  "type": "object",
+  "required": ["format", "version", "generation", "source", "capability", "checkpoint", "net_state", "training_state", "calibrators"],
+  "additionalProperties": false,
+  "properties": {
+    "format": {"const": "nnx.run-bundle"},
+    "version": {"const": 1},
+    "generation": {"type": "string", "pattern": "^[0-9a-f]{32}$", "minLength": 32, "maxLength": 32},
+    "source": {
+      "type": "object",
+      "required": ["run_id", "checkpoint"],
+      "additionalProperties": false,
+      "properties": {
+        "run_id": {"type": "string", "pattern": "^[^/\\\\\\^@]+$", "not": {"enum": [".", ".."]}},
+        "checkpoint": {"type": "string", "minLength": 1}
+      }
+    },
+    "capability": {"enum": ["inference", "resume"]},
+    "checkpoint": {
+      "type": "object",
+      "required": ["$dict"],
+      "additionalProperties": false,
+      "properties": {
+        "$dict": {
+          "type": "object",
+          "required": ["model_params", "net_params", "idp", "transforms"],
+          "additionalProperties": false,
+          "properties": {
+            "model_params": {"$ref": "#/$defs/primitive"},
+            "net_params": {"$ref": "#/$defs/primitive"},
+            "idp": {"$ref": "#/$defs/primitive"},
+            "transforms": {"$ref": "#/$defs/primitive"}
+          }
+        }
+      }
+    },
+    "net_state": {
+      "description": "The network's tensor names, in order; each is a tensor of model.safetensors.",
+      "type": "array",
+      "items": {"type": "string"},
+      "uniqueItems": true
+    },
+    "training_state": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/training_state"}]},
+    "calibrators": {
+      "type": "array",
+      "items": {"type": "string", "pattern": "^calibrator-[0-9]+\\.json$"},
+      "uniqueItems": true
+    }
+  },
+  "if": {"required": ["capability"], "properties": {"capability": {"const": "resume"}}},
+  "then": {"properties": {"training_state": {"type": "object"}}},
+  "else": {"properties": {"training_state": {"type": "null"}}},
+  "$defs": {
+    "primitive": {
+      "description": "A tagged value with no tensor reference.",
+      "anyOf": [
+        {"type": ["null", "boolean", "number", "string"]},
+        {"type": "array", "items": {"$ref": "#/$defs/primitive"}},
+        {"$ref": "#/$defs/float"},
+        {"type": "object", "required": ["$tuple"], "additionalProperties": false, "properties": {"$tuple": {"type": "array", "items": {"$ref": "#/$defs/primitive"}}}},
+        {"type": "object", "required": ["$dict"], "additionalProperties": false, "properties": {"$dict": {"type": "object", "additionalProperties": {"$ref": "#/$defs/primitive"}}}},
+        {"type": "object", "required": ["$intdict"], "additionalProperties": false, "properties": {"$intdict": {"type": "array", "items": {"type": "array", "prefixItems": [{"type": "integer"}, {"$ref": "#/$defs/primitive"}], "minItems": 2, "maxItems": 2}}}}
+      ]
+    },
+    "value": {
+      "description": "A tagged value that may reference tensors.",
+      "anyOf": [
+        {"type": ["null", "boolean", "number", "string"]},
+        {"type": "array", "items": {"$ref": "#/$defs/value"}},
+        {"$ref": "#/$defs/float"},
+        {"type": "object", "required": ["$tensor"], "additionalProperties": false, "properties": {"$tensor": {"type": "string", "pattern": "^t[0-9]+$"}}},
+        {"type": "object", "required": ["$tuple"], "additionalProperties": false, "properties": {"$tuple": {"type": "array", "items": {"$ref": "#/$defs/value"}}}},
+        {"type": "object", "required": ["$dict"], "additionalProperties": false, "properties": {"$dict": {"type": "object", "additionalProperties": {"$ref": "#/$defs/value"}}}},
+        {"type": "object", "required": ["$intdict"], "additionalProperties": false, "properties": {"$intdict": {"type": "array", "items": {"type": "array", "prefixItems": [{"type": "integer"}, {"$ref": "#/$defs/value"}], "minItems": 2, "maxItems": 2}}}}
+      ]
+    },
+    "float": {"type": "object", "required": ["$float"], "additionalProperties": false, "properties": {"$float": {"enum": ["nan", "inf", "-inf"]}}},
+    "training_state": {
+      "type": "object",
+      "required": ["$dict"],
+      "additionalProperties": false,
+      "properties": {
+        "$dict": {
+          "type": "object",
+          "required": ["nnx_training_state_version"],
+          "properties": {
+            "nnx_training_state_version": {"type": "integer", "minimum": 0, "maximum": 4},
+            "completed_epoch": {"oneOf": [{"type": "null"}, {"type": "integer", "minimum": 0}]},
+            "components": {
+              "oneOf": [
+                {"type": "null"},
+                {"type": "object", "required": ["$dict"], "additionalProperties": false, "properties": {"$dict": {"type": "object", "additionalProperties": {"$ref": "#/$defs/component"}}}}
+              ]
+            }
+          },
+          "additionalProperties": {"$ref": "#/$defs/value"},
+          "anyOf": [
+            {"required": ["optimizer"], "properties": {"optimizer": {"not": {"type": "null"}}}},
+            {"required": ["optimizers"], "properties": {"optimizers": {"not": {"type": "null"}}}}
+          ]
+        }
+      }
+    },
+    "component": {
+      "type": "object",
+      "required": ["$dict"],
+      "additionalProperties": false,
+      "properties": {
+        "$dict": {
+          "type": "object",
+          "required": ["version", "required", "state"],
+          "additionalProperties": false,
+          "properties": {
+            "version": {"type": "integer", "minimum": 1},
+            "required": {"type": "boolean"},
+            "state": {"$ref": "#/$defs/value"}
+          }
+        }
+      }
+    }
+  }
+}

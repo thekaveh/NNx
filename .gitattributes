@@ -6,3 +6,7 @@
 # additive — for anything else, union-merge silently smuggles non-
 # additive edits past reviewers.
 CHANGELOG.md merge=union
+
+# Golden vectors are hashed and compared byte for byte: never convert
+# their line endings on checkout.
+tests/golden/** -text

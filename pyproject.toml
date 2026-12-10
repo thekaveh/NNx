@@ -126,6 +126,8 @@ dev = [
     "onnx>=1.15",          # exercises NNModel.to_onnx in tests
     # Runs exported graphs against the CPU model in tests (FEAT-006).
     "onnxruntime>=1.17",
+    # Validates the published artifact schemas in tests/test_artifact_schemas.py.
+    "jsonschema>=4.18",
     # Loads write_hf_llama's checkpoints in tests (FEAT-174).
     "transformers>=5.0",
 ]

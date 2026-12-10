@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/thekaveh/NNx/main/schemas/run-bundle-manifest.v1.schema.json",
+  "title": "NNx run bundle manifest (<bundle>/bundle.json, nnx.run-bundle version 1)",
+  "description": "Written by nnx.bundles.export_bundle. Read by inspect_bundle, validate_bundle and reconstruct_bundle. Each payload lives at <bundle>/g-<generation>/<name>. Readers also check what this schema cannot: each payload's byte size and SHA-256, no file in the generation directory beyond the payloads, state.json's own generation and calibrator list, a version written as the integer 1 (JSON Schema also accepts 1.0) and payload sizes written as integers.",
+  "type": "object",
+  "required": ["format", "version", "generation", "payloads"],
+  "additionalProperties": false,
+  "properties": {
+    "format": {"const": "nnx.run-bundle"},
+    "version": {"const": 1},
+    "generation": {"type": "string", "pattern": "^[0-9a-f]{32}$", "minLength": 32, "maxLength": 32},
+    "payloads": {
+      "type": "object",
+      "required": ["state.json", "model.safetensors"],
+      "propertyNames": {"pattern": "^(state\\.json|model\\.safetensors|training\\.safetensors|calibrator-[0-9]+\\.json)$"},
+      "additionalProperties": {
+        "type": "object",
+        "required": ["sha256", "size"],
+        "additionalProperties": false,
+        "properties": {
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64},
+          "size": {"type": "integer", "minimum": 0}
+        }
+      }
+    }
+  }
+}
