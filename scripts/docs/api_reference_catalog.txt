@@ -1116,6 +1116,22 @@ Walkthrough at [DPO](dpo.md).
 
 @api nnx.paradigms.kto_objective.KTOObjective
 
+### 14.7. On-policy RL (GRPO family)
+
+Walkthrough at [Language modeling §8](lm.md#8-on-policy-rl-grpo-and-its-variants).
+
+@api nnx.paradigms.rl members=
+
+@api nnx.paradigms.rl.grpo_objective
+
+@api nnx.paradigms.rl.GRPOObjective
+
+@api nnx.paradigms.rl.group_advantages
+
+@api nnx.paradigms.rl.grpo_token_loss
+
+@api nnx.paradigms.rl.grpo_loss_term
+
 ## 15. Embeddings (`nnx.embeddings`)
 
 ### 15.1. Embedding classes
