@@ -82,7 +82,8 @@ order. These raise `InvalidDecisionResponse`:
 
 A malformed distribution is **never renormalized**: dividing by the sum would
 hide a provider bug. For a Boolean, `response` is `p_true` or
-`{"true": p, "false": 1 - p}`.
+`{"true": p, "false": q}` with `p + q` within `PROBABILITY_TOLERANCE` of 1
+(`q` is kept as `p_false`).
 
 **Scores are ordinal.** `ScoreResult.expected_index` is `sum(i * p_i)` over
 zero-based levels. It is a position between levels, useful for ranking. But
@@ -567,7 +568,7 @@ print(report.text())
 - **Replay format.** One `Record` per provider output, one JSON object per
   line (`nnx.decision-record/1`, strict JSON). Each record holds:
     - sample id, question digest, provider and status;
-    - the answer (`distribution` or `p_true`), or the `reason` there is none;
+    - the answer (`distribution`, or `p_true` plus `p_false` when the provider gave its own), or the `reason` there is none; a record holds `p_false` only then, and NNx 0.5.0 cannot read such a record;
     - model `revision`;
     - `prompt_identity` (by default a digest of the provider's `record()`);
     - `execution` metadata (batch, `batch_size`, `partial_batch`, seconds, attempt).

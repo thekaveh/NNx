@@ -448,14 +448,16 @@ class Record:
     """One provider output for one sample.
 
     ``status`` is ``"answered"`` (with ``distribution`` for a Choice or
-    Score, ``p_true`` for a Boolean), ``"unsupported"`` (the provider
-    declared it cannot serve the request) or ``"failed"`` (the call raised);
-    the latter two carry a ``reason``. ``revision`` is the model revision,
-    ``prompt_identity`` how the provider rendered the question (a digest of
-    its settings), ``execution`` free JSON metadata (batch, timing, whether
-    the budget cut the batch short). ``execution`` is a read-only copy at
-    every depth, its lists as tuples (``state()`` gives the plain JSON), so
-    equal records hash equal."""
+    Score, ``p_true`` for a Boolean, plus ``p_false`` when the provider gave
+    its own), ``"unsupported"`` (the provider declared it cannot serve the
+    request) or ``"failed"`` (the call raised); the latter two carry a
+    ``reason``. ``revision`` is the model revision, ``prompt_identity`` how
+    the provider rendered the question (a digest of its settings),
+    ``execution`` free JSON metadata (batch, timing, whether the budget cut
+    the batch short). ``execution`` is a read-only copy at every depth, its
+    lists as tuples (``state()`` gives the plain JSON), so equal records
+    hash equal. ``state()`` writes ``p_false`` only when it is set, so a
+    record without one reads in NNx 0.5.0."""
 
     sample_id: str
     question_digest: str
@@ -467,6 +469,7 @@ class Record:
     revision: Optional[str] = None
     prompt_identity: Optional[str] = None
     execution: Mapping[str, Any] = field(default_factory=dict)
+    p_false: Optional[float] = None
 
     def __post_init__(self) -> None:
         _text(self.sample_id, "Record.sample_id")
@@ -503,6 +506,13 @@ class Record:
             object.__setattr__(self, "distribution", pairs)
         if self.p_true is not None:
             object.__setattr__(self, "p_true", _finite_probability(self.p_true, "Record.p_true"))
+        if self.p_false is not None:
+            if self.p_true is None:
+                raise BenchmarkError(f"record {self.sample_id!r}: p_false needs p_true")
+            p_false = _finite_probability(self.p_false, "Record.p_false")
+            if abs(self.p_true + p_false - 1.0) > PROBABILITY_TOLERANCE:
+                raise BenchmarkError(f"record {self.sample_id!r}: p_true + p_false = {self.p_true + p_false!r}, not 1")
+            object.__setattr__(self, "p_false", p_false)
         for name in ("revision", "prompt_identity"):
             _text(getattr(self, name), f"Record.{name}", optional=True)
         if not isinstance(self.execution, Mapping):
@@ -525,7 +535,7 @@ class Record:
         object.__setattr__(self, "execution", _frozen(execution))
 
     def state(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "format": RECORD_FORMAT,
             "sample_id": self.sample_id,
             "question_digest": self.question_digest,
@@ -538,6 +548,9 @@ class Record:
             "prompt_identity": self.prompt_identity,
             "execution": _plain(self.execution),
         }
+        if self.p_false is not None:  # only when given: NNx 0.5.0 refuses unknown keys
+            out["p_false"] = self.p_false
+        return out
 
     @staticmethod
     def from_state(state: Mapping[str, Any]) -> Record:
@@ -546,7 +559,7 @@ class Record:
         check_keys(
             state,
             required=("format", "sample_id", "question_digest", "provider", "status"),
-            optional=("distribution", "p_true", "reason", "revision", "prompt_identity", "execution"),
+            optional=("distribution", "p_true", "p_false", "reason", "revision", "prompt_identity", "execution"),
             what="decision record",
             error=BenchmarkError,
         )
@@ -562,6 +575,7 @@ class Record:
             revision=state.get("revision"),
             prompt_identity=state.get("prompt_identity"),
             execution={} if state.get("execution") is None else state["execution"],
+            p_false=state.get("p_false"),
         )
 
 
@@ -643,8 +657,14 @@ def _answer(sample: Sample, result: Any, provider_id: str) -> dict[str, Any]:
     if digest != sample.digest:
         raise InvalidDecisionResponse(f"the result answers question {digest!r}, not the sample's {sample.digest!r}")
     if isinstance(sample.question, Boolean):
-        checked: Any = validate_response(sample.question, getattr(result, "p_true", None), provider=provider_id)
-        return {"p_true": float(checked.p_true)}
+        p_true = getattr(result, "p_true", None)
+        given = getattr(result, "given_p_false", None)
+        response = p_true if given is None else {"true": p_true, "false": given}
+        checked: Any = validate_response(sample.question, response, provider=provider_id)
+        answer: dict[str, Any] = {"p_true": float(checked.p_true)}
+        if checked.given_p_false is not None:
+            answer["p_false"] = float(checked.given_p_false)
+        return answer
     pairs = getattr(result, "distribution", None)
     if pairs is None:
         raise InvalidDecisionResponse("the result carries no distribution")
@@ -1077,7 +1097,8 @@ def _row(sample: Sample, record: Record) -> _Row:
     if isinstance(sample.question, Boolean):
         if record.p_true is None:
             raise BenchmarkError("the record answers a Boolean without p_true")
-        return _Row(sample, labels, (record.p_true, 1.0 - record.p_true))
+        p_false = 1.0 - record.p_true if record.p_false is None else record.p_false
+        return _Row(sample, labels, (record.p_true, p_false))
     if record.distribution is None or tuple(k for k, _ in record.distribution) != labels:
         raise BenchmarkError("the record's distribution does not follow its question's options")
     return _Row(sample, labels, tuple(p for _, p in record.distribution))
