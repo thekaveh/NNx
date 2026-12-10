@@ -27,6 +27,7 @@ import json
 import os
 import pathlib
 import re
+import tokenize
 import tomllib
 import types
 import urllib.error
@@ -372,17 +373,34 @@ def test_first_class_subsystems_have_a_pypi_keyword(module, keyword):
     assert keyword in keywords, f"pyproject.toml [project] keywords has no {keyword!r} for nnx.{module}"
 
 
-def test_no_blind_except_marker_while_the_rule_is_off():
-    """FEAT-067: ruff does not select BLE, so a `noqa: BLE001` in the package
-    suppresses nothing; none may be added until BLE is enabled."""
+def _skip_if_blind_except_is_linted() -> None:
     select = tomllib.loads(_PYPROJECT.read_text(encoding="utf-8"))["tool"]["ruff"]["lint"]["select"]
     if "BLE" in select:
         pytest.skip("BLE is enabled: the markers are meaningful")
+
+
+def _blind_except_markers(folder: pathlib.Path) -> list[str]:
+    """``<folder>/<file>:<line>`` of every comment under ``folder`` that names BLE001."""
+    marked = []
+    for path in sorted(folder.rglob("*.py")):
+        with tokenize.open(path) as source:
+            for token in tokenize.generate_tokens(source.readline):
+                if token.type == tokenize.COMMENT and "BLE001" in token.string:
+                    marked.append(f"{path.relative_to(folder.parent).as_posix()}:{token.start[0]}")
+    return marked
+
+
+def test_no_blind_except_marker_while_the_rule_is_off():
+    """FEAT-067 and FEAT-143: ruff does not select BLE, so a `noqa: BLE001` in the
+    package or the tests suppresses nothing; none may be added until BLE is
+    enabled."""
+    _skip_if_blind_except_is_linted()
     package = pathlib.Path(nnx.__file__).parent
-    marked = [
-        f"{path.relative_to(package)}:{number}"
-        for path in package.rglob("*.py")
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
-        if "BLE001" in line
-    ]
-    assert marked == []
+    tests = pathlib.Path(__file__).parent
+    assert _blind_except_markers(package) + _blind_except_markers(tests) == []
+
+
+def test_no_blind_except_marker_in_examples_or_scripts_while_the_rule_is_off():
+    """FEAT-143: the same for the repository-only folders ruff checks."""
+    _skip_if_blind_except_is_linted()
+    assert _blind_except_markers(repo_file("examples")) + _blind_except_markers(repo_file("scripts")) == []
