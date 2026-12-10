@@ -149,6 +149,10 @@ first trained model, see the [README](../README.md#2-install) and the
 - **I-JEPA.** Masked-patch latent prediction against an EMA target encoder,
   with `JEPAPredictor`, `build_target_encoder`, `update_ema`,
   `random_block_mask` and a small `ViTNN` encoder. See [I-JEPA](jepa.md).
+- **LeJEPA.** Multi-view invariance plus SIGReg, an Epps–Pulley test of
+  random projections against an isotropic Gaussian, as
+  `lejepa_objective`, with no EMA target or predictor. `SIGReg` is also
+  exported on its own.
 - **DPO.** Preference-pair fine-tuning against a frozen reference policy. See
   [DPO](dpo.md).
 

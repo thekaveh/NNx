@@ -1106,6 +1106,14 @@ Walkthrough at [I-JEPA](jepa.md). The `ViTNN` encoder is documented in §4.
 
 @api nnx.paradigms.jepa.random_block_mask
 
+@api nnx.paradigms.lejepa members=
+
+@api nnx.paradigms.lejepa.lejepa_objective
+
+@api nnx.paradigms.lejepa.LeJEPAObjective
+
+@api nnx.paradigms.lejepa.SIGReg
+
 ### 14.6. DPO
 
 Walkthrough at [DPO](dpo.md).

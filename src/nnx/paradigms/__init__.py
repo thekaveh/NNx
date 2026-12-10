@@ -29,6 +29,9 @@ Public surface — re-exported from the top-level ``nnx`` package:
   - :func:`jepa_objective` / :class:`JEPAObjective` — I-JEPA as an
     objective: the shared update engine owns the update and the
     EMA target advances once per committed update.
+  - :func:`lejepa_objective` / :class:`LeJEPAObjective` + :class:`SIGReg`
+    — LeJEPA: multi-view invariance plus the SIGReg isotropic-Gaussian
+    regulariser, as a batch-coupled objective.
   - :func:`dpo_train_step_factory` — Direct Preference Optimization
   - :func:`grpo_objective` / :class:`GRPOObjective` — GRPO, DAPO,
     Dr. GRPO, GSPO and CISPO as an objective: rollouts from
@@ -79,6 +82,7 @@ from .jepa import (
 )
 from .jepa_objective import JEPAObjective, jepa_objective
 from .kto_objective import KTOObjective, kto_objective
+from .lejepa import LeJEPAObjective, SIGReg, lejepa_objective
 from .moe import moe_train_step_factory
 from .offline_distillation import (
     OfflineDistillationObjective,
@@ -113,6 +117,9 @@ __all__ = [
     "JEPAObjective",
     "jepa_objective",
     "JEPATrainStep",
+    "SIGReg",
+    "LeJEPAObjective",
+    "lejepa_objective",
     "dpo_train_step_factory",
     "grpo_objective",
     "GRPOObjective",

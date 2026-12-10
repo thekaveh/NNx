@@ -19016,6 +19016,134 @@ Raises:
 ```
 
 
+#### `nnx.paradigms.lejepa`
+
+```python
+module nnx.paradigms.lejepa
+```
+
+LeJEPA: multi-view invariance plus SIGReg, as a regulariser and an objective.
+
+**Details**
+
+```text
+LeJEPA (Balestriero & LeCun, "LeJEPA: Provable and Scalable
+Self-Supervised Learning Without the Heuristics", 2025, arXiv 2511.08544)
+trains an encoder on ``V`` augmented views of each sample with two terms
+and no EMA teacher, predictor or stop-gradient:
+
+- **invariance**: the mean squared deviation of each view's embedding from
+  the mean embedding of its sample's views;
+- **SIGReg** (Sketched Isotropic Gaussian Regularization): pushes the batch
+  of embeddings towards an isotropic Gaussian, by testing 1-D random
+  projections of it against ``N(0, 1)`` with the Epps–Pulley statistic.
+
+The loss is ``(1 - lam) * invariance + lam * SIGReg``. SIGReg is a
+statistic of the whole batch (it scales with the batch size ``N``), so the
+objective is batch-coupled and refuses gradient accumulation.
+
+The Epps–Pulley statistic of 1-D samples ``x_1 .. x_N`` is::
+
+    EP = N * integral over t of |phi_N(t) - exp(-t^2 / 2)|^2 * w(t) dt
+    phi_N(t) = (1 / N) * sum_n exp(i * t * x_n)       (empirical characteristic function)
+    w(t) = exp(-t^2 / 2)
+
+:class:`SIGReg` evaluates the integral with the trapezoid rule on
+``n_points`` equally spaced knots of ``[0, t_max]``, doubled (the integrand
+is even in ``t``), and averages ``EP`` over ``n_directions`` random unit
+directions drawn from the generator it is given.
+
+This module is written from the paper's definitions. The authors' released
+code is licensed CC BY-NC 4.0 and is not used here.
+```
+
+
+#### `nnx.paradigms.lejepa.lejepa_objective`
+
+```python
+nnx.paradigms.lejepa.lejepa_objective(*, lam: 'float' = 0.02, sigreg: 'Optional[SIGReg]' = None, seed: 'Optional[int]' = None, nonfinite: 'str' = 'fail') -> 'LeJEPAObjective'
+```
+
+LeJEPA as an objective (see `LeJEPAObjective`).
+
+
+#### `nnx.paradigms.lejepa.LeJEPAObjective`
+
+```python
+class nnx.paradigms.lejepa.LeJEPAObjective(*, lam: 'float' = 0.02, sigreg: 'Optional[SIGReg]' = None, seed: 'Optional[int]' = None, nonfinite: 'str' = 'fail') -> 'None'
+```
+
+LeJEPA as an objective — see the module docstring.
+
+**Details**
+
+```text
+Batches are ``views`` or ``(views, labels)`` (labels ignored), with
+``views`` shaped ``(B, V, ...)``: ``V >= 2`` augmented views of each of
+``B >= 2`` samples. The net is called once on the ``V * B`` views,
+view-major, and its output is flattened to ``(V, B, K)``. Each
+microbatch returns two terms: ``"invariance"`` (squared deviations from
+the per-sample mean view, summed, over their count; weight
+``1 - lam``) and ``"sigreg"`` (the statistic; weight ``lam``).
+
+SIGReg's directions come from the objective's own checkpointed CPU
+generator (:class:`~nnx.StochasticObjective`; component
+``"lejepa.objective"``), so a stateful resume draws the same slices.
+Batch-coupled (``batch_coupled = True``): accumulation is refused.
+
+Args:
+    lam: the SIGReg weight, in ``(0, 1)``.
+    sigreg: the :class:`SIGReg`; ``None`` is ``SIGReg()`` (17 knots,
+        ``t_max=3``, 256 directions).
+    seed: seeds the objective's generator; ``None`` draws one seed from
+        the global RNG at first use.
+    nonfinite: the engine's non-finite policy (``"fail"`` / ``"skip"``).
+```
+
+##### `nnx.paradigms.lejepa.LeJEPAObjective.spec`
+
+```python
+nnx.paradigms.lejepa.LeJEPAObjective.spec(self) -> 'dict[str, Any]'
+```
+
+The terms, ``lam``, the SIGReg settings and ``seed``: part of the run id (FIX-161 (#1180)) and what a resume must match.
+
+
+#### `nnx.paradigms.lejepa.SIGReg`
+
+```python
+class nnx.paradigms.lejepa.SIGReg(n_points: 'int' = 17, t_max: 'float' = 3.0, n_directions: 'int' = 256) -> 'None'
+```
+
+The Epps–Pulley statistic of random 1-D projections, averaged (LeJEPA's SIGReg).
+
+**Details**
+
+```text
+Args:
+    n_points: trapezoid knots on ``[0, t_max]`` (at least 2).
+    t_max: the integration limit (the integral runs over
+        ``[-t_max, t_max]``); finite and > 0.
+    n_directions: random unit directions (slices) per call; at least 1.
+```
+
+##### `nnx.paradigms.lejepa.SIGReg.forward`
+
+```python
+nnx.paradigms.lejepa.SIGReg.forward(self, z: 'torch.Tensor', generator: 'Optional[torch.Generator]' = None) -> 'torch.Tensor'
+```
+
+SIGReg of ``z`` shaped ``(..., N, K)``: the Epps–Pulley statistic of the ``N`` samples along each random direction, averaged over the directions and the leading dimensions.
+
+##### `nnx.paradigms.lejepa.SIGReg.spec`
+
+```python
+nnx.paradigms.lejepa.SIGReg.spec(self) -> 'dict[str, Any]'
+```
+
+The settings, for the objective's spec.
+
+
 ### 14.6. DPO
 
 Walkthrough at [DPO](dpo.md).
