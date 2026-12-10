@@ -13292,7 +13292,7 @@ Returns:
 ##### `nnx.nn.net.transformer_nn.TransformerNN.forward_with_cache`
 
 ```python
-nnx.nn.net.transformer_nn.TransformerNN.forward_with_cache(self, tokens: 'torch.Tensor', past_kvs: 'Optional[list[LayerKV]]' = None, *, attention_mask: 'Optional[torch.Tensor]' = None, position_ids: 'Optional[torch.Tensor]' = None) -> 'tuple[torch.Tensor, list[LayerKV]]'
+nnx.nn.net.transformer_nn.TransformerNN.forward_with_cache(self, tokens: 'torch.Tensor', past_kvs: 'Union[list[LayerKV], StaticKVCache, None]' = None, *, attention_mask: 'Optional[torch.Tensor]' = None, position_ids: 'Optional[torch.Tensor]' = None) -> 'tuple[torch.Tensor, Union[list[LayerKV], StaticKVCache]]'
 ```
 
 Cache-threading forward used by ``GenerativeNNModel.generate``.
@@ -13315,7 +13315,9 @@ Args:
         the prompt's full length is fed in one shot.
     past_kvs: list of length ``n_layers`` with each entry a
         ``(k, v)`` tuple or ``None``. ``None`` means "no
-        history for this layer" (i.e., first call).
+        history for this layer" (i.e., first call). A :class:`StaticKVCache`
+        instead is written in place and returned as ``new_kvs``; it needs the
+        stock attention (no PrefixTuner) and room for ``length + seq`` positions.
     attention_mask: optional ``(batch, cached_len + seq)`` bool
         tensor over every cached and new position: True at real
         tokens, False at padding. Rows are left-padded (no False
@@ -13336,7 +13338,8 @@ Returns:
         ``logits[:, -1, :]`` is the next-token distribution
         conditioned on the full cached prefix) — and ``new_kvs``
         is a list of length ``n_layers`` of updated ``(k, v)``
-        tuples; pass this back in for the next step.
+        tuples; pass this back in for the next step (or the
+        :class:`StaticKVCache` passed in, with ``length`` advanced by ``seq``).
 ```
 
 ##### `nnx.nn.net.transformer_nn.TransformerNN.unpack_batch`
@@ -13380,6 +13383,35 @@ nnx.nn.net.transformer_nn.TransformerNN.from_state(state_dict: 'dict', params: '
 ```
 
 No public description is currently available.
+
+
+#### `nnx.nn.net.transformer_layers.StaticKVCache`
+
+```python
+class nnx.nn.net.transformer_layers.StaticKVCache(capacity: 'int') -> 'None'
+```
+
+Key/value buffers preallocated for ``capacity`` positions in every layer.
+
+**Details**
+
+```text
+Pass one as ``past_kvs`` to :meth:`TransformerNN.forward_with_cache`.
+Each call writes the new tokens' keys and values in place, at positions
+``[length, length + new tokens)``, and advances ``length``; the buffers
+are allocated on the first call (from the first keys' batch size, head
+count, head size, dtype and device) and never grow. ``reset()`` empties
+the cache and keeps the buffers. The tuple cache, by contrast, builds a
+new ``(k, v)`` with ``torch.cat`` in every layer at every step.
+```
+
+##### `nnx.nn.net.transformer_layers.StaticKVCache.reset`
+
+```python
+nnx.nn.net.transformer_layers.StaticKVCache.reset(self) -> 'None'
+```
+
+Empty the cache (``length = 0``); the buffers are kept and overwritten.
 
 
 #### `nnx.nn.net.vit_nn.ViTNN`

@@ -796,6 +796,8 @@ Through Optuna (extra `optuna`); see Concepts §29.
 
 @api nnx.nn.net.transformer_nn.TransformerNN
 
+@api nnx.nn.net.transformer_layers.StaticKVCache
+
 @api nnx.nn.net.vit_nn.ViTNN
 
 @api nnx.nn.net.vit_nn.ViTBlock

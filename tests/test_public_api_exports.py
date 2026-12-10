@@ -12,6 +12,7 @@ def test_core_public_exports_are_available_from_top_level():
         "ConvNN",
         "FeedFwdNN",
         "FeedFwdMoENN",
+        "StaticKVCache",
         "Losses",
         "NNModel",
         "NNModelParams",

@@ -11,14 +11,21 @@ sampling lives in ``GenerativeNNModel.generate()`` (PR 4).
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Optional, Union, overload
 
 import torch
 from torch import nn
 
 from ..._artifacts import atomic_torch_save
 from ..params.nn_transformer_params import NNTransformerParams
-from .transformer_layers import RMSNorm, TransformerBlock, padded_causal_mask
+from .transformer_layers import (
+    MultiHeadCausalAttention,
+    RMSNorm,
+    StaticKVCache,
+    TransformerBlock,
+    _StaticKVLayer,
+    padded_causal_mask,
+)
 
 # Type alias: per-layer KV cache entry; None means "no cache yet for
 # this layer". The full cache is a list with one entry per transformer
@@ -109,6 +116,17 @@ class TransformerNN(nn.Module):
         logits = self.lm_head(x)  # (B, T, vocab)
         return logits
 
+    @overload
+    def forward_with_cache(
+        self,
+        tokens: torch.Tensor,
+        past_kvs: StaticKVCache,
+        *,
+        attention_mask: Optional[torch.Tensor] = None,
+        position_ids: Optional[torch.Tensor] = None,
+    ) -> tuple[torch.Tensor, StaticKVCache]: ...
+
+    @overload
     def forward_with_cache(
         self,
         tokens: torch.Tensor,
@@ -116,7 +134,16 @@ class TransformerNN(nn.Module):
         *,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.Tensor] = None,
-    ) -> tuple[torch.Tensor, list[LayerKV]]:
+    ) -> tuple[torch.Tensor, list[LayerKV]]: ...
+
+    def forward_with_cache(
+        self,
+        tokens: torch.Tensor,
+        past_kvs: Union[list[LayerKV], StaticKVCache, None] = None,
+        *,
+        attention_mask: Optional[torch.Tensor] = None,
+        position_ids: Optional[torch.Tensor] = None,
+    ) -> tuple[torch.Tensor, Union[list[LayerKV], StaticKVCache]]:
         """Cache-threading forward used by ``GenerativeNNModel.generate``.
 
         Behaves like ``forward`` but additionally accepts a per-layer
@@ -134,7 +161,9 @@ class TransformerNN(nn.Module):
                 the prompt's full length is fed in one shot.
             past_kvs: list of length ``n_layers`` with each entry a
                 ``(k, v)`` tuple or ``None``. ``None`` means "no
-                history for this layer" (i.e., first call).
+                history for this layer" (i.e., first call). A :class:`StaticKVCache`
+                instead is written in place and returned as ``new_kvs``; it needs the
+                stock attention (no PrefixTuner) and room for ``length + seq`` positions.
             attention_mask: optional ``(batch, cached_len + seq)`` bool
                 tensor over every cached and new position: True at real
                 tokens, False at padding. Rows are left-padded (no False
@@ -155,7 +184,8 @@ class TransformerNN(nn.Module):
                 ``logits[:, -1, :]`` is the next-token distribution
                 conditioned on the full cached prefix) — and ``new_kvs``
                 is a list of length ``n_layers`` of updated ``(k, v)``
-                tuples; pass this back in for the next step.
+                tuples; pass this back in for the next step (or the
+                :class:`StaticKVCache` passed in, with ``length`` advanced by ``seq``).
         """
         if (attention_mask is not None or position_ids is not None) and any(
             "forward" in vars(block.attn) for block in self.blocks
@@ -171,6 +201,10 @@ class TransformerNN(nn.Module):
                 "as tokens arrive. Call forward() on the whole sequence instead."
             )
         b, t = tokens.shape
+        if isinstance(past_kvs, StaticKVCache):
+            return self._forward_with_static_cache(
+                tokens, past_kvs, attention_mask=attention_mask, position_ids=position_ids
+            )
         layer_kvs: list[LayerKV] = [None for _ in self.blocks] if past_kvs is None else past_kvs
         if len(layer_kvs) != len(self.blocks):
             raise ValueError(f"past_kvs has {len(layer_kvs)} entries but model has {len(self.blocks)} layers")
@@ -227,6 +261,27 @@ class TransformerNN(nn.Module):
                 f"exceeds max_seq_len={self.params.max_seq_len}"
             )
 
+        padding = self._padding_arguments(tokens, total_len, attention_mask, position_ids)
+
+        x = self.tok_embed(tokens)  # (B, T, d_model)
+        new_kvs: list[LayerKV] = []
+        for block, layer_past in zip(self.blocks, layer_kvs, strict=True):
+            x, new_kv = block(x, past_kv=layer_past, use_cache=True, **padding)
+            new_kvs.append(new_kv)
+        x = self.norm_out(x)
+        logits = self.lm_head(x)  # (B, T, vocab)
+        return logits, new_kvs
+
+    def _padding_arguments(
+        self,
+        tokens: torch.Tensor,
+        total_len: int,
+        attention_mask: Optional[torch.Tensor],
+        position_ids: Optional[torch.Tensor],
+    ) -> dict[str, torch.Tensor]:
+        """Check ``attention_mask`` / ``position_ids`` and turn them into the
+        blocks' ``attn_mask`` / ``position_ids`` keyword arguments."""
+        b, t = tokens.shape
         padding: dict[str, torch.Tensor] = {}
         if position_ids is not None:
             _check_position_ids(position_ids, b, t, self.params.max_seq_len, tokens.device)
@@ -239,15 +294,59 @@ class TransformerNN(nn.Module):
                 position_ids = (attention_mask.long().cumsum(-1) - 1).clamp(min=0)[:, -t:]
         if position_ids is not None:
             padding["position_ids"] = position_ids
+        return padding
 
-        x = self.tok_embed(tokens)  # (B, T, d_model)
-        new_kvs: list[LayerKV] = []
-        for block, layer_past in zip(self.blocks, layer_kvs, strict=True):
-            x, new_kv = block(x, past_kv=layer_past, use_cache=True, **padding)
-            new_kvs.append(new_kv)
+    def _forward_with_static_cache(
+        self,
+        tokens: torch.Tensor,
+        cache: StaticKVCache,
+        *,
+        attention_mask: Optional[torch.Tensor],
+        position_ids: Optional[torch.Tensor],
+    ) -> tuple[torch.Tensor, StaticKVCache]:
+        """``forward_with_cache`` with a :class:`StaticKVCache`: every layer
+        writes its new keys and values into the cache's buffers in place."""
+        b, t = tokens.shape
+        if not _uses_stock_attention(self):
+            raise ValueError(
+                "a StaticKVCache needs TransformerNN's own attention forward; a block's attention forward is "
+                "replaced on the instance (PrefixTuner) or overridden by a subclass"
+            )
+        if cache.keys:
+            if len(cache.keys) != len(self.blocks):
+                raise ValueError(
+                    f"the StaticKVCache holds {len(cache.keys)} layers but the model has {len(self.blocks)}"
+                )
+            held = cache.keys[0]
+            expected_dtype = (
+                torch.get_autocast_dtype(tokens.device.type)
+                if torch.is_autocast_enabled(tokens.device.type)
+                else self.tok_embed.weight.dtype
+            )
+            if held.size(0) != b:
+                raise ValueError(f"the StaticKVCache holds batch size {held.size(0)}, got {b}")
+            if held.dtype != expected_dtype:
+                raise ValueError(f"the StaticKVCache holds dtype {held.dtype}, but this call computes {expected_dtype}")
+            if held.device != tokens.device:
+                raise ValueError(f"the StaticKVCache is on {held.device}, but tokens are on {tokens.device}")
+        total_len = cache.length + t
+        if total_len > self.params.max_seq_len:
+            raise ValueError(
+                f"cached_len ({cache.length}) + new tokens ({t}) = {total_len} "
+                f"exceeds max_seq_len={self.params.max_seq_len}"
+            )
+        if total_len > cache.capacity:
+            raise ValueError(
+                f"cached_len ({cache.length}) + new tokens ({t}) = {total_len} "
+                f"exceeds the StaticKVCache capacity of {cache.capacity}"
+            )
+        padding = self._padding_arguments(tokens, total_len, attention_mask, position_ids)
+        x = self.tok_embed(tokens)
+        for index, block in enumerate(self.blocks):
+            x, _ = block(x, past_kv=_StaticKVLayer(cache, index), use_cache=True, **padding)
+        cache.length = total_len
         x = self.norm_out(x)
-        logits = self.lm_head(x)  # (B, T, vocab)
-        return logits, new_kvs
+        return self.lm_head(x), cache
 
     def unpack_batch(self, batch):
         """Make TransformerNN compatible with the standard supervised
@@ -287,6 +386,17 @@ class TransformerNN(nn.Module):
         net = TransformerNN(params)
         net.load_state_dict(state_dict)
         return net
+
+
+def _uses_stock_attention(net: TransformerNN) -> bool:
+    """True when every block runs ``MultiHeadCausalAttention.forward`` itself:
+    no PrefixTuner forward bound on the instance, no subclass override."""
+    return all(
+        isinstance(block.attn, MultiHeadCausalAttention)
+        and "forward" not in vars(block.attn)
+        and type(block.attn).forward is MultiHeadCausalAttention.forward
+        for block in net.blocks
+    )
 
 
 def _check_attention_mask(mask: object, batch: int, total_len: int, device: torch.device) -> None:
