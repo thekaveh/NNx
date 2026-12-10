@@ -8733,6 +8733,9 @@ primitives are refused before anything is written. NumPy bool, integer and
 floating scalars are not refused: they are stored as the Python number they
 hold. A NumPy ``timedelta64`` is refused with a ``BundleError``, whatever its
 unit; store a duration as a plain number in a fixed unit instead.
+A run whose ``state.json`` (or a calibrator record) would nest more than 64 JSON levels is refused with a
+``BundleError`` before anything is written: each mapping or tuple of a config or training state takes two levels
+once encoded, so a model config nested more than 28 levels cannot be bundled, although a spec config may nest 256.
 
 A checkpoint whose resume point fails verification (torn, mixed or a
 digest mismatch) raises ``ResumePointError`` before anything is

@@ -75,6 +75,7 @@ from filelock import FileLock
 from . import _atomic_io
 from ._artifacts import parse_json
 from ._config import _freeze_config
+from ._json_depth import too_deep
 from ._validation import is_sha256_hex
 from .calibration import _FINGERPRINT_SEED, TemperatureCalibrator, _fingerprint_header, _state_fingerprint
 from .components import ComponentRegistry, ComponentRestoreError
@@ -128,7 +129,7 @@ _TRAINING = "training.safetensors"
 _GENERATION = re.compile(r"[0-9a-f]{32}")
 _PAYLOAD = re.compile(r"(state\.json|model\.safetensors|training\.safetensors|calibrator-[0-9]+\.json)")
 _TEMPORARY = re.compile(r"\.bundle\.json\..+")  # a manifest an interrupted export never renamed into place
-_MAX_DEPTH = 64  # nesting deeper than any NNx state: refused before a recursive walk
+_MAX_DEPTH = 64  # JSON levels a bundle payload may nest (#551 kept 64); an encoded mapping or tuple takes two
 _CAPABILITIES = ("inference", "resume")
 _TAGS = ("$tensor", "$tuple", "$dict", "$intdict", "$float")
 _MAX_HEADER = 100 * 1024 * 1024  # a safetensors header larger than this is malformed
@@ -1181,6 +1182,9 @@ def export_bundle(
     floating scalars are not refused: they are stored as the Python number they
     hold. A NumPy ``timedelta64`` is refused with a ``BundleError``, whatever its
     unit; store a duration as a plain number in a fixed unit instead.
+    A run whose ``state.json`` (or a calibrator record) would nest more than 64 JSON levels is refused with a
+    ``BundleError`` before anything is written: each mapping or tuple of a config or training state takes two levels
+    once encoded, so a model config nested more than 28 levels cannot be bundled, although a spec config may nest 256.
 
     A checkpoint whose resume point fails verification (torn, mixed or a
     digest mismatch) raises ``ResumePointError`` before anything is
@@ -1271,6 +1275,16 @@ def export_bundle(
         "training_state": encoded_training,
         "calibrators": [f"calibrator-{index}.json" for index in range(len(calibrators))],
     }
+    # Readers refuse a JSON payload nested past _MAX_DEPTH, and an encoded mapping or tuple takes two
+    # levels ({"$dict": {...}}): refused here, before anything is written, with the bound named.
+    payloads = {_STATE: state, **{f"calibrator-{i}.json": c.state() for i, c in enumerate(calibrators)}}
+    deep = [name for name, value in payloads.items() if too_deep(value, _MAX_DEPTH)]
+    if deep:
+        raise BundleError(
+            f"run {run_id!r} cannot be bundled: {', '.join(deep)} would nest more than {_MAX_DEPTH} JSON levels, "
+            "the run-bundle bound (each mapping or tuple in a config or training state takes two); keep this "
+            "run in its pickle checkpoints"
+        )
     json_payloads = {_STATE: _dumps(state)}
     for index, calibrator in enumerate(calibrators):
         json_payloads[f"calibrator-{index}.json"] = calibrator.to_json().encode("utf-8")

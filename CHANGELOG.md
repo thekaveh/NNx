@@ -42,6 +42,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **`write_gguf` accepts only the `nnx_transformer` and `llama` architecture labels.** Any other label raises `ValueError` before anything is written, instead of writing a file no runtime implements.
 - **An objective's `check_accumulation` now runs before its `check_run`.** A refused update window no longer runs `check_run` (which may freeze a teacher or restart a generator) before the refusal.
 - **`load_prompt_weights` refuses a wrong-shaped soft prompt before loading, like the other PEFT loaders.** The `RuntimeError` now reads `load_prompt_weights: size mismatch, nothing was loaded: soft_prompt: <source shape> vs <target shape>` instead of torch's `load_state_dict` message.
+- **`export_bundle` refuses a run nested past the bundle bound before writing anything.** A bundle's JSON files nest at most 64 levels, and each mapping or tuple of a config or training state takes two, so a model config nested more than 28 levels cannot be bundled. The export now raises a `BundleError` naming the bound up front, instead of staging the files and failing their read-back.
 
 ### Fixed
 
