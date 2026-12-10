@@ -188,6 +188,9 @@ class CausalLMTask:
         tokenizer: an optional declared tokenizer identity (for example the
             tokenizer file's digest), checkpointed with the task.
         version: the task schema version.
+        z_loss: the weight of the z-loss term ``logsumexp(logits) ** 2`` per
+            valid position (PaLM, arXiv:2204.02311), finite and ``>= 0``;
+            ``0`` (default) adds no term and changes nothing.
     """
 
     vocab_size: int
@@ -198,6 +201,7 @@ class CausalLMTask:
     vocab_axis: int = -1
     tokenizer: Optional[str] = None
     version: int = TASK_VERSION
+    z_loss: float = 0.0
 
     def __post_init__(self) -> None:
         vocab = _integer(self.vocab_size, "vocab_size")
@@ -218,6 +222,15 @@ class CausalLMTask:
         if isinstance(smoothing, bool) or not isinstance(smoothing, numbers.Real) or not 0.0 <= smoothing < 1.0:
             raise LMTaskError(f"smoothing must be in [0, 1), got {smoothing!r}")
         object.__setattr__(self, "smoothing", float(smoothing))
+        z_loss = self.z_loss
+        if (
+            isinstance(z_loss, bool)
+            or not isinstance(z_loss, numbers.Real)
+            or not math.isfinite(z_loss)
+            or z_loss < 0.0
+        ):
+            raise LMTaskError(f"z_loss must be a finite number >= 0, got {z_loss!r}")
+        object.__setattr__(self, "z_loss", float(z_loss))
         if isinstance(self.vocab_axis, bool) or self.vocab_axis not in (-1,):
             raise LMTaskError(f"vocab_axis must be -1 (the logits' last axis), got {self.vocab_axis!r}")
         object.__setattr__(self, "vocab_axis", -1)
@@ -234,7 +247,7 @@ class CausalLMTask:
     # ---------- identity ----------
 
     def state(self) -> dict[str, Any]:
-        return {
+        state: dict[str, Any] = {
             "kind": KIND,
             "version": self.version,
             "vocab_size": self.vocab_size,
@@ -245,12 +258,25 @@ class CausalLMTask:
             "vocab_axis": self.vocab_axis,
             "tokenizer": self.tokenizer,
         }
+        if self.z_loss:  # FEAT-158: omitted at 0.0, so existing task states and checkpoints compare equal
+            state["z_loss"] = self.z_loss
+        return state
 
     @staticmethod
     def from_state(state: Mapping[str, Any]) -> CausalLMTask:
         if not isinstance(state, Mapping) or state.get("kind") != KIND:
             raise LMTaskError(f"not a causal-LM task state: {state!r}")
-        known = {"kind", "version", "vocab_size", "alignment", "ignore_id", "pad_id", "smoothing", "vocab_axis"}
+        known = {
+            "kind",
+            "version",
+            "vocab_size",
+            "alignment",
+            "ignore_id",
+            "pad_id",
+            "smoothing",
+            "vocab_axis",
+            "z_loss",
+        }
         unknown = sorted(set(state) - known - {"tokenizer"})
         if unknown:
             raise LMTaskError(f"a causal-LM task state has unknown keys {unknown}")
@@ -522,6 +548,14 @@ class CausalLMTask:
 
     # ---------- training and evaluation ----------
 
+    def z_sum(self, logits: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
+        """The z-loss sum ``sum_t logsumexp(logits_t) ** 2`` over the valid
+        positions (differentiable). Half-precision logits are widened to
+        float32 first; float32 and float64 logits are used as they are.
+        Cost: one ``(n, V)`` copy of the scored rows."""
+        rows = full_precision(logits[valid.to(logits.device)])
+        return torch.logsumexp(rows, dim=-1).pow(2).sum()
+
     def objective(self, *, nonfinite: str = "fail") -> CausalLMObjective:
         return CausalLMObjective(self, nonfinite=nonfinite)
 
@@ -529,7 +563,9 @@ class CausalLMTask:
         return CausalLMEval(self)
 
 
-def _record(*, loss: Optional[float], nll: float, correct: int, n: int, with_perplexity: bool) -> Any:
+def _record(
+    *, loss: Optional[float], nll: float, correct: int, n: int, with_perplexity: bool, z_loss: Optional[float] = None
+) -> Any:
     from .nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
 
     if n == 0:  # every position masked: unavailable, never a fabricated value
@@ -538,6 +574,8 @@ def _record(*, loss: Optional[float], nll: float, correct: int, n: int, with_per
     metrics = {"nll": mean, "token_accuracy": correct / n}
     if with_perplexity:
         metrics["perplexity"] = perplexity(mean)  # type: ignore[assignment]
+    if z_loss is not None:  # FEAT-158: the unweighted per-token z-loss, only when the task sets z_loss
+        metrics["z_loss"] = z_loss
     return NNEvaluationDataPoint(loss=loss, kind=KIND, count=n, status="ok", metrics=metrics)
 
 
@@ -558,7 +596,10 @@ class CausalLMObjective(Objective):
     on a stateful resume; a window the engine then skips — a non-finite
     loss, an AMP overflow — is still counted). Pass a fresh objective to a
     ``weights_only`` resume: it restores no component state, so a reused
-    instance keeps its own count."""
+    instance keeps its own count. With ``task.z_loss > 0`` a second term
+    ``"z_loss"`` (the :meth:`CausalLMTask.z_sum` over the valid count, weighted
+    by ``z_loss``) is added, the record's ``loss`` is the weighted total and
+    ``metrics["z_loss"]`` the unweighted per-token z-loss."""
 
     def __init__(self, task: CausalLMTask, *, nonfinite: str = "fail") -> None:
         super().__init__(nonfinite=nonfinite)
@@ -590,8 +631,13 @@ class CausalLMObjective(Objective):
         ce, nll, correct, n = self.task.token_sums(logits, targets, valid)
         term = LossTerm("token_ce", ce, n)
         self.tokens += n
-        record = _record(loss=term.value, nll=nll, correct=correct, n=n, with_perplexity=False)
-        return ObjectiveResult((term,), record)
+        if not self.task.z_loss:
+            record = _record(loss=term.value, nll=nll, correct=correct, n=n, with_perplexity=False)
+            return ObjectiveResult((term,), record)
+        z_term = LossTerm("z_loss", self.task.z_sum(logits, valid), n, weight=self.task.z_loss)
+        result = ObjectiveResult((term, z_term))
+        record = _record(loss=result.loss(), nll=nll, correct=correct, n=n, with_perplexity=False, z_loss=z_term.value)
+        return ObjectiveResult((term, z_term), record)
 
     # ---------- component state (FEAT-005) ----------
 
@@ -639,6 +685,7 @@ class CausalLMEval:
         model = ctx.model
         modes = _capture_training_modes(model.net)
         total_nll, total_correct, total, batches = 0.0, 0, 0, 0
+        total_z = 0.0
         try:
             model.net.eval()
             with torch.no_grad():
@@ -648,6 +695,8 @@ class CausalLMEval:
                     valid = self.task.valid(targets, loss_mask)
                     logits = self.task.logits(model, inputs, targets)
                     _, nll, correct, n = self.task.token_sums(logits, targets, valid, with_ce=False)
+                    if self.task.z_loss:
+                        total_z += float(self.task.z_sum(logits, valid))
                     total_nll += nll
                     total_correct += correct
                     total += n
@@ -656,4 +705,5 @@ class CausalLMEval:
         if batches == 0:
             raise LMTaskError("the validation loader yielded no batches")
         mean = total_nll / total if total else None
-        return _record(loss=mean, nll=total_nll, correct=total_correct, n=total, with_perplexity=True)
+        z_loss = total_z / total if self.task.z_loss and total else None
+        return _record(loss=mean, nll=total_nll, correct=total_correct, n=total, with_perplexity=True, z_loss=z_loss)

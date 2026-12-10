@@ -9810,7 +9810,7 @@ checked before any forward pass.
 #### `nnx.lm_tasks.CausalLMTask`
 
 ```python
-class nnx.lm_tasks.CausalLMTask(vocab_size: 'int', alignment: 'str' = 'shift_inputs', ignore_id: 'int' = -100, pad_id: 'Optional[int]' = None, smoothing: 'float' = 0.0, vocab_axis: 'int' = -1, tokenizer: 'Optional[str]' = None, version: 'int' = 1) -> 'None'
+class nnx.lm_tasks.CausalLMTask(vocab_size: 'int', alignment: 'str' = 'shift_inputs', ignore_id: 'int' = -100, pad_id: 'Optional[int]' = None, smoothing: 'float' = 0.0, vocab_axis: 'int' = -1, tokenizer: 'Optional[str]' = None, version: 'int' = 1, z_loss: 'float' = 0.0) -> 'None'
 ```
 
 A next-token prediction task.
@@ -9832,6 +9832,9 @@ Args:
     tokenizer: an optional declared tokenizer identity (for example the
         tokenizer file's digest), checkpointed with the task.
     version: the task schema version.
+    z_loss: the weight of the z-loss term ``logsumexp(logits) ** 2`` per
+        valid position (PaLM, arXiv:2204.02311), finite and ``>= 0``;
+        ``0`` (default) adds no term and changes nothing.
 ```
 
 ##### `nnx.lm_tasks.CausalLMTask.state`
@@ -9922,6 +9925,14 @@ evaluation's (``with_ce=False``) only pass. The accuracy is an
 argmax.
 ```
 
+##### `nnx.lm_tasks.CausalLMTask.z_sum`
+
+```python
+nnx.lm_tasks.CausalLMTask.z_sum(self, logits: 'torch.Tensor', valid: 'torch.Tensor') -> 'torch.Tensor'
+```
+
+The z-loss sum ``sum_t logsumexp(logits_t) ** 2`` over the valid positions (differentiable). Half-precision logits are widened to float32 first; float32 and float64 logits are used as they are. Cost: one ``(n, V)`` copy of the scored rows.
+
 ##### `nnx.lm_tasks.CausalLMTask.objective`
 
 ```python
@@ -9945,7 +9956,7 @@ No public description is currently available.
 class nnx.lm_tasks.CausalLMObjective(task: 'CausalLMTask', *, nonfinite: 'str' = 'fail') -> 'None'
 ```
 
-The task's training objective (see `CausalLMTask.objective`): a ``"token_ce"`` term per microbatch — the cross-entropy sum over valid positions (smoothed when the task smooths) over the valid count. Its record's ``loss`` is that microbatch's term value and ``metrics`` its unsmoothed ``nll`` and ``token_accuracy``. Checkpointed as component ``"lm.causal_task"``: the task configuration and the valid tokens the run's objective has scored (counted from 0 for each fresh run, restored on a stateful resume; a window the engine then skips — a non-finite loss, an AMP overflow — is still counted). Pass a fresh objective to a ``weights_only`` resume: it restores no component state, so a reused instance keeps its own count.
+The task's training objective (see `CausalLMTask.objective`): a ``"token_ce"`` term per microbatch — the cross-entropy sum over valid positions (smoothed when the task smooths) over the valid count. Its record's ``loss`` is that microbatch's term value and ``metrics`` its unsmoothed ``nll`` and ``token_accuracy``. Checkpointed as component ``"lm.causal_task"``: the task configuration and the valid tokens the run's objective has scored (counted from 0 for each fresh run, restored on a stateful resume; a window the engine then skips — a non-finite loss, an AMP overflow — is still counted). Pass a fresh objective to a ``weights_only`` resume: it restores no component state, so a reused instance keeps its own count. With ``task.z_loss > 0`` a second term ``"z_loss"`` (the `CausalLMTask.z_sum` over the valid count, weighted by ``z_loss``) is added, the record's ``loss`` is the weighted total and ``metrics["z_loss"]`` the unweighted per-token z-loss.
 
 ##### `nnx.lm_tasks.CausalLMObjective.check_run`
 

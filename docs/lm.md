@@ -368,7 +368,7 @@ offline.
       again.
     - The vocabulary size (the logits' last axis), the **ignore** id (`-100`)
       and an optional **padding** id.
-    - Label **smoothing** for the objective, and its **version**.
+    - Label **smoothing** for the objective, an optional **z-loss** weight (`z_loss`, default 0), and its **version**.
 
     Each batch may also carry an optional per-position **loss mask** (never an
     attention mask).
@@ -398,6 +398,14 @@ offline.
       record (`status="empty"`, no loss or metrics). No classification field is fabricated, and
       `MonitorSpec("nll")` (with `MetricSpec("nll")` declared) selects BEST on
       validation NLL.
+    - `CausalLMTask(..., z_loss=w)` with `w > 0` adds a second objective term,
+      `LossTerm("z_loss", Σ logsumexp(logits)², n, weight=w)` over the same
+      valid positions (PaLM's z-loss, arXiv:2204.02311; `1e-4` is the usual
+      weight). Training records report the weighted total as `loss`;
+      training and validation records add `metrics["z_loss"]`, the
+      unweighted per-token value. The validation `loss` stays the NLL. The
+      weight is part of the checkpointed task, so a resume with another
+      weight is refused. At `0` nothing changes.
     - The model never receives the attention mask. A mapping batch whose
       `attention_mask` has padding before a real token (left padding) is
       refused. `pad_id` alone does not detect left padding, and a batch
