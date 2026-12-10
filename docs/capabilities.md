@@ -142,7 +142,8 @@ first trained model, see the [README](../README.md#2-install) and the
   distills from stored teacher probabilities, aligned by sample and candidate
   id, without a live teacher.
 - **Contrastive and augmentation.** SimCLR (NT-Xent), Mixup and CutMix step
-  factories.
+  factories, and SigLIP's sigmoid loss as `sigmoid_contrastive_loss` and a
+  batch-coupled `siglip_objective` with a learnable scale and bias.
 - **Mixture of Experts.** Sparse top-k routing with a Switch-style
   load-balancing loss, and a drop-in `nnx.MoELinear`.
 - **I-JEPA.** Masked-patch latent prediction against an EMA target encoder,

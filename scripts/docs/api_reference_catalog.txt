@@ -1062,6 +1062,16 @@ Each factory returns a `TrainStepFn` for the `train_step_fn=` hook on `NNModel.t
 
 @api nnx.paradigms.contrastive.nt_xent_loss
 
+@api nnx.paradigms.siglip members=
+
+@api nnx.paradigms.siglip.sigmoid_contrastive_loss
+
+@api nnx.paradigms.siglip.siglip_objective
+
+@api nnx.paradigms.siglip.SigLIPObjective
+
+@api nnx.paradigms.siglip.LogitScaleBias
+
 ### 14.3. Augmentation
 
 @api nnx.paradigms.augmentation.mixup_train_step_factory
