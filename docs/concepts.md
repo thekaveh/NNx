@@ -1636,6 +1636,7 @@ from nnx import (
 - **Feature-KD** — extends `kd_train_step_factory` with an MSE term between named teacher/student intermediate activations; full signature in [API §14](api.md#14-training-paradigms-nnxparadigms).
 - **MoE** — `MoELinear` drop-in for `nn.Linear` + `moe_train_step_factory` (sums per-layer `last_aux_loss` into the main loss as a Switch-style load-balancing penalty); demo in `examples/14_moe_classifier.py`.
 - **I-JEPA** — masked-patch → latent-prediction against an EMA target encoder; full walkthrough in [`docs/jepa.md`](jepa.md).
+- **LeJEPA** — `lejepa_objective(lam=0.02)` trains an encoder on `V ≥ 2` augmented views of each sample, `(B, V, ...)` batches, with an invariance term and SIGReg: the Epps–Pulley test of random 1-D projections of the batch against a Gaussian, which keeps the embeddings spread out without an EMA target, predictor or stop-gradient (arXiv 2511.08544). SIGReg is a statistic of the whole batch, so the objective refuses gradient accumulation. `SIGReg` is also a standalone module for other losses.
 - **DPO** — preference-pair fine-tuning against a frozen reference policy; see §15 and [`docs/dpo.md`](dpo.md).
 - **Born-Again** — `born_again_train(...)` iterates self-distillation across G generations; see [API §14](api.md#14-training-paradigms-nnxparadigms).
 
