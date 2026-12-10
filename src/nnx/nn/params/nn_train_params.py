@@ -283,6 +283,11 @@ class NNTrainParams:
     resume_from_checkpoint: Optional[str] = field(repr=False, default="last")
     parent_run_id: Optional[str] = field(repr=False, default=None)
     overwrite_existing: bool = field(repr=False, default=False)
+    # FEAT-150 — False silences what train() prints: the "Run Details..."
+    # table, the progress bar and the "Run saved to" line. Runtime-only:
+    # never part of state() or the run id. The environment switch that hides
+    # the progress bar (read in _training_bar) still works on its own.
+    verbose: bool = field(repr=False, default=True)
     # FEAT-005 — how a resume restores state (runtime-only, never serialized):
     # "auto" (default) restores the complete training state when the
     # checkpoint has it and falls back to its weights with a warning;
@@ -310,7 +315,7 @@ class NNTrainParams:
         # run.id for any valid config.
         # `n_epochs` is an integer count (FIX-021): a fractional value would
         # otherwise reach `range()` only when training starts.
-        _validate_common(self, "NNTrainParams", ("save_phase_checkpoints", "overwrite_existing"))
+        _validate_common(self, "NNTrainParams", ("save_phase_checkpoints", "overwrite_existing", "verbose"))
         _validate_resume_epochs(self.resume_epochs, "NNTrainParams")
         object.__setattr__(self, "resume_epochs", plain_str(self.resume_epochs))
         _validate_monitoring(self, "NNTrainParams")

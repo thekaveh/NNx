@@ -781,16 +781,17 @@ class Trainer:
                 type=Checkpoints.BEST,
             )
 
-            Utils.print_table(
-                header=False,
-                title="Trainer Run Details...",
-                data=Utils.flatten_dict(data=run.state()),
-            )
+            if params.verbose:
+                Utils.print_table(
+                    header=False,
+                    title="Trainer Run Details...",
+                    data=Utils.flatten_dict(data=run.state()),
+                )
 
         idx_iter = 0
         with (
             torch.set_grad_enabled(True),
-            _training_bar(n_iter) as tqdm_bar,
+            _training_bar(n_iter, verbose=params.verbose) as tqdm_bar,
             _CallbackFinalizer(normalized_callbacks, ctx, window=resume_window) as callback_lifecycle,
             # Innermost: a failure before the first committed update (a refused
             # on_train_begin, the component restore, the first epoch's start,
@@ -1015,5 +1016,6 @@ class Trainer:
             )
 
         saved = records.finish(run)
-        _print_run_saved(run.id)
+        if params.verbose:
+            _print_run_saved(run.id)
         return saved

@@ -92,6 +92,10 @@ class NNTrainerParams:
     save_phase_checkpoints: bool = True
     auto_step_schedulers: bool = True
     overwrite_existing: bool = field(repr=False, default=False)
+    # FEAT-150 — False silences what Trainer.train() prints (the "Trainer Run
+    # Details..." table, the progress bar, the "Run saved to" line).
+    # Runtime-only: never part of state() or the run id.
+    verbose: bool = field(repr=False, default=True)
 
     train_loader: Optional[DataLoader] = field(repr=False, default=None)
     val_loader: Optional[DataLoader] = field(repr=False, default=None)
@@ -157,7 +161,9 @@ class NNTrainerParams:
         # NNTrainParams.__post_init__.
         # Integer count, normalized to plain `int` (FIX-021).
         _validate_common(
-            self, "NNTrainerParams", ("save_phase_checkpoints", "auto_step_schedulers", "overwrite_existing")
+            self,
+            "NNTrainerParams",
+            ("save_phase_checkpoints", "auto_step_schedulers", "overwrite_existing", "verbose"),
         )
         _validate_monitoring(self, "NNTrainerParams")
         if not self.optims:

@@ -56,6 +56,7 @@ class NNTrainerParamsBuilder:
         "save_phase_checkpoints",
         "auto_step_schedulers",
         "overwrite_existing",
+        "verbose",
         "train_loader",
         "val_loader",
         "extra_metrics",
@@ -190,6 +191,13 @@ class NNTrainerParamsBuilder:
         """Allow a run to replace an existing run directory with the same
         id. Default False; not part of `state()` or the run id."""
         self._fields["overwrite_existing"] = value
+        return self
+
+    def verbose(self, value: bool) -> NNTrainerParamsBuilder:
+        """Whether ``Trainer.train()`` prints its run-details table, progress
+        bar and "Run saved to" line. Default True; not part of `state()` or
+        the run id."""
+        self._fields["verbose"] = value
         return self
 
     def save_phase_checkpoints(self, value: bool) -> NNTrainerParamsBuilder:
