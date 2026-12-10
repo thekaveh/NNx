@@ -1706,6 +1706,8 @@ model.train(params=..., train_step_fn=step_fn)
 
 `nt_xent_loss(z1, z2, temperature=0.5)` is exposed as a standalone for users wanting to compose the loss into other pipelines. Pass `temperature` by keyword, as a positive number or as a one-element real tensor (a learnable temperature, with gradients flowing through it); a bool tensor is refused like a bool. The augmentation that produces `(view1, view2)` is the caller's responsibility — a paired-view `Dataset` is the common pattern.
 
+**SigLIP.** `sigmoid_contrastive_loss(z1, z2, logit_scale=..., logit_bias=...)` is SigLIP's pairwise sigmoid loss: every pair `(i, j)` of the batch is scored on its own, `exp(logit_scale) · cos(z1_i, z2_j) + logit_bias`, against `+1` for a true pair and `−1` otherwise, summed and divided by `B`. `siglip_objective(scale_bias)` trains it as an objective, so the engine's accumulation, mixed precision and clipping apply. The net is called `net(a, b)` on `(a, b)` batches and returns `(z_a, z_b)`. The learnable scale and bias are a `LogitScaleBias` module that you register under `model.net` (`net.add_module("siglip", scale_bias)`) so the optimizer trains them and checkpoints save them; a run refuses one that is not there or not trained. Every row is a negative for every other row, so the objective is batch-coupled and refuses `accumulate_grad_batches` other than 1: raise the batch size instead.
+
 ### 10.3. Mixup / CutMix
 
 Both interpolate within the batch and re-weight the loss. They're train_step factories (not `collate_fn`s) because mixing labels with arbitrary loss functions needs label-aware computation that doesn't fit the standard `(X, Y)` batch contract:

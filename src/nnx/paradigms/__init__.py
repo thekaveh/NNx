@@ -14,6 +14,10 @@ Public surface — re-exported from the top-level ``nnx`` package:
     generations, layered on top of :func:`kd_train_step_factory`.
   - :func:`simclr_train_step_factory` + :func:`nt_xent_loss` — SimCLR
     contrastive learning.
+  - :func:`sigmoid_contrastive_loss` + :func:`siglip_objective` /
+    :class:`SigLIPObjective` + :class:`LogitScaleBias` — SigLIP's
+    pairwise sigmoid loss with a learnable scale and bias, as a loss and
+    as a batch-coupled objective.
   - :func:`mixup_train_step_factory` — Mixup augmentation.
   - :func:`cutmix_train_step_factory` — CutMix augmentation (image data).
   - :func:`moe_train_step_factory` — Mixture-of-Experts supervised step
@@ -86,6 +90,7 @@ from .offline_distillation import (
 )
 from .onpolicy_distillation import OnPolicyDistillObjective, onpolicy_distill_objective
 from .rl import GRPOObjective, grpo_objective
+from .siglip import LogitScaleBias, SigLIPObjective, siglip_objective, sigmoid_contrastive_loss
 
 __all__ = [
     "kd_train_step_factory",
@@ -93,6 +98,10 @@ __all__ = [
     "born_again_train",
     "simclr_train_step_factory",
     "nt_xent_loss",
+    "sigmoid_contrastive_loss",
+    "LogitScaleBias",
+    "SigLIPObjective",
+    "siglip_objective",
     "mixup_train_step_factory",
     "cutmix_train_step_factory",
     "moe_train_step_factory",

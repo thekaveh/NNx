@@ -18304,6 +18304,148 @@ Raises:
 ```
 
 
+#### `nnx.paradigms.siglip`
+
+```python
+module nnx.paradigms.siglip
+```
+
+SigLIP: the pairwise sigmoid contrastive loss, as a loss and an objective.
+
+**Details**
+
+```text
+SigLIP (Zhai et al., "Sigmoid Loss for Language Image Pre-Training",
+2023) scores every pair ``(i, j)`` of a batch of ``B`` paired embeddings
+on its own: the logit is ``exp(logit_scale) * <z1_i, z2_j> + logit_bias``
+on L2-normalized embeddings, the label is ``+1`` on the diagonal (a true
+pair) and ``-1`` elsewhere, and the loss is
+``-sum log sigmoid(label * logit)`` over the ``B * B`` pairs, divided by
+``B`` (open_clip's normalisation). Unlike a softmax loss (InfoNCE,
+:func:`~nnx.paradigms.nt_xent_loss`) no row is normalised against the
+others, but every row is still a negative for every other row, so the
+loss is batch-coupled: :class:`SigLIPObjective` refuses gradient
+accumulation.
+
+The learnable ``logit_scale`` (initialised to ``log 10``) and
+``logit_bias`` (initialised to ``-10``) live in a
+:class:`LogitScaleBias` module registered under ``model.net``, so the
+run's optimizer trains them and checkpoints save them with the net::
+
+    net = TwoTower(...)                     # forward(a, b) -> (z_a, z_b)
+    scale_bias = LogitScaleBias()
+    net.add_module("siglip", scale_bias)
+    model = NNModel(module=net, ...)
+    model.train(NNTrainParams(...), objective=siglip_objective(scale_bias))
+```
+
+
+#### `nnx.paradigms.siglip.sigmoid_contrastive_loss`
+
+```python
+nnx.paradigms.siglip.sigmoid_contrastive_loss(z1: 'torch.Tensor', z2: 'torch.Tensor', *, logit_scale: 'torch.Tensor | float', logit_bias: 'torch.Tensor | float') -> 'torch.Tensor'
+```
+
+SigLIP's pairwise sigmoid loss over the ``B * B`` pairs of a batch, divided by ``B``.
+
+**Details**
+
+```text
+Args:
+    z1: ``(B, D)`` embeddings of one side of each pair (the images).
+    z2: ``(B, D)`` embeddings of the other side (the texts); row ``i``
+        of ``z1`` and of ``z2`` are a true pair.
+    logit_scale: the **log** of the logit multiplier ``t`` (SigLIP's
+        ``t'``; ``t = exp(logit_scale)``): a finite real or a
+        one-element tensor (a learnable one keeps its gradient).
+    logit_bias: the logit bias ``b``: a finite real or a one-element
+        tensor.
+
+Returns:
+    Scalar loss tensor: ``-sum_{i,j} log sigmoid(label_ij * logit_ij) / B``.
+
+Raises:
+    TypeError: ``z1`` or ``z2`` is not a tensor.
+    ValueError: the embeddings are not two same-shaped ``(B, D)``
+        tensors, ``B < 2``, or ``logit_scale`` / ``logit_bias`` is not
+        a finite real or a one-element real tensor.
+```
+
+
+#### `nnx.paradigms.siglip.siglip_objective`
+
+```python
+nnx.paradigms.siglip.siglip_objective(scale_bias: 'LogitScaleBias', *, nonfinite: 'str' = 'fail') -> 'SigLIPObjective'
+```
+
+SigLIP's pairwise sigmoid loss as an objective (see `SigLIPObjective`).
+
+
+#### `nnx.paradigms.siglip.SigLIPObjective`
+
+```python
+class nnx.paradigms.siglip.SigLIPObjective(scale_bias: 'LogitScaleBias', *, nonfinite: 'str' = 'fail') -> 'None'
+```
+
+SigLIP's pairwise sigmoid loss as an objective — see the module docstring.
+
+**Details**
+
+```text
+The net is called ``model.net(a, b)`` on the two sides of each pair
+and must return the two ``(B, D)`` embeddings ``(z_a, z_b)``. Each
+microbatch returns one ``"sigmoid_pair"`` term (the pair-loss sum over
+``B``) and the metrics ``siglip_scale`` (``exp(logit_scale)``) and
+``siglip_bias``.
+
+Batch-coupled (``batch_coupled = True``): every row is a negative for
+every other row of its microbatch, so the engine refuses
+``accumulate_grad_batches`` other than 1.
+
+Before any run is reserved (:meth:`check_run`) the objective refuses a
+``scale_bias`` that is not a submodule of ``model.net``, or whose
+parameters are frozen or not owned by the run's optimizers.
+
+Args:
+    scale_bias: the :class:`LogitScaleBias` registered under
+        ``model.net``.
+    nonfinite: the engine's non-finite policy (``"fail"`` / ``"skip"``).
+```
+
+##### `nnx.paradigms.siglip.SigLIPObjective.check_run`
+
+```python
+nnx.paradigms.siglip.SigLIPObjective.check_run(self, model: 'Any', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
+```
+
+Refuse a run this objective cannot train — called by ``NNModel.train`` and ``Trainer.train`` with the built optimizers and the callbacks, before any run is reserved or parameter changes. Raise to refuse; the default accepts every run.
+
+##### `nnx.paradigms.siglip.SigLIPObjective.spec`
+
+```python
+nnx.paradigms.siglip.SigLIPObjective.spec(self) -> 'dict[str, Any]'
+```
+
+The objective's identity: its loss term (it has no other settings).
+
+
+#### `nnx.paradigms.siglip.LogitScaleBias`
+
+```python
+class nnx.paradigms.siglip.LogitScaleBias(init_scale: 'float' = 2.302585092994046, init_bias: 'float' = -10.0) -> 'None'
+```
+
+SigLIP's learnable logit scale (the log of the multiplier ``t``) and bias ``b``.
+
+**Details**
+
+```text
+Args:
+    init_scale: the initial ``logit_scale``; ``log(10)`` as in SigLIP.
+    init_bias: the initial ``logit_bias``; ``-10`` as in SigLIP.
+```
+
+
 ### 14.3. Augmentation
 
 #### `nnx.paradigms.augmentation.mixup_train_step_factory`
