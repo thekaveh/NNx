@@ -16566,6 +16566,69 @@ Raises:
 ```
 
 
+#### `nnx.prune.methods.prune`
+
+```python
+nnx.prune.methods.prune(model: 'Union[NNModel, nn.Module]', sparsity: 'float', targets: 'Union[str, Sequence[str]]', *, method: 'str' = 'wanda', data: 'Any' = None, n_m: 'Optional[tuple[int, int]]' = None, sequential: 'bool' = True, max_batches: 'Optional[int]' = None, keep_mask: 'bool' = False) -> 'int'
+```
+
+Zero the lowest-scoring fraction of each output row of every matched Linear.
+
+**Details**
+
+```text
+Args:
+    model: an :class:`~nnx.NNModel` (its ``net`` is pruned) or an
+        ``nn.Module``. Mutated in place.
+    sparsity: the fraction of each row to zero, in ``[0, 1)``; each row
+        loses ``int(in_features * sparsity)`` entries.
+    targets: fnmatch globs against the dotted paths of the net, as
+        :func:`nnx.capture.capture` and :func:`magnitude_prune` take
+        them; one string is one glob.
+    method: ``"wanda"`` (``|W| * ||X_j||``, needs ``data``) or
+        ``"magnitude"`` (``|W|``, reads no data).
+    data: calibration batches for ``"wanda"``: a tensor, a list of
+        batches or a ``DataLoader`` (read as :func:`nnx.capture.capture`
+        reads them). Not a one-shot iterator, since ``sequential``
+        reads it once per Linear.
+    n_m: ``(n, m)`` keeps the ``n`` highest scores of every ``m``
+        consecutive inputs of a row; ``sparsity`` must then be
+        ``1 - n / m``.
+    sequential: when ``True`` (default), prune one Linear at a time in
+        registration order, each calibrated on what the already-pruned
+        Linears before it feed it (one pass over ``data`` per Linear).
+        When ``False``, one pass calibrates every target on the dense
+        net. Ignored by ``"magnitude"``.
+    max_batches: read at most this many batches per pass.
+    keep_mask: keep the zeros through later training with a recorded
+        :class:`MaskedLinear` (see :func:`keep_masks`); needs an
+        ``NNModel``.
+
+Returns:
+    The number of Linears pruned.
+
+Raises:
+    TypeError: ``keep_mask`` or ``sequential`` is not a bool;
+        ``keep_mask=True`` with a bare module; ``data`` is a one-shot
+        iterator; anything :func:`nnx.capture.capture` raises as
+        ``TypeError``.
+    ValueError: ``sparsity`` outside ``[0, 1)``; an unknown ``method``;
+        ``"wanda"`` without ``data``; ``"magnitude"`` with ``data`` or
+        ``max_batches``; a malformed ``n_m``, a ``sparsity`` other than
+        ``1 - n / m``, or a target whose ``in_features`` ``m`` does not
+        divide; no Linear matches; a target whose weight is computed
+        (a parametrization, a legacy ``weight_norm`` / ``spectral_norm``
+        or an unbaked prune mask); anything :func:`nnx.capture.capture`
+        raises as ``ValueError``.
+    nnx.transforms.RecipeError: with ``keep_mask=True``, everything
+        :func:`keep_masks` refuses.
+
+    Every check above runs before any weight changes, except a capture
+    error found during a sequential pass, which leaves the Linears
+    pruned before it pruned.
+```
+
+
 ## 11. Model surgery (`nnx.surgery`)
 
 ### 11.1. Surgery primitives

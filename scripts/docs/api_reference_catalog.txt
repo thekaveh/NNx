@@ -952,6 +952,8 @@ LoRA + DoRA + IA3 + Prefix-Tuning + Prompt-Tuning + Adapters. The `apply_*_to` h
 
 @api nnx.prune.masked.bake_masks
 
+@api nnx.prune.methods.prune
+
 ## 11. Model surgery (`nnx.surgery`)
 
 ### 11.1. Surgery primitives
