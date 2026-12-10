@@ -2792,12 +2792,12 @@ def _observe_epoch_summary(
     summary.observe(terms.target, terms.output, None, terms.normalization_weight, float(scored.numel()))
 
 
-def _training_bar(n_iter: Optional[int]) -> tqdm:
+def _training_bar(n_iter: Optional[int], *, verbose: bool = True) -> tqdm:
     """The progress bar both training loops show: ``n_iter`` steps, blue,
     titled "Training", hidden when ``NNX_TQDM_DISABLE`` is ``1``, ``true`` or
-    ``yes`` (any case), as in tests, CI and non-TTY runs. Use it as a context
-    manager."""
-    disabled = os.environ.get("NNX_TQDM_DISABLE", "").lower() in {"1", "true", "yes"}
+    ``yes`` (any case), as in tests, CI and non-TTY runs, or when the run's
+    params set ``verbose=False`` (FEAT-150). Use it as a context manager."""
+    disabled = not verbose or os.environ.get("NNX_TQDM_DISABLE", "").lower() in {"1", "true", "yes"}
     return tqdm(colour="blue", total=n_iter, desc="Training", disable=disabled)
 
 
@@ -5737,7 +5737,7 @@ class NNModel(_HubMixinBase):
                 n_iter = None
             best_checkpoint: Optional[NNCheckpoint] = NNCheckpoint.load(run=run.id, type=Checkpoints.BEST)
 
-            if writes:
+            if writes and params.verbose:
                 Utils.print_table(header=False, title="Run Details...", data=Utils.flatten_dict(data=run.state()))
 
             ctx = _CallbackContext(model=self, run=run, optimizer=optimizer)
@@ -5804,7 +5804,7 @@ class NNModel(_HubMixinBase):
 
         with (
             torch.set_grad_enabled(True),
-            _training_bar(n_iter) as tqdm_bar,
+            _training_bar(n_iter, verbose=params.verbose) as tqdm_bar,
             _CallbackFinalizer(
                 normalized_callbacks, ctx, keep_error=ddp is not None, window=resume_window
             ) as callback_lifecycle,
@@ -6104,7 +6104,7 @@ class NNModel(_HubMixinBase):
             from ..distributed import agree
 
             agree(final_error, "the final commit")
-        if writes:
+        if writes and params.verbose:
             _print_run_saved(run.id)
         return saved
 

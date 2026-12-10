@@ -371,6 +371,15 @@ NNX_TQDM_DISABLE=1 python your_train_script.py
 
 `NNX_TQDM_DISABLE` is read by both `NNModel.train()` and `Trainer.train()`. Any value of `1` / `true` / `yes` (case-insensitive) disables the bar; anything else leaves it enabled.
 
+To silence one run from code, set `verbose=False` on its training parameters:
+`NNTrainParams(..., verbose=False)` for `NNModel.train()`, and
+`NNTrainerParams(..., verbose=False)` or
+`NNTrainerParams.builder().verbose(False)` for `Trainer.train()`. The run then
+prints nothing itself: no "Run Details..." table, no progress bar and no "Run
+saved to" line. Warnings still show. `verbose` is not part of the run id, so the
+same configuration keeps its id and run directory whichever value it has. With
+`verbose=True`, the default, `NNX_TQDM_DISABLE` still hides the bar.
+
 ### 2.8. TensorBoard
 
 ```bash
