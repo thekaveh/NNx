@@ -257,6 +257,8 @@ class NLIProvider:
     # ---------- what it declares ----------
 
     def capabilities(self) -> Capabilities:
+        """Choice and Boolean over text, with the candidates supplied per request (``dynamic_labels``) and ``max_batch``
+        as given; inference only (the caller's model is used as is)."""
         return Capabilities(
             primitives=frozenset({"choice", "boolean"}),
             modalities=frozenset({"text"}),

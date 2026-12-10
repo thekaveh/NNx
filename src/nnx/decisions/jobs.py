@@ -348,6 +348,8 @@ class QuestionOutcome:
 
     @property
     def abstained(self) -> bool:
+        """Whether any row of the question abstained under its policy (always ``False`` without a policy or without
+        rows)."""
         return any(row.kind == "abstained" for row in self.rows)
 
 

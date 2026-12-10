@@ -362,6 +362,8 @@ class JevProvider:
     # -- declared capabilities ---------------------------------------------------------------
 
     def capabilities(self) -> Capabilities:
+        """Choice, Boolean and Score over text, with the options supplied per request and ``max_batch`` as given;
+        inference only (a hosted model)."""
         return self._capabilities
 
     def record(self) -> dict[str, Any]:

@@ -142,6 +142,8 @@ class Question:
         _encodable(self.prompt, f"{type(self).__name__}'s prompt")
 
     def state(self) -> dict[str, Any]:
+        """The question as plain JSON data — its ``kind``, ``prompt`` and options in order — which :meth:`digest` hashes
+        and :func:`question_from_state` rebuilds."""
         raise NotImplementedError  # pragma: no cover - abstract
 
     def digest(self) -> str:
@@ -164,6 +166,7 @@ class Question:
 
     @property
     def option_ids(self) -> tuple[str, ...]:
+        """The option ids in the question's order (none for a :class:`Boolean`)."""
         return ()
 
 
@@ -181,9 +184,11 @@ class Choice(Question):
 
     @property
     def option_ids(self) -> tuple[str, ...]:
+        """Each option's ``id``, in the question's order."""
         return tuple(option.id for option in self.options)
 
     def state(self) -> dict[str, Any]:
+        """``{"kind": "choice", "prompt": ..., "options": [[id, description], ...]}``, the options in order."""
         return {
             "kind": self.kind,
             "prompt": self.prompt,
@@ -205,6 +210,7 @@ class Boolean(Question):
         self._check_prompt()
 
     def state(self) -> dict[str, Any]:
+        """``{"kind": "boolean", "prompt": ...}``."""
         return {"kind": self.kind, "prompt": self.prompt}
 
     def model_view(self) -> dict[str, Any]:
@@ -227,9 +233,11 @@ class Score(Question):
 
     @property
     def option_ids(self) -> tuple[str, ...]:
+        """Each level's ``id``, lowest level first."""
         return tuple(level.id for level in self.levels)
 
     def state(self) -> dict[str, Any]:
+        """``{"kind": "score", "prompt": ..., "levels": [[id, description], ...]}``, lowest level first."""
         return {
             "kind": self.kind,
             "prompt": self.prompt,
@@ -340,6 +348,7 @@ class ChoiceResult:
         object.__setattr__(self, "distribution", _check_distribution(self.distribution, owner="ChoiceResult"))
 
     def probabilities(self) -> dict[str, float]:
+        """``{option id: probability}``, in the question's option order."""
         return dict(self.distribution)
 
     @property
@@ -404,10 +413,13 @@ class ScoreResult:
         object.__setattr__(self, "vendor_score", _check_vendor_score(self.vendor_score))
 
     def probabilities(self) -> dict[str, float]:
+        """``{level id: probability}``, lowest level first."""
         return dict(self.distribution)
 
     @property
     def expected_index(self) -> float:
+        """``sum(i * p_i)`` over the zero-based levels: an ordinal position between levels, not an interval-scale
+        score."""
         return math.fsum(index * p for index, (_, p) in enumerate(self.distribution))
 
 

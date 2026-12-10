@@ -174,9 +174,14 @@ class DecisionProvider(Protocol):
     :class:`Capabilities` and answers one question for a batch of inputs
     with validated results, one per input."""
 
-    def capabilities(self) -> Capabilities: ...
+    def capabilities(self) -> Capabilities:
+        """What this provider declares it can answer (:class:`Capabilities`), checked before any model call or network
+        I/O."""
+        ...
 
-    def decide(self, question: Question, inputs: Any) -> list[DecisionResult]: ...
+    def decide(self, question: Question, inputs: Any) -> list[DecisionResult]:
+        """Answer ``question`` for every row of ``inputs``: one validated result per input, in input order."""
+        ...
 
 
 def _batch(inputs: Any) -> tuple[str, int]:
@@ -398,6 +403,9 @@ class FixedHeadProvider:
                 )
 
     def capabilities(self) -> Capabilities:
+        """Boolean for a Bernoulli head, Choice (and Score when ``ordinal=True``) for a categorical one, over tensor
+        inputs, with the head's ``labels`` as the fixed label space and ``max_batch`` as given; training and export are
+        available (the wrapped ``NNModel`` trains and exports)."""
         if self._head == "bernoulli":
             primitives = frozenset({"boolean"})
         else:

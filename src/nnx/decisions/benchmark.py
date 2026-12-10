@@ -212,6 +212,8 @@ class Sample:
 
     @property
     def digest(self) -> str:
+        """The question's :meth:`~nnx.decisions.Question.digest`: the schema digest a record for this sample must
+        carry."""
         return self.question.digest()
 
     @property
@@ -221,6 +223,8 @@ class Sample:
 
     @property
     def true_label(self) -> str:
+        """The label as an option id: a Boolean label's ``True`` / ``False`` as ``"true"`` / ``"false"``, any other
+        label as given."""
         if isinstance(self.label, bool):
             return "true" if self.label else "false"
         return self.label
@@ -535,6 +539,8 @@ class Record:
         object.__setattr__(self, "execution", _frozen(execution))
 
     def state(self) -> dict[str, Any]:
+        """The record as plain JSON (``nnx.decision-record/1``), as :func:`write_records` writes it: ``distribution`` as
+        ``[id, probability]`` pairs and ``execution`` as plain lists and dicts."""
         out: dict[str, Any] = {
             "format": RECORD_FORMAT,
             "sample_id": self.sample_id,
@@ -554,6 +560,8 @@ class Record:
 
     @staticmethod
     def from_state(state: Mapping[str, Any]) -> Record:
+        """Rebuild a record from :meth:`state` (one line of a :func:`read_records` file); a mapping that is not a
+        ``nnx.decision-record/1`` record, or whose keys or fields do not validate, raises :class:`BenchmarkError`."""
         if not isinstance(state, Mapping) or state.get("format") != RECORD_FORMAT:
             raise BenchmarkError(f"not a {RECORD_FORMAT} record: {state!r}")
         check_keys(
@@ -862,9 +870,12 @@ class MetricValue:
 
     @property
     def unit(self) -> str:
+        """The metric's unit (for example ``"nats per row"`` for ``nll``)."""
         return UNITS[self.name]
 
     def state(self) -> dict[str, Any]:
+        """``value`` (a non-finite one as the string ``"Infinity"``, ``"-Infinity"`` or ``"NaN"``), ``denominator``,
+        ``reason`` and ``unit``, plus ``note`` only when it is set."""
         state = {
             "value": _json_number(self.value),
             "denominator": self.denominator,
@@ -975,6 +986,7 @@ class Coverage:
         object.__setattr__(self, "reasons", _snapshot(self.reasons, "Coverage.reasons"))
 
     def state(self) -> dict[str, Any]:
+        """Every count, and ``reasons`` sorted by reason, as plain JSON."""
         return {
             "samples": self.samples,
             "eligible": self.eligible,
@@ -1002,6 +1014,7 @@ class SliceReport:
         object.__setattr__(self, "metrics", _snapshot(self.metrics, "SliceReport.metrics"))
 
     def state(self) -> dict[str, Any]:
+        """The slice as plain JSON: its coverage, every metric in the report's metric order and the reliability bins."""
         return {
             "coverage": self.coverage.state(),
             "metrics": {name: self.metrics[name].state() for name in METRICS},
@@ -1045,6 +1058,7 @@ class Resources:
             _text(getattr(self, name), f"Resources.{name}", optional=True)
 
     def state(self) -> dict[str, Any]:
+        """Every field as plain JSON, ``None`` where it was not declared."""
         return {
             "warmup": self.warmup,
             "hardware": self.hardware,
@@ -1509,6 +1523,8 @@ class BenchmarkReport:
             object.__setattr__(self, name, tuple(sorted(set(values))))
 
     def state(self) -> dict[str, Any]:
+        """The report as plain JSON (``nnx.decision-benchmark/1``): the form :meth:`to_json` writes, :meth:`save` stores
+        and :func:`compare_reports` compares."""
         state = {
             "format": FORMAT,
             "report_version": REPORT_VERSION,
@@ -1527,6 +1543,7 @@ class BenchmarkReport:
         return state
 
     def to_json(self) -> str:
+        """:meth:`state` as strict JSON text (sorted keys, two-space indent, no NaN), ending in a newline."""
         return json.dumps(self.state(), sort_keys=True, indent=2, allow_nan=False) + "\n"
 
     def csv_rows(self) -> list[dict[str, Any]]:
@@ -1563,6 +1580,7 @@ class BenchmarkReport:
         return rows
 
     def to_csv(self) -> str:
+        """:meth:`csv_rows` as CSV text with a header row."""
         buffer = io.StringIO()
         fields = ["slice", "metric", "value", "unit", "denominator", "unavailable", "note", "samples", "eligible"]
         fields += ["failed"]
@@ -1573,6 +1591,9 @@ class BenchmarkReport:
         return buffer.getvalue()
 
     def text(self) -> str:
+        """A plain-text summary: a header line, then per slice its coverage counts, failure reasons and every metric
+        with its denominator and unit (``unavailable`` with the reason when it has no value), then the declared
+        resources."""
         lines = [f"{FORMAT} split={self.split} provider={self.provider or 'unknown'} extra_records={self.extra}"]
         for name, report in self.slices.items():
             c = report.coverage

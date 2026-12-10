@@ -3454,7 +3454,7 @@ Base of the decision primitives. ``kind`` is the discriminator; `digest` identif
 nnx.decisions.Question.state(self) -> 'dict[str, Any]'
 ```
 
-No public description is currently available.
+The question as plain JSON data — its ``kind``, ``prompt`` and options in order — which `digest` hashes and `question_from_state` rebuilds.
 
 ##### `nnx.decisions.Question.digest`
 
@@ -3478,7 +3478,7 @@ What a model may see: the prompt and the option texts in order — never the boo
 property nnx.decisions.Question.option_ids
 ```
 
-No public description is currently available.
+The option ids in the question's order (none for a `Boolean`).
 
 
 #### `nnx.decisions.Option`
@@ -3511,7 +3511,7 @@ Pick one of 2+ options; answered by a distribution over the options.
 property nnx.decisions.Choice.option_ids
 ```
 
-No public description is currently available.
+Each option's ``id``, in the question's order.
 
 ##### `nnx.decisions.Choice.state`
 
@@ -3519,7 +3519,7 @@ No public description is currently available.
 nnx.decisions.Choice.state(self) -> 'dict[str, Any]'
 ```
 
-No public description is currently available.
+``{"kind": "choice", "prompt": ..., "options": [[id, description], ...]}``, the options in order.
 
 ##### `nnx.decisions.Choice.model_view`
 
@@ -3544,7 +3544,7 @@ A yes / no question; answered by one probability ``p_true``.
 nnx.decisions.Boolean.state(self) -> 'dict[str, Any]'
 ```
 
-No public description is currently available.
+``{"kind": "boolean", "prompt": ...}``.
 
 ##### `nnx.decisions.Boolean.model_view`
 
@@ -3569,7 +3569,7 @@ Place the input on 2+ ordered levels (lowest first); answered by a distribution 
 property nnx.decisions.Score.option_ids
 ```
 
-No public description is currently available.
+Each level's ``id``, lowest level first.
 
 ##### `nnx.decisions.Score.state`
 
@@ -3577,7 +3577,7 @@ No public description is currently available.
 nnx.decisions.Score.state(self) -> 'dict[str, Any]'
 ```
 
-No public description is currently available.
+``{"kind": "score", "prompt": ..., "levels": [[id, description], ...]}``, lowest level first.
 
 ##### `nnx.decisions.Score.model_view`
 
@@ -3620,7 +3620,7 @@ A validated answer to a `Choice`: ``distribution`` in the question's option orde
 nnx.decisions.ChoiceResult.probabilities(self) -> 'dict[str, float]'
 ```
 
-No public description is currently available.
+``{option id: probability}``, in the question's option order.
 
 ##### `nnx.decisions.ChoiceResult.top`
 
@@ -3672,7 +3672,7 @@ into the distribution.
 nnx.decisions.ScoreResult.probabilities(self) -> 'dict[str, float]'
 ```
 
-No public description is currently available.
+``{level id: probability}``, lowest level first.
 
 ##### `nnx.decisions.ScoreResult.expected_index`
 
@@ -3680,7 +3680,7 @@ No public description is currently available.
 property nnx.decisions.ScoreResult.expected_index
 ```
 
-No public description is currently available.
+``sum(i * p_i)`` over the zero-based levels: an ordinal position between levels, not an interval-scale score.
 
 
 #### `nnx.decisions.validate_response`
@@ -3768,7 +3768,7 @@ Anything that answers typed decision questions: it declares `Capabilities` and a
 nnx.decisions.DecisionProvider.capabilities(self) -> 'Capabilities'
 ```
 
-No public description is currently available.
+What this provider declares it can answer (`Capabilities`), checked before any model call or network I/O.
 
 ##### `nnx.decisions.DecisionProvider.decide`
 
@@ -3776,7 +3776,7 @@ No public description is currently available.
 nnx.decisions.DecisionProvider.decide(self, question: 'Question', inputs: 'Any') -> 'list[DecisionResult]'
 ```
 
-No public description is currently available.
+Answer ``question`` for every row of ``inputs``: one validated result per input, in input order.
 
 
 #### `nnx.decisions.FixedHeadProvider`
@@ -3857,7 +3857,7 @@ Args:
 nnx.decisions.FixedHeadProvider.capabilities(self) -> 'Capabilities'
 ```
 
-No public description is currently available.
+Boolean for a Bernoulli head, Choice (and Score when ``ordinal=True``) for a categorical one, over tensor inputs, with the head's ``labels`` as the fixed label space and ``max_batch`` as given; training and export are available (the wrapped ``NNModel`` trains and exports).
 
 ##### `nnx.decisions.FixedHeadProvider.check`
 
@@ -3993,7 +3993,7 @@ Args:
 nnx.decisions.NLIProvider.capabilities(self) -> 'Capabilities'
 ```
 
-No public description is currently available.
+Choice and Boolean over text, with the candidates supplied per request (``dynamic_labels``) and ``max_batch`` as given; inference only (the caller's model is used as is).
 
 ##### `nnx.decisions.NLIProvider.record`
 
@@ -4153,7 +4153,7 @@ Raises:
 nnx.decisions.JevProvider.capabilities(self) -> 'Capabilities'
 ```
 
-No public description is currently available.
+Choice, Boolean and Score over text, with the options supplied per request and ``max_batch`` as given; inference only (a hosted model).
 
 ##### `nnx.decisions.JevProvider.record`
 
@@ -4549,7 +4549,7 @@ a sent request is not rolled back).
 property nnx.decisions.QuestionOutcome.abstained
 ```
 
-No public description is currently available.
+Whether any row of the question abstained under its policy (always ``False`` without a policy or without rows).
 
 
 #### `nnx.decisions.RowOutcome`
@@ -4647,7 +4647,7 @@ Attributes:
 property nnx.decisions.benchmark.Sample.digest
 ```
 
-No public description is currently available.
+The question's `digest`: the schema digest a record for this sample must carry.
 
 ##### `nnx.decisions.benchmark.Sample.unit`
 
@@ -4663,7 +4663,7 @@ The grouping unit (``group``, else the id).
 property nnx.decisions.benchmark.Sample.true_label
 ```
 
-No public description is currently available.
+The label as an option id: a Boolean label's ``True`` / ``False`` as ``"true"`` / ``"false"``, any other label as given.
 
 
 #### `nnx.decisions.benchmark.Record`
@@ -4696,7 +4696,7 @@ record without one reads in NNx 0.5.0.
 nnx.decisions.benchmark.Record.state(self) -> 'dict[str, Any]'
 ```
 
-No public description is currently available.
+The record as plain JSON (``nnx.decision-record/1``), as `write_records` writes it: ``distribution`` as ``[id, probability]`` pairs and ``execution`` as plain lists and dicts.
 
 ##### `nnx.decisions.benchmark.Record.from_state`
 
@@ -4704,7 +4704,7 @@ No public description is currently available.
 nnx.decisions.benchmark.Record.from_state(state: 'Mapping[str, Any]') -> 'Record'
 ```
 
-No public description is currently available.
+Rebuild a record from `state` (one line of a `read_records` file); a mapping that is not a ``nnx.decision-record/1`` record, or whose keys or fields do not validate, raises `BenchmarkError`.
 
 
 #### `nnx.decisions.benchmark.write_records`
@@ -4812,7 +4812,7 @@ A replayed benchmark: the split and metric identity, every slice's coverage, met
 nnx.decisions.benchmark.BenchmarkReport.state(self) -> 'dict[str, Any]'
 ```
 
-No public description is currently available.
+The report as plain JSON (``nnx.decision-benchmark/1``): the form `to_json` writes, `save` stores and `compare_reports` compares.
 
 ##### `nnx.decisions.benchmark.BenchmarkReport.to_json`
 
@@ -4820,7 +4820,7 @@ No public description is currently available.
 nnx.decisions.benchmark.BenchmarkReport.to_json(self) -> 'str'
 ```
 
-No public description is currently available.
+`state` as strict JSON text (sorted keys, two-space indent, no NaN), ending in a newline.
 
 ##### `nnx.decisions.benchmark.BenchmarkReport.csv_rows`
 
@@ -4836,7 +4836,7 @@ One row per slice and metric: value, unit, denominator, the unavailable reason, 
 nnx.decisions.benchmark.BenchmarkReport.to_csv(self) -> 'str'
 ```
 
-No public description is currently available.
+`csv_rows` as CSV text with a header row.
 
 ##### `nnx.decisions.benchmark.BenchmarkReport.text`
 
@@ -4844,7 +4844,7 @@ No public description is currently available.
 nnx.decisions.benchmark.BenchmarkReport.text(self) -> 'str'
 ```
 
-No public description is currently available.
+A plain-text summary: a header line, then per slice its coverage counts, failure reasons and every metric with its denominator and unit (``unavailable`` with the reason when it has no value), then the declared resources.
 
 ##### `nnx.decisions.benchmark.BenchmarkReport.save`
 
@@ -4877,7 +4877,7 @@ One slice: its coverage, every metric (a read-only mapping) and the reliability 
 nnx.decisions.benchmark.SliceReport.state(self) -> 'dict[str, Any]'
 ```
 
-No public description is currently available.
+The slice as plain JSON: its coverage, every metric in the report's metric order and the reliability bins.
 
 
 #### `nnx.decisions.benchmark.Coverage`
@@ -4894,7 +4894,7 @@ How the samples of a slice joined their records: ``eligible`` (one answered reco
 nnx.decisions.benchmark.Coverage.state(self) -> 'dict[str, Any]'
 ```
 
-No public description is currently available.
+Every count, and ``reasons`` sorted by reason, as plain JSON.
 
 
 #### `nnx.decisions.benchmark.MetricValue`
@@ -4918,7 +4918,7 @@ Not :class:`nnx.link_tasks.MetricValue` (value and reason only) nor
 property nnx.decisions.benchmark.MetricValue.unit
 ```
 
-No public description is currently available.
+The metric's unit (for example ``"nats per row"`` for ``nll``).
 
 ##### `nnx.decisions.benchmark.MetricValue.state`
 
@@ -4926,7 +4926,7 @@ No public description is currently available.
 nnx.decisions.benchmark.MetricValue.state(self) -> 'dict[str, Any]'
 ```
 
-No public description is currently available.
+``value`` (a non-finite one as the string ``"Infinity"``, ``"-Infinity"`` or ``"NaN"``), ``denominator``, ``reason`` and ``unit``, plus ``note`` only when it is set.
 
 
 #### `nnx.decisions.benchmark.Resources`
@@ -4951,7 +4951,7 @@ what the time covers (for example ``"provider.decide calls only"``).
 nnx.decisions.benchmark.Resources.state(self) -> 'dict[str, Any]'
 ```
 
-No public description is currently available.
+Every field as plain JSON, ``None`` where it was not declared.
 
 
 #### `nnx.decisions.benchmark.bootstrap_interval`
