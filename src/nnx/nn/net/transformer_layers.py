@@ -23,6 +23,7 @@ from typing import Optional, Union
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.utils.checkpoint import checkpoint
 
 from ..._validation import require_count, require_finite_real
 
@@ -554,7 +555,16 @@ class TransformerBlock(nn.Module):
 
     Pre-norm (norm before each sub-layer) is the modern default — it
     stabilizes deep stacks without warmup tricks.
+
+    ``activation_checkpointing=True`` runs the block under
+    ``torch.utils.checkpoint`` (non-reentrant) when it trains with autograd
+    on and no cache: its activations are recomputed during backward instead
+    of kept. Gradients are unchanged; dropout masks are replayed.
     """
+
+    # Class-level default: a module pickled whole before the option existed
+    # has no instance attribute and keeps every activation.
+    activation_checkpointing: bool = False
 
     def __init__(
         self,
@@ -571,6 +581,7 @@ class TransformerBlock(nn.Module):
         attn_gate: str = "none",
         n_kv_heads: Optional[int] = None,
         norm: str = "rms",
+        activation_checkpointing: bool = False,
     ):
         super().__init__()
         if d_model % n_heads != 0:
@@ -590,6 +601,7 @@ class TransformerBlock(nn.Module):
         self.norm2 = make_norm(norm, d_model)
         self.ffn = SwiGLU(d_model=d_model, ffn_mult=ffn_mult)
         self.resid_dropout = resid_dropout
+        self.activation_checkpointing = activation_checkpointing
 
     def forward(
         self,
@@ -598,6 +610,19 @@ class TransformerBlock(nn.Module):
         use_cache: bool = False,
         attn_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.Tensor] = None,
+    ) -> tuple[torch.Tensor, Optional[tuple[torch.Tensor, torch.Tensor]]]:
+        if self.activation_checkpointing and self.training and torch.is_grad_enabled() and not use_cache:
+            # Keep only the block input; backward reruns _forward (FEAT-173).
+            return checkpoint(self._forward, x, None, False, attn_mask, position_ids, use_reentrant=False)
+        return self._forward(x, past_kv, use_cache, attn_mask, position_ids)
+
+    def _forward(
+        self,
+        x: torch.Tensor,
+        past_kv: Union[tuple[torch.Tensor, torch.Tensor], _StaticKVLayer, None],
+        use_cache: bool,
+        attn_mask: Optional[torch.Tensor],
+        position_ids: Optional[torch.Tensor],
     ) -> tuple[torch.Tensor, Optional[tuple[torch.Tensor, torch.Tensor]]]:
         # The padding arguments reach the attention only when set, so an attention whose forward
         # predates them keeps working without them.

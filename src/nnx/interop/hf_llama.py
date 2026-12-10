@@ -59,6 +59,8 @@ _MAPPED_PARAMS = frozenset(
         "tie_embeddings",
         "attn_dropout",
         "resid_dropout",
+        # Recomputation in training only: the weights and the forward are unchanged (FEAT-173).
+        "activation_checkpointing",
     }
 )
 # config.json moves into place last: a directory without it is not a loadable checkpoint.

@@ -6,6 +6,7 @@ run id it had before the option existed.
 - ``causal`` (FEAT-168): False builds a bidirectional encoder.
 - ``qk_norm`` (FEAT-169): RMSNorm over each head's query and key before RoPE.
 - ``attn_gate`` (FEAT-170): a sigmoid gate on the attention output.
+- ``activation_checkpointing`` (FEAT-173): recompute block activations in backward.
 """
 
 from __future__ import annotations
@@ -470,3 +471,77 @@ def test_dyt_cached_decoding_matches_the_full_forward():
             logits, cache = net.forward_with_cache(tokens[:, i : i + 1], past_kvs=cache)
             steps.append(logits)
     torch.testing.assert_close(torch.cat(steps, dim=1), full, rtol=1e-5, atol=1e-5)
+
+
+# ---------------- activation_checkpointing (FEAT-173) ----------------
+
+
+def test_activation_checkpointing_is_omitted_from_state_at_its_default_and_round_trips():
+    assert "activation_checkpointing" not in _params().state()
+    on = _params(activation_checkpointing=True)
+    assert on.state()["activation_checkpointing"] is True
+    assert NNTransformerParams.from_state(on.state()) == on
+    run = NNRun(net=on, model=_model_params(), train=NNTrainParams(n_epochs=1))
+    assert run.id != PINNED_DEFAULT_RUN_ID  # a recorded setting, like save_phase_checkpoints
+
+
+def test_activation_checkpointing_must_be_a_bool():
+    with pytest.raises(ValueError, match="NNTransformerParams.activation_checkpointing must be a bool"):
+        _params(activation_checkpointing="yes")
+
+
+@pytest.mark.parametrize("dropout", [0.0, 0.1])
+def test_activation_checkpointing_gives_the_same_loss_and_gradients(dropout):
+    """Checkpointed blocks recompute their activations during backward, with
+    the dropout masks replayed: the loss and every gradient are bit-identical."""
+    results = []
+    for checkpointing in (False, True):
+        torch.manual_seed(0)
+        params = _params(attn_dropout=dropout, resid_dropout=dropout, activation_checkpointing=checkpointing)
+        net = TransformerNN(params).train()
+        tokens = torch.randint(0, 32, (4, 12), generator=torch.Generator().manual_seed(1))
+        torch.manual_seed(2)
+        loss = F.cross_entropy(net(tokens[:, :-1]).reshape(-1, 32), tokens[:, 1:].reshape(-1))
+        loss.backward()
+        results.append((loss.detach(), {n: p.grad.clone() for n, p in net.named_parameters()}))
+    (loss_a, grads_a), (loss_b, grads_b) = results
+    assert torch.equal(loss_a, loss_b)
+    assert grads_a.keys() == grads_b.keys() and all(torch.equal(grads_a[n], grads_b[n]) for n in grads_a)
+
+
+def test_activation_checkpointing_runs_only_when_training_with_autograd(monkeypatch):
+    import nnx.nn.net.transformer_layers as layers
+
+    calls = []
+    real = layers.checkpoint
+    monkeypatch.setattr(layers, "checkpoint", lambda *a, **k: calls.append(1) or real(*a, **k))
+    net = TransformerNN(_params(activation_checkpointing=True))
+    tokens = torch.tensor([[1, 2, 3, 4]])
+    net.train()
+    net(tokens)
+    assert len(calls) == 2  # one per block
+    with torch.no_grad():
+        net(tokens)
+    net.eval()
+    net(tokens)
+    net.forward_with_cache(tokens)
+    assert len(calls) == 2
+
+
+def test_activation_checkpointing_keeps_fewer_tensors_for_backward():
+    def saved_bytes(checkpointing: bool) -> int:
+        torch.manual_seed(0)
+        net = TransformerNN(_params(n_layers=4, activation_checkpointing=checkpointing)).train()
+        kept: list[int] = []
+
+        def pack(tensor: torch.Tensor) -> torch.Tensor:
+            if not isinstance(tensor, torch.nn.Parameter):
+                kept.append(tensor.numel() * tensor.element_size())
+            return tensor
+
+        tokens = torch.randint(0, 32, (8, 16), generator=torch.Generator().manual_seed(1))
+        with torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
+            net(tokens).sum().backward()
+        return sum(kept)
+
+    assert saved_bytes(True) < 0.25 * saved_bytes(False)  # measured 137216 vs 1906176 bytes (0.072)
