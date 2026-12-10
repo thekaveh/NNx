@@ -19325,12 +19325,12 @@ Stock llama.cpp, Ollama, and LM Studio do not implement that architecture.
 Public surface:
 
 * :func:`write_gguf` — write a single GGUF file from a TransformerNN +
-  tokenizer, at F32 / F16 / BF16. Sub-F16 quantization (Q4_K_M etc.)
+  tokenizer, at F32 / F16 / BF16 / Q8_0 / Q4_0. K-quants (Q4_K_M etc.)
   requires the ``llama-quantize`` C++ binary; we raise a clear error
   pointing at the official llama.cpp build path rather than silently
   producing F16.
 * :data:`SUPPORTED_QUANTIZATIONS` — the tuple of quantization strings
-  ``write_gguf`` writes natively: ``('F32', 'F16', 'BF16')``. Sub-F16
+  ``write_gguf`` writes natively: ``('F32', 'F16', 'BF16', 'Q8_0', 'Q4_0')``. Other llama.cpp
   types route through ``llama-quantize`` instead.
 
 Optional dependency: install with ``pip install 'thekaveh-nnx[gguf-write]'``
@@ -19342,7 +19342,7 @@ container, but executable compatibility remains architecture-specific.
 ##### `nnx.interop.gguf.SUPPORTED_QUANTIZATIONS`
 
 ```python
-nnx.interop.gguf.SUPPORTED_QUANTIZATIONS = ('F32', 'F16', 'BF16')
+nnx.interop.gguf.SUPPORTED_QUANTIZATIONS = ('F32', 'F16', 'BF16', 'Q8_0', 'Q4_0')
 ```
 
 Exported value.
@@ -19386,9 +19386,14 @@ Args:
         ``llama.vocab_size`` and a token list padded to it with
         ``[PAD<id>]`` entries. llama.cpp's text tokenization of NNx's
         whitespace BPE vocabulary is not NNx's: feed token ids.
-    quantization: One of ``"F32"``, ``"F16"``, ``"BF16"``. Sub-F16
-        quantizations require the C++ ``llama-quantize`` binary —
-        see the ``ImportError`` message for the shell-out recipe.
+    quantization: One of ``"F32"``, ``"F16"``, ``"BF16"``, ``"Q8_0"``,
+        ``"Q4_0"``. Under Q8_0 / Q4_0, norms stay F32; a matrix whose
+        rows are not a multiple of 32 values is written as F16 and named
+        in a ``UserWarning``; a Q4_0 file writes its head
+        (``output.weight``, or the tied ``token_embd.weight``) as Q8_0.
+        Other llama.cpp quantizations require the C++
+        ``llama-quantize`` binary — see the ``ImportError`` message for
+        the shell-out recipe.
     model_name: ``general.name`` metadata. Defaults to a
         ``"nnx_transformer_LxD"`` shape-derived name.
 

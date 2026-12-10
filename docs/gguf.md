@@ -28,9 +28,9 @@ pip install "thekaveh-nnx[gguf-write,lm]"
 
 | Symbol | Notes |
 |---|---|
-| `nnx.interop.write_gguf` | Write an NNx-tagged `.gguf` from a `TransformerNN` and tokenizer. F16, F32, and BF16 are written directly. |
+| `nnx.interop.write_gguf` | Write an NNx-tagged `.gguf` from a `TransformerNN` and tokenizer. F16, F32, BF16, Q8_0 and Q4_0 are written directly. |
 | `nnx.interop.export_ollama_modelfile` | Generate `model.gguf` plus a syntactically valid Modelfile. This does not add stock Ollama runtime support. |
-| `nnx.interop.gguf.SUPPORTED_QUANTIZATIONS` | Direct writer modes: `("F32", "F16", "BF16")`. |
+| `nnx.interop.gguf.SUPPORTED_QUANTIZATIONS` | Direct writer modes: `("F32", "F16", "BF16", "Q8_0", "Q4_0")`. |
 | `nnx.interop.gguf.SUPPORTED_ARCHITECTURES` | `("nnx_transformer", "llama")`; see §5. |
 
 ## 3. Write and inspect a GGUF
@@ -141,7 +141,22 @@ print(len(reader.tensors))
 | Label | Path |
 |---|---|
 | `F32` / `F16` / `BF16` | Written directly with the Python `gguf` package. |
-| `Q8_0` / `Q6_K` / `Q5_K_M` / `Q4_K_M` / other llama.cpp modes | Write F16 first, then use a compatible `llama-quantize` binary. |
+| `Q8_0` / `Q4_0` | Quantized directly with `gguf.quants`, tensor by tensor (below). |
+| `Q6_K` / `Q5_K_M` / `Q4_K_M` / other llama.cpp modes | Write F16 first, then use a compatible `llama-quantize` binary. |
+
+Under `Q8_0` and `Q4_0` the writer follows llama.cpp's converter and
+`llama-quantize`:
+
+| Tensor | Written as |
+|---|---|
+| Norm weights (`*_norm.weight`) | F32 |
+| A matrix whose rows are not a multiple of 32 values | F16, named in a `UserWarning` |
+| The head (`output.weight`, or the tied `token_embd.weight`) in a `Q4_0` file | Q8_0 (`llama-quantize` would use Q6_K, which the Python package cannot write) |
+| Every other matrix | The requested type |
+
+A block holds 32 values of one row, so choose `d_model` and `ffn_mult`
+so that `d_model` and the feed-forward width `int(2 * ffn_mult * d_model / 3)`
+are multiples of 32 (for example `d_model=96, ffn_mult=4` gives 256).
 
 Build the official llama.cpp tools from source to obtain `llama-quantize`:
 
@@ -155,7 +170,7 @@ llama.cpp/build/bin/llama-quantize \
 ```
 
 Quantization support for a custom architecture depends on the chosen
-llama.cpp revision or patch set. `write_gguf(..., quantization="Q4_K_M")`
+llama.cpp revision or patch set. `write_gguf(..., quantization="Q4_K_M")` (or any label outside `SUPPORTED_QUANTIZATIONS`)
 raises an `ImportError` containing the two-step guidance instead of invoking an
 external binary implicitly.
 

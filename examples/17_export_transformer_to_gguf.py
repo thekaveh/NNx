@@ -87,7 +87,7 @@ def main() -> None:
 
     # --- 4. Pointer at the sub-F16 quantization recipe ---
     print(
-        "\n[gguf] For Q4_K_M / Q5_K_M / Q8_0 quantization, build `llama-quantize`\n"
+        "\n[gguf] Q8_0 and Q4_0 are written directly; for Q4_K_M / Q5_K_M / Q6_K, build `llama-quantize`\n"
         "       from a llama.cpp revision or patch that supports nnx_transformer\n"
         f"       and run: `llama-quantize {gguf_path} {gguf_path.with_suffix('.Q4_K_M.gguf')} Q4_K_M`"
     )
