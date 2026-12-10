@@ -2454,7 +2454,7 @@ the forward pass. It declares:
 - the alignment: `"shift_inputs"` shifts token ids once; `"pre_shifted"`
   takes aligned `(inputs, targets)`;
 - the vocabulary, the ignore id and an optional padding id;
-- objective-only label smoothing and a version. A loss mask, when used, comes with each batch.
+- objective-only label smoothing, an optional z-loss weight, and a version. A loss mask, when used, comes with each batch.
 
 ```text
 batch ──split()──► inputs, targets, loss_mask ──valid()──► one set of valid positions

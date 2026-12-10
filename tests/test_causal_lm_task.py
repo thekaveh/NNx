@@ -923,6 +923,86 @@ def test_a_partially_masked_batch_with_nan_logits_at_unscored_positions_stays_fi
     assert float(ce.detach()) == pytest.approx(expected, rel=1e-6) and nll == pytest.approx(expected, rel=1e-5)
 
 
+# --- FEAT-158: z-loss ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("bad", [-1e-4, math.nan, math.inf, True, "1e-4"])
+def test_z_loss_is_validated(bad):
+    with pytest.raises(LMTaskError, match="z_loss must be a finite number >= 0"):
+        CausalLMTask(vocab_size=V, z_loss=bad)
+
+
+def test_z_loss_is_omitted_from_the_task_state_at_zero():
+    assert "z_loss" not in CausalLMTask(vocab_size=V).state()
+    assert "z_loss" not in CausalLMTask(vocab_size=V, z_loss=0).state()
+    task = CausalLMTask(vocab_size=V, z_loss=1e-4)
+    assert task.state()["z_loss"] == 1e-4
+    assert CausalLMTask.from_state(task.state()) == task
+
+
+def _z_batch():
+    x, y = _ids(2, 5, seed=3), _ids(2, 5, seed=4)
+    y[1, 1] = 0
+    return x, y
+
+
+def test_z_loss_adds_a_weighted_term_over_the_valid_positions():
+    task = CausalLMTask(vocab_size=V, alignment="pre_shifted", pad_id=0, z_loss=1e-2)
+    model = _model()
+    x, y = _z_batch()
+    result = task.objective()(ObjectiveContext(model=model, batch=(x, y), epoch_idx=0, batch_idx=0))
+    ce_term, z_term = result.terms
+    assert (ce_term.name, z_term.name) == ("token_ce", "z_loss")
+    n = int((y != 0).sum())
+    assert z_term.weight == 1e-2 and z_term.denominator == n
+    with torch.no_grad():
+        expected = torch.logsumexp(model.net(x)[y != 0].double(), dim=-1).pow(2).sum()
+    z = float(z_term.numerator)
+    assert z == pytest.approx(float(expected), rel=1e-5)
+    assert result.record.metrics["z_loss"] == pytest.approx(z / n)
+    assert result.record.loss == pytest.approx(ce_term.value + 1e-2 * z / n, rel=1e-6)
+    z_term.numerator.backward()
+    assert all(p.grad is not None for p in model.net.parameters() if p.requires_grad)
+
+
+def test_eval_step_reports_the_unweighted_z_loss():
+    task = CausalLMTask(vocab_size=V, alignment="pre_shifted", pad_id=0, z_loss=1e-2)
+    model = _model()
+    x, y = _z_batch()
+    n = int((y != 0).sum())
+    with torch.no_grad():
+        z = float(torch.logsumexp(model.net(x)[y != 0].double(), dim=-1).pow(2).sum())
+    record = task.eval_step()(_Ctx(model, [(x, y)]))
+    assert record.metrics["z_loss"] == pytest.approx(z / n, rel=1e-5)
+    assert record.loss == record.metrics["nll"]
+    plain = CausalLMTask(vocab_size=V, alignment="pre_shifted", pad_id=0).eval_step()(_Ctx(model, [(x, y)]))
+    assert "z_loss" not in plain.metrics
+
+
+def test_a_zero_z_loss_keeps_one_term_and_no_record_field():
+    task = CausalLMTask(vocab_size=V, alignment="pre_shifted", pad_id=0)
+    x, y = _z_batch()
+    result = task.objective()(ObjectiveContext(model=_model(), batch=(x, y), epoch_idx=0, batch_idx=0))
+    assert [term.name for term in result.terms] == ["token_ce"]
+    assert "z_loss" not in result.record.metrics
+
+
+def test_resume_refuses_a_changed_z_loss():
+    task = CausalLMTask(vocab_size=V, pad_id=0, z_loss=1e-3)
+    run = _model().train(params=_params(1), objective=task.objective(), eval_step_fn=task.eval_step())
+    idps = NNRun.load(run.id).idps
+    assert idps and all("z_loss" in idp.train_edp.metrics for idp in idps)
+    val = [idp.val_edp for idp in idps if idp.val_edp is not None]
+    assert val and all(edp.metrics["z_loss"] > 0 and edp.loss == edp.metrics["nll"] for edp in val)
+    plain = CausalLMTask(vocab_size=V, pad_id=0)
+    with pytest.raises(ComponentRestoreError, match=r"causal-LM task changed since the checkpoint \(z_loss\)"):
+        _model().train(
+            params=_params(1, resume_from_run_id=run.id, overwrite_existing=True),
+            objective=plain.objective(),
+            eval_step_fn=plain.eval_step(),
+        )
+
+
 @pytest.fixture
 def lm_tasks_without_batched_probes(monkeypatch):
     """``nnx.lm_tasks`` reloaded as if torch had removed its two private batched-tensor probes."""
