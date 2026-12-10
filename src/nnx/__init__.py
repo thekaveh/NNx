@@ -167,6 +167,7 @@ from .nn.net.conv_nn import ConvNN
 from .nn.net.feed_fwd_moe_nn import FeedFwdMoENN
 from .nn.net.feed_fwd_nn import FeedFwdNN
 from .nn.net.graph_nn_base import GraphNNBase
+from .nn.net.transformer_layers import StaticKVCache
 from .nn.net.transformer_nn import TransformerNN
 from .nn.net.vit_nn import ViTBlock, ViTNN
 from .nn.nn_model import (
@@ -447,6 +448,7 @@ __all__ = [
     # Decoder-only transformer / LM path
     "generation",
     "TransformerNN",
+    "StaticKVCache",
     "NNTransformerParams",
     "NNTransformerParamsBuilder",
     "NNTokenizerParams",

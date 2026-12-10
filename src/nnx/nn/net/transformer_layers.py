@@ -17,7 +17,7 @@ training are out of scope.
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Optional, Union
 
 import torch
 import torch.nn.functional as F
@@ -212,6 +212,54 @@ def padded_causal_mask(attention_mask: torch.Tensor, q_len: int) -> torch.Tensor
     return mask.masked_fill(~allowed, float("-inf")).unsqueeze(1)
 
 
+class StaticKVCache:
+    """Key/value buffers preallocated for ``capacity`` positions in every layer.
+
+    Pass one as ``past_kvs`` to :meth:`TransformerNN.forward_with_cache`.
+    Each call writes the new tokens' keys and values in place, at positions
+    ``[length, length + new tokens)``, and advances ``length``; the buffers
+    are allocated on the first call (from the first keys' batch size, head
+    count, head size, dtype and device) and never grow. ``reset()`` empties
+    the cache and keeps the buffers. The tuple cache, by contrast, builds a
+    new ``(k, v)`` with ``torch.cat`` in every layer at every step.
+    """
+
+    def __init__(self, capacity: int) -> None:
+        self.capacity = require_count(capacity, "capacity", owner="StaticKVCache", minimum=1)
+        self.length = 0
+        self.keys: list[torch.Tensor] = []
+        self.values: list[torch.Tensor] = []
+
+    def reset(self) -> None:
+        """Empty the cache (``length = 0``); the buffers are kept and overwritten."""
+        self.length = 0
+
+    def _write(self, layer: int, key: torch.Tensor, value: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Store one layer's new ``(B, H, t, D)`` keys and values at
+        ``[length, length + t)`` and return views of positions ``[0, length + t)``."""
+        if layer == len(self.keys):
+            shape = (*key.shape[:-2], self.capacity, key.size(-1))
+            self.keys.append(key.new_zeros(shape))
+            self.values.append(value.new_zeros(shape))
+        end = self.length + key.size(-2)
+        keys, values = self.keys[layer], self.values[layer]
+        keys[:, :, self.length : end] = key
+        values[:, :, self.length : end] = value
+        return keys[:, :, :end], values[:, :, :end]
+
+
+class _StaticKVLayer:
+    """One layer's handle on a :class:`StaticKVCache`, passed to the
+    attention as ``past_kv`` by ``TransformerNN.forward_with_cache``."""
+
+    def __init__(self, cache: StaticKVCache, layer: int) -> None:
+        self.cache = cache
+        self.layer = layer
+
+    def write(self, key: torch.Tensor, value: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        return self.cache._write(self.layer, key, value)
+
+
 def multi_head_causal_attention(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -363,7 +411,7 @@ class MultiHeadCausalAttention(nn.Module):
     def forward(
         self,
         x: torch.Tensor,
-        past_kv: Optional[tuple[torch.Tensor, torch.Tensor]] = None,
+        past_kv: Union[tuple[torch.Tensor, torch.Tensor], _StaticKVLayer, None] = None,
         use_cache: bool = False,
         attn_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.Tensor] = None,
@@ -372,7 +420,9 @@ class MultiHeadCausalAttention(nn.Module):
 
         Args:
             x: (B, T, d_model) input.
-            past_kv: ignored when ``use_cache=False`` (training path).
+            past_kv: ignored when ``use_cache=False`` (training path); otherwise the cached ``(k, v)`` tuple, ``None``
+                for no history, or a :class:`StaticKVCache` layer handle, whose buffers receive the new keys and values in
+                place.
             use_cache: when True, returns the updated (k, v) tuple for
                 the caller to thread into the next call —
                 ``GenerativeNNModel.generate`` does this via
@@ -405,13 +455,17 @@ class MultiHeadCausalAttention(nn.Module):
             cos, sin = self.rope.at_positions(position_ids)
         else:
             offset = 0
-            if use_cache and past_kv is not None:
+            if isinstance(past_kv, _StaticKVLayer):
+                offset = past_kv.cache.length
+            elif use_cache and past_kv is not None:
                 offset = past_kv[0].size(-2)
             cos, sin = self.rope(seq_len=t, offset=offset)
         q = apply_rotary(q, cos, sin)
         k = apply_rotary(k, cos, sin)
 
-        if use_cache and past_kv is not None:
+        if isinstance(past_kv, _StaticKVLayer):
+            k, v = past_kv.write(k, v)
+        elif use_cache and past_kv is not None:
             past_k, past_v = past_kv
             k = torch.cat([past_k, k], dim=-2)
             v = torch.cat([past_v, v], dim=-2)
@@ -500,7 +554,7 @@ class TransformerBlock(nn.Module):
     def forward(
         self,
         x: torch.Tensor,
-        past_kv: Optional[tuple[torch.Tensor, torch.Tensor]] = None,
+        past_kv: Union[tuple[torch.Tensor, torch.Tensor], _StaticKVLayer, None] = None,
         use_cache: bool = False,
         attn_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.Tensor] = None,

@@ -18,6 +18,7 @@ training is out of scope.
 |---|---|
 | `nnx.Nets.TRANSFORMER` | Enum variant; dispatches to `TransformerNN` via `NNModelParams.net`. |
 | `nnx.TransformerNN` | `nn.Module` — decoder-only stack: token embed + N blocks + final RMSNorm + tied LM head. |
+| `nnx.StaticKVCache` | Preallocated KV cache: `StaticKVCache(capacity)` passed as `past_kvs` to `TransformerNN.forward_with_cache` is written in place; `.length`, `.reset()`. `generate`, `generate_ids` and `sample` use one for a built-in `TransformerNN`. |
 | `nnx.NNTransformerParams` | Frozen dataclass (subclass of `NNParams`) — `vocab_size`, `n_layers`, `n_heads`, `d_model`, `ffn_mult`, `max_seq_len`, `rope_base`, `tie_embeddings`, `attn_dropout`, `resid_dropout`, `causal`, `qk_norm`, `attn_gate`, `n_kv_heads`. Every optional field omits itself from `state()` when at its default. Construction validates the integer counts and head width; see the rules in [§3](#3-quickstart). |
 | `nnx.NNTokenizerParams` | Wraps `tokenizers.Tokenizer`; `state()` returns `{"path": "<tokenizer.json>"}`. Available when `thekaveh-nnx[lm]` is installed. |
 | `nnx.train_bpe(...)` | Quick BPE training helper (Whitespace pre-tokenizer + BPE + BpeTrainer). |
@@ -549,6 +550,16 @@ offline.
   from its first real token, so a padded row gives its unpadded logits
   (within 1e-5 in the tests). `position_ids=` sets the positions explicitly.
   A `PrefixTuner`-patched net refuses both arguments.
+- **Preallocated cache** — for a built-in `TransformerNN` whose attention
+  is not replaced (no `PrefixTuner`), `generate`, `generate_ids` and
+  `sample` decode into an `nnx.StaticKVCache`: per-layer key/value buffers
+  sized to the prompt plus `max_new_tokens` (at most `max_seq_len`) and
+  written in place, instead of a tuple cache grown with `torch.cat` at
+  every step. The tokens are identical. Call
+  `net.forward_with_cache(tokens, past_kvs=nnx.StaticKVCache(capacity))`
+  to use one directly. On CPU it speeds up batched decoding, not batch 1;
+  `uv run python -m scripts.bench.generate_throughput --rows 32` measures
+  both caches.
 
     Once
     generation slides past the window, the cache is rebuilt each step for

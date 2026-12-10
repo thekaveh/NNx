@@ -32,6 +32,8 @@ from ..generation.sample_batch import SampleBatch
 from ..generation.sampling import sample_next_token, sample_next_tokens
 from ..models import ModelSpec
 from ..utils import _capture_training_modes, _restore_training_modes
+from .net.transformer_layers import StaticKVCache
+from .net.transformer_nn import TransformerNN, _uses_stock_attention
 from .nn_model import _HUB_TOKENIZER_FILENAME, NNModel
 from .params.nn_model_params import NNModelParams
 from .params.nn_params import NNParams
@@ -434,7 +436,8 @@ class GenerativeNNModel(NNModel):
         try:
             with torch.no_grad():
                 padding = {} if attention is None else {"attention_mask": attention}
-                logits, cache = forward_with_cache(prompt_ids, past_kvs=None, **padding)
+                static = self._static_kv_cache(longest + max_new_tokens)
+                logits, cache = forward_with_cache(prompt_ids, past_kvs=static, **padding)
                 for step in range(max_new_tokens):
                     raw = logits[:, -1, :]
                     chosen = sample_next_tokens(
@@ -468,6 +471,18 @@ class GenerativeNNModel(NNModel):
         )
 
     # ---------- generate helpers ----------
+
+    def _static_kv_cache(self, capacity: int) -> Optional[StaticKVCache]:
+        """A :class:`StaticKVCache` of ``capacity`` positions when the net is
+        a TransformerNN with its own ``forward_with_cache`` and attention
+        forward; ``None`` (the tuple cache) for any other net."""
+        if (
+            isinstance(self.net, TransformerNN)
+            and type(self.net).forward_with_cache is TransformerNN.forward_with_cache
+            and _uses_stock_attention(self.net)
+        ):
+            return StaticKVCache(capacity)
+        return None
 
     def _context_window(self) -> int:
         """The most tokens the net attends to: ``net_params.max_seq_len`` for a
@@ -634,7 +649,8 @@ class GenerativeNNModel(NNModel):
         context_ids = generated[-max_seq_len:]
         ctx = torch.tensor([context_ids], dtype=torch.long, device=self.device)
         cached_net = cast(Any, self.net)
-        logits, past_kvs = cached_net.forward_with_cache(ctx, past_kvs=None)
+        static = self._static_kv_cache(min(max_seq_len, len(context_ids) + max_new_tokens))
+        logits, past_kvs = cached_net.forward_with_cache(ctx, past_kvs=static)
         cached_len = ctx.size(1)
         next_logits = logits[:, -1, :]
         adjusted = apply_chain(next_logits, token_history=generated, processors=processors)
@@ -654,7 +670,9 @@ class GenerativeNNModel(NNModel):
                 # includes generated[-1], so this forward both refills
                 # the cache and yields the next token's logits.
                 ctx = torch.tensor([generated[-max_seq_len:]], dtype=torch.long, device=self.device)
-                logits, past_kvs = cached_net.forward_with_cache(ctx, past_kvs=None)
+                if static is not None:
+                    static.reset()
+                logits, past_kvs = cached_net.forward_with_cache(ctx, past_kvs=static)
                 cached_len = ctx.size(1)
             else:
                 ctx = torch.tensor([[generated[-1]]], dtype=torch.long, device=self.device)
