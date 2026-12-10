@@ -5,7 +5,7 @@ This document explains the design decisions behind NNx: the architecture and the
 - Tier-1 (§7–§11): `finetune`, `peft`, `diffusion`, `paradigms`, `trainer`.
 - Tier-2 (§12, §15–§16): `quantize`, `prune`, `surgery`, `embeddings`, `interop`, `viz`, `generation`.
 - The inference branch: `decisions` (§17).
-- Evaluation and experiment tooling (§18–§30). It covers calibration, abstention, experiment plans, streaming prediction and run bundles. It also covers multi-seed comparison, ranking, graph and link tasks, `Result` values, compilation and benchmarks, and budgeted search, and conformal prediction sets.
+- Evaluation and experiment tooling (§18–§31). It covers calibration, abstention, experiment plans, streaming prediction and run bundles. It also covers multi-seed comparison, ranking, graph and link tasks, `Result` values, compilation and benchmarks, and budgeted search, conformal prediction sets, and the published artifact schemas.
 
 Sections are ordered from most fundamental to most specialized. Read top-to-bottom on a first pass; jump by anchor for reference.
 
@@ -3172,9 +3172,10 @@ export_bundle(run_id, dir) ──► inspect_bundle(dir) ──► validate_bund
 - **Format v1.** Tensors are stored in the safetensors format, which NNx
   writes and reads itself. It needs no optional dependency, and any
   safetensors reader opens the payloads. Everything else is strict JSON with
-  typed encodings: `$tuple`, integer-keyed `$intdict` (optimizer state),
-  non-finite `$float` (a plateau scheduler's `inf`) and `$tensor`
-  references.
+  typed encodings: string-keyed `$dict` (every mapping), `$tuple`,
+  integer-keyed `$intdict` (optimizer state), non-finite `$float` (a plateau
+  scheduler's `inf`) and `$tensor` references. `schemas/` publishes both
+  JSON files' schemas (§31).
 - **Refused at export.** Export refuses the following, with no pickle
   fallback:
     - module extra state that is not a tensor;
@@ -4034,3 +4035,49 @@ new probabilities ──► sets.predict(..., labels=..., model_id=...) ──�
   verified split disjointness are out of scope.
 - **Dependencies.** NumPy and the standard library only: importing
   `nnx.conformal` imports no torch.
+
+## 31. Artifact schemas and golden vectors
+
+Five NNx files are plain JSON that a program in any language can read. The
+repository's `schemas/` directory holds one JSON Schema (Draft 2020-12) per
+file, and `tests/golden/` holds vectors that a reader in another language must
+reproduce.
+
+| Schema (`schemas/`) | File | Format | Written by |
+| --- | --- | --- | --- |
+| `run-bundle-manifest.v1.schema.json` | `<bundle>/bundle.json` | `nnx.run-bundle`, version 1 | `export_bundle` (§22) |
+| `run-bundle-state.v1.schema.json` | `<bundle>/g-<generation>/state.json` | `nnx.run-bundle`, version 1 | `export_bundle` (§22) |
+| `calibration-temperature.v1.schema.json` | a calibrator file; `calibrator-<n>.json` in a bundle | `nnx.calibration/1`, kind `temperature` | `TemperatureCalibrator.save` (§18) |
+| `abstention-policy.v1.schema.json` | a policy file | `nnx.abstention/1`, artifact `policy` | `AbstentionPolicy.save` (§19) |
+| `decision-record.v1.schema.json` | one line of a records file | `nnx.decision-record/1` | `write_records` (§17) |
+
+- **What a schema checks.** Keys, types, constants, ranges, and the rules
+  between fields of one object (a calibrated policy names its calibrator; an
+  answered record has a distribution or a `p_true`, never both). Each schema's
+  `description` lists what the NNx reader checks beyond it, such as payload
+  digests, split ids that must differ and a distribution that sums to 1. A
+  file that passes its schema can still be refused by NNx.
+- **Ids.** A calibrator's or policy's id is `sha256:` and the SHA-256 of its
+  canonical JSON: keys sorted, separators `,` and `:`, non-ASCII characters
+  as UTF-8, and numbers as Python writes them (`100.0` keeps its `.0`, and
+  `1e-07` its two-digit exponent). The saved file is indented and escapes
+  non-ASCII characters, so hash the canonical form, never the file's bytes.
+- **Golden vectors.** Probabilities agree to `1e-12` relative and logits to
+  float32 rounding; ids, predictions, scores and decisions are exact.
+    - `calibration-temperature.v1.json`: a calibrator, its canonical JSON and
+      id, and the calibrated probabilities of three logit rows.
+    - `abstention-policy.v1.json`: two policies, their ids, and each row's
+      prediction, score, acceptance and reason. The margin policy holds
+      `0.7 - 0.2 = 0.49999999999999994`, which abstains at threshold 0.5.
+    - `decision-record.v1.jsonl`: four records, one per status and answer
+      shape. `write_records` reproduces the file byte for byte.
+    - `run-bundle.v1/` and `run-bundle.v1.json`: an inference bundle with one
+      calibrator, and the logits its network computes for two inputs.
+- **Versions.** A schema's file name carries its format version. A change
+  that an existing reader refuses, or that changes an existing file's id, is
+  a new format version with a new schema file and new vectors. The vectors of
+  a published version never change. `tests/test_artifact_schemas.py`
+  validates every writer's output, reproduces the vectors, and checks that
+  each schema names the code's format constants.
+- **Not covered.** Calibration reports, coverage reports, threshold
+  selections, benchmark reports and the other NNx JSON files have no schema.

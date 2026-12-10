@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/thekaveh/NNx/main/schemas/calibration-temperature.v1.schema.json",
+  "title": "NNx temperature calibrator (nnx.calibration/1, kind temperature)",
+  "description": "Written by nnx.calibration.TemperatureCalibrator.save and to_json, and as calibrator-<n>.json in a run bundle. Read by TemperatureCalibrator.load, from_json and from_state. The calibrator id is \"sha256:\" followed by the SHA-256 of the canonical JSON of this object: keys sorted, separators \",\" and \":\", non-ASCII characters as UTF-8, numbers as Python's repr. Readers also refuse what this schema cannot express: equal split ids (calibration, train, test); fit.result.n_classes other than the number of labels; fit.config.min_temperature and max_temperature that are not both positive numbers when one of them is set; a temperature outside them.",
+  "type": "object",
+  "required": ["format", "kind", "temperature", "labels", "model_id", "split"],
+  "additionalProperties": false,
+  "properties": {
+    "format": {"const": "nnx.calibration/1"},
+    "kind": {"const": "temperature"},
+    "temperature": {"type": "number", "exclusiveMinimum": 0},
+    "labels": {
+      "description": "The ordered class names of the logits' columns.",
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "minItems": 2,
+      "uniqueItems": true
+    },
+    "model_id": {"type": "string", "minLength": 1},
+    "split": {
+      "type": "object",
+      "required": ["calibration"],
+      "additionalProperties": false,
+      "properties": {
+        "calibration": {"type": "string", "minLength": 1},
+        "train": {"type": ["string", "null"], "minLength": 1},
+        "test": {"type": ["string", "null"], "minLength": 1},
+        "disjointness": {"const": "unverified"}
+      }
+    },
+    "fit": {
+      "description": "How the temperature was fitted: plain JSON, recorded as given.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "config": {"type": "object"},
+        "result": {"type": "object"}
+      }
+    }
+  }
+}
