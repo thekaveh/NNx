@@ -55,6 +55,7 @@ class NNTransformerParamsBuilder:
         "causal",
         "qk_norm",
         "attn_gate",
+        "norm",
         "n_kv_heads",
     )
     # Configuration containers a branch owns (carried by `from_params`).
@@ -252,6 +253,14 @@ class NNTransformerParamsBuilder:
             self._fields.pop("n_kv_heads", None)
         else:
             self._fields["n_kv_heads"] = n
+        return self
+
+    def norm(self, kind: Literal["rms", "dyt"]) -> NNTransformerParamsBuilder:
+        """Choose the block and output normalization: `"rms"` (RMSNorm, the
+        default) or `"dyt"` (Dynamic Tanh). The fluent contract is "last
+        call wins" — `.norm("dyt")` followed by `.norm("rms")` leaves the
+        dataclass at the default (which `state()` then omits)."""
+        self._fields["norm"] = kind
         return self
 
     def build(self) -> NNTransformerParams:

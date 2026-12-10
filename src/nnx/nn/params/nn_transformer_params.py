@@ -28,6 +28,8 @@ from .nn_params import NNParams, _is_probability, _per_layer_from_state
 
 # The attention output gates `NNTransformerParams.attn_gate` accepts.
 ATTN_GATES = ("none", "elementwise", "headwise")
+# The normalizations `NNTransformerParams.norm` accepts.
+NORMS = ("rms", "dyt")
 
 
 if TYPE_CHECKING:
@@ -78,6 +80,9 @@ class NNTransformerParams(NNParams):
     # heads. None (and a value equal to n_heads, normalized to None) is
     # multi-head attention. Omitted from state() when None.
     n_kv_heads: Optional[int] = None
+    # The block and output normalization: "rms" (RMSNorm) or "dyt" (Dynamic
+    # Tanh, weight * tanh(alpha * x) + bias). Omitted from state() when "rms".
+    norm: Literal["rms", "dyt"] = "rms"
 
     def __post_init__(self):
         # Initialize the base-class _dims slot first. We call the
@@ -137,6 +142,9 @@ class NNTransformerParams(NNParams):
                 )
             # One spelling for multi-head attention keeps state() and the run id unique.
             object.__setattr__(self, "n_kv_heads", None if n_kv_heads == self.n_heads else n_kv_heads)
+        if not isinstance(self.norm, str) or self.norm not in NORMS:
+            raise ValueError(f"NNTransformerParams.norm must be one of {NORMS}, got {self.norm!r}")
+        object.__setattr__(self, "norm", plain_str(self.norm))
         if self.d_model % self.n_heads != 0:
             raise ValueError(f"d_model={self.d_model} must be divisible by n_heads={self.n_heads}")
         # RoPE rotates pairs of head channels, so the head width must be
@@ -191,6 +199,8 @@ class NNTransformerParams(NNParams):
             d["attn_gate"] = self.attn_gate
         if self.n_kv_heads is not None:
             d["n_kv_heads"] = self.n_kv_heads
+        if self.norm != "rms":  # omitted at the default, so existing run ids do not change
+            d["norm"] = self.norm
         return d
 
     @staticmethod
@@ -243,6 +253,7 @@ class NNTransformerParams(NNParams):
             qk_norm=state.get("qk_norm", False),
             attn_gate=state.get("attn_gate", "none"),
             n_kv_heads=state.get("n_kv_heads"),
+            norm=state.get("norm", "rms"),
         )
 
     @property

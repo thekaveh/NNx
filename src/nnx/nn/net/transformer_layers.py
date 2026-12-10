@@ -1,8 +1,9 @@
-"""Decoder-only Transformer building blocks (RMSNorm, RoPE, SwiGLU,
+"""Decoder-only Transformer building blocks (RMSNorm, DyT, RoPE, SwiGLU,
 multi-head causal attention, TransformerBlock).
 
 These match the LLaMA/Mistral family of architectural choices:
-  * Pre-norm with RMSNorm (no LayerNorm bias term).
+  * Pre-norm with RMSNorm (no LayerNorm bias term), or Dynamic Tanh with
+    ``NNTransformerParams(norm="dyt")``.
   * Rotary positional embedding (RoPE) applied to Q and K only.
   * SwiGLU feed-forward block (gated SiLU; bias=False everywhere).
   * Multi-head causal attention with a KV-cache seam — the low-level
@@ -66,6 +67,42 @@ class RMSNorm(nn.Module):
         acc = x.to(_accumulation_dtype(x.dtype))
         norm = acc.pow(2).mean(-1, keepdim=True).add(self.eps).rsqrt()
         return (acc * norm).type_as(x) * self.weight
+
+
+# DyT's initial alpha: the default of the reference implementation
+# (jiachenzhu/DyT, dynamic_tanh.py, alpha_init_value=0.5).
+DYT_ALPHA_INIT = 0.5
+
+
+class DyT(nn.Module):
+    """Dynamic Tanh: ``weight * tanh(alpha * x) + bias`` over the last axis.
+
+    A normalization-free stand-in for a norm layer (Zhu et al., "Transformers
+    without Normalization", CVPR 2025, arXiv 2503.10622): ``alpha`` is one
+    learnable scalar that starts at ``alpha_init``; ``weight`` (ones) and
+    ``bias`` (zeros) are per-channel. No statistic is computed, so the output
+    dtype follows the input and parameter dtypes.
+    """
+
+    def __init__(self, dim: int, alpha_init: float = DYT_ALPHA_INIT):
+        super().__init__()
+        require_finite_real(alpha_init, "alpha_init", owner="DyT")
+        self.alpha = nn.Parameter(torch.full((1,), float(alpha_init)))
+        self.weight = nn.Parameter(torch.ones(dim))
+        self.bias = nn.Parameter(torch.zeros(dim))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.tanh(self.alpha * x) * self.weight + self.bias
+
+
+def make_norm(kind: str, dim: int) -> nn.Module:
+    """The norm layer ``NNTransformerParams.norm`` names: ``RMSNorm`` for
+    ``"rms"``, ``DyT`` for ``"dyt"``."""
+    if kind == "rms":
+        return RMSNorm(dim)
+    if kind == "dyt":
+        return DyT(dim)
+    raise ValueError(f"norm must be 'rms' or 'dyt', got {kind!r}")
 
 
 class RoPE(nn.Module):
@@ -511,7 +548,9 @@ class MultiHeadCausalAttention(nn.Module):
 
 
 class TransformerBlock(nn.Module):
-    """Pre-norm decoder block: x = x + attn(RMSNorm(x)); x = x + ffn(RMSNorm(x)).
+    """Pre-norm decoder block: x = x + attn(norm1(x)); x = x + ffn(norm2(x)).
+
+    ``norm1`` and ``norm2`` are ``RMSNorm``, or ``DyT`` with ``norm="dyt"``.
 
     Pre-norm (norm before each sub-layer) is the modern default — it
     stabilizes deep stacks without warmup tricks.
@@ -531,11 +570,12 @@ class TransformerBlock(nn.Module):
         qk_norm: bool = False,
         attn_gate: str = "none",
         n_kv_heads: Optional[int] = None,
+        norm: str = "rms",
     ):
         super().__init__()
         if d_model % n_heads != 0:
             raise ValueError(f"d_model={d_model} must be divisible by n_heads={n_heads}")
-        self.norm1 = RMSNorm(d_model)
+        self.norm1 = make_norm(norm, d_model)
         self.attn = MultiHeadCausalAttention(
             d_model=d_model,
             n_heads=n_heads,
@@ -547,7 +587,7 @@ class TransformerBlock(nn.Module):
             attn_gate=attn_gate,
             n_kv_heads=n_kv_heads,
         )
-        self.norm2 = RMSNorm(d_model)
+        self.norm2 = make_norm(norm, d_model)
         self.ffn = SwiGLU(d_model=d_model, ffn_mult=ffn_mult)
         self.resid_dropout = resid_dropout
 

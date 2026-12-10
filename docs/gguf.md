@@ -103,6 +103,7 @@ option. Save such a model with `NNModel.save_pretrained` instead:
 - `causal=False` (a bidirectional net).
 - `qk_norm=True` (no QK-norm tensors).
 - `attn_gate="elementwise"` or `"headwise"` (no attention-gate tensor).
+- `norm="dyt"` (llama.cpp applies RMSNorm; there is no DyT `alpha` or `bias` tensor).
 
 An untied copy of a tied net holds both of its weights, so its file computes
 what the net computes. Copy in the weights the net's forward reads (a

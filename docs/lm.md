@@ -17,7 +17,7 @@ training is out of scope.
 | Symbol | Notes |
 |---|---|
 | `nnx.Nets.TRANSFORMER` | Enum variant; dispatches to `TransformerNN` via `NNModelParams.net`. |
-| `nnx.TransformerNN` | `nn.Module` — decoder-only stack: token embed + N blocks + final RMSNorm + tied LM head. |
+| `nnx.TransformerNN` | `nn.Module` — decoder-only stack: token embed + N blocks + final RMSNorm (or DyT) + tied LM head. |
 | `nnx.StaticKVCache` | Preallocated KV cache: `StaticKVCache(capacity)` passed as `past_kvs` to `TransformerNN.forward_with_cache` is written in place; `.length`, `.reset()`. `generate`, `generate_ids` and `sample` use one for a built-in `TransformerNN`. |
 | `nnx.NNTransformerParams` | Frozen dataclass (subclass of `NNParams`) — `vocab_size`, `n_layers`, `n_heads`, `d_model`, `ffn_mult`, `max_seq_len`, `rope_base`, `tie_embeddings`, `attn_dropout`, `resid_dropout`, `causal`, `qk_norm`, `attn_gate`, `n_kv_heads`. Every optional field omits itself from `state()` when at its default. Construction validates the integer counts and head width; see the rules in [§3](#3-quickstart). |
 | `nnx.NNTokenizerParams` | Wraps `tokenizers.Tokenizer`; `state()` returns `{"path": "<tokenizer.json>"}`. Available when `thekaveh-nnx[lm]` is installed. |
@@ -542,6 +542,16 @@ offline.
       `d_model + 2 * k * head_dim` output rows. GGUF export writes
       `head_count_kv = k`, and the Hugging Face Llama export writes
       `num_key_value_heads = k`. `PrefixTuner` refuses it.
+    - `norm="dyt"` (builder: `.norm("dyt")`) replaces each block's two
+      RMSNorms and the output RMSNorm with Dynamic Tanh,
+      `weight * tanh(alpha * x) + bias` ("Transformers without
+      Normalization", CVPR 2025). `alpha` is one learnable scalar per
+      layer and starts at 0.5, the reference implementation's default.
+      At NNx's toy scale DyT learned more slowly than RMSNorm in the
+      roadmap study (val NLL 2.76 against 1.63 after 36 updates; 1.98
+      with a starting alpha of 2.0), so compare it against RMSNorm on
+      your own task. QK-norm (`qk_norm=True`) stays an RMSNorm. GGUF and
+      Hugging Face Llama exports refuse it.
 - **Left-padded batches** — `TransformerNN.forward_with_cache(tokens, past_kvs,
   attention_mask=mask)` runs prompts of different lengths in one batch. Pad
   each prompt on the left; `mask` is a `(batch, cached + new)` bool tensor,

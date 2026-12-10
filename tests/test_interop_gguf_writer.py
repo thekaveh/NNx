@@ -1161,7 +1161,7 @@ def test_an_untied_parametrized_head_or_embedding_still_exports_its_weight(tmp_p
         np.testing.assert_array_equal(stored[name].reshape(expected.shape), expected)
 
 
-_GGUF_REFUSED_OPTIONS = [("causal", False), ("qk_norm", True), ("attn_gate", "elementwise")]
+_GGUF_REFUSED_OPTIONS = [("causal", False), ("qk_norm", True), ("attn_gate", "elementwise"), ("norm", "dyt")]
 
 
 @pytest.mark.parametrize(("option", "value"), _GGUF_REFUSED_OPTIONS)

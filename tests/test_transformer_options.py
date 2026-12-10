@@ -30,7 +30,13 @@ from nnx import (
     PrefixTuner,
     TransformerNN,
 )
-from nnx.nn.net.transformer_layers import MultiHeadCausalAttention, apply_rotary
+from nnx.nn.net.transformer_layers import (
+    DYT_ALPHA_INIT,
+    DyT,
+    MultiHeadCausalAttention,
+    RMSNorm,
+    apply_rotary,
+)
 
 PINNED_DEFAULT_RUN_ID = "2d3da00e676b666e759ffecc3f28693f"  # computed at 747ac31, before any architecture option
 
@@ -397,3 +403,70 @@ def test_grouped_query_attention_caches_the_key_value_heads():
         wrong = [(torch.zeros(1, 4, 1, 8), torch.zeros(1, 4, 1, 8)) for _ in range(2)]
         with pytest.raises(ValueError, match=re.escape("past_kvs layer 0 head count must be 2, got 4")):
             net.forward_with_cache(tokens[:, :1], past_kvs=wrong)
+
+
+# ---------------- norm (FEAT-172) ----------------
+
+
+def test_norm_is_omitted_from_state_at_its_default_and_round_trips():
+    assert "norm" not in _params().state()
+    dyt = _params(norm="dyt")
+    assert dyt.state()["norm"] == "dyt"
+    assert NNTransformerParams.from_state(dyt.state()) == dyt
+
+
+@pytest.mark.parametrize("kind", ["layer", "RMS", None, 1])
+def test_norm_must_be_a_known_kind(kind):
+    with pytest.raises(ValueError, match="NNTransformerParams.norm must be one of"):
+        _params(norm=kind)
+
+
+def test_dyt_replaces_every_block_and_output_norm():
+    net = TransformerNN(_params(norm="dyt", qk_norm=True))
+    norms = [net.blocks[0].norm1, net.blocks[0].norm2, net.blocks[1].norm1, net.blocks[1].norm2, net.norm_out]
+    assert all(type(m) is DyT for m in norms)
+    assert all(m.alpha.item() == DYT_ALPHA_INIT == 0.5 for m in norms)
+    assert type(net.blocks[0].attn.q_norm) is RMSNorm  # QK-norm stays an RMSNorm over each head
+    assert {"blocks.0.norm1.alpha", "blocks.0.norm1.weight", "blocks.0.norm1.bias"} <= set(net.state_dict())
+
+
+def test_dyt_computes_weight_times_tanh_of_alpha_x_plus_bias():
+    torch.manual_seed(0)
+    norm = DyT(8, alpha_init=0.7)
+    with torch.no_grad():
+        norm.weight.uniform_(0.5, 1.5)
+        norm.bias.uniform_(-0.5, 0.5)
+    x = torch.randn(2, 3, 8)
+    torch.testing.assert_close(norm(x), norm.weight * torch.tanh(0.7 * x) + norm.bias)
+    assert norm.half()(x.half()).dtype == torch.float16
+
+
+def test_a_trained_dyt_alpha_survives_a_checkpoint_reload(tmp_path):
+    model = NNModel(net_params=_params(norm="dyt"), params=_model_params())
+    with torch.no_grad():
+        for module in model.net.modules():
+            if isinstance(module, DyT):
+                module.alpha.fill_(2.0)
+    path = tmp_path / "dyt.ckpt"
+    NNCheckpoint(
+        idp=None, model_params=model.params, net_params=model.net_params, net_state=model.net.state_dict()
+    ).to_file(str(path))
+    loaded = NNCheckpoint.from_file(str(path))
+    assert loaded is not None
+    restored = NNModel.from_checkpoint(loaded)
+    assert restored.net_params.norm == "dyt"
+    assert [m.alpha.item() for m in restored.net.modules() if isinstance(m, DyT)] == [2.0] * 5
+
+
+def test_dyt_cached_decoding_matches_the_full_forward():
+    torch.manual_seed(0)
+    net = TransformerNN(_params(norm="dyt")).eval()
+    tokens = torch.tensor([[3, 1, 4, 1, 5, 9, 2, 6]])
+    with torch.no_grad():
+        full = net(tokens)
+        logits, cache = net.forward_with_cache(tokens[:, :5])
+        steps = [logits]
+        for i in range(5, 8):
+            logits, cache = net.forward_with_cache(tokens[:, i : i + 1], past_kvs=cache)
+            steps.append(logits)
+    torch.testing.assert_close(torch.cat(steps, dim=1), full, rtol=1e-5, atol=1e-5)

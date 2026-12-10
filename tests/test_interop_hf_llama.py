@@ -211,7 +211,7 @@ def test_transformers_computes_a_grouped_query_networks_logits(tmp_path, n_kv_he
         torch.testing.assert_close(hf(ids).logits, net(ids), atol=1e-4, rtol=1e-4)
 
 
-_HF_REFUSED_OPTIONS = [("causal", False), ("qk_norm", True), ("attn_gate", "elementwise")]
+_HF_REFUSED_OPTIONS = [("causal", False), ("qk_norm", True), ("attn_gate", "elementwise"), ("norm", "dyt")]
 
 
 @pytest.mark.parametrize(("option", "value"), _HF_REFUSED_OPTIONS)

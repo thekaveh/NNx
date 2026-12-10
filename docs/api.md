@@ -11789,7 +11789,7 @@ Raises:
 #### `nnx.nn.params.nn_transformer_params.NNTransformerParams`
 
 ```python
-class nnx.nn.params.nn_transformer_params.NNTransformerParams(*, dropout_prob: 'float', n_heads: 'Optional[int]' = None, activation: 'Optional[Activations]' = leaky_relu, activations: 'Optional[list[Activations]]' = None, dropout_probs: 'Optional[list[float]]' = None, input_dim: 'int', output_dim: 'int', hidden_dims: 'Optional[list[int]]' = None, vocab_size: 'int', n_layers: 'int', d_model: 'int', max_seq_len: 'int', ffn_mult: 'int' = 4, rope_base: 'float' = 10000.0, tie_embeddings: 'bool' = True, attn_dropout: 'float' = 0.0, resid_dropout: 'float' = 0.0, causal: 'bool' = True, qk_norm: 'bool' = False, attn_gate: "Literal['none', 'elementwise', 'headwise']" = 'none', n_kv_heads: 'Optional[int]' = None) -> 'None'
+class nnx.nn.params.nn_transformer_params.NNTransformerParams(*, dropout_prob: 'float', n_heads: 'Optional[int]' = None, activation: 'Optional[Activations]' = leaky_relu, activations: 'Optional[list[Activations]]' = None, dropout_probs: 'Optional[list[float]]' = None, input_dim: 'int', output_dim: 'int', hidden_dims: 'Optional[list[int]]' = None, vocab_size: 'int', n_layers: 'int', d_model: 'int', max_seq_len: 'int', ffn_mult: 'int' = 4, rope_base: 'float' = 10000.0, tie_embeddings: 'bool' = True, attn_dropout: 'float' = 0.0, resid_dropout: 'float' = 0.0, causal: 'bool' = True, qk_norm: 'bool' = False, attn_gate: "Literal['none', 'elementwise', 'headwise']" = 'none', n_kv_heads: 'Optional[int]' = None, norm: "Literal['rms', 'dyt']" = 'rms') -> 'None'
 ```
 
 Architecture of the decoder-only `TransformerNN`: vocabulary size, depth, width, attention heads and the maximum sequence length.
@@ -11996,6 +11996,14 @@ nnx.nn.params.nn_transformer_params_builder.NNTransformerParamsBuilder.kv_heads(
 ```
 
 Set the key/value head count for grouped-query attention (`n_kv_heads`); it must divide the `heads` of `.layers()`. `None` (or `n` equal to `heads`) is multi-head attention, the default. The fluent contract is "last call wins" — `.kv_heads(2)` followed by `.kv_heads(None)` leaves the dataclass at the default (which `state()` then omits).
+
+##### `nnx.nn.params.nn_transformer_params_builder.NNTransformerParamsBuilder.norm`
+
+```python
+nnx.nn.params.nn_transformer_params_builder.NNTransformerParamsBuilder.norm(self, kind: "Literal['rms', 'dyt']") -> 'NNTransformerParamsBuilder'
+```
+
+Choose the block and output normalization: `"rms"` (RMSNorm, the default) or `"dyt"` (Dynamic Tanh). The fluent contract is "last call wins" — `.norm("dyt")` followed by `.norm("rms")` leaves the dataclass at the default (which `state()` then omits).
 
 ##### `nnx.nn.params.nn_transformer_params_builder.NNTransformerParamsBuilder.build`
 

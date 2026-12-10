@@ -1,7 +1,7 @@
 """TransformerNN — decoder-only language model.
 
 Composes ``TransformerBlock``s with a token embedding at the front and
-a tied LM head at the back. RMSNorm output normalization sits between
+a tied LM head at the back. An output normalization (RMSNorm, or DyT with ``norm="dyt"``) sits between
 the last block and the LM head, matching the LLaMA family.
 
 Scope explicit: TinyStories-class single-GPU LM. The forward pass takes
@@ -20,10 +20,10 @@ from ..._artifacts import atomic_torch_save
 from ..params.nn_transformer_params import NNTransformerParams
 from .transformer_layers import (
     MultiHeadCausalAttention,
-    RMSNorm,
     StaticKVCache,
     TransformerBlock,
     _StaticKVLayer,
+    make_norm,
     padded_causal_mask,
 )
 
@@ -40,7 +40,7 @@ class TransformerNN(nn.Module):
 
     tok_embed: nn.Embedding
     blocks: nn.ModuleList
-    norm_out: RMSNorm
+    norm_out: nn.Module  # RMSNorm, or DyT with NNTransformerParams(norm="dyt")
     lm_head: nn.Linear
 
     def __init__(self, params: NNTransformerParams):
@@ -72,11 +72,12 @@ class TransformerNN(nn.Module):
                     qk_norm=params.qk_norm,
                     attn_gate=params.attn_gate,
                     n_kv_heads=params.n_kv_heads,
+                    norm=params.norm,
                 )
                 for _ in range(params.n_layers)
             ]
         )
-        self.norm_out = RMSNorm(params.d_model)
+        self.norm_out = make_norm(params.norm, params.d_model)
         # LM head: a no-bias Linear from d_model → vocab_size. When
         # tie_embeddings=True, we share the weight tensor with the
         # token embedding (parameter-shared, not just initialized to
