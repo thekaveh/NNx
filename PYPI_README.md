@@ -100,8 +100,8 @@ pip install "thekaveh-nnx[domains]"             # vision + graph + plots
 pip install "thekaveh-nnx[tensorboard]"         # TensorBoardCallback
 pip install "thekaveh-nnx[wandb]"               # WandbCallback
 pip install "thekaveh-nnx[mlflow]"              # MLflowLogger (mlflow-skinny)
-pip install "thekaveh-nnx[onnx]"                # NNModel.to_onnx (legacy exporter)
-pip install "thekaveh-nnx[onnx-dynamo]"         # NNModel.to_onnx(dynamo=True): adds onnxscript
+pip install "thekaveh-nnx[onnx]"                # NNModel.to_onnx (both exporters: onnx + onnxscript)
+pip install "thekaveh-nnx[onnx-dynamo]"         # same packages as [onnx]; kept for existing install lines
 pip install "thekaveh-nnx[onnx-runtime]"        # ONNX Runtime CPU execution: nnx.export_conformance parity profiles
 pip install "thekaveh-nnx[quantize]"            # nnx.quantize_int8 (torchao PTQ INT8)
 pip install "thekaveh-nnx[hub]"                 # safetensors checkpoints + HuggingFace Hub publish/load

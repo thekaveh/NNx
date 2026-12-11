@@ -230,7 +230,7 @@ The precision this model runs in on its current device: ``params.precision`` res
 ##### `nnx.nn.nn_model.NNModel.to_onnx`
 
 ```python
-nnx.nn.nn_model.NNModel.to_onnx(self, path: 'str', example_input: 'Union[torch.Tensor, tuple, np.ndarray]', input_names: 'Optional[list[str]]' = None, output_names: 'Optional[list[str]]' = None, dynamic_batch: 'bool' = True, opset_version: 'int' = 17, dynamo: 'bool' = False) -> 'str'
+nnx.nn.nn_model.NNModel.to_onnx(self, path: 'str', example_input: 'Union[torch.Tensor, tuple, np.ndarray]', input_names: 'Optional[list[str]]' = None, output_names: 'Optional[list[str]]' = None, dynamic_batch: 'bool' = True, opset_version: 'Optional[int]' = None, dynamo: 'Optional[bool]' = None) -> 'str'
 ```
 
 Export the underlying network to ONNX format.
@@ -246,23 +246,24 @@ Args:
     output_names: optional list of human-readable output port names.
     dynamic_batch: when True (default), marks dim 0 as dynamic so
         the exported model accepts any batch size at inference.
-    opset_version: ONNX opset to target. 17 is broadly supported
-        by current runtimes.
-    dynamo: when False (the default on every torch version), uses
-        PyTorch's legacy TorchScript-based exporter, which needs the
-        `onnx` package (`pip install thekaveh-nnx[onnx]`). NNx passes
-        ``dynamo`` to `torch.onnx.export` explicitly, so it keeps this
-        default although `torch.onnx.export` itself defaults to the
-        `torch.export`-based exporter from torch 2.9. From torch 2.8
-        the legacy path emits a ``DeprecationWarning`` ("You are
-        using the legacy TorchScript-based ONNX export"). When True,
-        uses the `torch.export`-based exporter (torch>=2.5; supports
-        >2 GB models via external data), which requires `onnxscript`
-        (`pip install thekaveh-nnx[onnx-dynamo]`). Executed ONNX
-        Runtime parity is tested for a 4-8-2 ``FeedFwdNN`` and one small
-        ``TransformerNN`` and ``ConvNN`` configuration under each exporter
-        (``nnx.export_conformance``); other configurations have no
-        executed-parity test.
+    opset_version: ONNX opset to target. None (default) asks the
+        TorchScript exporter for 17, which current runtimes broadly
+        support, and the `torch.export`-based exporter for 18, the
+        lowest opset it writes without converting the graph down.
+    dynamo: None (default) follows `torch.onnx.export`'s own
+        default: the `torch.export`-based exporter on torch>=2.9 and
+        the legacy TorchScript-based exporter on earlier torch.
+        True selects the `torch.export`-based exporter (torch>=2.5;
+        supports >2 GB models via external data, written to
+        ``<path>.data`` beside the file); False selects the
+        TorchScript-based one, which torch deprecates from 2.8 (it
+        emits a ``DeprecationWarning``). `pip install
+        thekaveh-nnx[onnx]` installs what both need (`onnx`, and
+        `onnxscript` for the `torch.export`-based exporter).
+        Executed ONNX Runtime parity is tested for a 4-8-2
+        ``FeedFwdNN`` and one small ``TransformerNN`` and ``ConvNN``
+        configuration under each exporter (``nnx.export_conformance``);
+        other configurations have no executed-parity test.
 
 Returns the path written. Network is put in eval mode for tracing.
 A network that declares ``onnx_export_unsupported`` (a graph
@@ -289,9 +290,9 @@ move. External data an earlier export wrote under another name is
 not removed.
 
 Raises:
-    ImportError: ``dynamo=False`` without the ``onnx`` package, or
-        ``dynamo=True`` without ``onnxscript``; the message names
-        the extra (``thekaveh-nnx[onnx]`` / ``[onnx-dynamo]``) and
+    ImportError: no ``onnx`` package, or the `torch.export`-based
+        exporter (``dynamo=True``, or the default on torch>=2.9)
+        without ``onnxscript``; the message names the extra and
         nothing is written.
     NotImplementedError: the network declares
         ``onnx_export_unsupported`` (a graph classifier); nothing is
