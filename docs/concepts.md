@@ -2811,11 +2811,23 @@ test probabilities ──► policy.apply(...) ──► AbstentionResult (accep
   `candidates=` for any other set. The selection records the labels, model
   id, field and calibrator it was tuned on, even when nothing is feasible.
 - **Choosing a threshold.** The selection picks the highest coverage whose
-  risk is at or below the ceiling, or returns `"no_feasible_policy"`. The
-  ceiling is **empirical**: it held on the validation split, which does not
+  risk is at or below the ceiling, or returns `"no_feasible_policy"`. With
+  the default `basis="empirical"` the ceiling is **empirical**: it held on
+  the validation split, which does not
   guarantee it anywhere else. Split ids are declared, not verified. Tune on
   rows used neither for training nor for fitting the calibrator (§18), or
   the risk is optimistic.
+- **Conformal risk control.** `select_threshold(...,
+  basis="conformal_risk_control")` reads `risk_ceiling` as a bound on the
+  joint risk `P(accepted and wrong)` of a new row, not on the selective
+  risk. It picks the highest coverage whose `(incorrect + 1) / (total + 1)`
+  on the tuning split is at or below the ceiling (Angelopoulos et al.,
+  "Conformal Risk Control", 2022). When the tuning rows and new rows are
+  exchangeable, the chosen policy's joint risk is at most the ceiling on
+  average over tuning draws; one draw can exceed it. A ceiling below
+  `1 / (total + 1)` has no feasible policy. The selection records `basis`;
+  the policy it holds is an ordinary policy. Conformal prediction sets
+  (§30) give the matching guarantee for label sets.
 - **Risk-coverage curve.** `risk_coverage_curve` lists the candidates in
   ascending order. It reads bare probabilities, or a prediction's own
   `decoded` classes as `select_threshold` does (a `CalibratedPrediction`

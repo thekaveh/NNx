@@ -7660,7 +7660,7 @@ The aggregated report over every chunk added so far.
 #### `nnx.abstention.select_threshold`
 
 ```python
-nnx.abstention.select_threshold(source: 'Any', targets: 'Any', *, kind: 'str', risk_ceiling: 'float', split_id: 'str', test_split_id: 'str', labels: 'Optional[Sequence[str]]' = None, model_id: 'Optional[str]' = None, input_field: 'Optional[str]' = None, calibrator_id: 'Optional[str]' = None, sample_ids: 'Any' = None, candidates: 'Optional[Iterable[float]]' = None) -> 'ThresholdSelection'
+nnx.abstention.select_threshold(source: 'Any', targets: 'Any', *, kind: 'str', risk_ceiling: 'float', split_id: 'str', test_split_id: 'str', labels: 'Optional[Sequence[str]]' = None, model_id: 'Optional[str]' = None, input_field: 'Optional[str]' = None, calibrator_id: 'Optional[str]' = None, sample_ids: 'Any' = None, candidates: 'Optional[Iterable[float]]' = None, basis: 'str' = 'empirical') -> 'ThresholdSelection'
 ```
 
 Choose a ``kind`` threshold on the validation split ``split_id``.
@@ -7681,8 +7681,16 @@ higher, more conservative threshold.
 Nothing feasible gives ``status="no_feasible_policy"``. A ``split_id``
 equal to ``test_split_id`` is refused: tuning on the test split would
 leak it; so is a calibrated view's own calibration split, where its
-temperature was fitted. The ceiling is empirical — met on this split, not
-guaranteed.
+temperature was fitted. With ``basis="empirical"`` (the default) the
+ceiling is the selective risk met on this split, not guaranteed
+elsewhere. With ``basis="conformal_risk_control"`` a candidate is
+feasible when ``(incorrect + 1) / (total + 1) <= risk_ceiling`` (exact
+arithmetic):
+if the tuning rows and new rows are exchangeable, the chosen policy's
+joint risk ``P(accepted and wrong)`` on a new row is at most the
+ceiling in expectation over tuning draws (Angelopoulos et al.,
+"Conformal Risk Control", 2022, Theorem 1). A ceiling below
+``1 / (total + 1)`` has no feasible policy.
 
 ``test_split_id`` is required: the held-out test split, which must differ
 from ``split_id``. ``None`` is refused.
@@ -7703,8 +7711,11 @@ The outcome of `select_threshold`.
 ``status`` is ``"ok"`` with the chosen ``policy`` or
 ``"no_feasible_policy"`` with ``policy=None``. ``points`` lists every
 candidate threshold with its counts, coverage and risk, then the
-accept-none endpoint. ``basis`` is ``"empirical"``: the ceiling was met
-on ``split_id``, which does not guarantee it anywhere else.
+accept-none endpoint. ``basis`` is ``"empirical"`` (the selective risk
+met the ceiling on ``split_id``, which does not guarantee it anywhere
+else) or ``"conformal_risk_control"`` (``(incorrect + 1) / (total + 1)``
+met it, which bounds ``P(accepted and wrong)`` on new exchangeable rows
+in expectation).
 ``labels``, ``model_id``, ``input_field`` and ``calibrator_id`` record
 what was tuned on — a chosen policy carries the same — so even a
 ``"no_feasible_policy"`` selection says which model and view failed.

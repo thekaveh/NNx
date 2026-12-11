@@ -60,7 +60,9 @@ row, and the selective ``risk = incorrect_accepted / accepted`` over the
 accepted rows only. With nothing accepted, risk is **unavailable** (status
 ``"no_accepted"``), never 0. :func:`select_threshold` tunes a threshold on a
 named validation split — never the test split — against a risk ceiling that
-is **empirical** (measured on that split, not guaranteed elsewhere). The
+is **empirical** by default (measured on that split, not guaranteed
+elsewhere); ``basis="conformal_risk_control"`` bounds ``P(accepted and
+wrong)`` on new rows instead, in expectation. The
 risk-coverage curve ends in an **accept-none** endpoint (coverage 0, risk
 unavailable) that exists only on the curve: it is not a deployable
 threshold, and a policy cannot hold or load it.
@@ -70,6 +72,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from itertools import pairwise
 from types import MappingProxyType
 from typing import Any, Optional, cast
@@ -96,6 +99,7 @@ from ._probability import (
 from ._validation import checked, require_count, require_finite_real, required_id
 
 __all__ = [
+    "BASES",
     "FORMAT",
     "INPUT_FIELDS",
     "MAX_DEFAULT_CANDIDATES",
@@ -126,6 +130,10 @@ REASONS: Mapping[str, str] = MappingProxyType(
     {"max_probability": "below_probability_threshold", "margin": "small_margin", "set_size": "conformal_set_size"}
 )
 """The reason an abstained row carries, per policy kind (read-only)."""
+
+BASES = ("empirical", "conformal_risk_control")
+"""How :func:`select_threshold` reads ``risk_ceiling``: the selective risk met on the tuning split, or the
+conformal risk-control bound on ``P(accepted and wrong)`` (Angelopoulos et al. 2022)."""
 
 MAX_DEFAULT_CANDIDATES = 1001
 """The most default candidate thresholds: every distinct score up to this
@@ -1198,12 +1206,29 @@ class CurvePoint(_Counted):
         }
 
 
-def _best(points: Sequence[CurvePoint], ceiling: float) -> Optional[CurvePoint]:
-    """The feasible point (deployable, some row accepted, risk within the
-    ceiling) with the highest coverage. Equal coverage means the same
-    accepted set, hence the same risk; the higher, more conservative
-    threshold then wins."""
-    feasible = [p for p in points if p.deployable and p.risk is not None and p.risk <= ceiling]
+def _basis(value: Any) -> str:
+    if value not in BASES:
+        raise AbstentionError(f"basis must be one of {BASES}, got {value!r}")
+    return value
+
+
+def _feasible(point: CurvePoint, ceiling: float, basis: str) -> bool:
+    """Whether a deployable point that accepts some row meets ``ceiling``:
+    its selective risk (``"empirical"``), or the conformal risk-control bound
+    ``(incorrect + 1) / (total + 1) <= ceiling`` in exact arithmetic
+    (``"conformal_risk_control"``)."""
+    if not point.deployable or point.risk is None:
+        return False
+    if basis == "empirical":
+        return point.risk <= ceiling
+    return Fraction(point.incorrect + 1, point.total + 1) <= Fraction(repr(ceiling))
+
+
+def _best(points: Sequence[CurvePoint], ceiling: float, basis: str = "empirical") -> Optional[CurvePoint]:
+    """The feasible point (see :func:`_feasible`) with the highest coverage.
+    Equal coverage means the same accepted set, hence the same risk; the
+    higher, more conservative threshold then wins."""
+    feasible = [p for p in points if _feasible(p, ceiling, basis)]
     return max(feasible, key=lambda p: (p.accepted, p.threshold), default=None)
 
 
@@ -1334,8 +1359,11 @@ class ThresholdSelection(JsonArtifact):
     ``status`` is ``"ok"`` with the chosen ``policy`` or
     ``"no_feasible_policy"`` with ``policy=None``. ``points`` lists every
     candidate threshold with its counts, coverage and risk, then the
-    accept-none endpoint. ``basis`` is ``"empirical"``: the ceiling was met
-    on ``split_id``, which does not guarantee it anywhere else.
+    accept-none endpoint. ``basis`` is ``"empirical"`` (the selective risk
+    met the ceiling on ``split_id``, which does not guarantee it anywhere
+    else) or ``"conformal_risk_control"`` (``(incorrect + 1) / (total + 1)``
+    met it, which bounds ``P(accepted and wrong)`` on new exchangeable rows
+    in expectation).
     ``labels``, ``model_id``, ``input_field`` and ``calibrator_id`` record
     what was tuned on — a chosen policy carries the same — so even a
     ``"no_feasible_policy"`` selection says which model and view failed.
@@ -1375,8 +1403,7 @@ class ThresholdSelection(JsonArtifact):
         object.__setattr__(self, "kind", _score_kind(self.kind))
         object.__setattr__(self, "risk_ceiling", _unit(self.risk_ceiling, "risk_ceiling"))
         object.__setattr__(self, "split_id", _check_tuning_split(self.split_id, self.test_split_id))
-        if self.basis != "empirical":
-            raise AbstentionError(f"a selection's basis is 'empirical', got {self.basis!r}")
+        object.__setattr__(self, "basis", _basis(self.basis))
         points = tuple(self.points)
         if not points or not all(isinstance(p, CurvePoint) for p in points):
             raise AbstentionError("a selection's points are CurvePoints")
@@ -1397,7 +1424,7 @@ class ThresholdSelection(JsonArtifact):
                 "a selection's points"
             )
         object.__setattr__(self, "points", points)
-        best = _best(points, self.risk_ceiling)
+        best = _best(points, self.risk_ceiling, self.basis)
         if (best is None) != (self.policy is None) or (
             self.policy is not None
             and (
@@ -1417,8 +1444,13 @@ class ThresholdSelection(JsonArtifact):
     def require(self) -> AbstentionPolicy:
         """The chosen policy, or :class:`AbstentionError`."""
         if self.policy is None:
+            bound = (
+                f"risk <= {self.risk_ceiling}"
+                if self.basis == "empirical"
+                else f"the conformal risk-control bound (incorrect + 1) / (total + 1) <= {self.risk_ceiling}"
+            )
             raise AbstentionError(
-                f"no feasible policy: no {self.kind} threshold reaches risk <= {self.risk_ceiling} on split "
+                f"no feasible policy: no {self.kind} threshold reaches {bound} on split "
                 f"{self.split_id!r} with any accepted row"
             )
         return self.policy
@@ -1510,6 +1542,7 @@ def select_threshold(
     calibrator_id: Optional[str] = None,
     sample_ids: Any = None,
     candidates: Optional[Iterable[float]] = None,
+    basis: str = "empirical",
 ) -> ThresholdSelection:
     """Choose a ``kind`` threshold on the validation split ``split_id``.
 
@@ -1526,8 +1559,16 @@ def select_threshold(
     Nothing feasible gives ``status="no_feasible_policy"``. A ``split_id``
     equal to ``test_split_id`` is refused: tuning on the test split would
     leak it; so is a calibrated view's own calibration split, where its
-    temperature was fitted. The ceiling is empirical — met on this split, not
-    guaranteed.
+    temperature was fitted. With ``basis="empirical"`` (the default) the
+    ceiling is the selective risk met on this split, not guaranteed
+    elsewhere. With ``basis="conformal_risk_control"`` a candidate is
+    feasible when ``(incorrect + 1) / (total + 1) <= risk_ceiling`` (exact
+    arithmetic):
+    if the tuning rows and new rows are exchangeable, the chosen policy's
+    joint risk ``P(accepted and wrong)`` on a new row is at most the
+    ceiling in expectation over tuning draws (Angelopoulos et al.,
+    "Conformal Risk Control", 2022, Theorem 1). A ceiling below
+    ``1 / (total + 1)`` has no feasible policy.
 
     ``test_split_id`` is required: the held-out test split, which must differ
     from ``split_id``. ``None`` is refused.
@@ -1540,6 +1581,7 @@ def select_threshold(
     _check_not_calibration_split(source, tuning)
     policy_kind = _score_kind(kind)
     ceiling = _unit(risk_ceiling, "risk_ceiling")
+    selection_basis = _basis(basis)
     declared = _declared(
         source,
         labels=labels,
@@ -1553,7 +1595,7 @@ def select_threshold(
     if p.shape[0] == 0:  # a threshold tuned on no rows would read as "no feasible policy"
         raise AbstentionError(f"select_threshold needs at least one tuning row on split {tuning!r}, got none")
     points = _points(p, decoded, targets, policy_kind, candidates)
-    best = _best(points, ceiling)
+    best = _best(points, ceiling, selection_basis)
     policy = None
     if best is not None:
         policy = AbstentionPolicy(
@@ -1577,6 +1619,7 @@ def select_threshold(
         input_field=declared.input_field,
         calibrator_id=declared.calibrator_id,
         test_split_id=test_split_id,
+        basis=selection_basis,
         calibration_override=declared.override,
     )
 
