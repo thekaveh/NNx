@@ -292,6 +292,20 @@ A release whose tag exists can be finished after a failure without a new release
 
 `tests/test_release_finalize.py` simulates these paths against a local history and a stand-in `gh`. Only a real release shows that GitHub behaves as simulated.
 
+### 7.3. Before 1.0: the package name
+
+NNx installs as `thekaveh-nnx` and imports as `nnx`. The import name is also
+used by an unrelated PyPI package (`nnx`, from Flax NNX's prototype), and
+"NNX" in search results means Google's Flax NNX. #1258 decided to keep both
+names until 1.0. Before the `1.0.0` release PR is merged, re-check:
+
+1. Monthly downloads of `thekaveh-nnx` (pypistats.org).
+2. Issues reporting a clash with the PyPI `nnx` package, or time lost to
+   confusion with Flax NNX.
+
+If item 2 lists any issue, rename the import before 1.0 as option B of #1258
+describes. Otherwise record the numbers in a comment on #1258 and keep the names.
+
 ## 8. Things we won't merge
 
 - Changes that break on-disk format compatibility without a versioned reader.
