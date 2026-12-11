@@ -4888,6 +4888,7 @@ notebook = [
 ]
 onnx = [
     { name = "onnx" },
+    { name = "onnxscript" },
 ]
 onnx-dynamo = [
     { name = "onnx" },
@@ -4959,6 +4960,7 @@ requires-dist = [
     { name = "onnx", marker = "extra == 'onnx-runtime'", specifier = ">=1.15" },
     { name = "onnxruntime", marker = "extra == 'dev'", specifier = ">=1.17" },
     { name = "onnxruntime", marker = "extra == 'onnx-runtime'", specifier = ">=1.18" },
+    { name = "onnxscript", marker = "extra == 'onnx'", specifier = ">=0.1" },
     { name = "onnxscript", marker = "extra == 'onnx-dynamo'", specifier = ">=0.1" },
     { name = "optuna", marker = "extra == 'optuna'", specifier = ">=4.0,<6" },
     { name = "pandas", specifier = ">=2.0" },

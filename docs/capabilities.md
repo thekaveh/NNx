@@ -209,13 +209,13 @@ clipping.
 - **Decoding order.** `LogitsChain.builder()` sorts logit processors into the
   canonical order. `OrderedLogitsPipeline` runs stages exactly as declared,
   through `generate(logits_pipeline=...)`.
-- **ONNX export.** `NNModel.to_onnx(path, example_input)` uses PyTorch's
-  legacy TorchScript-based exporter by default (`dynamo=False`), which needs
-  the `onnx` extra. NNx keeps this default on every torch version, although
-  `torch.onnx.export` itself defaults to the `torch.export`-based exporter
-  from torch 2.9, and from torch 2.8 the legacy path emits a
-  `DeprecationWarning`. `dynamo=True` uses the `torch.export`-based
-  exporter, which also needs `onnxscript` (`onnx-dynamo` extra).
+- **ONNX export.** `NNModel.to_onnx(path, example_input)` follows
+  `torch.onnx.export`'s default exporter: the `torch.export`-based one on
+  torch 2.9 and later (its weights go to `<path>.data` beside the file), the
+  legacy TorchScript-based one on earlier torch. `dynamo=True` or
+  `dynamo=False` selects one; torch deprecates the TorchScript-based exporter
+  from 2.8. The `onnx` extra installs what both need (`onnx` and
+  `onnxscript`).
   `nnx.export_conformance` checks numerical parity in ONNX Runtime
   (`onnx-runtime` extra) for a 4-8-2 `FeedFwdNN` and one small `TransformerNN` and `ConvNN`
   configuration under each exporter; other configurations have no

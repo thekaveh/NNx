@@ -100,7 +100,7 @@ def _skip_if_dynamo_dispatch_error(exc: BaseException) -> None:
     re-raise.
 
     The dynamo ONNX exporter (``torch.onnx.export(..., dynamo=True)``) is
-    opt-in (NNx defaults to the legacy TorchScript path) and its op
+    the default of ``NNModel.to_onnx`` (torch's own default exporter) and its op
     coverage depends on which ONNX functions the installed ``onnxscript``
     registers for the ATen / prims ops the current torch version's
     decomposition table emits. Newer torch releases occasionally emit

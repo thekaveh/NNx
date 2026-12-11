@@ -31,7 +31,7 @@ from .._artifacts import file_digest, parse_json
 from .._confusion import ConfusionCounts, LabelCounts, label_counts, label_kind, record_scores
 from .._json_depth import MAX_JSON_DEPTH
 from .._metrics import _resolve_metric_with_provenance, _resolve_scheduler_metric, classification_edp
-from .._onnx import example_inputs, export_accepts_dynamo, export_kwargs
+from .._onnx import example_inputs, export_accepts_dynamo, export_default_is_dynamo, export_kwargs
 from .._optional import require, require_onnx, require_onnxscript
 from .._reparameterization import UNNAMED, legacy_reparameterized_paths, qualified_name
 from .._scheduler_clock import (
@@ -4448,8 +4448,8 @@ class NNModel(_HubMixinBase):
         input_names: Optional[list[str]] = None,
         output_names: Optional[list[str]] = None,
         dynamic_batch: bool = True,
-        opset_version: int = 17,
-        dynamo: bool = False,
+        opset_version: Optional[int] = None,
+        dynamo: Optional[bool] = None,
     ) -> str:
         """Export the underlying network to ONNX format.
 
@@ -4461,23 +4461,24 @@ class NNModel(_HubMixinBase):
             output_names: optional list of human-readable output port names.
             dynamic_batch: when True (default), marks dim 0 as dynamic so
                 the exported model accepts any batch size at inference.
-            opset_version: ONNX opset to target. 17 is broadly supported
-                by current runtimes.
-            dynamo: when False (the default on every torch version), uses
-                PyTorch's legacy TorchScript-based exporter, which needs the
-                `onnx` package (`pip install thekaveh-nnx[onnx]`). NNx passes
-                ``dynamo`` to `torch.onnx.export` explicitly, so it keeps this
-                default although `torch.onnx.export` itself defaults to the
-                `torch.export`-based exporter from torch 2.9. From torch 2.8
-                the legacy path emits a ``DeprecationWarning`` ("You are
-                using the legacy TorchScript-based ONNX export"). When True,
-                uses the `torch.export`-based exporter (torch>=2.5; supports
-                >2 GB models via external data), which requires `onnxscript`
-                (`pip install thekaveh-nnx[onnx-dynamo]`). Executed ONNX
-                Runtime parity is tested for a 4-8-2 ``FeedFwdNN`` and one small
-                ``TransformerNN`` and ``ConvNN`` configuration under each exporter
-                (``nnx.export_conformance``); other configurations have no
-                executed-parity test.
+            opset_version: ONNX opset to target. None (default) asks the
+                TorchScript exporter for 17, which current runtimes broadly
+                support, and the `torch.export`-based exporter for 18, the
+                lowest opset it writes without converting the graph down.
+            dynamo: None (default) follows `torch.onnx.export`'s own
+                default: the `torch.export`-based exporter on torch>=2.9 and
+                the legacy TorchScript-based exporter on earlier torch.
+                True selects the `torch.export`-based exporter (torch>=2.5;
+                supports >2 GB models via external data, written to
+                ``<path>.data`` beside the file); False selects the
+                TorchScript-based one, which torch deprecates from 2.8 (it
+                emits a ``DeprecationWarning``). `pip install
+                thekaveh-nnx[onnx]` installs what both need (`onnx`, and
+                `onnxscript` for the `torch.export`-based exporter).
+                Executed ONNX Runtime parity is tested for a 4-8-2
+                ``FeedFwdNN`` and one small ``TransformerNN`` and ``ConvNN``
+                configuration under each exporter (``nnx.export_conformance``);
+                other configurations have no executed-parity test.
 
         Returns the path written. Network is put in eval mode for tracing.
         A network that declares ``onnx_export_unsupported`` (a graph
@@ -4504,9 +4505,9 @@ class NNModel(_HubMixinBase):
         not removed.
 
         Raises:
-            ImportError: ``dynamo=False`` without the ``onnx`` package, or
-                ``dynamo=True`` without ``onnxscript``; the message names
-                the extra (``thekaveh-nnx[onnx]`` / ``[onnx-dynamo]``) and
+            ImportError: no ``onnx`` package, or the `torch.export`-based
+                exporter (``dynamo=True``, or the default on torch>=2.9)
+                without ``onnxscript``; the message names the extra and
                 nothing is written.
             NotImplementedError: the network declares
                 ``onnx_export_unsupported`` (a graph classifier); nothing is
@@ -4524,16 +4525,26 @@ class NNModel(_HubMixinBase):
                 "to_onnx() passes positional tensor inputs only; export a keyword-input module through a wrapper "
                 "module whose forward takes them positionally"
             )
+        follows_torch = dynamo is None
+        if dynamo is None:
+            # Follow torch.onnx.export's own default: the torch.export-based exporter from torch 2.9, the
+            # TorchScript one before it (torch 2.4 has no `dynamo` argument).
+            dynamo = export_default_is_dynamo()
+        if opset_version is None:
+            # The torch.export-based exporter writes opset 18 or later; asked for 17 it converts the graph down,
+            # and a graph the converter cannot convert (a TransformerNN) silently stays at 18.
+            opset_version = 18 if dynamo else 17
+        # Without `onnx` torch raises an error naming no extra: refuse first, with an ImportError that does.
+        require_onnx(f"to_onnx(dynamo={dynamo})")
         if dynamo:
-            # Lazy-import: keep `onnxscript` out of NNx's required deps so a plain
-            # `pip install thekaveh-nnx[onnx]` (the legacy path) still works. A missing
-            # one names the onnx-dynamo extra instead of letting torch surface a less
-            # actionable failure.
-            require_onnxscript("to_onnx(dynamo=True)")
-        else:
-            # Without `onnx` torch's legacy exporter raises a RuntimeError
-            # naming no extra: refuse first, with an ImportError that does.
-            require_onnx("to_onnx(dynamo=False)")
+            # `onnxscript` stays out of NNx's required deps: a missing one names the onnx-dynamo extra
+            # instead of letting torch surface a less actionable failure.
+            require_onnxscript(
+                "to_onnx() (torch.onnx.export's default exporter on torch>=2.9 is the torch.export-based one; "
+                "pass dynamo=False for the TorchScript one)"
+                if follows_torch
+                else "to_onnx(dynamo=True)"
+            )
 
         example_input = example_inputs(example_input, net=self.net, device=self.device)
 
@@ -4574,10 +4585,8 @@ class NNModel(_HubMixinBase):
         training_modes = _capture_training_modes(self.net)
         self.net.eval()
         unread: list[str] = []
-        # torch>=2.9 defaults torch.onnx.export to the dynamo-based exporter,
-        # which requires `onnxscript`. We pass `dynamo` through explicitly so
-        # the default (False) keeps the legacy tracing path regardless of
-        # the installed torch version — plain `pip install onnx` is enough.
+        # `dynamo` is resolved above and passed explicitly (except on torch 2.4, which has no such argument),
+        # so the exporter chosen above is the one torch runs.
         try:
             try:
                 if dynamo and not export_accepts_dynamo():
