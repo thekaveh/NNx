@@ -237,6 +237,7 @@ def test_abstention_api_is_public_and_complete():
         "FORMAT",
         "POLICY_KINDS",
         "REASONS",
+        "BASES",
         "INPUT_FIELDS",
     }
     assert expected <= set(abstention.__all__)
