@@ -210,6 +210,12 @@ def test_calibration_api_is_public_and_complete():
         "CalibrationMismatchError",
         "DEFAULT_EPSILON",
         "FORMAT",
+        "fit_vector_scaling",
+        "fit_matrix_scaling",
+        "ScalingCalibrator",
+        "ScalingFit",
+        "adaptive_ece",
+        "SCALING_KINDS",
     }
     assert expected <= set(calibration.__all__)
     assert all(getattr(calibration, name, None) is not None for name in calibration.__all__)

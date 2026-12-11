@@ -2597,7 +2597,8 @@ The job is neither `LogitsChainBuilder` (a mutable builder of decoding processor
 A classifier's softmax probabilities are often over- or under-confident.
 `nnx.calibration` fits a **scalar temperature** `T > 0` on a calibration
 split and serves `softmax(logits / T)`. The argmax never changes, only the
-confidence. It is a fitted artifact bound to one model and label order.
+confidence. Vector and matrix scaling fit more parameters and can change it.
+It is a fitted artifact bound to one model and label order.
 
 It is not the generation temperature of `GenerativeNNModel.generate` /
 `TemperatureScaling` ([`docs/lm.md` §4](lm.md#4-when-to-use-what)). You
@@ -2635,6 +2636,19 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
   the search does not converge, `fit_temperature` returns a failed
   `CalibrationFit` with the reason. It never returns a NaN or boundary
   temperature; `fit.require()` raises `CalibrationFitError`.
+- **Vector and matrix scaling.** `fit_vector_scaling` fits
+  `softmax(logits * w + b)` (`2C` parameters) and `fit_matrix_scaling`
+  `softmax(logits @ W.T + b)` (`C^2 + C`), by L-BFGS in float64 from the
+  identity map, with the splits, labels and refusals of
+  `fit_temperature`. Both return a `ScalingFit`; `require()` gives a
+  `ScalingCalibrator`. `l2=` penalizes `|W - I|^2 + |b|^2`. With `l2=0`, a
+  split the fitted map classifies perfectly has no finite optimum and the
+  fit fails. Matrix scaling overfits small splits: pass `l2 > 0` there.
+  Unlike a temperature, both maps can change the argmax: `transform` sets
+  `calibrated_decoded` (and `temperature=None`), and `nnx.abstention`
+  reads the calibrated argmax for the `"calibrated_probabilities"` view. A
+  scaling calibrator has no `report()`; score its
+  `calibrated_probabilities` with the metrics below.
 - **Identity binding.** A `TemperatureCalibrator` stores the temperature,
   the ordered `labels`, the `model_id`, the fit config and result, and the
   split ids. `transform` and `report` compare the declared labels and model id
@@ -2656,13 +2670,14 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
   these separate fields:
     - the raw `logits` and raw `probabilities` (float64 softmax, identical
       to a temperature-1 calibrator);
-    - `calibrated_probabilities` and `decoded` (the raw argmax);
+    - `calibrated_probabilities`, `decoded` (the raw argmax) and, for vector and
+      matrix scaling, `calibrated_decoded` (the calibrated argmax);
     - the ordered `labels`, the `sample_ids` and the `calibrator_id` (the
       calibrator's digest).
 
     The model, `predict()` and the run are never touched.
 
-- **Metrics.** The module provides four metrics:
+- **Metrics.** The module provides five metrics:
     - `negative_log_likelihood`: mean `-log p[target]`. The default floor
       `epsilon=1e-12` matches the named `nll` metric of §6.4. `epsilon=None`
       is exact, so a zero true-class probability gives `+inf`.
@@ -2672,6 +2687,10 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
       last closed at 1. A value on an inner edge goes in the upper bin. Empty
       bins are kept with count 0 and no means.
     - `expected_calibration_error`.
+    - `adaptive_ece(probabilities, targets, n_bins=15)`: the ECE over
+      equal-mass bins. Rows are sorted by confidence and split into
+      `n_bins` groups whose sizes differ by at most one, so no bin is
+      nearly empty when confidences cluster near 1.
 - **Reports.** `calibrator.report(logits, targets, split_id="test", ...)`
   puts held-out NLL, Brier, ECE and bins before and after calibration side by
   side. `outcome` is `"improved"` only when neither NLL nor Brier got worse
@@ -2684,11 +2703,13 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
   temperature reloads float64-exact, so probabilities are identical after a
   reload. Loading rejects a non-positive or non-finite temperature,
   duplicate labels, a missing model id and a calibration split equal to the
-  train or test split.
-- **Scope.** Categorical temperature scaling only. Vector / matrix
-  scaling, provider-confidence calibration and online adaptation are out
-  of scope. For a coverage guarantee, fit conformal prediction sets on a
-  calibrated view (§30).
+  train or test split. Vector and matrix calibrators are
+  `"vector_scaling"` / `"matrix_scaling"` states of the same format; each
+  class loads only its own kinds.
+- **Scope.** Categorical temperature, vector and matrix scaling.
+  Provider-confidence calibration, class-wise ECE and online adaptation
+  are out of scope. For a coverage guarantee, fit conformal prediction
+  sets on a calibrated view (§30).
 - **Dependencies.** The module's own imports are NumPy, the standard library
   and NumPy-only internal helpers. It imports none of its consumers
   (predictions, monitors, provenance, decisions). The NLL / Brier terms and

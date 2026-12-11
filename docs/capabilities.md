@@ -252,7 +252,9 @@ clipping.
   [Concepts §21](concepts.md#21-streaming-prediction-and-mergeable-metrics-nnxstreaming).
 - **Calibration.** `nnx.calibration.fit_temperature` fits one temperature on a
   named calibration split and reports NLL, Brier and reliability before and
-  after. See `examples/calibration_offline.py`.
+  after. `fit_vector_scaling` and `fit_matrix_scaling` fit a per-class scale and
+  bias or a full matrix, and `adaptive_ece` scores equal-mass bins. See
+  `examples/calibration_offline.py`.
 - **Abstention.** `nnx.abstention` accepts a prediction only above a
   probability or margin threshold; `select_threshold` tunes it against a risk
   ceiling. See `examples/abstention_offline.py`.

@@ -266,6 +266,15 @@ def _strict_keys(state: Mapping[str, Any], known: set[str], what: str) -> None:
     check_keys(state, required=known, what=what, error=AbstentionError)
 
 
+def _view_decoded(source: Any, field_name: str) -> np.ndarray:
+    """A ``CalibratedPrediction``'s predicted classes for one view: the
+    calibrated argmax when its calibrator can change the argmax (vector and
+    matrix scaling set ``calibrated_decoded``), else the raw ``decoded``."""
+    if field_name == "calibrated_probabilities" and source.calibrated_decoded is not None:
+        return np.asarray(source.calibrated_decoded)
+    return np.asarray(source.decoded)
+
+
 def _check_tuning_split(split_id: Any, test_split_id: Any) -> str:
     tuning = _id(split_id, "split_id")
     if test_split_id is not None and _id(test_split_id, "test_split_id") == tuning:
@@ -394,7 +403,7 @@ def _declared(
             input_field=field_name,
             calibrator_id=source.calibrator_id if calibrated else None,
             sample_ids=source.sample_ids,
-            decoded=np.asarray(source.decoded),
+            decoded=_view_decoded(source, field_name),
             override=override_record(source.override, error=AbstentionError, what="a calibration override")
             if calibrated
             else None,
@@ -1305,7 +1314,8 @@ def _view(source: Any, input_field: Optional[str]) -> tuple[Any, Optional[np.nda
                 "a CalibratedPrediction holds raw and calibrated probabilities; pass input_field="
                 "'probabilities' or 'calibrated_probabilities'"
             )
-        return getattr(source, _field(input_field)), np.asarray(source.decoded), _labels(source.labels), None
+        field_name = _field(input_field)
+        return getattr(source, field_name), _view_decoded(source, field_name), _labels(source.labels), None
     if is_prediction(source):
         labels = prediction_labels(
             source, None, error=AbstentionError, conflict_error=AbstentionSchemaError, what="a curve", minimum=2
