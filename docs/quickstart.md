@@ -62,4 +62,4 @@ NNModelParams(net=Nets.FEED_FWD, device=Devices.get(), loss=Losses.CROSS_ENTROPY
 # Devices.get() picks MPS > CUDA > CPU.
 ```
 
-The other variations (sections 2.2 to 2.22) and the recipes beyond supervised classification (section 3) are in [Quickstart recipes](quickstart-recipes.md).
+The other variations (sections 2.2 to 2.23) and the recipes beyond supervised classification (section 3) are in [Quickstart recipes](quickstart-recipes.md).

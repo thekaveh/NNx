@@ -88,7 +88,9 @@ first trained model, see the [README](../README.md#2-install) and the
   problem without reading data. `probe(batch)` runs an eval-mode no-grad
   forward pass, plus a train-mode loss pass when the batch has a target. It
   then restores the ambient state. `fit()` trains a distinct attempt. See
-  `examples/experiment_plan.py`.
+  `examples/experiment_plan.py`. The `nnx` command validates, fits and
+  resumes a plan read from a YAML file and exports a run's checkpoint
+  (Quickstart recipes §2.23).
 - **Budgeted search** (`optuna` extra). `nnx.search.search(plan, space, ...)`
   runs a sequential Optuna study over an experiment plan; each trial fits a new
   plan in its own run directory. See

@@ -220,6 +220,9 @@ Documentation = "https://thekaveh.github.io/NNx/"
 Changelog = "https://github.com/thekaveh/NNx/blob/main/CHANGELOG.md"
 Issues = "https://github.com/thekaveh/NNx/issues"
 
+[project.scripts]
+nnx = "nnx.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

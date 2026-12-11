@@ -101,6 +101,8 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 ### Added
 
+- **The `nnx` command.** `nnx validate`, `nnx fit` and `nnx resume` run an `ExperimentPlan` read from a YAML file (a run's `run.yaml` plus a `data` section naming loader factories), with `--set key=value` overrides; `nnx export` writes a run's checkpoint as ONNX or safetensors. A command fit gets the same run id as the equivalent Python plan.
+
 - **Executed ONNX parity for TransformerNN and ConvNN.** `nnx.export_conformance` adds `transformer-fp32-torchscript`, `transformer-fp32-dynamo`, `conv-fp32-torchscript` and `conv-fp32-dynamo`: a small `TransformerNN` and `ConvNN` run in ONNX Runtime on CPU and match every PyTorch logit at batches 1, 2, 3 and 7 under both exporters. `TRANSFORMER_MODEL` and `CONV_MODEL` describe them.
 - **`nnx.transforms.prune_mask` and `nnx.prune.bake_masks`.** `prune_mask(*targets)` is a third built-in recipe operation; `bake_masks(model)` folds every recorded mask into a plain `nn.Linear` and drops the operations, for exporters that read plain Linears.
 - **Pruning takes several layer patterns.** `magnitude_prune(net, sparsity, *layer_patterns)` and `semi_structured_24(net, *layer_patterns)` accept fnmatch globs positionally, as `apply_lora_to` does; the `layer_pattern` keyword still works and joins them.
