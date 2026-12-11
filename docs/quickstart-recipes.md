@@ -877,3 +877,50 @@ their rank behaviour (`Callback.distributed`) and `TensorBoardCallback` /
 `WandbCallback` go through `distributed.writer_only(...)`. See
 [Architecture §3](architecture.md#3-single-node-data-parallelism-nnxdistributed) and
 [`examples/ddp_supervised.py`](https://github.com/thekaveh/NNx/blob/main/examples/ddp_supervised.py).
+
+For sharded, tensor, pipeline or multi-machine training, see [§3.11](#311-train-with-another-framework-then-continue-in-nnx).
+
+### 3.11. Train with another framework, then continue in NNx
+
+`nnx.distributed` covers data parallelism on one machine. For sharded (FSDP),
+tensor, context, pipeline or expert parallelism, or several machines, train
+the NNx network with Accelerate, Lightning Fabric or torchtitan, then bring
+the weights back. An NNx network is a plain `torch.nn.Module`, so the
+handoff is its `state_dict`:
+
+```python
+import torch
+from nnx import NNModel, NNRun
+from nnx.provenance import ExperimentManifest, hash_file
+
+# 1. Export.
+model = NNModel(net_params=net_params, params=model_params)
+torch.save(model.net.state_dict(), "initial.pt")
+
+# 2. Train the same module elsewhere. With Accelerate, for example:
+#      net = NNModel(net_params=net_params, params=model_params).net
+#      net.load_state_dict(torch.load("initial.pt", weights_only=True))
+#      net, optimizer, loader = accelerator.prepare(net, optimizer, loader)
+#      ...  # train under FSDP2 or tensor parallelism
+#      state = accelerator.get_state_dict(net)  # every rank: gathers the full weights
+#      if accelerator.is_main_process:
+#          torch.save(state, "trained.pt")
+
+# 3. Import, and record where the weights came from.
+weights = hash_file("trained.pt")
+model = NNModel(net_params=net_params, params=model_params)
+model.net.load_state_dict(torch.load("trained.pt", weights_only=True))
+manifest = ExperimentManifest(
+    model=model_params.state(),
+    data={"initial_weights": weights},
+    config={"initial_weights_from": "accelerate", "strategy": "fsdp2"},
+)
+run = model.train(params=train_params, provenance=manifest, salt=weights.value)
+print(NNRun.load(run.id).provenance.manifest.data["initial_weights"])
+```
+
+`load_state_dict` is strict, so a parameter renamed by the other framework
+fails here instead of training from partly random weights. `salt` keeps
+this run apart from one with the same configuration that started from
+NNx's own initial weights; the manifest records the file's SHA-256 in
+`runs/<id>/provenance.json` (see [Concepts](concepts.md)).

@@ -994,3 +994,77 @@ def test_documented_trainer_optimizer_scope_rules(tmp_path, monkeypatch):
             {"a": scoped("*"), "b": NNOptimParams(name=Optims.SGD, max_lr=0.1, momentum=0.0, weight_decay=0.0)},
             trainer_step_fn=step,
         )
+
+
+def test_quickstart_recipes_3_11_imported_weights_keep_their_provenance(tmp_path, monkeypatch):
+    """Quickstart recipes §3.11 — weights trained outside NNx come back into a
+    fresh NNModel unchanged, the run records their digest, and the salt keeps
+    the run apart from one trained from NNx's own initial weights."""
+    from nnx import (
+        Activations,
+        Callback,
+        Devices,
+        Losses,
+        Nets,
+        NNModel,
+        NNModelParams,
+        NNOptimParams,
+        NNParams,
+        NNRun,
+        NNTrainParams,
+        Optims,
+    )
+    from nnx.provenance import ExperimentManifest, hash_file
+
+    monkeypatch.chdir(tmp_path)
+    generator = torch.Generator().manual_seed(0)
+    x, y = torch.randn(32, 8, generator=generator), torch.randint(0, 3, (32,), generator=generator)
+    loader = DataLoader(TensorDataset(x, y), batch_size=16)
+    net_params = NNParams(input_dim=8, output_dim=3, hidden_dims=[16], dropout_prob=0.0, activation=Activations.RELU)
+    model_params = NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.CROSS_ENTROPY)
+    train_params = NNTrainParams(
+        n_epochs=1,
+        seed=0,
+        train_loader=loader,
+        val_loader=loader,
+        optim=NNOptimParams(name=Optims.ADAM, max_lr=1e-3, momentum=(0.9, 0.999), weight_decay=0.0),
+    )
+
+    # 1. Export.
+    model = NNModel(net_params=net_params, params=model_params)
+    torch.save(model.net.state_dict(), "initial.pt")
+
+    # 2. Stand-in for the other framework: a plain torch loop on the same module class.
+    external = NNModel(net_params=net_params, params=model_params).net
+    external.load_state_dict(torch.load("initial.pt", weights_only=True))
+    optimizer = torch.optim.SGD(external.parameters(), lr=0.1)
+    for xb, yb in loader:
+        optimizer.zero_grad()
+        torch.nn.functional.cross_entropy(external(xb), yb).backward()
+        optimizer.step()
+    torch.save(external.state_dict(), "trained.pt")
+
+    # 3. Import, exactly as the recipe does.
+    weights = hash_file("trained.pt")
+    model = NNModel(net_params=net_params, params=model_params)
+    model.net.load_state_dict(torch.load("trained.pt", weights_only=True))
+    manifest = ExperimentManifest(
+        model=model_params.state(),
+        data={"initial_weights": weights},
+        config={"initial_weights_from": "accelerate", "strategy": "fsdp2"},
+    )
+    loaded = {name: value.clone() for name, value in model.net.state_dict().items()}
+
+    class Probe(Callback):
+        def on_train_begin(self, ctx):
+            current = model.net.state_dict()
+            self.kept = all(torch.equal(current[name], value) for name, value in loaded.items())
+
+    probe = Probe()
+    run = model.train(params=train_params, callbacks=[probe], provenance=manifest, salt=weights.value)
+
+    assert probe.kept  # train() starts from the imported weights
+    recorded = NNRun.load(run.id).provenance.manifest.data["initial_weights"]
+    assert recorded.kind == "digest" and recorded.value == weights.value
+    fresh = NNModel(net_params=net_params, params=model_params).train(params=train_params)
+    assert fresh.id != run.id
