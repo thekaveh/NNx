@@ -6,7 +6,8 @@ rule; it is about 1 for Gaussian embeddings and large for collapsed ones.
 The LeJEPA objective returns the invariance and SIGReg terms with weights
 1 - lam and lam, draws its directions from its own generator (the stream
 continues across a resume), refuses accumulation and malformed batches,
-and validates its settings.
+and validates its settings. Both settings are required; the tests use the
+paper's Section 6.1 values (17 points on [-5, 5], 1024 slices, lam 0.05).
 """
 
 from __future__ import annotations
@@ -53,6 +54,15 @@ def _directions(k: int, s: int, seed: int) -> torch.Tensor:
     return directions / directions.norm(dim=0, keepdim=True)
 
 
+def _sigreg(n_directions: int) -> SIGReg:
+    """The paper's Section 6.1 grid: 17 knots on [-5, 5], with ``n_directions`` slices."""
+    return SIGReg(n_points=17, t_max=5.0, n_directions=n_directions)
+
+
+def _paper_objective(seed: int, lam: float = 0.05) -> LeJEPAObjective:
+    return lejepa_objective(lam=lam, sigreg=_sigreg(1024), seed=seed)
+
+
 def test_sigreg_is_the_epps_pulley_statistic_of_random_unit_projections():
     torch.manual_seed(1)
     z = torch.randn(64, 3, dtype=torch.float64)
@@ -60,33 +70,55 @@ def test_sigreg_is_the_epps_pulley_statistic_of_random_unit_projections():
     exact = torch.stack([_epps_pulley(z @ directions[:, s]) for s in range(8)]).mean()
     fine = SIGReg(n_points=4001, t_max=12.0, n_directions=8).double()(z, generator=torch.Generator().manual_seed(2))
     torch.testing.assert_close(fine, exact, rtol=1e-7, atol=0)
-    default = SIGReg(n_directions=8).double()(z, generator=torch.Generator().manual_seed(2))
-    torch.testing.assert_close(default, exact, rtol=1e-2, atol=0)  # 17 knots on [-3, 3]: 0.8% here
+    paper = _sigreg(8).double()(z, generator=torch.Generator().manual_seed(2))
+    torch.testing.assert_close(paper, exact, rtol=1e-3, atol=0)  # the paper's 17 knots: about 1e-4 here
+
+
+def test_sigreg_matches_the_papers_listing_on_its_grid():
+    # The paper's Algorithm 1: trapezoid over linspace(-5, 5, 17) of |ECF - exp(-t^2/2)|^2 * exp(-t^2/2), times N.
+    torch.manual_seed(1)
+    z = torch.randn(64, 3, dtype=torch.float64)
+    directions = _directions(3, 8, seed=2)
+    t = torch.linspace(-5.0, 5.0, 17, dtype=torch.float64)
+    window = torch.exp(-0.5 * t * t)
+    ecf = torch.exp(1j * (z @ directions).unsqueeze(-1) * t).mean(0)  # (8, 17)
+    listing = z.shape[0] * torch.trapezoid((ecf - window).abs().square() * window, t, dim=-1)  # (8,)
+    ours = _sigreg(8).double()(z, generator=torch.Generator().manual_seed(2))
+    torch.testing.assert_close(ours, listing.mean(), rtol=1e-12, atol=0)
 
 
 def test_sigreg_is_small_for_gaussian_and_large_for_collapsed_embeddings():
     set_seed(0)
     gaussian = torch.randn(4, 512, 16)
     collapsed = torch.randn(4, 512, 1).expand(4, 512, 16)
-    sigreg = SIGReg()
+    sigreg = _sigreg(1024)
     low = sigreg(gaussian, torch.Generator().manual_seed(0))
     high = sigreg(collapsed, torch.Generator().manual_seed(0))
-    assert low < 2.0 and high > 50.0  # the roadmap study measured 1.124 and 87.658 for this draw
+    assert low < 2.0 and high > 50.0  # about 1.12 and 85.7 for this draw
 
 
 def test_sigreg_validates_its_settings_and_input():
     with pytest.raises(ValueError, match=r"^SIGReg requires n_points >= 2, got 1$"):
-        SIGReg(n_points=1)
+        SIGReg(n_points=1, t_max=5.0, n_directions=1024)
     with pytest.raises(ValueError, match=r"^SIGReg requires t_max > 0, got 0.0$"):
-        SIGReg(t_max=0.0)
+        SIGReg(n_points=17, t_max=0.0, n_directions=1024)
     with pytest.raises(ValueError, match=r"^SIGReg requires n_directions >= 1, got 0$"):
-        SIGReg(n_directions=0)
+        SIGReg(n_points=17, t_max=5.0, n_directions=0)
     with pytest.raises(
         ValueError, match=r"^SIGReg needs floating-point embeddings shaped \(\.\.\., N, K\) with N >= 2"
     ):
-        SIGReg()(torch.randn(1, 4))
-    assert SIGReg().spec() == {"n_points": 17, "t_max": 3.0, "n_directions": 256}
-    assert dict(SIGReg().state_dict()) == {}  # the knots are not checkpointed
+        _sigreg(1024)(torch.randn(1, 4))
+    assert _sigreg(1024).spec() == {"n_points": 17, "t_max": 5.0, "n_directions": 1024}
+    assert dict(_sigreg(1024).state_dict()) == {}  # the knots are not checkpointed
+
+
+def test_the_settings_have_no_defaults():
+    with pytest.raises(TypeError):
+        SIGReg()
+    with pytest.raises(TypeError):
+        lejepa_objective(sigreg=_sigreg(1024))
+    with pytest.raises(TypeError):
+        lejepa_objective(lam=0.05)
 
 
 class _Encoder(torch.nn.Module):
@@ -110,7 +142,7 @@ def _views(b: int = 8, v: int = 3, seed: int = 0) -> torch.Tensor:
 def test_the_objective_returns_the_invariance_and_sigreg_terms():
     model = _model()
     views = _views()
-    objective = lejepa_objective(lam=0.1, sigreg=SIGReg(n_directions=16), seed=4)
+    objective = lejepa_objective(lam=0.1, sigreg=_sigreg(16), seed=4)
     result = objective(ObjectiveContext(model=model, batch=(views, torch.zeros(8)), epoch_idx=0, batch_idx=0))
     invariance, sigreg = result.terms
     with torch.no_grad():
@@ -118,7 +150,7 @@ def test_the_objective_returns_the_invariance_and_sigreg_terms():
     deviation = z - z.mean(0, keepdim=True)
     assert (invariance.name, invariance.denominator, invariance.weight) == ("invariance", 96, 0.9)
     torch.testing.assert_close(invariance.numerator.detach(), deviation.pow(2).sum())
-    want = SIGReg(n_directions=16)(z, generator=torch.Generator().manual_seed(4))
+    want = _sigreg(16)(z, generator=torch.Generator().manual_seed(4))
     assert (sigreg.name, sigreg.denominator, sigreg.weight) == ("sigreg", 1, 0.1)
     torch.testing.assert_close(sigreg.numerator.detach(), want)
     assert result.record.loss == pytest.approx(0.9 * invariance.value + 0.1 * sigreg.value)
@@ -126,7 +158,7 @@ def test_the_objective_returns_the_invariance_and_sigreg_terms():
 
 
 def test_the_directions_continue_across_a_state_round_trip():
-    objective = lejepa_objective(seed=3)
+    objective = _paper_objective(seed=3)
     assert isinstance(objective, StochasticObjective) and LeJEPAObjective.component_id == "lejepa.objective"
     model = _model()
     ctx = ObjectiveContext(model=model, batch=_views(), epoch_idx=0, batch_idx=0)
@@ -135,15 +167,15 @@ def test_the_directions_continue_across_a_state_round_trip():
     assert state["spec"] == {
         "objective": "lejepa",
         "loss": ["invariance", "sigreg"],
-        "lam": 0.02,
-        "sigreg": {"n_points": 17, "t_max": 3.0, "n_directions": 256},
+        "lam": 0.05,
+        "sigreg": {"n_points": 17, "t_max": 5.0, "n_directions": 1024},
         "seed": 3,
     }
-    assert lejepa_objective(seed=1).spec() != lejepa_objective(seed=2).spec()
-    resumed = lejepa_objective(seed=3)
+    assert _paper_objective(seed=1).spec() != _paper_objective(seed=2).spec()
+    resumed = _paper_objective(seed=3)
     resumed.load_component_state(state, version=1)
     assert objective(ctx).terms[1].value == resumed(ctx).terms[1].value
-    (problem,) = lejepa_objective(lam=0.05).check_component_state(state, version=1)
+    (problem,) = _paper_objective(seed=3, lam=0.02).check_component_state(state, version=1)
     assert problem.endswith(": resume with the same lam and SIGReg settings")
 
 
@@ -157,7 +189,7 @@ def test_accumulation_is_refused_because_sigreg_is_a_batch_statistic():
         save_phase_checkpoints=False,
     )
     with pytest.raises(ValueError, match=r"^LeJEPAObjective is batch-coupled \(batch_coupled=True\)"):
-        _model().train(params, objective=lejepa_objective(seed=0))
+        _model().train(params, objective=_paper_objective(seed=0))
 
 
 @pytest.mark.parametrize(
@@ -169,13 +201,14 @@ def test_accumulation_is_refused_because_sigreg_is_a_batch_statistic():
     ],
 )
 def test_settings_are_validated(kwargs, error, message):
+    settings = {"lam": 0.05, "sigreg": _sigreg(1024)} | kwargs
     with pytest.raises(error, match=message):
-        lejepa_objective(**kwargs)
+        lejepa_objective(**settings)
 
 
 @pytest.mark.parametrize("shape", [(8, 1, 6), (1, 3, 6), (8, 6)])
 def test_batches_need_two_views_of_two_samples(shape):
-    objective = lejepa_objective(seed=0)
+    objective = _paper_objective(seed=0)
     with pytest.raises(ValueError, match=r"^lejepa_objective needs views shaped \(B, V, \.\.\.\) with B >= 2"):
         objective(ObjectiveContext(model=_model(), batch=torch.randn(*shape), epoch_idx=0, batch_idx=0))
 
@@ -195,7 +228,7 @@ def test_training_spreads_the_embeddings_towards_a_gaussian():
             overwrite_existing=True,
             save_phase_checkpoints=False,
         ),
-        objective=lejepa_objective(seed=0),
+        objective=_paper_objective(seed=0),
     )
     sigreg = [idp.train_edp.metrics["sigreg"] for idp in run.idps]
     assert sum(sigreg[-4:]) < 0.5 * sum(sigreg[:4])

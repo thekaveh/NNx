@@ -22,12 +22,19 @@ The Epps–Pulley statistic of 1-D samples ``x_1 .. x_N`` is::
     w(t) = exp(-t^2 / 2)
 
 :class:`SIGReg` evaluates the integral with the trapezoid rule on
-``n_points`` equally spaced knots of ``[0, t_max]``, doubled (the integrand
-is even in ``t``), and averages ``EP`` over ``n_directions`` random unit
-directions drawn from the generator it is given.
+``n_points`` equally spaced knots of ``[-t_max, t_max]``, and averages ``EP``
+over ``n_directions`` random unit directions drawn from the generator it is
+given. The window is ``exp(-t^2 / 2)``, the weight of the paper's
+Algorithm 1. Section 4.2.3 of the paper calls the weight typically
+Gaussian, such as ``exp(-t^2 / sigma^2)`` with ``sigma`` commonly 1; at
+``sigma = 1`` that is a different weight, and NNx follows the listing.
 
-This module is written from the paper's definitions. The authors' released
-code is licensed CC BY-NC 4.0 and is not used here.
+Every setting is required; none has a default. The paper's recommended
+settings (Section 6.1) are ``SIGReg(n_points=17, t_max=5.0,
+n_directions=1024)`` with ``lam=0.05``.
+
+This module is written from the paper's definitions and does not use the
+authors' released code, which is licensed CC BY-NC 4.0.
 """
 
 from __future__ import annotations
@@ -49,30 +56,32 @@ class SIGReg(nn.Module):
     """The Epps–Pulley statistic of random 1-D projections, averaged (LeJEPA's SIGReg).
 
     Args:
-        n_points: trapezoid knots on ``[0, t_max]`` (at least 2).
-        t_max: the integration limit (the integral runs over
-            ``[-t_max, t_max]``); finite and > 0.
-        n_directions: random unit directions (slices) per call; at least 1.
+        n_points: equally spaced trapezoid knots on ``[-t_max, t_max]``, the
+            end knots included (at least 2). The paper recommends 17 (Section 6.1).
+        t_max: the integration limit, finite and > 0. The paper recommends
+            5.0, the domain ``[-5, 5]`` (Section 6.1).
+        n_directions: random unit directions (slices) per call, at least 1.
+            The paper recommends 1024 (Section 6.1).
     """
 
     knots: torch.Tensor
     target_cf: torch.Tensor
     quadrature: torch.Tensor
 
-    def __init__(self, n_points: int = 17, t_max: float = 3.0, n_directions: int = 256) -> None:
+    def __init__(self, n_points: int, t_max: float, n_directions: int) -> None:
         super().__init__()
         self.n_points = require_count(n_points, "n_points", owner="SIGReg", minimum=2)
         self.t_max = require_finite_real(t_max, "t_max", owner="SIGReg", minimum=0.0, exclusive_min=True)
         self.n_directions = require_count(n_directions, "n_directions", owner="SIGReg", minimum=1)
-        t = torch.linspace(0.0, self.t_max, self.n_points)
-        step = self.t_max / (self.n_points - 1)
-        trapezoid = torch.full((self.n_points,), step)
+        t = torch.linspace(-self.t_max, self.t_max, self.n_points, dtype=torch.float64)
+        step = 2.0 * self.t_max / (self.n_points - 1)
+        trapezoid = torch.full((self.n_points,), step, dtype=torch.float64)
         trapezoid[0] = trapezoid[-1] = step / 2
         gaussian_cf = torch.exp(-0.5 * t * t)  # N(0, 1)'s characteristic function, also the window w(t)
         self.register_buffer("knots", t, persistent=False)
         self.register_buffer("target_cf", gaussian_cf, persistent=False)
-        # Quadrature weight per knot: trapezoid * w(t), doubled for [-t_max, 0].
-        self.register_buffer("quadrature", 2.0 * trapezoid * gaussian_cf, persistent=False)
+        # Quadrature weight per knot: trapezoid * w(t) over the whole line.
+        self.register_buffer("quadrature", trapezoid * gaussian_cf, persistent=False)
 
     def forward(self, z: torch.Tensor, generator: Optional[torch.Generator] = None) -> torch.Tensor:
         """SIGReg of ``z`` shaped ``(..., N, K)``: the Epps–Pulley statistic of the ``N`` samples along each
@@ -114,9 +123,10 @@ class LeJEPAObjective(StochasticObjective):
     Batch-coupled (``batch_coupled = True``): accumulation is refused.
 
     Args:
-        lam: the SIGReg weight, in ``(0, 1)``.
-        sigreg: the :class:`SIGReg`; ``None`` is ``SIGReg()`` (17 knots,
-            ``t_max=3``, 256 directions).
+        lam: the SIGReg weight, in ``(0, 1)``; required. The paper recommends
+            0.05 (Section 6.1).
+        sigreg: the :class:`SIGReg`; required. The paper's settings are
+            ``SIGReg(n_points=17, t_max=5.0, n_directions=1024)``.
         seed: seeds the objective's generator; ``None`` draws one seed from
             the global RNG at first use.
         nonfinite: the engine's non-finite policy (``"fail"`` / ``"skip"``).
@@ -130,8 +140,8 @@ class LeJEPAObjective(StochasticObjective):
     def __init__(
         self,
         *,
-        lam: float = 0.02,
-        sigreg: Optional[SIGReg] = None,
+        lam: float,
+        sigreg: SIGReg,
         seed: Optional[int] = None,
         nonfinite: str = "fail",
     ) -> None:
@@ -139,8 +149,6 @@ class LeJEPAObjective(StochasticObjective):
         self.lam = require_finite_real(
             lam, "lam", owner="lejepa_objective", minimum=0.0, maximum=1.0, exclusive_min=True, exclusive_max=True
         )
-        if sigreg is None:
-            sigreg = SIGReg()
         if not isinstance(sigreg, SIGReg):
             raise TypeError(f"lejepa_objective sigreg must be a SIGReg, got {type(sigreg).__name__}")
         self.sigreg = sigreg
@@ -191,8 +199,8 @@ class LeJEPAObjective(StochasticObjective):
 
 def lejepa_objective(
     *,
-    lam: float = 0.02,
-    sigreg: Optional[SIGReg] = None,
+    lam: float,
+    sigreg: SIGReg,
     seed: Optional[int] = None,
     nonfinite: str = "fail",
 ) -> LeJEPAObjective:
