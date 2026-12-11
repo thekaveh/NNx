@@ -56,6 +56,7 @@ class NNTrainerParamsBuilder:
         "save_phase_checkpoints",
         "auto_step_schedulers",
         "overwrite_existing",
+        "determinism",
         "verbose",
         "train_loader",
         "val_loader",
@@ -191,6 +192,12 @@ class NNTrainerParamsBuilder:
         """Allow a run to replace an existing run directory with the same
         id. Default False; not part of `state()` or the run id."""
         self._fields["overwrite_existing"] = value
+        return self
+
+    def determinism(self, value: str) -> NNTrainerParamsBuilder:
+        """What ``seed`` does to the cuDNN flags: "strict" (default),
+        "seeded" or "fast". Not part of `state()` or the run id."""
+        self._fields["determinism"] = value
         return self
 
     def verbose(self, value: bool) -> NNTrainerParamsBuilder:

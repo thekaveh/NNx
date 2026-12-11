@@ -46,9 +46,14 @@ def set_seed(seed: int, strict: bool = False) -> None:
     _set_seed(seed, strict)
 
 
-def _set_seed(seed: int, strict: bool = False, *, scoped: bool = False) -> None:
+DETERMINISM_MODES = ("strict", "seeded", "fast")
+
+
+def _set_seed(seed: int, strict: bool = False, *, scoped: bool = False, determinism: str = "strict") -> None:
     """:func:`set_seed`; ``scoped=True`` seeds only the streams
-    :func:`_seed_scope` restores (see :func:`_seed_streams`)."""
+    :func:`_seed_scope` restores (see :func:`_seed_streams`).
+
+    ``determinism`` sets the cuDNN flags: "strict" deterministic kernels without autotuning (as `set_seed`), "seeded" leaves both flags as they are, "fast" autotunes."""
     from ._validation import require_count
 
     # Checked first: NumPy would refuse it only after PYTHONHASHSEED and the
@@ -68,12 +73,13 @@ def _set_seed(seed: int, strict: bool = False, *, scoped: bool = False) -> None:
 
     _seed_streams(seed, scoped=scoped)
 
-    # cuDNN: turn off benchmarking (which picks the fastest kernel based on
-    # input shapes and can introduce non-determinism) and turn on the
-    # deterministic flag.
-    if torch.backends.cudnn.is_available():
-        torch.backends.cudnn.deterministic = True
-        torch.backends.cudnn.benchmark = False
+    # cuDNN (DEC-028): "strict" uses deterministic kernels and no
+    # autotuning; "fast" turns autotuning on (cuDNN times kernels per input
+    # shape, and its pick can differ between processes); "seeded" leaves
+    # both flags as the process set them.
+    if torch.backends.cudnn.is_available() and determinism != "seeded":
+        torch.backends.cudnn.deterministic = determinism == "strict"
+        torch.backends.cudnn.benchmark = determinism == "fast"
 
     if strict:
         # Required for deterministic CUDA matmul / convolutions; see

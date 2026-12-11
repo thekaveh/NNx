@@ -92,6 +92,8 @@ class NNTrainerParams:
     save_phase_checkpoints: bool = True
     auto_step_schedulers: bool = True
     overwrite_existing: bool = field(repr=False, default=False)
+    # DEC-028 — see NNTrainParams.determinism.
+    determinism: str = field(repr=False, default="strict")
     # FEAT-150 — False silences what Trainer.train() prints (the "Trainer Run
     # Details..." table, the progress bar, the "Run saved to" line).
     # Runtime-only: never part of state() or the run id.
