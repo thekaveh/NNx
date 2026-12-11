@@ -2508,7 +2508,7 @@ Four Tier-2 subpackages are large enough to warrant a dedicated section but smal
 **`nnx.quantize`** provides PTQ INT8 weight-only (`quantize_int8(model)`) and QAT 8da4w (`qat_train_step_factory` + `QATLifecycleCallback`), both built on `torchao`. Opt-in via `pip install "thekaveh-nnx[quantize]"`.
 
 - The PTQ path is one call, with no calibration data and no retraining. It returns an instance of the same class it was given, with only `net` replaced by the quantized deep copy. A `GenerativeNNModel` keeps its tokenizer and `generate`; user subclasses keep their overrides and attributes.
-- The QAT path is a paradigm-style `TrainStepFn` factory that fake-quants during training and converts on commit.
+- The QAT path is a paradigm-style `TrainStepFn` factory that fake-quants during training and converts on commit. It runs torchao's `QATConfig` around `Int8DynamicActivationIntxWeightConfig(weight_dtype=torch.int4, weight_granularity=PerGroup(groupsize))` and needs torchao 0.17 or later. Each converted layer is a torchao `Int8DynActInt4WeightLinear` holding plain tensors, so a converted model saves to safetensors and the Hub.
 - `QATLifecycleCallback` refuses, before `prepare`, a net where it would swap a Linear that its parent reads instead of calling. A DoRA layer's base (use LoRA there) and `nn.MultiheadAttention.out_proj` are never called, so training would skip their fake quantization.
 
     A torch `TransformerEncoderLayer` that can take the eval fast path (`batch_first`, a relu or gelu activation, an even head count) calls `linear1` / `linear2` in training, but that fast path reads their weights, so the converted net's eval forward would fail.
