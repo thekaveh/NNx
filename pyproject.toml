@@ -185,6 +185,8 @@ lm = [
     "tokenizers>=0.20",
     "datasets>=2.20",
 ]
+# Hugging Face datasets adapter: ``nnx.interop.from_hf_dataset``.
+datasets = ["datasets>=2.20"]
 # GGUF write path: ``nnx.interop.gguf.write_gguf`` + the Ollama
 # Modelfile bundle exporter. The ``gguf`` package is the upstream
 # llama-cpp-maintained Python writer — pulling it in only when the

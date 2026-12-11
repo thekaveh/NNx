@@ -6138,7 +6138,8 @@ How a data or split identity is known.
 - ``declared`` — a name you supplied (a dataset id, a split name): it is
   recorded and compared, but **never reported as verified**;
 - ``digest`` — a content digest NNx computed (:func:`hash_file`,
-  :func:`hash_bytes`): equal digests are verified equality;
+  :func:`hash_bytes`, :func:`nnx.interop.from_hf_dataset`): equal digests
+  are verified equality;
 - ``unknown`` — not known.
 ```
 
@@ -20771,6 +20772,84 @@ class nnx.export_conformance.ConformanceError
 ```
 
 A malformed conformance record, or artifacts that do not match it.
+
+
+### 16.3. Hugging Face datasets with a recorded identity (`from_hf_dataset`)
+
+Builds an `NNTabularDataset` from one split of a Hub dataset and records its repository, commit, config, split and a SHA-256 digest of the columns read, for `ExperimentManifest(data=...)`. Opt-in via `pip install "thekaveh-nnx[datasets]"`.
+
+#### `nnx.interop.hf_datasets.from_hf_dataset`
+
+```python
+nnx.interop.hf_datasets.from_hf_dataset(dataset: 'Any', *, feature_cols: 'Sequence[str]', target_col: 'str', repo_id: 'str', revision: 'str', split: 'str', config: 'Optional[str]' = None, batch_sizes: 'tuple[Optional[int], Optional[int], Optional[int]]' = (None, None, None), val_proportion: 'float' = 0.15, test_proportion: 'float' = 0.15, seed: 'Optional[int]' = None, standardize: 'bool' = False, name_override: 'Optional[str]' = None, target_dtype: 'Optional[torch.dtype]' = None) -> 'HFDataset'
+```
+
+Build an ``NNTabularDataset`` from one split of a Hub dataset and record which split and commit it was.
+
+**Details**
+
+```text
+``dataset`` is an in-memory ``datasets.Dataset`` loaded at ``revision``
+(``load_dataset(repo_id, config, split=split, revision=revision)``). The
+``feature_cols`` and ``target_col`` columns are read into a pandas frame in
+that order and passed to ``NNTabularDataset`` with the remaining arguments,
+which mean what they mean there. The identity's ``content`` is a SHA-256
+over those columns' names, dtypes and values: the same rows give the same
+digest however they were loaded, and one changed value changes it.
+
+Raises:
+    ImportError: ``datasets`` is not installed; the message names the
+        ``datasets`` extra.
+    TypeError: ``dataset`` is a ``DatasetDict``, an ``IterableDataset`` or
+        not a ``datasets.Dataset``.
+    ValueError: an empty ``repo_id``, ``split`` or ``config``; a
+        ``revision`` that is not a 40-character commit sha; a ``split`` or
+        ``config`` that contradicts the dataset's own; a repeated column;
+        a selected column that is not numeric or boolean.
+    KeyError: a selected column the dataset does not have.
+```
+
+
+#### `nnx.interop.hf_datasets.HFDataset`
+
+```python
+class nnx.interop.hf_datasets.HFDataset(dataset: 'NNTabularDataset', frame: 'pd.DataFrame', identity: 'HFDatasetIdentity') -> 'None'
+```
+
+The NNx dataset built from a Hugging Face split, the frame it was built from, and the split's identity.
+
+
+#### `nnx.interop.hf_datasets.HFDatasetIdentity`
+
+```python
+class nnx.interop.hf_datasets.HFDatasetIdentity(repo_id: 'str', revision: 'str', config: 'Optional[str]', split: 'str', columns: 'tuple[str, ...]', num_rows: 'int', content: 'IdentityRef') -> 'None'
+```
+
+Where a Hugging Face split came from, and a digest of the columns NNx read from it.
+
+##### `nnx.interop.hf_datasets.HFDatasetIdentity.source`
+
+```python
+nnx.interop.hf_datasets.HFDatasetIdentity.source(self) -> 'IdentityRef'
+```
+
+The declared Hub source: ``hf-datasets:<repo_id>@<revision>/<config>/<split>``.
+
+##### `nnx.interop.hf_datasets.HFDatasetIdentity.refs`
+
+```python
+nnx.interop.hf_datasets.HFDatasetIdentity.refs(self, name: 'str' = 'train') -> 'dict[str, IdentityRef]'
+```
+
+``{name: content digest, name + ".source": declared source}`` for ``ExperimentManifest(data=...)``.
+
+##### `nnx.interop.hf_datasets.HFDatasetIdentity.state`
+
+```python
+nnx.interop.hf_datasets.HFDatasetIdentity.state(self) -> 'dict[str, Any]'
+```
+
+The identity as JSON-like data, with ``content`` as its ``IdentityRef.state()``.
 
 
 ## 17. HuggingFace Hub + safetensors

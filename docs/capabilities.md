@@ -238,6 +238,10 @@ clipping.
 - **Datasets.** `NNDataset` (torchvision, `vision` extra), `NNGraphDataset`
   (PyTorch Geometric, `graph` extra), `NNTabularDataset` (pandas) and
   `NNPreferenceDataset` (DPO preference triples).
+- **Hugging Face datasets.** `nnx.interop.from_hf_dataset` builds an
+  `NNTabularDataset` from one split of a Hub dataset and records its
+  repository, commit, config, split and a content digest for provenance
+  (`datasets` extra).
 - **Reproducible splits.** `nnx.data_splits.plan_split` plans group,
   chronological and stratified splits into a JSON `SplitManifest`, which
   `NNTabularDataset` replays by sample id. See `examples/split_replay.py`.

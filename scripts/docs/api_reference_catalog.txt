@@ -1238,6 +1238,16 @@ Executable profiles that separate structural validity from numerical parity: a 4
 
 @api nnx.export_conformance.ConformanceError
 
+### 16.3. Hugging Face datasets with a recorded identity (`from_hf_dataset`)
+
+Builds an `NNTabularDataset` from one split of a Hub dataset and records its repository, commit, config, split and a SHA-256 digest of the columns read, for `ExperimentManifest(data=...)`. Opt-in via `pip install "thekaveh-nnx[datasets]"`.
+
+@api nnx.interop.hf_datasets.from_hf_dataset
+
+@api nnx.interop.hf_datasets.HFDataset
+
+@api nnx.interop.hf_datasets.HFDatasetIdentity
+
 ## 17. HuggingFace Hub + safetensors
 
 Opt-in via `pip install "thekaveh-nnx[hub]"`. Two integration surfaces:
