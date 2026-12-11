@@ -106,6 +106,7 @@ def test_fit_resume_export(workdir, capsys):
     assert resumed != run_id
     assert NNRun.load(resumed).train.parent_run_id == run_id
 
+    pytest.importorskip("safetensors")  # the core install (the floor lane) has no safetensors
     export = ["export", run_id, "--format", "safetensors", "--out", "model.safetensors", "--checkpoint", "last"]
     assert main(export) == 0
     assert (workdir / "model.safetensors").stat().st_size > 0
