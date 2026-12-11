@@ -11395,6 +11395,75 @@ class nnx.conformal.ConformalMismatchError
 Probabilities whose labels, model, field or calibrator differ from the artifact's.
 
 
+### 2.33. Command line (`nnx.cli`)
+
+#### `nnx.cli`
+
+```python
+module nnx.cli
+```
+
+The ``nnx`` command: validate, fit, resume and export one experiment.
+
+**Details**
+
+```text
+The configuration file is a run's ``run.yaml`` plus a ``data`` section, so a
+finished run's ``runs/<id>/run.yaml`` is a valid starting point::
+
+    model: {net: feed_fwd, loss: cross_entropy, device: cpu}
+    net: {input_dim: 8, output_dim: 3, hidden_dims: '[16]', dropout_prob: 0.1, activation: relu}
+    train: {n_epochs: 2, seed: 0}
+    data: {train: "my_data:train_loader", val: "my_data:val_loader", identity: toy-v1}
+
+The network is a built-in one (``model.net`` names an ``nnx.Nets`` value).
+``model``, ``net`` and ``train`` hold what ``NNModelParams.state()``,
+``NNParams.state()`` and ``NNTrainParams.state()`` write, so a sequence is
+its Python literal in quotes, as ``run.yaml`` stores it. A missing
+``train.optim`` or ``train.scheduler`` is taken whole from ``NNTrainParams``'
+defaults. ``data.train`` and ``data.val`` name zero-argument factories as
+``module:attribute``, imported with the working directory on ``sys.path`` and
+called once per fit; the optional ``data.identity`` becomes the run's
+``data_id``. A configuration names code to import: run only files you trust.
+```
+
+
+#### `nnx.cli.main`
+
+```python
+nnx.cli.main(argv: 'Optional[list[str]]' = None) -> 'int'
+```
+
+Run the ``nnx`` command and return its exit status: 0 on success, 1 when ``validate`` finds problems, 2 when the input cannot be used.
+
+
+#### `nnx.cli.load_config`
+
+```python
+nnx.cli.load_config(path: 'str', overrides: 'Sequence[str]' = ()) -> 'dict[str, Any]'
+```
+
+Read the YAML file ``path`` and apply ``key.path=value`` overrides.
+
+
+#### `nnx.cli.build_plan`
+
+```python
+nnx.cli.build_plan(doc: 'dict[str, Any]') -> 'ExperimentPlan'
+```
+
+The `ExperimentPlan` a configuration describes.
+
+
+#### `nnx.cli.ConfigError`
+
+```python
+class nnx.cli.ConfigError
+```
+
+A configuration file, an override or an argument the command cannot use.
+
+
 ## 3. Params
 
 ### 3.1. Params classes

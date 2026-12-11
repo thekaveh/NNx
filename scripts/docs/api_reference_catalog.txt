@@ -728,6 +728,18 @@ Through Optuna (extra `optuna`); see Concepts §29.
 
 @api nnx.conformal.ConformalMismatchError
 
+### 2.33. Command line (`nnx.cli`)
+
+@api nnx.cli members=
+
+@api nnx.cli.main
+
+@api nnx.cli.load_config
+
+@api nnx.cli.build_plan
+
+@api nnx.cli.ConfigError
+
 ## 3. Params
 
 ### 3.1. Params classes

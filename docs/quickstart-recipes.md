@@ -1,6 +1,6 @@
 # 3. Quickstart recipes
 
-Sections continue [Quickstart](quickstart.md)'s numbering: §2.2–§2.22 and §3.
+Sections continue [Quickstart](quickstart.md)'s numbering: §2.2–§2.23 and §3.
 
 Run the [minimal example](quickstart.md#1-minimal-example) first. The recipes here assume its imports, data loaders and `model`. A block marked `...` is partial: fill in the elided arguments.
 
@@ -773,6 +773,38 @@ rebuilt.resume(train_params)                                # continues the run 
 A weights-only checkpoint (a `ModelCheckpoint` snapshot) exports an
 `"inference"` bundle, which rebuilds the model but refuses `resume()`. See
 [Concepts §22](concepts.md#22-run-bundles-nnxbundles).
+
+### 2.23. Run a plan from the command line
+
+The `nnx` command runs one `ExperimentPlan` from a YAML file. The file is a
+run's `run.yaml` (its `model`, `net` and `train` sections) plus a `data`
+section that names zero-argument loader factories as `module:attribute`:
+
+```yaml
+# experiment.yaml; my_data.py in the working directory defines both factories
+model: {net: feed_fwd, loss: cross_entropy, device: cpu}
+net: {input_dim: 8, output_dim: 3, hidden_dims: '[16]', dropout_prob: 0.1, activation: relu}
+train: {n_epochs: 10, seed: 7}   # optim and scheduler default as in NNTrainParams
+data: {train: "my_data:train_loader", val: "my_data:val_loader", identity: toy-v1}
+```
+
+```bash
+nnx validate experiment.yaml                      # every plan problem; exit 1 if any, trains nothing
+nnx fit experiment.yaml --set train.n_epochs=20   # prints the new run id
+nnx resume experiment.yaml RUN_ID --epochs additional
+nnx export RUN_ID --format onnx --out model.onnx --example-shape 1,8
+nnx export RUN_ID --format safetensors --out model.safetensors --checkpoint last
+```
+
+Values are written the way `state()` writes them: a sequence is a quoted
+Python literal (`hidden_dims: '[16]'`, `--set net.hidden_dims=[32,16]`), and
+a float needs a decimal point (`3.0e-4`; YAML reads `3e-4` as text). A
+missing `train.optim` or `train.scheduler` is the `NNTrainParams` default,
+taken whole: to change one optimizer value, write the whole `optim` mapping.
+The network must be a built-in one. The file names code that the command
+imports from the working directory, so run only files you trust. A command
+fit and the §2.20 plan with the same parameters, data identity and
+`--attempt` get the same run id.
 
 ## 3. Beyond supervised classification
 

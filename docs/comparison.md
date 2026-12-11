@@ -217,8 +217,10 @@ no superiority claim.
 ## 5. Scope explicit
 
 This page documents NNx's current coverage as of `main`. Multi-node, elastic
-and sharded (FSDP / DeepSpeed) training, Lightning-style strategy abstraction,
-and a CLI equivalent are not shipped. If you need the missing capabilities,
+and sharded (FSDP / DeepSpeed) training and Lightning-style strategy
+abstraction are not shipped. The `nnx` command runs one plan with a built-in
+network from a YAML file; unlike `LightningCLI`, it does not configure
+arbitrary classes. If you need the missing capabilities,
 NNx today is the wrong tool.
 
 Data parallelism is opt-in and single-node (`nnx.distributed`). `torchrun`
