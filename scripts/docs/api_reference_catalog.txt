@@ -470,6 +470,16 @@ Through Optuna (extra `optuna`); see Concepts §29.
 
 @api nnx.calibration.CalibrationMismatchError
 
+@api nnx.calibration.fit_vector_scaling
+
+@api nnx.calibration.fit_matrix_scaling
+
+@api nnx.calibration.ScalingFit
+
+@api nnx.calibration.ScalingCalibrator
+
+@api nnx.calibration.adaptive_ece
+
 ### 2.21. Abstention and risk-coverage (`nnx.abstention`)
 
 @api nnx.abstention.AbstentionPolicy

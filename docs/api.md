@@ -6973,7 +6973,7 @@ Write `to_json` to ``path`` atomically.
 #### `nnx.calibration.CalibratedPrediction`
 
 ```python
-class nnx.calibration.CalibratedPrediction(logits: 'np.ndarray', probabilities: 'np.ndarray', calibrated_probabilities: 'np.ndarray', decoded: 'np.ndarray', labels: 'tuple[str, ...]', sample_ids: 'np.ndarray', calibrator_id: 'str', model_id: 'str', temperature: 'float', override: 'Optional[Mapping[str, Any]]' = None, calibration_split_id: 'Optional[str]' = None) -> 'None'
+class nnx.calibration.CalibratedPrediction(logits: 'np.ndarray', probabilities: 'np.ndarray', calibrated_probabilities: 'np.ndarray', decoded: 'np.ndarray', labels: 'tuple[str, ...]', sample_ids: 'np.ndarray', calibrator_id: 'str', model_id: 'str', temperature: 'Optional[float]', override: 'Optional[Mapping[str, Any]]' = None, calibration_split_id: 'Optional[str]' = None, calibrated_decoded: 'Optional[np.ndarray]' = None) -> 'None'
 ```
 
 Raw and calibrated views of one categorical prediction, kept apart.
@@ -6984,20 +6984,27 @@ Raw and calibrated views of one categorical prediction, kept apart.
 Attributes:
     logits: the raw logits as given (a copy; tensors become arrays).
     probabilities: uncalibrated float64 ``softmax(logits)``.
-    calibrated_probabilities: float64 ``softmax(logits / temperature)``.
-    decoded: argmax class indices of the raw logits — calibration never
-        changes the argmax.
+    calibrated_probabilities: float64 softmax of the calibrated logits
+        (``logits / temperature``, ``logits * w + b`` or ``logits @ W.T + b``).
+    decoded: argmax class indices of the raw logits. Temperature scaling
+        never changes the argmax; vector and matrix scaling can (see
+        ``calibrated_decoded``).
     labels: the ordered class names of the columns.
     sample_ids: ``int64[N]`` row identities (a ``PredictionResult``'s
         own ids, else ``transform``'s ``sample_ids=``, else ``0..N-1``).
     calibrator_id: :meth:`TemperatureCalibrator.digest` of the calibrator.
     model_id: the model id the logits were declared to come from.
-    temperature: the calibrator's temperature.
+    temperature: the calibrator's temperature; ``None`` for vector and
+        matrix scaling.
     override: ``None``, or the named override and the label / model-id
         mismatches it accepted.
     calibration_split_id: the split the calibrator was fitted on
         (``TemperatureCalibrator.split_id``); ``nnx.abstention`` refuses to
         tune a threshold on it. ``None`` when not known.
+    calibrated_decoded: argmax class indices of the calibrated logits for
+        a calibrator that can change the argmax (vector and matrix
+        scaling); ``None`` for temperature scaling, whose calibrated argmax
+        is ``decoded``.
 ```
 
 ##### `nnx.calibration.CalibratedPrediction.decoded_labels`
@@ -7255,6 +7262,199 @@ class nnx.calibration.CalibrationMismatchError
 ```
 
 Logits whose label schema or model id differ from the calibrator's, without a named ``override``.
+
+
+#### `nnx.calibration.fit_vector_scaling`
+
+```python
+nnx.calibration.fit_vector_scaling(logits: 'Any', targets: 'Any', *, model_id: 'str', split_id: 'str', test_split_id: 'str', labels: 'Optional[Sequence[str]]' = None, train_split_id: 'Optional[str]' = None, l2: 'float' = 0.0, gradient_tolerance: 'float' = 1e-05, max_iterations: 'int' = 1000) -> 'ScalingFit'
+```
+
+Fit vector scaling, ``softmax(logits * w + b)``, on the calibration split ``split_id``.
+
+**Details**
+
+```text
+Minimizes the split's mean NLL plus ``l2 * (|w - 1|^2 + |b|^2)`` in
+float64 with L-BFGS from the identity map, until the largest gradient
+entry is at most ``gradient_tolerance``. Inputs, labels, split ids and
+refusals follow :func:`fit_temperature`. Returns a failed
+:class:`ScalingFit` when the fit does not converge, or when ``l2 == 0``
+and the fitted map classifies every calibration row correctly (a
+separable split has no finite optimum).
+```
+
+
+#### `nnx.calibration.fit_matrix_scaling`
+
+```python
+nnx.calibration.fit_matrix_scaling(logits: 'Any', targets: 'Any', *, model_id: 'str', split_id: 'str', test_split_id: 'str', labels: 'Optional[Sequence[str]]' = None, train_split_id: 'Optional[str]' = None, l2: 'float' = 0.0, gradient_tolerance: 'float' = 1e-05, max_iterations: 'int' = 1000) -> 'ScalingFit'
+```
+
+Fit matrix scaling, ``softmax(logits @ W.T + b)``, on the calibration split ``split_id``.
+
+**Details**
+
+```text
+As :func:`fit_vector_scaling` with a full ``(C, C)`` matrix, penalized by
+``l2 * (|W - I|^2 + |b|^2)``. Its ``C^2 + C`` parameters overfit small
+splits; pass ``l2 > 0`` there.
+```
+
+
+#### `nnx.calibration.ScalingFit`
+
+```python
+class nnx.calibration.ScalingFit(status: 'str', calibrator: 'Optional[ScalingCalibrator]', reason: 'Optional[str]', config: 'Mapping[str, Any]', split: 'Mapping[str, Any]') -> 'None'
+```
+
+The outcome of `fit_vector_scaling` / `fit_matrix_scaling`: ``status == "ok"`` with a ``calibrator``, or ``"failed"`` with ``calibrator=None`` and a ``reason``; as `CalibrationFit`.
+
+##### `nnx.calibration.ScalingFit.ok`
+
+```python
+property nnx.calibration.ScalingFit.ok
+```
+
+No public description is currently available.
+
+##### `nnx.calibration.ScalingFit.require`
+
+```python
+nnx.calibration.ScalingFit.require(self) -> 'ScalingCalibrator'
+```
+
+The calibrator, or `CalibrationFitError` with the reason.
+
+
+#### `nnx.calibration.ScalingCalibrator`
+
+```python
+class nnx.calibration.ScalingCalibrator(kind: 'str', weights: 'tuple[Any, ...]', bias: 'tuple[float, ...]', labels: 'tuple[str, ...]', model_id: 'str', split_id: 'str', train_split_id: 'Optional[str]' = None, test_split_id: 'Optional[str]' = None, fit_config: 'Mapping[str, Any]' = <factory>, fit_result: 'Mapping[str, Any]' = <factory>) -> 'None'
+```
+
+Fitted vector or matrix scaling bound to its label schema and model.
+
+**Details**
+
+```text
+``kind="vector"`` serves ``softmax(logits * weights + bias)`` (``2C``
+parameters), ``kind="matrix"`` serves ``softmax(logits @ weights.T +
+bias)`` (``C^2 + C``). Unlike a temperature, both can change the argmax:
+:meth:`transform` reports it as ``calibrated_decoded``. Build one with
+:func:`fit_vector_scaling` / :func:`fit_matrix_scaling`; reload one with
+:meth:`load` / :meth:`from_state`. Labels, model id, split ids and the
+fit record follow :class:`TemperatureCalibrator`.
+```
+
+##### `nnx.calibration.ScalingCalibrator.split`
+
+```python
+property nnx.calibration.ScalingCalibrator.split
+```
+
+The split ids, and that their disjointness is unverified.
+
+##### `nnx.calibration.ScalingCalibrator.id`
+
+```python
+property nnx.calibration.ScalingCalibrator.id
+```
+
+The calibrator id: `digest`.
+
+##### `nnx.calibration.ScalingCalibrator.transform`
+
+```python
+nnx.calibration.ScalingCalibrator.transform(self, logits: 'Any', *, model_id: 'str', labels: 'Optional[Sequence[str]]' = None, override: 'Optional[str]' = None, sample_ids: 'Any' = None) -> 'CalibratedPrediction'
+```
+
+Calibrate ``logits`` with the fitted map; identity checks, ``override`` and ``sample_ids`` as in `TemperatureCalibrator.transform`.
+
+##### `nnx.calibration.ScalingCalibrator.state`
+
+```python
+nnx.calibration.ScalingCalibrator.state(self) -> 'dict[str, Any]'
+```
+
+No public description is currently available.
+
+##### `nnx.calibration.ScalingCalibrator.from_state`
+
+```python
+nnx.calibration.ScalingCalibrator.from_state(state: 'Mapping[str, Any]') -> 'ScalingCalibrator'
+```
+
+Rebuild from `state`, rejecting anything malformed with `CalibrationError`.
+
+##### `nnx.calibration.ScalingCalibrator.digest`
+
+```python
+nnx.calibration.ScalingCalibrator.digest(self) -> 'str'
+```
+
+``sha256:<hex>`` of the canonical state.
+
+##### `nnx.calibration.ScalingCalibrator.from_json`
+
+```python
+nnx.calibration.ScalingCalibrator.from_json(text: 'str') -> 'ScalingCalibrator'
+```
+
+No public description is currently available.
+
+##### `nnx.calibration.ScalingCalibrator.load`
+
+```python
+nnx.calibration.ScalingCalibrator.load(path: 'Union[str, os.PathLike[str]]') -> 'ScalingCalibrator'
+```
+
+No public description is currently available.
+
+##### `nnx.calibration.ScalingCalibrator.canonical_bytes`
+
+```python
+nnx.calibration.ScalingCalibrator.canonical_bytes(self) -> 'bytes'
+```
+
+No public description is currently available.
+
+##### `nnx.calibration.ScalingCalibrator.to_json`
+
+```python
+nnx.calibration.ScalingCalibrator.to_json(self) -> 'str'
+```
+
+No public description is currently available.
+
+##### `nnx.calibration.ScalingCalibrator.save`
+
+```python
+nnx.calibration.ScalingCalibrator.save(self, path: 'Union[str, os.PathLike[str]]') -> 'None'
+```
+
+Write `to_json` to ``path`` atomically.
+
+
+#### `nnx.calibration.adaptive_ece`
+
+```python
+nnx.calibration.adaptive_ece(probabilities: 'Any', targets: 'Any', *, n_bins: 'int' = 15) -> 'Optional[float]'
+```
+
+Expected calibration error over ``n_bins`` equal-mass confidence bins (adaptive ECE).
+
+**Details**
+
+```text
+The rows are sorted by top-1 confidence (stable, so ties keep row order)
+and split into ``n_bins`` consecutive groups whose sizes differ by at most
+one (``numpy.array_split``); the result is the row-weighted mean of
+``|accuracy - confidence|`` over the groups. The prediction is the first
+class of maximal probability, as in :func:`reliability_bins`. ``None``
+when there are no rows; with fewer rows than bins, each row is its own
+group.
+```
 
 
 ### 2.21. Abstention and risk-coverage (`nnx.abstention`)
