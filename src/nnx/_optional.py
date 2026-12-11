@@ -4,7 +4,7 @@ Every optional package NNx imports is registered in :data:`DOMAIN_EXTRAS`
 with the extra that installs it: the graph (``torch_geometric``), vision
 (``torchvision``) and plotting (``plotly``) stacks, and the packages behind
 the ``quantize``, ``gguf-write``, ``jev``, ``embeddings``, ``viz``,
-``viz-interactive``, ``optuna``, ``flow-ot``, ``hub``, ``onnx``, ``onnx-dynamo``,
+``viz-interactive``, ``optuna``, ``flow-ot``, ``hub``, ``datasets``, ``onnx``, ``onnx-dynamo``,
 ``onnx-runtime``, ``lm``, ``tensorboard``, ``wandb``, ``mlflow`` and ``notebook``
 extras. ``tests/test_optional_extras.py`` derives that set from the imports
 in ``src/nnx``, so a new optional import cannot skip the registry.
@@ -41,6 +41,7 @@ DOMAIN_EXTRAS: dict[str, tuple[str, str]] = {
     "torchinfo": ("viz", "'torchinfo>=1.8.0'"),
     "netron": ("viz-interactive", "netron"),
     "optuna": ("optuna", "optuna"),
+    "datasets": ("datasets", "'datasets>=2.20'"),
     "safetensors": ("hub", "safetensors"),
     "huggingface_hub": ("hub", "huggingface_hub"),
     "onnxscript": ("onnx-dynamo", "onnxscript"),

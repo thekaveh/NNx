@@ -560,8 +560,23 @@ run.provenance.fingerprint, run.provenance.attempt.attempt_id, run.provenance.at
 - **Identity references** are `declared`, `digest` or `unknown`. A `declared`
   reference is an id you supply (`data_id`, a dataset name), recorded but
   never reported as verified. A `digest` comes from the explicit `hash_file` /
-  `hash_bytes` calls, the only ones that read data. A `SplitManifest` passed
+  `hash_bytes` calls and `nnx.interop.from_hf_dataset`, the only ones that
+  read data. A `SplitManifest` passed
   under `splits` is recorded as its digest (§13.3).
+- **Hugging Face datasets.** `nnx.interop.from_hf_dataset(ds,
+  feature_cols=[...], target_col="label", repo_id="org/name",
+  revision="<commit sha>", split="train")` builds an `NNTabularDataset`
+  from an in-memory `datasets.Dataset` and returns it with an `identity`.
+  `identity.refs("train")` gives a `digest` of the columns read (their
+  names, dtypes and values) and a declared
+  `hf-datasets:<repo>@<sha>/<config>/<split>` source, for
+  `ExperimentManifest(data=...)`. The same rows reloaded keep the digest
+  and one changed value changes it; the Hub source is recorded, not
+  verified. A branch or tag as `revision`, a `DatasetDict`, a streaming
+  dataset and a non-numeric column are refused. `datasets`' own
+  fingerprint is not used: it names the object's processing history, and
+  the same rows reloaded from disk get a new one. Needs the `datasets`
+  extra.
 - **Attempts.** Every fit writes a fresh `attempt.json`. It records the
   fingerprint and `running` → `completed`, `failed` or `cancelled`
   (`KeyboardInterrupt`). It also records the last committed checkpoint (tag,

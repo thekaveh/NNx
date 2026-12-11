@@ -4827,6 +4827,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+datasets = [
+    { name = "datasets" },
+]
 dev = [
     { name = "jsonschema" },
     { name = "onnx" },
@@ -4937,6 +4940,7 @@ release = [
 requires-dist = [
     { name = "cairosvg", marker = "extra == 'docs'", specifier = "==2.9.1" },
     { name = "captum", marker = "extra == 'viz'", specifier = ">=0.7.0" },
+    { name = "datasets", marker = "extra == 'datasets'", specifier = ">=2.20" },
     { name = "datasets", marker = "extra == 'lm'", specifier = ">=2.20" },
     { name = "faiss-cpu", marker = "extra == 'embeddings'", specifier = ">=1.7" },
     { name = "filelock", specifier = ">=3.13" },
@@ -4988,7 +4992,7 @@ requires-dist = [
     { name = "typesafe-sdk", marker = "extra == 'jev'", specifier = ">=0.7,<0.8" },
     { name = "wandb", marker = "extra == 'wandb'", specifier = ">=0.16" },
 ]
-provides-extras = ["vision", "graph", "plots", "domains", "dev", "tensorboard", "notebook", "wandb", "mlflow", "onnx", "onnx-dynamo", "onnx-runtime", "viz", "viz-interactive", "quantize", "hub", "embeddings", "lm", "gguf-write", "jev", "optuna", "flow-ot", "docs"]
+provides-extras = ["vision", "graph", "plots", "domains", "dev", "tensorboard", "notebook", "wandb", "mlflow", "onnx", "onnx-dynamo", "onnx-runtime", "viz", "viz-interactive", "quantize", "hub", "embeddings", "lm", "datasets", "gguf-write", "jev", "optuna", "flow-ot", "docs"]
 
 [package.metadata.requires-dev]
 docs-publish = [
