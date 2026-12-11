@@ -972,6 +972,16 @@ class _TrainEpochSummary:
         self._metrics.update(target, output, valid)
         self._pending = (loss_weight, error_weight)
 
+    @property
+    def observes_outputs(self) -> bool:
+        """Whether a declared training metric needs each batch's outputs (FEAT-206)."""
+        return bool(self._metrics._specs)
+
+    def observe_weights(self, loss_weight: Optional[float], error_weight: Optional[float] = None) -> None:
+        """:meth:`observe` for a batch whose outputs no training metric needs
+        (FEAT-206): only its loss and error denominators."""
+        self._pending = (loss_weight, error_weight)
+
     def stage_terms(self, terms: Sequence[Any]) -> None:
         """Hold one objective microbatch's terms until its window closes."""
         self._staged.append(tuple(terms))
