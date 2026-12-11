@@ -16,7 +16,9 @@ from __future__ import annotations
 import atexit
 import faulthandler
 import gc
+import io
 import os
+import pickle
 import sys
 import traceback
 import weakref
@@ -501,6 +503,55 @@ def collective_fit(task: bool, accumulate: int) -> tuple[NNModel, NNTrainParams]
         )
     loader = nnx_dist.train_loader(train_set(), batch_size=2, seed=3)
     return m, params(loader, accumulate=accumulate, n_epochs=1, data_id=f"collectives-{task}-{accumulate}")
+
+
+class GatheredTensors:
+    """Records, for each ``all_gather_object`` the default training step makes
+    (entered like ``CountedCollectives``), whether the object it gathers holds
+    a ``torch.Tensor`` as pickled (FEAT-206)."""
+
+    def __enter__(self) -> GatheredTensors:
+        self.holds: list[bool] = []
+        self._original = torch.distributed.all_gather_object
+        torch.distributed.all_gather_object = self._counted
+        return self
+
+    def _counted(self, object_list, obj, *args, **kwargs):
+        frame = sys._getframe(1)
+        while frame is not None and frame.f_code.co_name != "default_train_step":
+            frame = frame.f_back
+        if frame is not None:
+            self.holds.append(_holds_tensor(obj))
+        return self._original(object_list, obj, *args, **kwargs)
+
+    def __exit__(self, *exc) -> None:
+        torch.distributed.all_gather_object = self._original
+
+
+def _holds_tensor(value: object) -> bool:
+    """Whether pickling ``value``, as ``all_gather_object`` does, meets a torch.Tensor."""
+    found = False
+
+    class Probe(pickle.Pickler):
+        def persistent_id(self, obj):
+            nonlocal found
+            found = found or isinstance(obj, torch.Tensor)
+            return None  # pickled as usual; only looked at
+
+    Probe(io.BytesIO()).dump(value)
+    return found
+
+
+def _no_counts(model, adapter, ctx) -> bool:
+    """``_counted_records`` refusing every step: the outputs gather (FEAT-206)."""
+    return False
+
+
+def _step_records(run) -> dict[str, list]:
+    """Each training step's record fields, in step order (FEAT-206)."""
+    edps = [idp.train_edp for idp in run.idps]
+    fields = ("loss", "accuracy", "f1", "recall", "precision", "error")
+    return {field: [getattr(edp, field) for edp in edps] for field in fields}
 
 
 def verdict_rows(nan: tuple[int, ...] = (), unscorable: tuple[int, ...] = ()) -> torch.utils.data.Dataset:
@@ -1369,6 +1420,27 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
                 "scales": scales,
                 "state": {k: v.clone() for k, v in m.net.state_dict().items()},
             }
+    elif name == "counted_records":
+        # FEAT-206: the counted records gather against the outputs gather it
+        # replaces (forced by a _counted_records that refuses every step): each
+        # run's per-step records, and whether each gathered object holds a tensor.
+        import nnx.nn.nn_model as nn_model_module
+
+        out["cases"] = {}
+        shipped = nn_model_module._counted_records
+        for label, (task, accumulate) in COLLECTIVE_FITS.items():
+            case: dict = {}
+            for variant in ("counted", "forced"):
+                m, fit_params = collective_fit(task, accumulate)
+                fit_params = replace(fit_params, data_id=f"counted-records-{variant}-{label}")
+                nn_model_module._counted_records = shipped if variant == "counted" else _no_counts
+                try:
+                    with GatheredTensors() as gathered:
+                        run = m.train(params=fit_params, distributed=nnx_dist.DDP())
+                finally:
+                    nn_model_module._counted_records = shipped
+                case[variant] = {"records": _step_records(run), "holds_tensor": gathered.holds}
+            out["cases"][label] = case
     elif name == "verdict_order":
         # #576: the step agreements on a non-finite loss and an unscorable
         # target, each rank's error type and message.

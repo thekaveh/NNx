@@ -179,9 +179,11 @@ rank. Monitors, `EarlyStopping`, BEST and the plateau scheduler decide alike.
 Every rank returns the same `NNRun` (id, records and the writer's
 provenance).
 
-Each step gathers the batch's outputs and targets, and validation gathers
-every scored output once. That traffic suits supervised models, not models
-with huge outputs such as large-vocabulary logits.
+Each step gathers every rank's confusion counts (a categorical task or a
+task-free cross-entropy model without `extra_metrics` or output-based
+training metrics) or else the batch's outputs and targets, and validation
+gathers every scored output once. The outputs traffic suits supervised
+models, not models with huge outputs such as large-vocabulary logits.
 
 **One writer.** Only the writer rank (`DDP(writer_rank=0)`) holds the run
 lease. It alone writes history, LAST / BEST / phase checkpoints, deferred
