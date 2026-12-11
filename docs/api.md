@@ -1195,7 +1195,7 @@ Public type alias.
 #### `nnx.trainer.params.NNTrainerParams`
 
 ```python
-class nnx.trainer.params.NNTrainerParams(*, n_epochs: 'int', optims: 'Mapping[str, Union[NNOptimParams, NNOptimFactoryParams]]', schedulers: 'Mapping[str, NNSchedulerParams]' = <factory>, seed: 'Optional[int]' = None, data_id: 'Optional[str]' = None, save_phase_checkpoints: 'bool' = True, auto_step_schedulers: 'bool' = True, overwrite_existing: 'bool' = False, verbose: 'bool' = True, train_loader: 'Optional[DataLoader]' = None, val_loader: 'Optional[DataLoader]' = None, extra_metrics: 'Optional[Mapping[str, Callable]]' = None, resume_from_run_id: 'Optional[str]' = None, resume_from_checkpoint: 'str' = 'last', parent_run_id: 'Optional[str]' = None, resume_mode: 'str' = 'auto', metrics: 'tuple[MetricSpec, ...]' = (), monitor: 'Optional[MonitorSpec]' = None) -> 'None'
+class nnx.trainer.params.NNTrainerParams(*, n_epochs: 'int', optims: 'Mapping[str, Union[NNOptimParams, NNOptimFactoryParams]]', schedulers: 'Mapping[str, NNSchedulerParams]' = <factory>, seed: 'Optional[int]' = None, data_id: 'Optional[str]' = None, save_phase_checkpoints: 'bool' = True, auto_step_schedulers: 'bool' = True, overwrite_existing: 'bool' = False, determinism: 'str' = 'strict', verbose: 'bool' = True, train_loader: 'Optional[DataLoader]' = None, val_loader: 'Optional[DataLoader]' = None, extra_metrics: 'Optional[Mapping[str, Callable]]' = None, resume_from_run_id: 'Optional[str]' = None, resume_from_checkpoint: 'str' = 'last', parent_run_id: 'Optional[str]' = None, resume_mode: 'str' = 'auto', metrics: 'tuple[MetricSpec, ...]' = (), monitor: 'Optional[MonitorSpec]' = None) -> 'None'
 ```
 
 Configuration for `Trainer.train()` — the multi-optimizer parallel to `NNModel.train()` / `NNTrainParams`.
@@ -1427,6 +1427,14 @@ nnx.trainer.params_builder.NNTrainerParamsBuilder.overwrite_existing(self, value
 ```
 
 Allow a run to replace an existing run directory with the same id. Default False; not part of `state()` or the run id.
+
+##### `nnx.trainer.params_builder.NNTrainerParamsBuilder.determinism`
+
+```python
+nnx.trainer.params_builder.NNTrainerParamsBuilder.determinism(self, value: 'str') -> 'NNTrainerParamsBuilder'
+```
+
+What ``seed`` does to the cuDNN flags: "strict" (default), "seeded" or "fast". Not part of `state()` or the run id.
 
 ##### `nnx.trainer.params_builder.NNTrainerParamsBuilder.verbose`
 
@@ -11504,7 +11512,7 @@ No public description is currently available.
 #### `nnx.nn.params.nn_train_params.NNTrainParams`
 
 ```python
-class nnx.nn.params.nn_train_params.NNTrainParams(*, n_epochs: 'int', scheduler: 'NNSchedulerParams' = NNSchedulerParams(min_lr=1e-07, factor=0.95, patience=8, cooldown=2, threshold=0.001, kind=None, step_size=None, T_max=None, max_lr=None, total_steps=None, warmup_steps=None, decay_fraction=None, decay_shape=None, clock='epoch'), optim: 'Union[NNOptimParams, NNOptimFactoryParams]' = NNOptimParams(name=adam, max_lr=0.01, weight_decay=5e-05, momentum=(0.9, 0.999), grad_clip_norm=None, accumulate_grad_batches=1, param_groups=None, eps=1e-08), seed: 'Optional[int]' = None, data_id: 'Optional[str]' = None, save_phase_checkpoints: 'bool' = True, train_loader: 'Optional[Iterable[Any]]' = None, val_loader: 'Optional[Iterable[Any]]' = None, metrics: 'tuple[MetricSpec, ...]' = (), monitor: 'Optional[MonitorSpec]' = None, extra_metrics: 'Optional[Mapping[str, Callable]]' = None, resume_from_run_id: 'Optional[str]' = None, resume_from_checkpoint: 'Optional[str]' = 'last', parent_run_id: 'Optional[str]' = None, overwrite_existing: 'bool' = False, verbose: 'bool' = True, resume_mode: 'str' = 'auto', resume_epochs: 'str' = 'additional') -> 'None'
+class nnx.nn.params.nn_train_params.NNTrainParams(*, n_epochs: 'int', scheduler: 'NNSchedulerParams' = NNSchedulerParams(min_lr=1e-07, factor=0.95, patience=8, cooldown=2, threshold=0.001, kind=None, step_size=None, T_max=None, max_lr=None, total_steps=None, warmup_steps=None, decay_fraction=None, decay_shape=None, clock='epoch'), optim: 'Union[NNOptimParams, NNOptimFactoryParams]' = NNOptimParams(name=adam, max_lr=0.01, weight_decay=5e-05, momentum=(0.9, 0.999), grad_clip_norm=None, accumulate_grad_batches=1, param_groups=None, eps=1e-08), seed: 'Optional[int]' = None, data_id: 'Optional[str]' = None, save_phase_checkpoints: 'bool' = True, train_loader: 'Optional[Iterable[Any]]' = None, val_loader: 'Optional[Iterable[Any]]' = None, metrics: 'tuple[MetricSpec, ...]' = (), monitor: 'Optional[MonitorSpec]' = None, extra_metrics: 'Optional[Mapping[str, Callable]]' = None, resume_from_run_id: 'Optional[str]' = None, resume_from_checkpoint: 'Optional[str]' = 'last', parent_run_id: 'Optional[str]' = None, overwrite_existing: 'bool' = False, determinism: 'str' = 'strict', verbose: 'bool' = True, resume_mode: 'str' = 'auto', resume_epochs: 'str' = 'additional') -> 'None'
 ```
 
 Training configuration.
@@ -11514,7 +11522,8 @@ Training configuration.
 ```text
 `seed` reseeds the global RNG streams (Python random, NumPy, torch
 CPU+CUDA, cuDNN) when NNModel.train() runs. None disables seeding
-(default). A loader or sampler with its own `torch.Generator` is not
+(default). `determinism` chooses what a seed does to cuDNN's flags (see
+`docs/concepts.md` §13). A loader or sampler with its own `torch.Generator` is not
 reseeded: rebuild it (or reseed its generator) before each fit for
 the same shuffle order.
 
@@ -12563,7 +12572,7 @@ Returns:
 #### `nnx.nn.params.nn_run.NNRun`
 
 ```python
-class nnx.nn.params.nn_run.NNRun(*, net: 'Optional[NNParams]', train: 'NNTrainParams', model: 'NNModelParams', trainer: 'Optional[NNTrainerParams]' = None, salt: 'Optional[str]' = None, transforms: 'tuple[NNCheckpointTransform, ...]' = (), objective: 'Optional[Mapping[str, Any]]' = None, idps: 'Optional[list[NNIterationDataPoint]]' = None, resume_status: 'Optional[ResumeStatus]' = None, provenance: 'Optional[ProvenanceRecord]' = None, history: 'Optional[str]' = None, precision: 'Optional[ResolvedPrecision]' = None, compile: 'Optional[CompileRecord]' = None, fused_optimizers: 'Optional[dict[str, bool]]' = None) -> 'None'
+class nnx.nn.params.nn_run.NNRun(*, net: 'Optional[NNParams]', train: 'NNTrainParams', model: 'NNModelParams', trainer: 'Optional[NNTrainerParams]' = None, salt: 'Optional[str]' = None, transforms: 'tuple[NNCheckpointTransform, ...]' = (), objective: 'Optional[Mapping[str, Any]]' = None, idps: 'Optional[list[NNIterationDataPoint]]' = None, resume_status: 'Optional[ResumeStatus]' = None, provenance: 'Optional[ProvenanceRecord]' = None, history: 'Optional[str]' = None, precision: 'Optional[ResolvedPrecision]' = None, compile: 'Optional[CompileRecord]' = None, fused_optimizers: 'Optional[dict[str, bool]]' = None, determinism: 'Optional[str]' = None) -> 'None'
 ```
 
 A training run: its network, training and model parameters, its id and its persisted history and checkpoints under ``runs/<id>/``. Load one with `NNRun.load`.
@@ -12612,6 +12621,14 @@ No public description is currently available.
 
 ```python
 nnx.nn.params.nn_run.NNRun.with_fused_optimizers(self, value: 'Optional[dict[str, bool]]') -> 'NNRun'
+```
+
+No public description is currently available.
+
+##### `nnx.nn.params.nn_run.NNRun.with_determinism`
+
+```python
+nnx.nn.params.nn_run.NNRun.with_determinism(self, value: 'Optional[str]') -> 'NNRun'
 ```
 
 No public description is currently available.

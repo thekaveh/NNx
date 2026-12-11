@@ -1027,7 +1027,8 @@ class ExperimentPlan:
     def _apply_seed(self, *, scoped: bool = False) -> None:
         seed = self._seed()
         if seed is not None:
-            _set_seed(seed, scoped=scoped)
+            determinism = self.train.determinism if isinstance(self.train, NNTrainParams) else "strict"
+            _set_seed(seed, scoped=scoped, determinism=determinism)
 
     def _build_model(self) -> NNModel:
 

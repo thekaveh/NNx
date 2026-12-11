@@ -794,6 +794,13 @@ def _recorded_attempt_token(run_path: str) -> Optional[str]:
     return None if status is None else status.attempt_token
 
 
+def _load_determinism(metadata: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """The ``determinism`` record in ``metadata.yaml`` (DEC-028); ``None``
+    for a run without a seed, runs written before it, or when unreadable."""
+    value = metadata.get("determinism") if metadata is not None else None
+    return value if value in ("strict", "seeded", "fast") else None
+
+
 def _load_compile(metadata: Optional[Mapping[str, Any]]) -> Optional[CompileRecord]:
     """The compile record in ``metadata.yaml`` (FEAT-029); ``None`` for an
     eager run, runs written before it, or when unreadable."""
@@ -879,6 +886,10 @@ class NNRun:
     # ("default" for NNModel.train). Runtime only — never part of state()
     # or the run id; written to metadata.yaml.
     fused_optimizers: Optional[dict[str, bool]] = field(repr=False, compare=False, default=None)
+    # The train params' `determinism` when the run had a seed (DEC-028);
+    # ``None`` without a seed and for runs written before it.
+    # Runtime/provenance only — never part of state() or the run id.
+    determinism: Optional[str] = field(repr=False, compare=False, default=None)
 
     def __str__(self):
         # Delegate to NNSchedulerParams.__str__ for the scheduler block —
@@ -1122,6 +1133,9 @@ class NNRun:
     def with_fused_optimizers(self, value: Optional[dict[str, bool]]) -> NNRun:
         return replace(self, fused_optimizers=value)
 
+    def with_determinism(self, value: Optional[str]) -> NNRun:
+        return replace(self, determinism=value)
+
     def with_idps(self, value: list[NNIterationDataPoint]) -> NNRun:
         return replace(self, idps=value)
 
@@ -1260,6 +1274,8 @@ class NNRun:
             metadata["compile"] = self.compile.record()
         if self.fused_optimizers is not None:
             metadata["fused_optimizers"] = dict(self.fused_optimizers)
+        if self.determinism is not None:
+            metadata["determinism"] = self.determinism
         _atomic_io.atomic_write_text(metadata_path, yaml.safe_dump(metadata, sort_keys=True))
 
         if self.history is None:
@@ -1408,6 +1424,7 @@ class NNRun:
                 precision=_load_precision(metadata),
                 compile=_load_compile(metadata),
                 fused_optimizers=_load_fused_optimizers(metadata),
+                determinism=_load_determinism(metadata),
                 provenance=_load_provenance_tolerantly(id, root) if sidecars else None,
                 # realpath: a run loaded through runs/best keeps its own journal.
                 history=os.path.realpath(journal.directory) if journal is not None else None,

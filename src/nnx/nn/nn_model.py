@@ -5522,9 +5522,9 @@ class NNModel(_HubMixinBase):
                 "fresh run)"
             )
         if params.seed is not None:
-            from ..seeding import set_seed
+            from ..seeding import _set_seed
 
-            set_seed(params.seed)
+            _set_seed(params.seed, determinism=params.determinism)
 
         from ..optimizers import build_optimizer
 
@@ -5920,6 +5920,7 @@ class NNModel(_HubMixinBase):
                 .with_precision(precision)
                 .with_compile(_record_of(compile_session))
                 .with_fused_optimizers({"default": uses_fused(optimizer)})  # after a resume restored its state
+                .with_determinism(None if params.seed is None else params.determinism)
             )
             ctx.run = run
             if resumed.rng_state is not None:

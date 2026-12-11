@@ -1926,6 +1926,8 @@ shuffle order.
 
 `strict=True` opts into `torch.use_deterministic_algorithms(True)`. It is slower and may raise on ops without a deterministic CUDA kernel. But it produces bit-for-bit identical training across runs on the same hardware.
 
+**What `seed` does to cuDNN.** With a `seed`, `train()` also sets cuDNN's process-wide flags, and they stay set after it returns. `determinism` on `NNTrainParams` and `NNTrainerParams` chooses how. `"strict"` (the default) sets `torch.backends.cudnn.deterministic = True` and `benchmark = False`, so convolutions repeat bit for bit on the same hardware. `"fast"` sets `deterministic = False` and `benchmark = True`: cuDNN times its kernels for each input shape and keeps the fastest, which speeds up convolutional nets with fixed input shapes but can change the last bits between runs. `"seeded"` seeds the RNG streams and leaves both flags as the process set them. Without a `seed`, `train()` leaves the flags alone whatever `determinism` says. `metadata.yaml` records the mode of a seeded run (`NNRun.load(id).determinism`); the run id does not include it. `determinism="strict"` is not `set_seed(strict=True)`: only the latter turns on `torch.use_deterministic_algorithms`.
+
 ### 13.1. LR finder
 
 Before a long training run, run `nnx.lr_finder` to pick a defensible `max_lr` for a one-cycle scheduler. The sweep is non-destructive. Model state, every submodule's train/eval mode, loader generators, and Python/NumPy/PyTorch RNG streams are restored on exit. So the real run starts as though the sweep never happened.
