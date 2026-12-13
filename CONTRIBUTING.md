@@ -211,6 +211,10 @@ evidence: a run of that job (or the manual run) with no failure or skip.
 - The `security.yml` and `release.yml` audits run on every matrix Python with no
   ignored advisories.
 - Address review comments by pushing new commits; pull requests merge with a merge commit.
+- Commit messages carry no attribution footers (`Co-Authored-By:`, `Claude-Session:`,
+  or "Generated with" lines). Run `pre-commit install --hook-type commit-msg` once per
+  clone; the `no-attribution-trailers` hook then refuses such a message. Check a
+  message by hand with `python3 scripts/check_commit_trailers.py <file>`.
 
 ## 7. Releases
 
