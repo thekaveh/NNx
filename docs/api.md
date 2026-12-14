@@ -19415,19 +19415,26 @@ The Epps–Pulley statistic of 1-D samples ``x_1 .. x_N`` is::
     w(t) = exp(-t^2 / 2)
 
 :class:`SIGReg` evaluates the integral with the trapezoid rule on
-``n_points`` equally spaced knots of ``[0, t_max]``, doubled (the integrand
-is even in ``t``), and averages ``EP`` over ``n_directions`` random unit
-directions drawn from the generator it is given.
+``n_points`` equally spaced knots of ``[-t_max, t_max]``, and averages ``EP``
+over ``n_directions`` random unit directions drawn from the generator it is
+given. The window is ``exp(-t^2 / 2)``, the weight of the paper's
+Algorithm 1. Section 4.2.3 of the paper calls the weight typically
+Gaussian, such as ``exp(-t^2 / sigma^2)`` with ``sigma`` commonly 1; at
+``sigma = 1`` that is a different weight, and NNx follows the listing.
 
-This module is written from the paper's definitions. The authors' released
-code is licensed CC BY-NC 4.0 and is not used here.
+Every setting is required; none has a default. The paper's recommended
+settings (Section 6.1) are ``SIGReg(n_points=17, t_max=5.0,
+n_directions=1024)`` with ``lam=0.05``.
+
+This module is written from the paper's definitions and does not use the
+authors' released code, which is licensed CC BY-NC 4.0.
 ```
 
 
 #### `nnx.paradigms.lejepa.lejepa_objective`
 
 ```python
-nnx.paradigms.lejepa.lejepa_objective(*, lam: 'float' = 0.02, sigreg: 'Optional[SIGReg]' = None, seed: 'Optional[int]' = None, nonfinite: 'str' = 'fail') -> 'LeJEPAObjective'
+nnx.paradigms.lejepa.lejepa_objective(*, lam: 'float', sigreg: 'SIGReg', seed: 'Optional[int]' = None, nonfinite: 'str' = 'fail') -> 'LeJEPAObjective'
 ```
 
 LeJEPA as an objective (see `LeJEPAObjective`).
@@ -19436,7 +19443,7 @@ LeJEPA as an objective (see `LeJEPAObjective`).
 #### `nnx.paradigms.lejepa.LeJEPAObjective`
 
 ```python
-class nnx.paradigms.lejepa.LeJEPAObjective(*, lam: 'float' = 0.02, sigreg: 'Optional[SIGReg]' = None, seed: 'Optional[int]' = None, nonfinite: 'str' = 'fail') -> 'None'
+class nnx.paradigms.lejepa.LeJEPAObjective(*, lam: 'float', sigreg: 'SIGReg', seed: 'Optional[int]' = None, nonfinite: 'str' = 'fail') -> 'None'
 ```
 
 LeJEPA as an objective — see the module docstring.
@@ -19458,9 +19465,10 @@ generator (:class:`~nnx.StochasticObjective`; component
 Batch-coupled (``batch_coupled = True``): accumulation is refused.
 
 Args:
-    lam: the SIGReg weight, in ``(0, 1)``.
-    sigreg: the :class:`SIGReg`; ``None`` is ``SIGReg()`` (17 knots,
-        ``t_max=3``, 256 directions).
+    lam: the SIGReg weight, in ``(0, 1)``; required. The paper recommends
+        0.05 (Section 6.1).
+    sigreg: the :class:`SIGReg`; required. The paper's settings are
+        ``SIGReg(n_points=17, t_max=5.0, n_directions=1024)``.
     seed: seeds the objective's generator; ``None`` draws one seed from
         the global RNG at first use.
     nonfinite: the engine's non-finite policy (``"fail"`` / ``"skip"``).
@@ -19478,7 +19486,7 @@ The terms, ``lam``, the SIGReg settings and ``seed``: part of the run id (FIX-16
 #### `nnx.paradigms.lejepa.SIGReg`
 
 ```python
-class nnx.paradigms.lejepa.SIGReg(n_points: 'int' = 17, t_max: 'float' = 3.0, n_directions: 'int' = 256) -> 'None'
+class nnx.paradigms.lejepa.SIGReg(n_points: 'int', t_max: 'float', n_directions: 'int') -> 'None'
 ```
 
 The Epps–Pulley statistic of random 1-D projections, averaged (LeJEPA's SIGReg).
@@ -19487,10 +19495,12 @@ The Epps–Pulley statistic of random 1-D projections, averaged (LeJEPA's SIGReg
 
 ```text
 Args:
-    n_points: trapezoid knots on ``[0, t_max]`` (at least 2).
-    t_max: the integration limit (the integral runs over
-        ``[-t_max, t_max]``); finite and > 0.
-    n_directions: random unit directions (slices) per call; at least 1.
+    n_points: equally spaced trapezoid knots on ``[-t_max, t_max]``, the
+        end knots included (at least 2). The paper recommends 17 (Section 6.1).
+    t_max: the integration limit, finite and > 0. The paper recommends
+        5.0, the domain ``[-5, 5]`` (Section 6.1).
+    n_directions: random unit directions (slices) per call, at least 1.
+        The paper recommends 1024 (Section 6.1).
 ```
 
 ##### `nnx.paradigms.lejepa.SIGReg.forward`
