@@ -27,3 +27,15 @@ repos:
         args: [--maxkb=500]
       - id: check-merge-conflict
       - id: detect-private-key
+
+  # Local hook: commit messages carry no attribution footers. Enabled with
+  # `pre-commit install --hook-type commit-msg` (see CONTRIBUTING.md, section 6).
+  - repo: local
+    hooks:
+      - id: no-attribution-trailers
+        name: no attribution trailers in commit messages
+        entry: python3 scripts/check_commit_trailers.py
+        language: system
+        stages: [commit-msg]
+        pass_filenames: true
+        always_run: true

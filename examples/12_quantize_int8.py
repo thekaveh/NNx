@@ -28,8 +28,8 @@ the real-world tradeoff is task-dependent.
 
 Requires the ``quantize`` extra (for ``torchao``) and the ``onnx`` extra
 (the step-5 sanity check calls ``NNModel.to_onnx`` on the quantized
-model — the legacy TorchScript exporter still needs the ``onnx`` PyPI
-package, even though the ``quantize`` extra alone covers steps 1-4):
+model, which needs the ``onnx`` extra even though the ``quantize`` extra
+alone covers steps 1-4):
 
     pip install 'thekaveh-nnx[quantize,onnx]'
 

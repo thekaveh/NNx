@@ -1,26 +1,29 @@
-"""Tests for the `dynamo` opt-in on `NNModel.to_onnx`.
+"""Tests for the exporter choice on `NNModel.to_onnx`.
 
-PyTorch 2.5+ ships a `torch.export`-based ONNX exporter (`dynamo=True`)
-which became the default in 2.9. NNx defaults to the legacy TorchScript
-exporter (`dynamo=False`) so that plain `pip install onnx` is sufficient;
-callers who want the new path opt in explicitly with `dynamo=True` and
-install the `onnx-dynamo` extra (which pulls `onnxscript`).
+PyTorch 2.5+ ships a `torch.export`-based ONNX exporter (`dynamo=True`),
+which became `torch.onnx.export`'s default in 2.9. `to_onnx(dynamo=None)`,
+the default, follows that default; `dynamo=True` and `dynamo=False` select
+an exporter explicitly. The `onnx` extra installs `onnxscript`, which the
+`torch.export`-based exporter needs.
 
 What's covered here:
 
-- The default (`dynamo=False`) still produces a checker-clean ONNX file —
-  the kwarg addition must not break existing callers.
+- The default resolves to torch's own default on torch 2.4, 2.5-2.8 and
+  2.9+ (a fake exporter with each signature), with opset 17 for the
+  TorchScript exporter and 18 for the `torch.export`-based one; explicit
+  arguments override both, and the default writes a checker-clean file.
 - `dynamo=True` produces a non-empty file via the new exporter (gated by
-  an `onnxscript` importorskip — the dep is opt-in).
-- When `onnxscript` isn't importable, `dynamo=True` raises a clear
-  `ImportError` pointing at the `thekaveh-nnx[onnx-dynamo]` extra rather than
-  whatever cryptic error torch would otherwise surface.
+  an `onnxscript` importorskip).
+- When `onnxscript` isn't importable, the default names `dynamo=False`,
+  and both the default and `dynamo=True` name the
+  `thekaveh-nnx[onnx-dynamo]` extra.
 """
 
 from __future__ import annotations
 
 import os
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -76,24 +79,101 @@ def test_to_onnx_dynamo_true_writes_file(tmp_path, skip_on_dynamo_dispatch_error
     assert os.path.getsize(out) > 0
 
 
-def test_to_onnx_default_is_legacy_path(tmp_path):
-    """Back-compat: omitting `dynamo` keeps the legacy TorchScript path
-    (no `onnxscript` required) and still produces a checker-clean file.
-    Guards against the kwarg-addition silently flipping the default."""
+def test_to_onnx_default_writes_a_checker_clean_file(tmp_path, skip_on_dynamo_dispatch_error):
+    """Omitting `dynamo` runs the exporter torch.onnx.export defaults to on the installed torch, and the
+    file passes the ONNX checker."""
     pytest.importorskip("onnx")
+    pytest.importorskip("onnxscript")
 
-    model = _model()
     onnx_path = tmp_path / "model_default.onnx"
-    example = torch.randn(2, 4)
-
-    out = model.to_onnx(str(onnx_path), example_input=example)
-
-    assert Path(out).exists()
-    assert os.path.getsize(out) > 0
+    try:
+        out = _model().to_onnx(str(onnx_path), example_input=torch.randn(2, 4))
+    except Exception as e:
+        skip_on_dynamo_dispatch_error(e)
+        raise  # unreachable — helper either skips or re-raises
 
     import onnx
 
-    onnx.checker.check_model(str(onnx_path))
+    onnx.checker.check_model(out)
+
+
+def _fake_export(calls, dynamo_default):
+    """A stand-in for torch.onnx.export with the signature of a given torch: no `dynamo` argument
+    (torch 2.4) or one whose default is `dynamo_default` (False on torch 2.5-2.8, True from 2.9)."""
+
+    def export_without_dynamo(
+        model, args, f, input_names=None, output_names=None, dynamic_axes=None, opset_version=None
+    ):
+        calls.append({"opset_version": opset_version})
+        Path(f).write_bytes(b"onnx")
+
+    def export_with_dynamo(
+        model,
+        args,
+        f,
+        input_names=None,
+        output_names=None,
+        dynamic_axes=None,
+        dynamic_shapes=None,
+        opset_version=None,
+        dynamo=dynamo_default,
+        verbose=None,
+    ):
+        calls.append({"dynamo": dynamo, "opset_version": opset_version})
+        Path(f).write_bytes(b"onnx")
+
+    return export_without_dynamo if dynamo_default is None else export_with_dynamo
+
+
+@pytest.mark.parametrize(
+    ("dynamo_default", "expected"),
+    [
+        (None, {"opset_version": 17}),
+        (False, {"dynamo": False, "opset_version": 17}),
+        (True, {"dynamo": True, "opset_version": 18}),
+    ],
+    ids=["torch-2.4", "torch-2.5-to-2.8", "torch-2.9-and-later"],
+)
+def test_to_onnx_follows_the_exporter_torch_defaults_to(tmp_path, monkeypatch, dynamo_default, expected):
+    """`dynamo=None` resolves to torch.onnx.export's own default and passes it explicitly (torch 2.4 has
+    no `dynamo` argument, so none is passed); `opset_version=None` asks the TorchScript exporter for 17
+    and the torch.export-based one for 18."""
+    pytest.importorskip("onnx")
+    monkeypatch.setitem(sys.modules, "onnxscript", types.ModuleType("onnxscript"))
+    calls: list[dict] = []
+    monkeypatch.setattr(torch.onnx, "export", _fake_export(calls, dynamo_default))
+
+    _model().to_onnx(str(tmp_path / "model.onnx"), example_input=torch.randn(2, 4))
+
+    assert calls == [expected]
+
+
+def test_an_explicit_exporter_and_opset_override_the_default(tmp_path, monkeypatch):
+    pytest.importorskip("onnx")
+    monkeypatch.setitem(sys.modules, "onnxscript", types.ModuleType("onnxscript"))
+    calls: list[dict] = []
+    monkeypatch.setattr(torch.onnx, "export", _fake_export(calls, True))
+
+    _model().to_onnx(str(tmp_path / "legacy.onnx"), example_input=torch.randn(2, 4), dynamo=False)
+    _model().to_onnx(str(tmp_path / "dynamo.onnx"), example_input=torch.randn(2, 4), dynamo=True, opset_version=19)
+
+    assert calls == [{"dynamo": False, "opset_version": 17}, {"dynamo": True, "opset_version": 19}]
+
+
+def test_the_default_exporter_without_onnxscript_names_the_extra_and_dynamo_false(tmp_path, monkeypatch):
+    """On torch>=2.9 the default is the torch.export-based exporter: without `onnxscript` the
+    ImportError names `dynamo=False` and the registry's extra for `onnxscript`, and nothing is written."""
+    pytest.importorskip("onnx")
+    monkeypatch.setitem(sys.modules, "onnxscript", None)
+    calls: list[dict] = []
+    monkeypatch.setattr(torch.onnx, "export", _fake_export(calls, True))
+    out = tmp_path / "model.onnx"
+
+    expected = r'^to_onnx\(\) .*pass dynamo=False.* needs onnxscript: pip install "thekaveh-nnx\[onnx-dynamo\]"'
+    with pytest.raises(ImportError, match=expected):
+        _model().to_onnx(str(out), example_input=torch.randn(2, 4))
+
+    assert calls == [] and not out.exists()
 
 
 def test_to_onnx_dynamo_true_without_onnxscript_raises_clear_error(tmp_path, monkeypatch):
@@ -101,6 +181,7 @@ def test_to_onnx_dynamo_true_without_onnxscript_raises_clear_error(tmp_path, mon
     `ImportError` that names the `thekaveh-nnx[onnx-dynamo]` extra. Without this
     lazy guard, torch would surface a less actionable error (or even
     appear to succeed in some versions) — both bad UX."""
+    pytest.importorskip("onnx")
     # Simulate `onnxscript` being uninstalled even if it happens to be
     # available in the test environment.
     monkeypatch.setitem(sys.modules, "onnxscript", None)

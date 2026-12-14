@@ -560,8 +560,23 @@ run.provenance.fingerprint, run.provenance.attempt.attempt_id, run.provenance.at
 - **Identity references** are `declared`, `digest` or `unknown`. A `declared`
   reference is an id you supply (`data_id`, a dataset name), recorded but
   never reported as verified. A `digest` comes from the explicit `hash_file` /
-  `hash_bytes` calls, the only ones that read data. A `SplitManifest` passed
+  `hash_bytes` calls and `nnx.interop.from_hf_dataset`, the only ones that
+  read data. A `SplitManifest` passed
   under `splits` is recorded as its digest (§13.3).
+- **Hugging Face datasets.** `nnx.interop.from_hf_dataset(ds,
+  feature_cols=[...], target_col="label", repo_id="org/name",
+  revision="<commit sha>", split="train")` builds an `NNTabularDataset`
+  from an in-memory `datasets.Dataset` and returns it with an `identity`.
+  `identity.refs("train")` gives a `digest` of the columns read (their
+  names, dtypes and values) and a declared
+  `hf-datasets:<repo>@<sha>/<config>/<split>` source, for
+  `ExperimentManifest(data=...)`. The same rows reloaded keep the digest
+  and one changed value changes it; the Hub source is recorded, not
+  verified. A branch or tag as `revision`, a `DatasetDict`, a streaming
+  dataset and a non-numeric column are refused. `datasets`' own
+  fingerprint is not used: it names the object's processing history, and
+  the same rows reloaded from disk get a new one. Needs the `datasets`
+  extra.
 - **Attempts.** Every fit writes a fresh `attempt.json`. It records the
   fingerprint and `running` → `completed`, `failed` or `cancelled`
   (`KeyboardInterrupt`). It also records the last committed checkpoint (tag,
@@ -1636,6 +1651,7 @@ from nnx import (
 - **Feature-KD** — extends `kd_train_step_factory` with an MSE term between named teacher/student intermediate activations; full signature in [API §14](api.md#14-training-paradigms-nnxparadigms).
 - **MoE** — `MoELinear` drop-in for `nn.Linear` + `moe_train_step_factory` (sums per-layer `last_aux_loss` into the main loss as a Switch-style load-balancing penalty); demo in `examples/14_moe_classifier.py`.
 - **I-JEPA** — masked-patch → latent-prediction against an EMA target encoder; full walkthrough in [`docs/jepa.md`](jepa.md).
+- **LeJEPA** — `lejepa_objective(lam=0.05, sigreg=SIGReg(n_points=17, t_max=5.0, n_directions=1024))` trains an encoder on `V ≥ 2` augmented views of each sample, `(B, V, ...)` batches, with an invariance term and SIGReg: the Epps–Pulley test of random 1-D projections of the batch against a Gaussian, which keeps the embeddings spread out without an EMA target, predictor or stop-gradient (arXiv 2511.08544). Both settings are required; the values shown are the paper's (Section 6.1). SIGReg is a statistic of the whole batch, so the objective refuses gradient accumulation. `SIGReg` is also a standalone module for other losses.
 - **DPO** — preference-pair fine-tuning against a frozen reference policy; see §15 and [`docs/dpo.md`](dpo.md).
 - **Born-Again** — `born_again_train(...)` iterates self-distillation across G generations; see [API §14](api.md#14-training-paradigms-nnxparadigms).
 
@@ -1706,6 +1722,8 @@ model.train(params=..., train_step_fn=step_fn)
 
 `nt_xent_loss(z1, z2, temperature=0.5)` is exposed as a standalone for users wanting to compose the loss into other pipelines. Pass `temperature` by keyword, as a positive number or as a one-element real tensor (a learnable temperature, with gradients flowing through it); a bool tensor is refused like a bool. The augmentation that produces `(view1, view2)` is the caller's responsibility — a paired-view `Dataset` is the common pattern.
 
+**SigLIP.** `sigmoid_contrastive_loss(z1, z2, logit_scale=..., logit_bias=...)` is SigLIP's pairwise sigmoid loss: every pair `(i, j)` of the batch is scored on its own, `exp(logit_scale) · cos(z1_i, z2_j) + logit_bias`, against `+1` for a true pair and `−1` otherwise, summed and divided by `B`. `siglip_objective(scale_bias)` trains it as an objective, so the engine's accumulation, mixed precision and clipping apply. The net is called `net(a, b)` on `(a, b)` batches and returns `(z_a, z_b)`. The learnable scale and bias are a `LogitScaleBias` module that you register under `model.net` (`net.add_module("siglip", scale_bias)`) so the optimizer trains them and checkpoints save them; a run refuses one that is not there or not trained. Every row is a negative for every other row, so the objective is batch-coupled and refuses `accumulate_grad_batches` other than 1: raise the batch size instead.
+
 ### 10.3. Mixup / CutMix
 
 Both interpolate within the batch and re-weight the loss. They're train_step factories (not `collate_fn`s) because mixing labels with arbitrary loss functions needs label-aware computation that doesn't fit the standard `(X, Y)` batch contract:
@@ -1774,7 +1792,7 @@ y = W·x  →  y = W·x + (α/r) · B(A(x))
 
 `A` is Kaiming-uniform initialized; `B` is **zero-initialized**, so the layer's output at step 0 is exactly `W·x`. Fine-tuning starts from the pretrained behavior and diverges only as `B` picks up gradient. The same initialization story as adapters' zero-init `up` projection.
 
-`apply_lora_to(module, *patterns, r, alpha, dropout)` walks a module and replaces every `nn.Linear` whose dotted name matches any glob with a `LoRALinear` wrapper. Returns the count. The match patterns are the same fnmatch globs as `freeze` from §7.
+`apply_lora_to(module, *patterns, r, alpha, dropout, use_rslora, init, freeze_others)` walks a module and replaces every `nn.Linear` whose dotted name matches any glob with a `LoRALinear` wrapper. Returns the count. The match patterns are the same fnmatch globs as `freeze` from §7.
 
 ```python
 from nnx import NNModel, apply_lora_to, save_lora_weights
@@ -1823,6 +1841,8 @@ The allowlist is built from the *destination*, and the loaded count reports only
 **Merge, unmerge and disable.** `merge_lora(module)` adds each LoRA layer's `scaling · B @ A` into its base weight, so the layer runs as one `Linear`; it returns the number of layers it merged and skips layers already merged. `unmerge_lora(module)` subtracts the same product. Merge for inference; train, save and load only unmerged layers. A merged layer refuses `state_dict()` and `load_state_dict()`, so `save_lora_weights`, `load_lora_weights` and checkpointing raise until you unmerge. `merge_lora` refuses, before changing anything, a `DoRALinear` (its magnitude cannot be unmerged), a layer inside `disable_adapters`, and a base weight it cannot rewrite in place: a tied weight (`TransformerNN`'s output head shares `tok_embed.weight`, so select `"blocks.*"`, not `"*"`), a parametrized or pruned weight, or a quantized one.
 
 `with disable_adapters(module):` runs every LoRA and DoRA layer as its base layer, so the block computes the model as it was before the adapters were applied. Use it for a reference model in preference or RL training without keeping a second copy. Blocks nest, and every layer's flag comes back on exit, also after an exception.
+
+**Scaling, initialisation and what trains.** `apply_lora_to(..., use_rslora=True)` scales the residual by `α/√r` (rsLoRA, Kalajdzievski 2023) instead of `α/r`, so large ranks do not learn more slowly. `init="pissa"` (Meng et al. 2024) sets `lora_A` and `lora_B` from the base weight's top-`r` singular directions and leaves the rest in the base, so the output is unchanged up to rounding and training starts on the principal subspace; it refuses tied, parametrized, pruned, quantized and meta-device weights and `r` larger than the layer. A PiSSA layer's base weight changed, so `save_lora_weights` refuses it: save the full `state_dict()`. By default only each wrapped layer's base is frozen, so norms, embeddings and unwrapped layers keep training. `freeze_others=True` freezes everything except `lora_A`, `lora_B` and DoRA's `magnitude`, as Hugging Face PEFT does.
 
 After wrapping, parameter names gain a `.base.` segment: `layers.0.weight` becomes `layers.0.base.weight`. Code that did `model.net.layers[0].weight` should switch to `model.net.layers[0].base.weight` or use `model.net.layers[0].base` for the wrapped Linear.
 
@@ -1905,6 +1925,8 @@ calls. Rebuild it, or reseed its generator, before each fit for the same
 shuffle order.
 
 `strict=True` opts into `torch.use_deterministic_algorithms(True)`. It is slower and may raise on ops without a deterministic CUDA kernel. But it produces bit-for-bit identical training across runs on the same hardware.
+
+**What `seed` does to cuDNN.** With a `seed`, `train()` also sets cuDNN's process-wide flags, and they stay set after it returns. `determinism` on `NNTrainParams` and `NNTrainerParams` chooses how. `"strict"` (the default) sets `torch.backends.cudnn.deterministic = True` and `benchmark = False`, so convolutions repeat bit for bit on the same hardware. `"fast"` sets `deterministic = False` and `benchmark = True`: cuDNN times its kernels for each input shape and keeps the fastest, which speeds up convolutional nets with fixed input shapes but can change the last bits between runs. `"seeded"` seeds the RNG streams and leaves both flags as the process set them. Without a `seed`, `train()` leaves the flags alone whatever `determinism` says. `metadata.yaml` records the mode of a seeded run (`NNRun.load(id).determinism`); the run id does not include it. `determinism="strict"` is not `set_seed(strict=True)`: only the latter turns on `torch.use_deterministic_algorithms`.
 
 ### 13.1. LR finder
 
@@ -2503,7 +2525,7 @@ Four Tier-2 subpackages are large enough to warrant a dedicated section but smal
 **`nnx.quantize`** provides PTQ INT8 weight-only (`quantize_int8(model)`) and QAT 8da4w (`qat_train_step_factory` + `QATLifecycleCallback`), both built on `torchao`. Opt-in via `pip install "thekaveh-nnx[quantize]"`.
 
 - The PTQ path is one call, with no calibration data and no retraining. It returns an instance of the same class it was given, with only `net` replaced by the quantized deep copy. A `GenerativeNNModel` keeps its tokenizer and `generate`; user subclasses keep their overrides and attributes.
-- The QAT path is a paradigm-style `TrainStepFn` factory that fake-quants during training and converts on commit.
+- The QAT path is a paradigm-style `TrainStepFn` factory that fake-quants during training and converts on commit. It runs torchao's `QATConfig` around `Int8DynamicActivationIntxWeightConfig(weight_dtype=torch.int4, weight_granularity=PerGroup(groupsize))` and needs torchao 0.17 or later. Each converted layer is a torchao `Int8DynActInt4WeightLinear` holding plain tensors, so a converted model saves to safetensors and the Hub.
 - `QATLifecycleCallback` refuses, before `prepare`, a net where it would swap a Linear that its parent reads instead of calling. A DoRA layer's base (use LoRA there) and `nn.MultiheadAttention.out_proj` are never called, so training would skip their fake quantization.
 
     A torch `TransformerEncoderLayer` that can take the eval fast path (`batch_first`, a relu or gelu activation, an even head count) calls `linear1` / `linear2` in training, but that fast path reads their weights, so the converted net's eval forward would fail.
@@ -2516,6 +2538,8 @@ Four Tier-2 subpackages are large enough to warrant a dedicated section but smal
 **`nnx.prune`** provides `magnitude_prune` (mask-based unstructured, checkpoint-safe) and `semi_structured_24` (2:4 semi-structured via `torchao` for Ampere+ inference). The `bake=True` default keeps `state_dict` keys identical to the un-pruned net, so pruned checkpoints load into stock code under `strict=True`. See [API §10](api.md#10-pruning-nnxprune). `examples/19_prune_synthetic_classifier.py` ships an end-to-end magnitude-prune-and-fine-tune demo on synthetic classification data.
 
 To fine-tune a pruned model and keep it sparse, prune the `NNModel` with `magnitude_prune(model, sparsity, ..., keep_mask=True)`, or call `nnx.prune.keep_masks(model, ...)` after any prune. Each pruned `nn.Linear` becomes a `MaskedLinear`: its forward uses `weight * mask` with a fixed boolean `mask` buffer, so the pruned entries get no gradient and stay zero. The swap is recorded as the `prune_mask` operation of an `nnx.transforms` recipe ([Surgery §8](surgery.md#8-recorded-recipes-surgery-that-checkpoints-can-rebuild)), so `NNModel.train` accepts the model and every checkpoint and Hub save rebuilds the masks. A second `magnitude_prune(..., keep_mask=True)` narrows the recorded masks (iterative pruning). `nnx.prune.bake_masks(model)` folds the masks into plain Linears and drops the operations; run it before GGUF export.
+
+`nnx.prune.prune(model, sparsity, targets, method="wanda", data=calib)` prunes with calibration data. Each weight scores `|W[i, j]| · ‖X[:, j]‖₂` (Wanda, arXiv:2306.11695), and each output row loses its `int(in_features · sparsity)` lowest scores. `method="magnitude"` scores `|W|` alone, still within each row, while `magnitude_prune` compares across the layer. `n_m=(2, 4)` keeps the two highest scores of every four inputs, which `semi_structured_24` can then convert on CUDA. By default (`sequential=True`) the Linears are pruned one at a time in registration order, each calibrated on the already-pruned layers before it, at one pass over `data` per Linear. `data` is a tensor, a list of batches or a `DataLoader`, read as `nnx.capture.capture` reads it. Pass `keep_mask=True` (with the `NNModel`) to keep the zeros through fine-tuning.
 
 With `bake=False` the masks stay. `NNModel.train` (default step or objective) and `Trainer.train(objective=...)` refuse a built-in or registered net that still carries them, or a `weight_norm` / `spectral_norm` parametrization, because its checkpoints could not be reloaded. A custom `train_step_fn` / `trainer_step_fn` owns its topology and is not checked; a recipe model is checked in both loops ([Surgery §8](surgery.md#8-recorded-recipes-surgery-that-checkpoints-can-rebuild)). Remove masks with `torch.nn.utils.prune.remove` and parametrizations with `torch.nn.utils.parametrize.remove_parametrizations` (`remove_weight_norm` / `remove_spectral_norm` for the legacy hooks). Alternatively, train the net as `NNModel(module=...)`.
 
@@ -2590,7 +2614,8 @@ The job is neither `LogitsChainBuilder` (a mutable builder of decoding processor
 A classifier's softmax probabilities are often over- or under-confident.
 `nnx.calibration` fits a **scalar temperature** `T > 0` on a calibration
 split and serves `softmax(logits / T)`. The argmax never changes, only the
-confidence. It is a fitted artifact bound to one model and label order.
+confidence. Vector and matrix scaling fit more parameters and can change it.
+It is a fitted artifact bound to one model and label order.
 
 It is not the generation temperature of `GenerativeNNModel.generate` /
 `TemperatureScaling` ([`docs/lm.md` §4](lm.md#4-when-to-use-what)). You
@@ -2628,6 +2653,19 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
   the search does not converge, `fit_temperature` returns a failed
   `CalibrationFit` with the reason. It never returns a NaN or boundary
   temperature; `fit.require()` raises `CalibrationFitError`.
+- **Vector and matrix scaling.** `fit_vector_scaling` fits
+  `softmax(logits * w + b)` (`2C` parameters) and `fit_matrix_scaling`
+  `softmax(logits @ W.T + b)` (`C^2 + C`), by L-BFGS in float64 from the
+  identity map, with the splits, labels and refusals of
+  `fit_temperature`. Both return a `ScalingFit`; `require()` gives a
+  `ScalingCalibrator`. `l2=` penalizes `|W - I|^2 + |b|^2`. With `l2=0`, a
+  split the fitted map classifies perfectly has no finite optimum and the
+  fit fails. Matrix scaling overfits small splits: pass `l2 > 0` there.
+  Unlike a temperature, both maps can change the argmax: `transform` sets
+  `calibrated_decoded` (and `temperature=None`), and `nnx.abstention`
+  reads the calibrated argmax for the `"calibrated_probabilities"` view. A
+  scaling calibrator has no `report()`; score its
+  `calibrated_probabilities` with the metrics below.
 - **Identity binding.** A `TemperatureCalibrator` stores the temperature,
   the ordered `labels`, the `model_id`, the fit config and result, and the
   split ids. `transform` and `report` compare the declared labels and model id
@@ -2649,13 +2687,14 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
   these separate fields:
     - the raw `logits` and raw `probabilities` (float64 softmax, identical
       to a temperature-1 calibrator);
-    - `calibrated_probabilities` and `decoded` (the raw argmax);
+    - `calibrated_probabilities`, `decoded` (the raw argmax) and, for vector and
+      matrix scaling, `calibrated_decoded` (the calibrated argmax);
     - the ordered `labels`, the `sample_ids` and the `calibrator_id` (the
       calibrator's digest).
 
     The model, `predict()` and the run are never touched.
 
-- **Metrics.** The module provides four metrics:
+- **Metrics.** The module provides five metrics:
     - `negative_log_likelihood`: mean `-log p[target]`. The default floor
       `epsilon=1e-12` matches the named `nll` metric of §6.4. `epsilon=None`
       is exact, so a zero true-class probability gives `+inf`.
@@ -2665,6 +2704,10 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
       last closed at 1. A value on an inner edge goes in the upper bin. Empty
       bins are kept with count 0 and no means.
     - `expected_calibration_error`.
+    - `adaptive_ece(probabilities, targets, n_bins=15)`: the ECE over
+      equal-mass bins. Rows are sorted by confidence and split into
+      `n_bins` groups whose sizes differ by at most one, so no bin is
+      nearly empty when confidences cluster near 1.
 - **Reports.** `calibrator.report(logits, targets, split_id="test", ...)`
   puts held-out NLL, Brier, ECE and bins before and after calibration side by
   side. `outcome` is `"improved"` only when neither NLL nor Brier got worse
@@ -2677,11 +2720,13 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
   temperature reloads float64-exact, so probabilities are identical after a
   reload. Loading rejects a non-positive or non-finite temperature,
   duplicate labels, a missing model id and a calibration split equal to the
-  train or test split.
-- **Scope.** Categorical temperature scaling only. Vector / matrix
-  scaling, provider-confidence calibration and online adaptation are out
-  of scope. For a coverage guarantee, fit conformal prediction sets on a
-  calibrated view (§30).
+  train or test split. Vector and matrix calibrators are
+  `"vector_scaling"` / `"matrix_scaling"` states of the same format; each
+  class loads only its own kinds.
+- **Scope.** Categorical temperature, vector and matrix scaling.
+  Provider-confidence calibration, class-wise ECE and online adaptation
+  are out of scope. For a coverage guarantee, fit conformal prediction
+  sets on a calibrated view (§30).
 - **Dependencies.** The module's own imports are NumPy, the standard library
   and NumPy-only internal helpers. It imports none of its consumers
   (predictions, monitors, provenance, decisions). The NLL / Brier terms and
@@ -2804,11 +2849,23 @@ test probabilities ──► policy.apply(...) ──► AbstentionResult (accep
   `candidates=` for any other set. The selection records the labels, model
   id, field and calibrator it was tuned on, even when nothing is feasible.
 - **Choosing a threshold.** The selection picks the highest coverage whose
-  risk is at or below the ceiling, or returns `"no_feasible_policy"`. The
-  ceiling is **empirical**: it held on the validation split, which does not
+  risk is at or below the ceiling, or returns `"no_feasible_policy"`. With
+  the default `basis="empirical"` the ceiling is **empirical**: it held on
+  the validation split, which does not
   guarantee it anywhere else. Split ids are declared, not verified. Tune on
   rows used neither for training nor for fitting the calibrator (§18), or
   the risk is optimistic.
+- **Conformal risk control.** `select_threshold(...,
+  basis="conformal_risk_control")` reads `risk_ceiling` as a bound on the
+  joint risk `P(accepted and wrong)` of a new row, not on the selective
+  risk. It picks the highest coverage whose `(incorrect + 1) / (total + 1)`
+  on the tuning split is at or below the ceiling (Angelopoulos et al.,
+  "Conformal Risk Control", 2022). When the tuning rows and new rows are
+  exchangeable, the chosen policy's joint risk is at most the ceiling on
+  average over tuning draws; one draw can exceed it. A ceiling below
+  `1 / (total + 1)` has no feasible policy. The selection records `basis`;
+  the policy it holds is an ordinary policy. Conformal prediction sets
+  (§30) give the matching guarantee for label sets.
 - **Risk-coverage curve.** `risk_coverage_curve` lists the candidates in
   ascending order. It reads bare probabilities, or a prediction's own
   `decoded` classes as `select_threshold` does (a `CalibratedPrediction`

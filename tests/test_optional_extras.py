@@ -100,6 +100,7 @@ def test_the_jev_hint_carries_the_tested_sdk_range():
         ("captum", "pip install \"thekaveh-nnx[viz]\" (or pip install 'captum>=0.7.0')"),
         ("faiss", 'pip install "thekaveh-nnx[embeddings]" (or pip install faiss-cpu)'),
         ("plotly", 'pip install "thekaveh-nnx[plots]" (or pip install plotly)'),
+        ("datasets", "pip install \"thekaveh-nnx[datasets]\" (or pip install 'datasets>=2.20')"),
     ],
 )
 def test_install_hint_leads_with_the_extra(package, hint):

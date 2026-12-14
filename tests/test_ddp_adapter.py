@@ -503,6 +503,37 @@ def test_every_rank_scales_each_update_by_the_same_window_weight(collectives, tm
 
 
 @pytest.fixture(scope="module")
+def counted_records(tmp_path_factory) -> list[dict]:
+    out = tmp_path_factory.mktemp("ddp-counted-records")
+    launch("counted_records", out)
+    return results(out)
+
+
+def test_counted_records_equal_the_gathered_output_records(counted_records):
+    """FEAT-206: every step's records built from the gathered confusion counts
+    equal the records built from the gathered outputs, bit for bit, on both
+    ranks, for the task-free and the categorical fits."""
+    for rank in counted_records:
+        for label in scenarios.COLLECTIVE_FITS:
+            case = rank["cases"][label]
+            assert case["counted"]["records"] == case["forced"]["records"], label
+
+
+def test_counted_records_gather_no_tensor_while_the_outputs_gather_does(counted_records):
+    """FEAT-206: a counted default step's two gathers (the verdict and the
+    counts) hold no tensor; the outputs gather it replaces holds one. Both
+    variants still take two gathers per step (#576)."""
+    for rank in counted_records:
+        for label in scenarios.COLLECTIVE_FITS:
+            case = rank["cases"][label]
+            steps = len(case["counted"]["records"]["loss"])
+            assert len(case["counted"]["holds_tensor"]) == 2 * steps, label
+            assert not any(case["counted"]["holds_tensor"]), label
+            assert len(case["forced"]["holds_tensor"]) == 2 * steps, label
+            assert any(case["forced"]["holds_tensor"]), label
+
+
+@pytest.fixture(scope="module")
 def stock_forward_masked_rank(tmp_path_factory) -> list[dict]:
     out = tmp_path_factory.mktemp("ddp-stock-forward")
     launch("stock_forward_masked_rank", out)

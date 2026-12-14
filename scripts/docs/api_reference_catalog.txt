@@ -470,6 +470,16 @@ Through Optuna (extra `optuna`); see Concepts §29.
 
 @api nnx.calibration.CalibrationMismatchError
 
+@api nnx.calibration.fit_vector_scaling
+
+@api nnx.calibration.fit_matrix_scaling
+
+@api nnx.calibration.ScalingFit
+
+@api nnx.calibration.ScalingCalibrator
+
+@api nnx.calibration.adaptive_ece
+
 ### 2.21. Abstention and risk-coverage (`nnx.abstention`)
 
 @api nnx.abstention.AbstentionPolicy
@@ -718,6 +728,18 @@ Through Optuna (extra `optuna`); see Concepts §29.
 
 @api nnx.conformal.ConformalMismatchError
 
+### 2.33. Command line (`nnx.cli`)
+
+@api nnx.cli members=
+
+@api nnx.cli.main
+
+@api nnx.cli.load_config
+
+@api nnx.cli.build_plan
+
+@api nnx.cli.ConfigError
+
 ## 3. Params
 
 ### 3.1. Params classes
@@ -817,6 +839,8 @@ Through Optuna (extra `optuna`); see Concepts §29.
 @api nnx.nn.dataset.nn_tabular_dataset.NNTabularDataset
 
 @api nnx.nn.dataset.nn_preference_dataset.NNPreferenceDataset
+
+@api nnx.nn.dataset.nn_preference_dataset.NNUnpairedPreferenceDataset
 
 ## 6. Enums
 
@@ -950,6 +974,8 @@ LoRA + DoRA + IA3 + Prefix-Tuning + Prompt-Tuning + Adapters. The `apply_*_to` h
 
 @api nnx.prune.masked.bake_masks
 
+@api nnx.prune.methods.prune
+
 ## 11. Model surgery (`nnx.surgery`)
 
 ### 11.1. Surgery primitives
@@ -1060,6 +1086,16 @@ Each factory returns a `TrainStepFn` for the `train_step_fn=` hook on `NNModel.t
 
 @api nnx.paradigms.contrastive.nt_xent_loss
 
+@api nnx.paradigms.siglip members=
+
+@api nnx.paradigms.siglip.sigmoid_contrastive_loss
+
+@api nnx.paradigms.siglip.siglip_objective
+
+@api nnx.paradigms.siglip.SigLIPObjective
+
+@api nnx.paradigms.siglip.LogitScaleBias
+
 ### 14.3. Augmentation
 
 @api nnx.paradigms.augmentation.mixup_train_step_factory
@@ -1094,6 +1130,14 @@ Walkthrough at [I-JEPA](jepa.md). The `ViTNN` encoder is documented in §4.
 
 @api nnx.paradigms.jepa.random_block_mask
 
+@api nnx.paradigms.lejepa members=
+
+@api nnx.paradigms.lejepa.lejepa_objective
+
+@api nnx.paradigms.lejepa.LeJEPAObjective
+
+@api nnx.paradigms.lejepa.SIGReg
+
 ### 14.6. DPO
 
 Walkthrough at [DPO](dpo.md).
@@ -1107,6 +1151,40 @@ Walkthrough at [DPO](dpo.md).
 @api nnx.paradigms.dpo_objective.dpo_objective
 
 @api nnx.paradigms.dpo_objective.DPOObjective
+
+@api nnx.paradigms.kto_objective members=
+
+@api nnx.paradigms.kto_objective.kto_objective
+
+@api nnx.paradigms.kto_objective.KTOObjective
+
+### 14.7. On-policy RL (GRPO family)
+
+Walkthrough at [Language modeling §8](lm.md#8-on-policy-rl-grpo-and-its-variants).
+
+@api nnx.paradigms.rl members=
+
+@api nnx.paradigms.rl.grpo_objective
+
+@api nnx.paradigms.rl.GRPOObjective
+
+@api nnx.paradigms.rl.group_advantages
+
+@api nnx.paradigms.rl.grpo_token_loss
+
+@api nnx.paradigms.rl.grpo_loss_term
+
+### 14.8. On-policy distillation
+
+Walkthrough at [Language modeling §9](lm.md#9-on-policy-distillation).
+
+@api nnx.paradigms.onpolicy_distillation members=
+
+@api nnx.paradigms.onpolicy_distillation.onpolicy_distill_objective
+
+@api nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective
+
+@api nnx.paradigms.onpolicy_distillation.generalized_jsd
 
 ## 15. Embeddings (`nnx.embeddings`)
 
@@ -1171,6 +1249,16 @@ Executable profiles that separate structural validity from numerical parity: a 4
 @api nnx.export_conformance.summary_lines
 
 @api nnx.export_conformance.ConformanceError
+
+### 16.3. Hugging Face datasets with a recorded identity (`from_hf_dataset`)
+
+Builds an `NNTabularDataset` from one split of a Hub dataset and records its repository, commit, config, split and a SHA-256 digest of the columns read, for `ExperimentManifest(data=...)`. Opt-in via `pip install "thekaveh-nnx[datasets]"`.
+
+@api nnx.interop.hf_datasets.from_hf_dataset
+
+@api nnx.interop.hf_datasets.HFDataset
+
+@api nnx.interop.hf_datasets.HFDatasetIdentity
 
 ## 17. HuggingFace Hub + safetensors
 

@@ -85,6 +85,8 @@ uv run pytest -k "graph"               # name filter
 uv run pytest -n logical --dist loadgroup --cov=nnx --cov-report=term-missing  # with coverage
 ```
 
+Tests must not write into the repository root. Use `tmp_path`, and `monkeypatch.chdir` when the code under test uses relative paths. Run pyright with the project environment first on `PATH`, as `uv run pyright --warnings` does; a bare `pyright` picks up the shell's Python and reports errors that CI does not.
+
 Tests live under `tests/`. The `conftest.py` holds a few shared fixtures and hygiene guards. They include a session-wide `NNX_TQDM_DISABLE`, a per-test `env_snapshot` cache reset and a dynamo-dispatch skip guard. Otherwise it is intentionally minimal. Add a shared fixture there when boilerplate repeats across several tests, not preemptively.
 
 ### 5.1. Feature combinations
@@ -211,6 +213,10 @@ evidence: a run of that job (or the manual run) with no failure or skip.
 - The `security.yml` and `release.yml` audits run on every matrix Python with no
   ignored advisories.
 - Address review comments by pushing new commits; pull requests merge with a merge commit.
+- Commit messages carry no attribution footers (`Co-Authored-By:`, `Claude-Session:`,
+  or "Generated with" lines). Run `pre-commit install --hook-type commit-msg` once per
+  clone; the `no-attribution-trailers` hook then refuses such a message. Check a
+  message by hand with `python3 scripts/check_commit_trailers.py <file>`.
 
 ## 7. Releases
 
@@ -291,6 +297,30 @@ A release whose tag exists can be finished after a failure without a new release
     ```
 
 `tests/test_release_finalize.py` simulates these paths against a local history and a stand-in `gh`. Only a real release shows that GitHub behaves as simulated.
+
+### 7.3. Before 1.0: the package name
+
+NNx installs as `thekaveh-nnx` and imports as `nnx`. The import name is also
+used by an unrelated PyPI package (`nnx`, from Flax NNX's prototype), and
+"NNX" in search results means Google's Flax NNX. #1258 decided to keep both
+names until 1.0. Before the `1.0.0` release PR is merged, re-check:
+
+1. Monthly downloads of `thekaveh-nnx` (pypistats.org).
+2. Issues reporting a clash with the PyPI `nnx` package, or time lost to
+   confusion with Flax NNX.
+
+If item 2 lists any issue, rename the import before 1.0 as option B of #1258
+describes. Otherwise record the numbers in a comment on #1258 and keep the names.
+
+### 7.4. Promoting develop to main
+
+A promotion keeps develop's tree, so main never gets back the older copies of code that develop has since moved or changed. A plain merge of main into develop conflicts in those places.
+
+1. Branch from `origin/develop` and run `git merge -s ours origin/main`. The merge keeps develop's tree and records main as merged.
+2. Open the PR into `main` and merge it with a merge commit.
+3. Branch from `origin/develop` again, run `git merge -s ours origin/main` and open a PR into `develop`. Main then becomes an ancestor of develop.
+
+Do step 3 after every promotion and every release merge. `git diff --quiet origin/main origin/develop` exits 0 once the trees match.
 
 ## 8. Things we won't merge
 

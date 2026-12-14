@@ -230,7 +230,7 @@ The precision this model runs in on its current device: ``params.precision`` res
 ##### `nnx.nn.nn_model.NNModel.to_onnx`
 
 ```python
-nnx.nn.nn_model.NNModel.to_onnx(self, path: 'str', example_input: 'Union[torch.Tensor, tuple, np.ndarray]', input_names: 'Optional[list[str]]' = None, output_names: 'Optional[list[str]]' = None, dynamic_batch: 'bool' = True, opset_version: 'int' = 17, dynamo: 'bool' = False) -> 'str'
+nnx.nn.nn_model.NNModel.to_onnx(self, path: 'str', example_input: 'Union[torch.Tensor, tuple, np.ndarray]', input_names: 'Optional[list[str]]' = None, output_names: 'Optional[list[str]]' = None, dynamic_batch: 'bool' = True, opset_version: 'Optional[int]' = None, dynamo: 'Optional[bool]' = None) -> 'str'
 ```
 
 Export the underlying network to ONNX format.
@@ -246,23 +246,24 @@ Args:
     output_names: optional list of human-readable output port names.
     dynamic_batch: when True (default), marks dim 0 as dynamic so
         the exported model accepts any batch size at inference.
-    opset_version: ONNX opset to target. 17 is broadly supported
-        by current runtimes.
-    dynamo: when False (the default on every torch version), uses
-        PyTorch's legacy TorchScript-based exporter, which needs the
-        `onnx` package (`pip install thekaveh-nnx[onnx]`). NNx passes
-        ``dynamo`` to `torch.onnx.export` explicitly, so it keeps this
-        default although `torch.onnx.export` itself defaults to the
-        `torch.export`-based exporter from torch 2.9. From torch 2.8
-        the legacy path emits a ``DeprecationWarning`` ("You are
-        using the legacy TorchScript-based ONNX export"). When True,
-        uses the `torch.export`-based exporter (torch>=2.5; supports
-        >2 GB models via external data), which requires `onnxscript`
-        (`pip install thekaveh-nnx[onnx-dynamo]`). Executed ONNX
-        Runtime parity is tested for a 4-8-2 ``FeedFwdNN`` and one small
-        ``TransformerNN`` and ``ConvNN`` configuration under each exporter
-        (``nnx.export_conformance``); other configurations have no
-        executed-parity test.
+    opset_version: ONNX opset to target. None (default) asks the
+        TorchScript exporter for 17, which current runtimes broadly
+        support, and the `torch.export`-based exporter for 18, the
+        lowest opset it writes without converting the graph down.
+    dynamo: None (default) follows `torch.onnx.export`'s own
+        default: the `torch.export`-based exporter on torch>=2.9 and
+        the legacy TorchScript-based exporter on earlier torch.
+        True selects the `torch.export`-based exporter (torch>=2.5;
+        supports >2 GB models via external data, written to
+        ``<path>.data`` beside the file); False selects the
+        TorchScript-based one, which torch deprecates from 2.8 (it
+        emits a ``DeprecationWarning``). `pip install
+        thekaveh-nnx[onnx]` installs what both need (`onnx`, and
+        `onnxscript` for the `torch.export`-based exporter).
+        Executed ONNX Runtime parity is tested for a 4-8-2
+        ``FeedFwdNN`` and one small ``TransformerNN`` and ``ConvNN``
+        configuration under each exporter (``nnx.export_conformance``);
+        other configurations have no executed-parity test.
 
 Returns the path written. Network is put in eval mode for tracing.
 A network that declares ``onnx_export_unsupported`` (a graph
@@ -289,9 +290,9 @@ move. External data an earlier export wrote under another name is
 not removed.
 
 Raises:
-    ImportError: ``dynamo=False`` without the ``onnx`` package, or
-        ``dynamo=True`` without ``onnxscript``; the message names
-        the extra (``thekaveh-nnx[onnx]`` / ``[onnx-dynamo]``) and
+    ImportError: no ``onnx`` package, or the `torch.export`-based
+        exporter (``dynamo=True``, or the default on torch>=2.9)
+        without ``onnxscript``; the message names the extra and
         nothing is written.
     NotImplementedError: the network declares
         ``onnx_export_unsupported`` (a graph classifier); nothing is
@@ -1195,7 +1196,7 @@ Public type alias.
 #### `nnx.trainer.params.NNTrainerParams`
 
 ```python
-class nnx.trainer.params.NNTrainerParams(*, n_epochs: 'int', optims: 'Mapping[str, Union[NNOptimParams, NNOptimFactoryParams]]', schedulers: 'Mapping[str, NNSchedulerParams]' = <factory>, seed: 'Optional[int]' = None, data_id: 'Optional[str]' = None, save_phase_checkpoints: 'bool' = True, auto_step_schedulers: 'bool' = True, overwrite_existing: 'bool' = False, verbose: 'bool' = True, train_loader: 'Optional[DataLoader]' = None, val_loader: 'Optional[DataLoader]' = None, extra_metrics: 'Optional[Mapping[str, Callable]]' = None, resume_from_run_id: 'Optional[str]' = None, resume_from_checkpoint: 'str' = 'last', parent_run_id: 'Optional[str]' = None, resume_mode: 'str' = 'auto', metrics: 'tuple[MetricSpec, ...]' = (), monitor: 'Optional[MonitorSpec]' = None) -> 'None'
+class nnx.trainer.params.NNTrainerParams(*, n_epochs: 'int', optims: 'Mapping[str, Union[NNOptimParams, NNOptimFactoryParams]]', schedulers: 'Mapping[str, NNSchedulerParams]' = <factory>, seed: 'Optional[int]' = None, data_id: 'Optional[str]' = None, save_phase_checkpoints: 'bool' = True, auto_step_schedulers: 'bool' = True, overwrite_existing: 'bool' = False, determinism: 'str' = 'strict', verbose: 'bool' = True, train_loader: 'Optional[DataLoader]' = None, val_loader: 'Optional[DataLoader]' = None, extra_metrics: 'Optional[Mapping[str, Callable]]' = None, resume_from_run_id: 'Optional[str]' = None, resume_from_checkpoint: 'str' = 'last', parent_run_id: 'Optional[str]' = None, resume_mode: 'str' = 'auto', metrics: 'tuple[MetricSpec, ...]' = (), monitor: 'Optional[MonitorSpec]' = None) -> 'None'
 ```
 
 Configuration for `Trainer.train()` — the multi-optimizer parallel to `NNModel.train()` / `NNTrainParams`.
@@ -1427,6 +1428,14 @@ nnx.trainer.params_builder.NNTrainerParamsBuilder.overwrite_existing(self, value
 ```
 
 Allow a run to replace an existing run directory with the same id. Default False; not part of `state()` or the run id.
+
+##### `nnx.trainer.params_builder.NNTrainerParamsBuilder.determinism`
+
+```python
+nnx.trainer.params_builder.NNTrainerParamsBuilder.determinism(self, value: 'str') -> 'NNTrainerParamsBuilder'
+```
+
+What ``seed`` does to the cuDNN flags: "strict" (default), "seeded" or "fast". Not part of `state()` or the run id.
 
 ##### `nnx.trainer.params_builder.NNTrainerParamsBuilder.verbose`
 
@@ -6138,7 +6147,8 @@ How a data or split identity is known.
 - ``declared`` — a name you supplied (a dataset id, a split name): it is
   recorded and compared, but **never reported as verified**;
 - ``digest`` — a content digest NNx computed (:func:`hash_file`,
-  :func:`hash_bytes`): equal digests are verified equality;
+  :func:`hash_bytes`, :func:`nnx.interop.from_hf_dataset`): equal digests
+  are verified equality;
 - ``unknown`` — not known.
 ```
 
@@ -6973,7 +6983,7 @@ Write `to_json` to ``path`` atomically.
 #### `nnx.calibration.CalibratedPrediction`
 
 ```python
-class nnx.calibration.CalibratedPrediction(logits: 'np.ndarray', probabilities: 'np.ndarray', calibrated_probabilities: 'np.ndarray', decoded: 'np.ndarray', labels: 'tuple[str, ...]', sample_ids: 'np.ndarray', calibrator_id: 'str', model_id: 'str', temperature: 'float', override: 'Optional[Mapping[str, Any]]' = None, calibration_split_id: 'Optional[str]' = None) -> 'None'
+class nnx.calibration.CalibratedPrediction(logits: 'np.ndarray', probabilities: 'np.ndarray', calibrated_probabilities: 'np.ndarray', decoded: 'np.ndarray', labels: 'tuple[str, ...]', sample_ids: 'np.ndarray', calibrator_id: 'str', model_id: 'str', temperature: 'Optional[float]', override: 'Optional[Mapping[str, Any]]' = None, calibration_split_id: 'Optional[str]' = None, calibrated_decoded: 'Optional[np.ndarray]' = None) -> 'None'
 ```
 
 Raw and calibrated views of one categorical prediction, kept apart.
@@ -6984,20 +6994,27 @@ Raw and calibrated views of one categorical prediction, kept apart.
 Attributes:
     logits: the raw logits as given (a copy; tensors become arrays).
     probabilities: uncalibrated float64 ``softmax(logits)``.
-    calibrated_probabilities: float64 ``softmax(logits / temperature)``.
-    decoded: argmax class indices of the raw logits — calibration never
-        changes the argmax.
+    calibrated_probabilities: float64 softmax of the calibrated logits
+        (``logits / temperature``, ``logits * w + b`` or ``logits @ W.T + b``).
+    decoded: argmax class indices of the raw logits. Temperature scaling
+        never changes the argmax; vector and matrix scaling can (see
+        ``calibrated_decoded``).
     labels: the ordered class names of the columns.
     sample_ids: ``int64[N]`` row identities (a ``PredictionResult``'s
         own ids, else ``transform``'s ``sample_ids=``, else ``0..N-1``).
     calibrator_id: :meth:`TemperatureCalibrator.digest` of the calibrator.
     model_id: the model id the logits were declared to come from.
-    temperature: the calibrator's temperature.
+    temperature: the calibrator's temperature; ``None`` for vector and
+        matrix scaling.
     override: ``None``, or the named override and the label / model-id
         mismatches it accepted.
     calibration_split_id: the split the calibrator was fitted on
         (``TemperatureCalibrator.split_id``); ``nnx.abstention`` refuses to
         tune a threshold on it. ``None`` when not known.
+    calibrated_decoded: argmax class indices of the calibrated logits for
+        a calibrator that can change the argmax (vector and matrix
+        scaling); ``None`` for temperature scaling, whose calibrated argmax
+        is ``decoded``.
 ```
 
 ##### `nnx.calibration.CalibratedPrediction.decoded_labels`
@@ -7255,6 +7272,199 @@ class nnx.calibration.CalibrationMismatchError
 ```
 
 Logits whose label schema or model id differ from the calibrator's, without a named ``override``.
+
+
+#### `nnx.calibration.fit_vector_scaling`
+
+```python
+nnx.calibration.fit_vector_scaling(logits: 'Any', targets: 'Any', *, model_id: 'str', split_id: 'str', test_split_id: 'str', labels: 'Optional[Sequence[str]]' = None, train_split_id: 'Optional[str]' = None, l2: 'float' = 0.0, gradient_tolerance: 'float' = 1e-05, max_iterations: 'int' = 1000) -> 'ScalingFit'
+```
+
+Fit vector scaling, ``softmax(logits * w + b)``, on the calibration split ``split_id``.
+
+**Details**
+
+```text
+Minimizes the split's mean NLL plus ``l2 * (|w - 1|^2 + |b|^2)`` in
+float64 with L-BFGS from the identity map, until the largest gradient
+entry is at most ``gradient_tolerance``. Inputs, labels, split ids and
+refusals follow :func:`fit_temperature`. Returns a failed
+:class:`ScalingFit` when the fit does not converge, or when ``l2 == 0``
+and the fitted map classifies every calibration row correctly (a
+separable split has no finite optimum).
+```
+
+
+#### `nnx.calibration.fit_matrix_scaling`
+
+```python
+nnx.calibration.fit_matrix_scaling(logits: 'Any', targets: 'Any', *, model_id: 'str', split_id: 'str', test_split_id: 'str', labels: 'Optional[Sequence[str]]' = None, train_split_id: 'Optional[str]' = None, l2: 'float' = 0.0, gradient_tolerance: 'float' = 1e-05, max_iterations: 'int' = 1000) -> 'ScalingFit'
+```
+
+Fit matrix scaling, ``softmax(logits @ W.T + b)``, on the calibration split ``split_id``.
+
+**Details**
+
+```text
+As :func:`fit_vector_scaling` with a full ``(C, C)`` matrix, penalized by
+``l2 * (|W - I|^2 + |b|^2)``. Its ``C^2 + C`` parameters overfit small
+splits; pass ``l2 > 0`` there.
+```
+
+
+#### `nnx.calibration.ScalingFit`
+
+```python
+class nnx.calibration.ScalingFit(status: 'str', calibrator: 'Optional[ScalingCalibrator]', reason: 'Optional[str]', config: 'Mapping[str, Any]', split: 'Mapping[str, Any]') -> 'None'
+```
+
+The outcome of `fit_vector_scaling` / `fit_matrix_scaling`: ``status == "ok"`` with a ``calibrator``, or ``"failed"`` with ``calibrator=None`` and a ``reason``; as `CalibrationFit`.
+
+##### `nnx.calibration.ScalingFit.ok`
+
+```python
+property nnx.calibration.ScalingFit.ok
+```
+
+No public description is currently available.
+
+##### `nnx.calibration.ScalingFit.require`
+
+```python
+nnx.calibration.ScalingFit.require(self) -> 'ScalingCalibrator'
+```
+
+The calibrator, or `CalibrationFitError` with the reason.
+
+
+#### `nnx.calibration.ScalingCalibrator`
+
+```python
+class nnx.calibration.ScalingCalibrator(kind: 'str', weights: 'tuple[Any, ...]', bias: 'tuple[float, ...]', labels: 'tuple[str, ...]', model_id: 'str', split_id: 'str', train_split_id: 'Optional[str]' = None, test_split_id: 'Optional[str]' = None, fit_config: 'Mapping[str, Any]' = <factory>, fit_result: 'Mapping[str, Any]' = <factory>) -> 'None'
+```
+
+Fitted vector or matrix scaling bound to its label schema and model.
+
+**Details**
+
+```text
+``kind="vector"`` serves ``softmax(logits * weights + bias)`` (``2C``
+parameters), ``kind="matrix"`` serves ``softmax(logits @ weights.T +
+bias)`` (``C^2 + C``). Unlike a temperature, both can change the argmax:
+:meth:`transform` reports it as ``calibrated_decoded``. Build one with
+:func:`fit_vector_scaling` / :func:`fit_matrix_scaling`; reload one with
+:meth:`load` / :meth:`from_state`. Labels, model id, split ids and the
+fit record follow :class:`TemperatureCalibrator`.
+```
+
+##### `nnx.calibration.ScalingCalibrator.split`
+
+```python
+property nnx.calibration.ScalingCalibrator.split
+```
+
+The split ids, and that their disjointness is unverified.
+
+##### `nnx.calibration.ScalingCalibrator.id`
+
+```python
+property nnx.calibration.ScalingCalibrator.id
+```
+
+The calibrator id: `digest`.
+
+##### `nnx.calibration.ScalingCalibrator.transform`
+
+```python
+nnx.calibration.ScalingCalibrator.transform(self, logits: 'Any', *, model_id: 'str', labels: 'Optional[Sequence[str]]' = None, override: 'Optional[str]' = None, sample_ids: 'Any' = None) -> 'CalibratedPrediction'
+```
+
+Calibrate ``logits`` with the fitted map; identity checks, ``override`` and ``sample_ids`` as in `TemperatureCalibrator.transform`.
+
+##### `nnx.calibration.ScalingCalibrator.state`
+
+```python
+nnx.calibration.ScalingCalibrator.state(self) -> 'dict[str, Any]'
+```
+
+No public description is currently available.
+
+##### `nnx.calibration.ScalingCalibrator.from_state`
+
+```python
+nnx.calibration.ScalingCalibrator.from_state(state: 'Mapping[str, Any]') -> 'ScalingCalibrator'
+```
+
+Rebuild from `state`, rejecting anything malformed with `CalibrationError`.
+
+##### `nnx.calibration.ScalingCalibrator.digest`
+
+```python
+nnx.calibration.ScalingCalibrator.digest(self) -> 'str'
+```
+
+``sha256:<hex>`` of the canonical state.
+
+##### `nnx.calibration.ScalingCalibrator.from_json`
+
+```python
+nnx.calibration.ScalingCalibrator.from_json(text: 'str') -> 'ScalingCalibrator'
+```
+
+No public description is currently available.
+
+##### `nnx.calibration.ScalingCalibrator.load`
+
+```python
+nnx.calibration.ScalingCalibrator.load(path: 'Union[str, os.PathLike[str]]') -> 'ScalingCalibrator'
+```
+
+No public description is currently available.
+
+##### `nnx.calibration.ScalingCalibrator.canonical_bytes`
+
+```python
+nnx.calibration.ScalingCalibrator.canonical_bytes(self) -> 'bytes'
+```
+
+No public description is currently available.
+
+##### `nnx.calibration.ScalingCalibrator.to_json`
+
+```python
+nnx.calibration.ScalingCalibrator.to_json(self) -> 'str'
+```
+
+No public description is currently available.
+
+##### `nnx.calibration.ScalingCalibrator.save`
+
+```python
+nnx.calibration.ScalingCalibrator.save(self, path: 'Union[str, os.PathLike[str]]') -> 'None'
+```
+
+Write `to_json` to ``path`` atomically.
+
+
+#### `nnx.calibration.adaptive_ece`
+
+```python
+nnx.calibration.adaptive_ece(probabilities: 'Any', targets: 'Any', *, n_bins: 'int' = 15) -> 'Optional[float]'
+```
+
+Expected calibration error over ``n_bins`` equal-mass confidence bins (adaptive ECE).
+
+**Details**
+
+```text
+The rows are sorted by top-1 confidence (stable, so ties keep row order)
+and split into ``n_bins`` consecutive groups whose sizes differ by at most
+one (``numpy.array_split``); the result is the row-weighted mean of
+``|accuracy - confidence|`` over the groups. The prediction is the first
+class of maximal probability, as in :func:`reliability_bins`. ``None``
+when there are no rows; with fewer rows than bins, each row is its own
+group.
+```
 
 
 ### 2.21. Abstention and risk-coverage (`nnx.abstention`)
@@ -7660,7 +7870,7 @@ The aggregated report over every chunk added so far.
 #### `nnx.abstention.select_threshold`
 
 ```python
-nnx.abstention.select_threshold(source: 'Any', targets: 'Any', *, kind: 'str', risk_ceiling: 'float', split_id: 'str', test_split_id: 'str', labels: 'Optional[Sequence[str]]' = None, model_id: 'Optional[str]' = None, input_field: 'Optional[str]' = None, calibrator_id: 'Optional[str]' = None, sample_ids: 'Any' = None, candidates: 'Optional[Iterable[float]]' = None) -> 'ThresholdSelection'
+nnx.abstention.select_threshold(source: 'Any', targets: 'Any', *, kind: 'str', risk_ceiling: 'float', split_id: 'str', test_split_id: 'str', labels: 'Optional[Sequence[str]]' = None, model_id: 'Optional[str]' = None, input_field: 'Optional[str]' = None, calibrator_id: 'Optional[str]' = None, sample_ids: 'Any' = None, candidates: 'Optional[Iterable[float]]' = None, basis: 'str' = 'empirical') -> 'ThresholdSelection'
 ```
 
 Choose a ``kind`` threshold on the validation split ``split_id``.
@@ -7681,8 +7891,16 @@ higher, more conservative threshold.
 Nothing feasible gives ``status="no_feasible_policy"``. A ``split_id``
 equal to ``test_split_id`` is refused: tuning on the test split would
 leak it; so is a calibrated view's own calibration split, where its
-temperature was fitted. The ceiling is empirical — met on this split, not
-guaranteed.
+temperature was fitted. With ``basis="empirical"`` (the default) the
+ceiling is the selective risk met on this split, not guaranteed
+elsewhere. With ``basis="conformal_risk_control"`` a candidate is
+feasible when ``(incorrect + 1) / (total + 1) <= risk_ceiling`` (exact
+arithmetic):
+if the tuning rows and new rows are exchangeable, the chosen policy's
+joint risk ``P(accepted and wrong)`` on a new row is at most the
+ceiling in expectation over tuning draws (Angelopoulos et al.,
+"Conformal Risk Control", 2022, Theorem 1). A ceiling below
+``1 / (total + 1)`` has no feasible policy.
 
 ``test_split_id`` is required: the held-out test split, which must differ
 from ``split_id``. ``None`` is refused.
@@ -7703,8 +7921,11 @@ The outcome of `select_threshold`.
 ``status`` is ``"ok"`` with the chosen ``policy`` or
 ``"no_feasible_policy"`` with ``policy=None``. ``points`` lists every
 candidate threshold with its counts, coverage and risk, then the
-accept-none endpoint. ``basis`` is ``"empirical"``: the ceiling was met
-on ``split_id``, which does not guarantee it anywhere else.
+accept-none endpoint. ``basis`` is ``"empirical"`` (the selective risk
+met the ceiling on ``split_id``, which does not guarantee it anywhere
+else) or ``"conformal_risk_control"`` (``(incorrect + 1) / (total + 1)``
+met it, which bounds ``P(accepted and wrong)`` on new exchangeable rows
+in expectation).
 ``labels``, ``model_id``, ``input_field`` and ``calibrator_id`` record
 what was tuned on — a chosen policy carries the same — so even a
 ``"no_feasible_policy"`` selection says which model and view failed.
@@ -11174,6 +11395,75 @@ class nnx.conformal.ConformalMismatchError
 Probabilities whose labels, model, field or calibrator differ from the artifact's.
 
 
+### 2.33. Command line (`nnx.cli`)
+
+#### `nnx.cli`
+
+```python
+module nnx.cli
+```
+
+The ``nnx`` command: validate, fit, resume and export one experiment.
+
+**Details**
+
+```text
+The configuration file is a run's ``run.yaml`` plus a ``data`` section, so a
+finished run's ``runs/<id>/run.yaml`` is a valid starting point::
+
+    model: {net: feed_fwd, loss: cross_entropy, device: cpu}
+    net: {input_dim: 8, output_dim: 3, hidden_dims: '[16]', dropout_prob: 0.1, activation: relu}
+    train: {n_epochs: 2, seed: 0}
+    data: {train: "my_data:train_loader", val: "my_data:val_loader", identity: toy-v1}
+
+The network is a built-in one (``model.net`` names an ``nnx.Nets`` value).
+``model``, ``net`` and ``train`` hold what ``NNModelParams.state()``,
+``NNParams.state()`` and ``NNTrainParams.state()`` write, so a sequence is
+its Python literal in quotes, as ``run.yaml`` stores it. A missing
+``train.optim`` or ``train.scheduler`` is taken whole from ``NNTrainParams``'
+defaults. ``data.train`` and ``data.val`` name zero-argument factories as
+``module:attribute``, imported with the working directory on ``sys.path`` and
+called once per fit; the optional ``data.identity`` becomes the run's
+``data_id``. A configuration names code to import: run only files you trust.
+```
+
+
+#### `nnx.cli.main`
+
+```python
+nnx.cli.main(argv: 'Optional[list[str]]' = None) -> 'int'
+```
+
+Run the ``nnx`` command and return its exit status: 0 on success, 1 when ``validate`` finds problems, 2 when the input cannot be used.
+
+
+#### `nnx.cli.load_config`
+
+```python
+nnx.cli.load_config(path: 'str', overrides: 'Sequence[str]' = ()) -> 'dict[str, Any]'
+```
+
+Read the YAML file ``path`` and apply ``key.path=value`` overrides.
+
+
+#### `nnx.cli.build_plan`
+
+```python
+nnx.cli.build_plan(doc: 'dict[str, Any]') -> 'ExperimentPlan'
+```
+
+The `ExperimentPlan` a configuration describes.
+
+
+#### `nnx.cli.ConfigError`
+
+```python
+class nnx.cli.ConfigError
+```
+
+A configuration file, an override or an argument the command cannot use.
+
+
 ## 3. Params
 
 ### 3.1. Params classes
@@ -11292,7 +11582,7 @@ No public description is currently available.
 #### `nnx.nn.params.nn_train_params.NNTrainParams`
 
 ```python
-class nnx.nn.params.nn_train_params.NNTrainParams(*, n_epochs: 'int', scheduler: 'NNSchedulerParams' = NNSchedulerParams(min_lr=1e-07, factor=0.95, patience=8, cooldown=2, threshold=0.001, kind=None, step_size=None, T_max=None, max_lr=None, total_steps=None, warmup_steps=None, decay_fraction=None, decay_shape=None, clock='epoch'), optim: 'Union[NNOptimParams, NNOptimFactoryParams]' = NNOptimParams(name=adam, max_lr=0.01, weight_decay=5e-05, momentum=(0.9, 0.999), grad_clip_norm=None, accumulate_grad_batches=1, param_groups=None, eps=1e-08), seed: 'Optional[int]' = None, data_id: 'Optional[str]' = None, save_phase_checkpoints: 'bool' = True, train_loader: 'Optional[Iterable[Any]]' = None, val_loader: 'Optional[Iterable[Any]]' = None, metrics: 'tuple[MetricSpec, ...]' = (), monitor: 'Optional[MonitorSpec]' = None, extra_metrics: 'Optional[Mapping[str, Callable]]' = None, resume_from_run_id: 'Optional[str]' = None, resume_from_checkpoint: 'Optional[str]' = 'last', parent_run_id: 'Optional[str]' = None, overwrite_existing: 'bool' = False, verbose: 'bool' = True, resume_mode: 'str' = 'auto', resume_epochs: 'str' = 'additional') -> 'None'
+class nnx.nn.params.nn_train_params.NNTrainParams(*, n_epochs: 'int', scheduler: 'NNSchedulerParams' = NNSchedulerParams(min_lr=1e-07, factor=0.95, patience=8, cooldown=2, threshold=0.001, kind=None, step_size=None, T_max=None, max_lr=None, total_steps=None, warmup_steps=None, decay_fraction=None, decay_shape=None, clock='epoch'), optim: 'Union[NNOptimParams, NNOptimFactoryParams]' = NNOptimParams(name=adam, max_lr=0.01, weight_decay=5e-05, momentum=(0.9, 0.999), grad_clip_norm=None, accumulate_grad_batches=1, param_groups=None, eps=1e-08), seed: 'Optional[int]' = None, data_id: 'Optional[str]' = None, save_phase_checkpoints: 'bool' = True, train_loader: 'Optional[Iterable[Any]]' = None, val_loader: 'Optional[Iterable[Any]]' = None, metrics: 'tuple[MetricSpec, ...]' = (), monitor: 'Optional[MonitorSpec]' = None, extra_metrics: 'Optional[Mapping[str, Callable]]' = None, resume_from_run_id: 'Optional[str]' = None, resume_from_checkpoint: 'Optional[str]' = 'last', parent_run_id: 'Optional[str]' = None, overwrite_existing: 'bool' = False, determinism: 'str' = 'strict', verbose: 'bool' = True, resume_mode: 'str' = 'auto', resume_epochs: 'str' = 'additional') -> 'None'
 ```
 
 Training configuration.
@@ -11302,7 +11592,8 @@ Training configuration.
 ```text
 `seed` reseeds the global RNG streams (Python random, NumPy, torch
 CPU+CUDA, cuDNN) when NNModel.train() runs. None disables seeding
-(default). A loader or sampler with its own `torch.Generator` is not
+(default). `determinism` chooses what a seed does to cuDNN's flags (see
+`docs/concepts.md` §13). A loader or sampler with its own `torch.Generator` is not
 reseeded: rebuild it (or reseed its generator) before each fit for
 the same shuffle order.
 
@@ -12351,7 +12642,7 @@ Returns:
 #### `nnx.nn.params.nn_run.NNRun`
 
 ```python
-class nnx.nn.params.nn_run.NNRun(*, net: 'Optional[NNParams]', train: 'NNTrainParams', model: 'NNModelParams', trainer: 'Optional[NNTrainerParams]' = None, salt: 'Optional[str]' = None, transforms: 'tuple[NNCheckpointTransform, ...]' = (), objective: 'Optional[Mapping[str, Any]]' = None, idps: 'Optional[list[NNIterationDataPoint]]' = None, resume_status: 'Optional[ResumeStatus]' = None, provenance: 'Optional[ProvenanceRecord]' = None, history: 'Optional[str]' = None, precision: 'Optional[ResolvedPrecision]' = None, compile: 'Optional[CompileRecord]' = None, fused_optimizers: 'Optional[dict[str, bool]]' = None) -> 'None'
+class nnx.nn.params.nn_run.NNRun(*, net: 'Optional[NNParams]', train: 'NNTrainParams', model: 'NNModelParams', trainer: 'Optional[NNTrainerParams]' = None, salt: 'Optional[str]' = None, transforms: 'tuple[NNCheckpointTransform, ...]' = (), objective: 'Optional[Mapping[str, Any]]' = None, idps: 'Optional[list[NNIterationDataPoint]]' = None, resume_status: 'Optional[ResumeStatus]' = None, provenance: 'Optional[ProvenanceRecord]' = None, history: 'Optional[str]' = None, precision: 'Optional[ResolvedPrecision]' = None, compile: 'Optional[CompileRecord]' = None, fused_optimizers: 'Optional[dict[str, bool]]' = None, determinism: 'Optional[str]' = None) -> 'None'
 ```
 
 A training run: its network, training and model parameters, its id and its persisted history and checkpoints under ``runs/<id>/``. Load one with `NNRun.load`.
@@ -12400,6 +12691,14 @@ No public description is currently available.
 
 ```python
 nnx.nn.params.nn_run.NNRun.with_fused_optimizers(self, value: 'Optional[dict[str, bool]]') -> 'NNRun'
+```
+
+No public description is currently available.
+
+##### `nnx.nn.params.nn_run.NNRun.with_determinism`
+
+```python
+nnx.nn.params.nn_run.NNRun.with_determinism(self, value: 'Optional[str]') -> 'NNRun'
 ```
 
 No public description is currently available.
@@ -13911,6 +14210,39 @@ an option only when it differs from its default.
 ```
 
 
+#### `nnx.nn.dataset.nn_preference_dataset.NNUnpairedPreferenceDataset`
+
+```python
+class nnx.nn.dataset.nn_preference_dataset.NNUnpairedPreferenceDataset(*, prompts: 'list[str]', completions: 'list[str]', labels: 'list[bool]', tokenizer: 'object', max_prompt_len: 'int' = 64, max_completion_len: 'int' = 64, pad_token_id: 'int' = 0, batch_sizes: 'tuple[Optional[int], Optional[int], Optional[int]]' = (None, None, None), val_proportion: 'float' = 0.1, test_proportion: 'float' = 0.1, name_override: 'Optional[str]' = None, seed: 'Optional[int]' = None) -> 'None'
+```
+
+Wrap parallel lists of (prompt, completion, label) rows as KTO loaders.
+
+**Details**
+
+```text
+Unpaired binary feedback: each completion is labelled desirable
+(``True``) or undesirable (``False``) on its own, with no paired
+alternative. Tokenizes every row through ``tokenizer.encode`` once,
+pads/truncates to fixed lengths (right side, with ``pad_token_id``)
+and splits into train / val / test ``DataLoader``s, as
+:class:`NNPreferenceDataset` does. Each batch is
+``(prompt_ids, completion_ids, labels)``: ``(B, max_prompt_len)`` and
+``(B, max_completion_len)`` ``torch.long`` tensors and a ``(B,)``
+``torch.bool`` tensor, the shape :func:`nnx.paradigms.kto_objective`
+trains on.
+
+``kto_objective`` pairs each row with another row's completion of the
+same batch, so a training batch of one row cannot train: a train
+batching that leaves one is refused. ``n_desirable`` /
+``n_undesirable`` count the training split's labels, for choosing
+``kto_objective``'s ``desirable_weight`` / ``undesirable_weight``.
+
+The other fields are :class:`NNPreferenceDataset`'s, with
+``max_completion_len`` for its ``max_response_len``.
+```
+
+
 ## 6. Enums
 
 ### 6.1. Enums
@@ -15339,7 +15671,7 @@ LoRA + DoRA + IA3 + Prefix-Tuning + Prompt-Tuning + Adapters. The `apply_*_to` h
 #### `nnx.peft.lora.LoRALinear`
 
 ```python
-class nnx.peft.lora.LoRALinear(base: 'nn.Linear', *, r: 'int' = 8, alpha: 'float' = 16.0, dropout: 'float' = 0.0)
+class nnx.peft.lora.LoRALinear(base: 'nn.Linear', *, r: 'int' = 8, alpha: 'float' = 16.0, dropout: 'float' = 0.0, use_rslora: 'bool' = False)
 ```
 
 Linear layer wrapped with a LoRA low-rank residual.
@@ -15347,6 +15679,8 @@ Linear layer wrapped with a LoRA low-rank residual.
 **Details**
 
 ```text
+``use_rslora=True`` sets ``scaling = alpha / sqrt(r)`` (rsLoRA) instead of ``alpha / r``.
+
 The original :class:`nn.Linear` lives at ``self.base`` with its
 parameters frozen (``requires_grad=False``) on construction.
 ``lora_A`` and ``lora_B`` are trainable; ``lora_A`` uses
@@ -15406,7 +15740,7 @@ No public description is currently available.
 #### `nnx.peft.lora.apply_lora_to`
 
 ```python
-nnx.peft.lora.apply_lora_to(module: 'nn.Module', *name_patterns: 'str', r: 'int' = 8, alpha: 'float' = 16.0, dropout: 'float' = 0.0) -> 'int'
+nnx.peft.lora.apply_lora_to(module: 'nn.Module', *name_patterns: 'str', r: 'int' = 8, alpha: 'float' = 16.0, dropout: 'float' = 0.0, use_rslora: 'bool' = False, init: 'str' = 'default', freeze_others: 'bool' = False) -> 'int'
 ```
 
 Wrap every `nn.Linear` submodule whose dotted name matches any of ``name_patterns`` with a `LoRALinear`. Returns the number of layers wrapped.
@@ -15458,6 +15792,18 @@ Args:
     alpha: LoRA scaling numerator, a finite real > 0 — passed through.
     dropout: dropout on the LoRA path, a finite real in ``[0, 1)`` —
         passed through.
+    use_rslora: ``True`` scales the residual by ``alpha / sqrt(r)``
+        (rsLoRA) instead of ``alpha / r``. A ``bool``.
+    init: ``"default"`` (Kaiming-uniform ``lora_A``, zero ``lora_B``:
+        the output is unchanged at step 0) or ``"pissa"``: ``lora_A``
+        and ``lora_B`` take the base weight's top-``r`` singular
+        directions and the base keeps the rest, so the output is
+        unchanged up to rounding. A PiSSA layer cannot be saved
+        adapter-only (:func:`save_lora_weights` refuses it).
+    freeze_others: ``True`` sets ``requires_grad=False`` on every
+        parameter of ``module`` except each LoRA layer's ``lora_A`` /
+        ``lora_B`` and each DoRA layer's ``magnitude``, whether
+        wrapped by this call or earlier. A ``bool``.
 
 Returns:
     The count of layers wrapped — unique registration slots, so a
@@ -15465,13 +15811,13 @@ Returns:
     match).
 
 Raises:
-    ValueError: if ``r``, ``alpha`` or ``dropout`` is invalid (a
+    ValueError: if ``r``, ``alpha``, ``dropout``, ``use_rslora``, ``init`` or ``freeze_others`` is invalid (a
         ``bool``, a string, ``None``, a non-integral ``r``, NaN or out of
         range; the message names the field), if ``name_patterns`` is
         empty, if a selected Linear is registered under more than one
         name, or if its parent reads its weight directly
         (``nn.MultiheadAttention.out_proj``, a torch Transformer layer's
-        ``linear1`` / ``linear2``); nothing is modified.
+        ``linear1`` / ``linear2``), if ``init="pissa"`` meets a weight it cannot rewrite (tied, parametrized, pruned, quantized, on the meta device, NaN / infinite) or one with fewer rows or columns than ``r``, or if ``freeze_others=True`` finds no LoRA layer; nothing is modified.
 
 **Idempotency note:** if a layer is already a :class:`LoRALinear`,
 its inner ``.base`` is skipped — re-applying ``apply_lora_to``
@@ -15504,6 +15850,8 @@ recipe) first.
 A ``DoRALinear`` layer's learned ``magnitude`` is not LoRA state and is
 not saved; the call warns (``UserWarning``) and names those layers.
 Persist a DoRA adapter with the full ``state_dict()``.
+
+A layer initialised with ``init="pissa"`` is refused (``ValueError``, nothing written): its base weight no longer holds the original values, so persist it with the full ``state_dict()``.
 
 The saved dict also records each wrapper's settings as its ``nnx_lora``
 attribute: ``{"format": "nnx.lora", "version": 1, "layers": {path:
@@ -16517,6 +16865,69 @@ Raises:
 ```
 
 
+#### `nnx.prune.methods.prune`
+
+```python
+nnx.prune.methods.prune(model: 'Union[NNModel, nn.Module]', sparsity: 'float', targets: 'Union[str, Sequence[str]]', *, method: 'str' = 'wanda', data: 'Any' = None, n_m: 'Optional[tuple[int, int]]' = None, sequential: 'bool' = True, max_batches: 'Optional[int]' = None, keep_mask: 'bool' = False) -> 'int'
+```
+
+Zero the lowest-scoring fraction of each output row of every matched Linear.
+
+**Details**
+
+```text
+Args:
+    model: an :class:`~nnx.NNModel` (its ``net`` is pruned) or an
+        ``nn.Module``. Mutated in place.
+    sparsity: the fraction of each row to zero, in ``[0, 1)``; each row
+        loses ``int(in_features * sparsity)`` entries.
+    targets: fnmatch globs against the dotted paths of the net, as
+        :func:`nnx.capture.capture` and :func:`magnitude_prune` take
+        them; one string is one glob.
+    method: ``"wanda"`` (``|W| * ||X_j||``, needs ``data``) or
+        ``"magnitude"`` (``|W|``, reads no data).
+    data: calibration batches for ``"wanda"``: a tensor, a list of
+        batches or a ``DataLoader`` (read as :func:`nnx.capture.capture`
+        reads them). Not a one-shot iterator, since ``sequential``
+        reads it once per Linear.
+    n_m: ``(n, m)`` keeps the ``n`` highest scores of every ``m``
+        consecutive inputs of a row; ``sparsity`` must then be
+        ``1 - n / m``.
+    sequential: when ``True`` (default), prune one Linear at a time in
+        registration order, each calibrated on what the already-pruned
+        Linears before it feed it (one pass over ``data`` per Linear).
+        When ``False``, one pass calibrates every target on the dense
+        net. Ignored by ``"magnitude"``.
+    max_batches: read at most this many batches per pass.
+    keep_mask: keep the zeros through later training with a recorded
+        :class:`MaskedLinear` (see :func:`keep_masks`); needs an
+        ``NNModel``.
+
+Returns:
+    The number of Linears pruned.
+
+Raises:
+    TypeError: ``keep_mask`` or ``sequential`` is not a bool;
+        ``keep_mask=True`` with a bare module; ``data`` is a one-shot
+        iterator; anything :func:`nnx.capture.capture` raises as
+        ``TypeError``.
+    ValueError: ``sparsity`` outside ``[0, 1)``; an unknown ``method``;
+        ``"wanda"`` without ``data``; ``"magnitude"`` with ``data`` or
+        ``max_batches``; a malformed ``n_m``, a ``sparsity`` other than
+        ``1 - n / m``, or a target whose ``in_features`` ``m`` does not
+        divide; no Linear matches; a target whose weight is computed
+        (a parametrization, a legacy ``weight_norm`` / ``spectral_norm``
+        or an unbaked prune mask); anything :func:`nnx.capture.capture`
+        raises as ``ValueError``.
+    nnx.transforms.RecipeError: with ``keep_mask=True``, everything
+        :func:`keep_masks` refuses.
+
+    Every check above runs before any weight changes, except a capture
+    error found during a sequential pass, which leaves the Linears
+    pruned before it pruned.
+```
+
+
 ## 11. Model surgery (`nnx.surgery`)
 
 ### 11.1. Surgery primitives
@@ -16882,7 +17293,8 @@ Returns:
 Raises:
     ValueError: if ``qat_config`` is not in
         :data:`_SUPPORTED_CONFIGS`.
-    ImportError: if ``torchao`` is not installed.
+    ImportError: if ``torchao`` is not installed, or is older than
+        0.17.
 ```
 
 
@@ -16906,10 +17318,13 @@ suitable for inference / export.
 
 The mutation is **in place** on ``model.net``: after training,
 ``model.net`` IS the converted model. The callback exposes the
-quantizer instance as ``self.quantizer`` for callers who want to
-pickle quantizer-specific state alongside their checkpoint, and
+torchao post-training config it fake-quantizes toward as
+``self.base_config`` (an ``Int8DynamicActivationIntxWeightConfig``), and
 tracks the prepare/convert phase via ``self.is_prepared`` and
-``self.is_converted`` for downstream inspection.
+``self.is_converted`` for downstream inspection. Between the two phases
+the swapped layers are torchao ``FakeQuantizedLinear`` modules; after
+convert they are ``Int8DynActInt4WeightLinear`` modules holding int8
+``weight`` codes and float32 ``scales`` and ``zeros``.
 
 QAT refuses, before ``prepare`` changes anything, a net where it would
 swap a Linear whose parent reads its weight instead of calling it: the
@@ -16930,7 +17345,7 @@ converted torchao topology before loading its quantized tensors.
 Args:
     qat_config: torchao recipe shortcut. See
         :func:`qat_train_step_factory`.
-    groupsize: group size for the int4 weight quantizer. 32 is the
+    groupsize: group size of the int4 weight quantization. 32 is the
         default — small enough to apply to toy nets in tests
         (where hidden_dim=64) while being a real-world setting.
         Larger groupsizes (128, 256) give better compression at
@@ -18255,6 +18670,148 @@ Raises:
 ```
 
 
+#### `nnx.paradigms.siglip`
+
+```python
+module nnx.paradigms.siglip
+```
+
+SigLIP: the pairwise sigmoid contrastive loss, as a loss and an objective.
+
+**Details**
+
+```text
+SigLIP (Zhai et al., "Sigmoid Loss for Language Image Pre-Training",
+2023) scores every pair ``(i, j)`` of a batch of ``B`` paired embeddings
+on its own: the logit is ``exp(logit_scale) * <z1_i, z2_j> + logit_bias``
+on L2-normalized embeddings, the label is ``+1`` on the diagonal (a true
+pair) and ``-1`` elsewhere, and the loss is
+``-sum log sigmoid(label * logit)`` over the ``B * B`` pairs, divided by
+``B`` (open_clip's normalisation). Unlike a softmax loss (InfoNCE,
+:func:`~nnx.paradigms.nt_xent_loss`) no row is normalised against the
+others, but every row is still a negative for every other row, so the
+loss is batch-coupled: :class:`SigLIPObjective` refuses gradient
+accumulation.
+
+The learnable ``logit_scale`` (initialised to ``log 10``) and
+``logit_bias`` (initialised to ``-10``) live in a
+:class:`LogitScaleBias` module registered under ``model.net``, so the
+run's optimizer trains them and checkpoints save them with the net::
+
+    net = TwoTower(...)                     # forward(a, b) -> (z_a, z_b)
+    scale_bias = LogitScaleBias()
+    net.add_module("siglip", scale_bias)
+    model = NNModel(module=net, ...)
+    model.train(NNTrainParams(...), objective=siglip_objective(scale_bias))
+```
+
+
+#### `nnx.paradigms.siglip.sigmoid_contrastive_loss`
+
+```python
+nnx.paradigms.siglip.sigmoid_contrastive_loss(z1: 'torch.Tensor', z2: 'torch.Tensor', *, logit_scale: 'torch.Tensor | float', logit_bias: 'torch.Tensor | float') -> 'torch.Tensor'
+```
+
+SigLIP's pairwise sigmoid loss over the ``B * B`` pairs of a batch, divided by ``B``.
+
+**Details**
+
+```text
+Args:
+    z1: ``(B, D)`` embeddings of one side of each pair (the images).
+    z2: ``(B, D)`` embeddings of the other side (the texts); row ``i``
+        of ``z1`` and of ``z2`` are a true pair.
+    logit_scale: the **log** of the logit multiplier ``t`` (SigLIP's
+        ``t'``; ``t = exp(logit_scale)``): a finite real or a
+        one-element tensor (a learnable one keeps its gradient).
+    logit_bias: the logit bias ``b``: a finite real or a one-element
+        tensor.
+
+Returns:
+    Scalar loss tensor: ``-sum_{i,j} log sigmoid(label_ij * logit_ij) / B``.
+
+Raises:
+    TypeError: ``z1`` or ``z2`` is not a tensor.
+    ValueError: the embeddings are not two same-shaped ``(B, D)``
+        tensors, ``B < 2``, or ``logit_scale`` / ``logit_bias`` is not
+        a finite real or a one-element real tensor.
+```
+
+
+#### `nnx.paradigms.siglip.siglip_objective`
+
+```python
+nnx.paradigms.siglip.siglip_objective(scale_bias: 'LogitScaleBias', *, nonfinite: 'str' = 'fail') -> 'SigLIPObjective'
+```
+
+SigLIP's pairwise sigmoid loss as an objective (see `SigLIPObjective`).
+
+
+#### `nnx.paradigms.siglip.SigLIPObjective`
+
+```python
+class nnx.paradigms.siglip.SigLIPObjective(scale_bias: 'LogitScaleBias', *, nonfinite: 'str' = 'fail') -> 'None'
+```
+
+SigLIP's pairwise sigmoid loss as an objective — see the module docstring.
+
+**Details**
+
+```text
+The net is called ``model.net(a, b)`` on the two sides of each pair
+and must return the two ``(B, D)`` embeddings ``(z_a, z_b)``. Each
+microbatch returns one ``"sigmoid_pair"`` term (the pair-loss sum over
+``B``) and the metrics ``siglip_scale`` (``exp(logit_scale)``) and
+``siglip_bias``.
+
+Batch-coupled (``batch_coupled = True``): every row is a negative for
+every other row of its microbatch, so the engine refuses
+``accumulate_grad_batches`` other than 1.
+
+Before any run is reserved (:meth:`check_run`) the objective refuses a
+``scale_bias`` that is not a submodule of ``model.net``, or whose
+parameters are frozen or not owned by the run's optimizers.
+
+Args:
+    scale_bias: the :class:`LogitScaleBias` registered under
+        ``model.net``.
+    nonfinite: the engine's non-finite policy (``"fail"`` / ``"skip"``).
+```
+
+##### `nnx.paradigms.siglip.SigLIPObjective.check_run`
+
+```python
+nnx.paradigms.siglip.SigLIPObjective.check_run(self, model: 'Any', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
+```
+
+Refuse a run this objective cannot train — called by ``NNModel.train`` and ``Trainer.train`` with the built optimizers and the callbacks, before any run is reserved or parameter changes. Raise to refuse; the default accepts every run.
+
+##### `nnx.paradigms.siglip.SigLIPObjective.spec`
+
+```python
+nnx.paradigms.siglip.SigLIPObjective.spec(self) -> 'dict[str, Any]'
+```
+
+The objective's identity: its loss term (it has no other settings).
+
+
+#### `nnx.paradigms.siglip.LogitScaleBias`
+
+```python
+class nnx.paradigms.siglip.LogitScaleBias(init_scale: 'float' = 2.302585092994046, init_bias: 'float' = -10.0) -> 'None'
+```
+
+SigLIP's learnable logit scale (the log of the multiplier ``t``) and bias ``b``.
+
+**Details**
+
+```text
+Args:
+    init_scale: the initial ``logit_scale``; ``log(10)`` as in SigLIP.
+    init_bias: the initial ``logit_bias``; ``-10`` as in SigLIP.
+```
+
+
 ### 14.3. Augmentation
 
 #### `nnx.paradigms.augmentation.mixup_train_step_factory`
@@ -18825,6 +19382,144 @@ Raises:
 ```
 
 
+#### `nnx.paradigms.lejepa`
+
+```python
+module nnx.paradigms.lejepa
+```
+
+LeJEPA: multi-view invariance plus SIGReg, as a regulariser and an objective.
+
+**Details**
+
+```text
+LeJEPA (Balestriero & LeCun, "LeJEPA: Provable and Scalable
+Self-Supervised Learning Without the Heuristics", 2025, arXiv 2511.08544)
+trains an encoder on ``V`` augmented views of each sample with two terms
+and no EMA teacher, predictor or stop-gradient:
+
+- **invariance**: the mean squared deviation of each view's embedding from
+  the mean embedding of its sample's views;
+- **SIGReg** (Sketched Isotropic Gaussian Regularization): pushes the batch
+  of embeddings towards an isotropic Gaussian, by testing 1-D random
+  projections of it against ``N(0, 1)`` with the Epps–Pulley statistic.
+
+The loss is ``(1 - lam) * invariance + lam * SIGReg``. SIGReg is a
+statistic of the whole batch (it scales with the batch size ``N``), so the
+objective is batch-coupled and refuses gradient accumulation.
+
+The Epps–Pulley statistic of 1-D samples ``x_1 .. x_N`` is::
+
+    EP = N * integral over t of |phi_N(t) - exp(-t^2 / 2)|^2 * w(t) dt
+    phi_N(t) = (1 / N) * sum_n exp(i * t * x_n)       (empirical characteristic function)
+    w(t) = exp(-t^2 / 2)
+
+:class:`SIGReg` evaluates the integral with the trapezoid rule on
+``n_points`` equally spaced knots of ``[-t_max, t_max]``, and averages ``EP``
+over ``n_directions`` random unit directions drawn from the generator it is
+given. The window is ``exp(-t^2 / 2)``, the weight of the paper's
+Algorithm 1. Section 4.2.3 of the paper calls the weight typically
+Gaussian, such as ``exp(-t^2 / sigma^2)`` with ``sigma`` commonly 1; at
+``sigma = 1`` that is a different weight, and NNx follows the listing.
+
+Every setting is required; none has a default. The paper's recommended
+settings (Section 6.1) are ``SIGReg(n_points=17, t_max=5.0,
+n_directions=1024)`` with ``lam=0.05``.
+
+This module is written from the paper's definitions and does not use the
+authors' released code, which is licensed CC BY-NC 4.0.
+```
+
+
+#### `nnx.paradigms.lejepa.lejepa_objective`
+
+```python
+nnx.paradigms.lejepa.lejepa_objective(*, lam: 'float', sigreg: 'SIGReg', seed: 'Optional[int]' = None, nonfinite: 'str' = 'fail') -> 'LeJEPAObjective'
+```
+
+LeJEPA as an objective (see `LeJEPAObjective`).
+
+
+#### `nnx.paradigms.lejepa.LeJEPAObjective`
+
+```python
+class nnx.paradigms.lejepa.LeJEPAObjective(*, lam: 'float', sigreg: 'SIGReg', seed: 'Optional[int]' = None, nonfinite: 'str' = 'fail') -> 'None'
+```
+
+LeJEPA as an objective — see the module docstring.
+
+**Details**
+
+```text
+Batches are ``views`` or ``(views, labels)`` (labels ignored), with
+``views`` shaped ``(B, V, ...)``: ``V >= 2`` augmented views of each of
+``B >= 2`` samples. The net is called once on the ``V * B`` views,
+view-major, and its output is flattened to ``(V, B, K)``. Each
+microbatch returns two terms: ``"invariance"`` (squared deviations from
+the per-sample mean view, summed, over their count; weight
+``1 - lam``) and ``"sigreg"`` (the statistic; weight ``lam``).
+
+SIGReg's directions come from the objective's own checkpointed CPU
+generator (:class:`~nnx.StochasticObjective`; component
+``"lejepa.objective"``), so a stateful resume draws the same slices.
+Batch-coupled (``batch_coupled = True``): accumulation is refused.
+
+Args:
+    lam: the SIGReg weight, in ``(0, 1)``; required. The paper recommends
+        0.05 (Section 6.1).
+    sigreg: the :class:`SIGReg`; required. The paper's settings are
+        ``SIGReg(n_points=17, t_max=5.0, n_directions=1024)``.
+    seed: seeds the objective's generator; ``None`` draws one seed from
+        the global RNG at first use.
+    nonfinite: the engine's non-finite policy (``"fail"`` / ``"skip"``).
+```
+
+##### `nnx.paradigms.lejepa.LeJEPAObjective.spec`
+
+```python
+nnx.paradigms.lejepa.LeJEPAObjective.spec(self) -> 'dict[str, Any]'
+```
+
+The terms, ``lam``, the SIGReg settings and ``seed``: part of the run id (FIX-161 (#1180)) and what a resume must match.
+
+
+#### `nnx.paradigms.lejepa.SIGReg`
+
+```python
+class nnx.paradigms.lejepa.SIGReg(n_points: 'int', t_max: 'float', n_directions: 'int') -> 'None'
+```
+
+The Epps–Pulley statistic of random 1-D projections, averaged (LeJEPA's SIGReg).
+
+**Details**
+
+```text
+Args:
+    n_points: equally spaced trapezoid knots on ``[-t_max, t_max]``, the
+        end knots included (at least 2). The paper recommends 17 (Section 6.1).
+    t_max: the integration limit, finite and > 0. The paper recommends
+        5.0, the domain ``[-5, 5]`` (Section 6.1).
+    n_directions: random unit directions (slices) per call, at least 1.
+        The paper recommends 1024 (Section 6.1).
+```
+
+##### `nnx.paradigms.lejepa.SIGReg.forward`
+
+```python
+nnx.paradigms.lejepa.SIGReg.forward(self, z: 'torch.Tensor', generator: 'Optional[torch.Generator]' = None) -> 'torch.Tensor'
+```
+
+SIGReg of ``z`` shaped ``(..., N, K)``: the Epps–Pulley statistic of the ``N`` samples along each random direction, averaged over the directions and the leading dimensions.
+
+##### `nnx.paradigms.lejepa.SIGReg.spec`
+
+```python
+nnx.paradigms.lejepa.SIGReg.spec(self) -> 'dict[str, Any]'
+```
+
+The settings, for the objective's spec.
+
+
 ### 14.6. DPO
 
 Walkthrough at [DPO](dpo.md).
@@ -19084,6 +19779,341 @@ nnx.paradigms.dpo_objective.DPOObjective.check_run(self, model: 'NNModel', *, op
 ```
 
 Refuse, before any run is reserved or anything is frozen, a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
+
+
+#### `nnx.paradigms.kto_objective`
+
+```python
+module nnx.paradigms.kto_objective
+```
+
+KTO (Kahneman-Tversky Optimization) as an objective.
+
+**Details**
+
+```text
+KTO trains on **unpaired** binary feedback: each row is one completion
+labelled desirable or undesirable, with no paired alternative, as
+:class:`nnx.NNUnpairedPreferenceDataset` yields it::
+
+    reference = copy.deepcopy(policy)  # before training
+    data = NNUnpairedPreferenceDataset(prompts=..., completions=..., labels=..., tokenizer=..., pad_token_id=pad)
+    policy.train(params=NNTrainParams(train_loader=data.train_loader, ...), objective=kto_objective(reference, pad_token_id=pad))
+
+Per row, with ``r = log π(y|x) − log π_ref(y|x)`` (summed completion
+log-probabilities) and ``β = beta``, the loss is
+
+::
+
+    desirable:    desirable_weight   · (1 − σ(β · (r − z0)))
+    undesirable:  undesirable_weight · (1 − σ(β · (z0 − r)))
+
+averaged over the rows. ``z0`` is the batch's KL reference point, as in
+TRL 1.19's ``KTOTrainer``: each prompt is paired with the completion of
+the previous row (the batch's completions rolled by one), and
+``z0 = max(0, mean(log π(y'|x) − log π_ref(y'|x)))`` over those
+mismatched pairs, with no gradient. It is estimated per microbatch, as
+TRL estimates it per device batch.
+```
+
+
+#### `nnx.paradigms.kto_objective.kto_objective`
+
+```python
+nnx.paradigms.kto_objective.kto_objective(ref_model: 'NNModel', *, beta: 'float' = 0.1, desirable_weight: 'float' = 1.0, undesirable_weight: 'float' = 1.0, pad_token_id: 'Optional[int]' = None, prompt_packing: 'bool' = True, nonfinite: 'str' = 'fail') -> 'KTOObjective'
+```
+
+KTO (Kahneman-Tversky Optimization) on unpaired desirable / undesirable completions, as an objective.
+
+**Details**
+
+```text
+Args:
+    ref_model: the frozen reference policy, a model kept apart from the
+        policy (``copy.deepcopy(policy)`` before training). Frozen by
+        ``check_run`` and checkpointed once per run as the component
+        ``"kto.reference"``.
+    beta: the inverse temperature ``β`` (> 0).
+    desirable_weight: ``λ_D`` (> 0), the weight of a desirable row.
+    undesirable_weight: ``λ_U`` (> 0), the weight of an undesirable
+        row. TRL recommends ``desirable_weight · n_desirable /
+        (undesirable_weight · n_undesirable)`` in ``[1, 4/3]``
+        (``NNUnpairedPreferenceDataset`` counts both).
+    pad_token_id: the padding id of the batches; ``None`` when nothing
+        is padded.
+    prompt_packing: the response layout, as in
+        :func:`~nnx.paradigms.dpo_train_step_factory`.
+    nonfinite: the update engine's policy for a non-finite loss or
+        gradient (``"fail"`` or ``"skip"``).
+
+Returns:
+    A :class:`KTOObjective` returning the loss term ``"kto"``
+    (normalised by the number of rows) and a record with ``kl`` (the
+    batch's ``z0``), ``reward_desirable`` and ``reward_undesirable``
+    (the mean ``β · r`` of each label present in the microbatch).
+
+Raises:
+    TypeError: if ``ref_model`` has no ``net`` module.
+    ValueError: if ``beta``, ``desirable_weight``,
+        ``undesirable_weight``, ``pad_token_id`` or ``prompt_packing``
+        is outside its domain.
+```
+
+
+#### `nnx.paradigms.kto_objective.KTOObjective`
+
+```python
+class nnx.paradigms.kto_objective.KTOObjective(ref_model: 'NNModel', *, beta: 'float' = 0.1, desirable_weight: 'float' = 1.0, undesirable_weight: 'float' = 1.0, pad_token_id: 'Optional[int]' = None, prompt_packing: 'bool' = True, nonfinite: 'str' = 'fail') -> 'None'
+```
+
+KTO as an objective (see `kto_objective`).
+
+##### `nnx.paradigms.kto_objective.KTOObjective.spec`
+
+```python
+nnx.paradigms.kto_objective.KTOObjective.spec(self) -> 'dict[str, Any]'
+```
+
+The hyperparameters that define the loss (FIX-161 (#1180)'s run-id spec): ``beta`` always, the others only when not at their default.
+
+##### `nnx.paradigms.kto_objective.KTOObjective.check_run`
+
+```python
+nnx.paradigms.kto_objective.KTOObjective.check_run(self, model: 'NNModel', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
+```
+
+Refuse, before any run is reserved or anything is frozen, a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
+
+
+### 14.7. On-policy RL (GRPO family)
+
+Walkthrough at [Language modeling §8](lm.md#8-on-policy-rl-grpo-and-its-variants).
+
+#### `nnx.paradigms.rl`
+
+```python
+module nnx.paradigms.rl
+```
+
+On-policy reinforcement learning for language models: the GRPO family as an objective.
+
+**Details**
+
+```text
+:func:`grpo_objective` samples ``num_generations`` completions per prompt
+with :meth:`GenerativeNNModel.sample`, scores them with a reward function,
+turns the rewards into group-relative advantages and returns the clipped
+policy-gradient loss as :class:`~nnx.objectives.LossTerm` s, so NNx's
+shared update engine owns backward, accumulation, mixed precision,
+clipping and the optimizer step. The names, defaults and normalizations
+follow TRL 1.19's ``GRPOTrainer`` (``loss_type``, ``scale_rewards``,
+``beta``, ``epsilon``, ``epsilon_high``, ``num_iterations``,
+``importance_sampling_level``, ``mask_truncated_completions``).
+```
+
+
+#### `nnx.paradigms.rl.grpo_objective`
+
+```python
+nnx.paradigms.rl.grpo_objective(reward_fn: 'Callable[[Any, Any], torch.Tensor]', ref_model: 'Optional[NNModel]' = None, *, num_generations: 'int' = 8, max_new_tokens: 'int' = 256, loss_type: 'str' = 'dapo', importance_sampling_level: 'str' = 'token', scale_rewards: 'str' = 'group', beta: 'float' = 0.0, epsilon: 'float' = 0.2, epsilon_high: 'Optional[float]' = None, num_iterations: 'int' = 1, mask_truncated_completions: 'bool' = False, temperature: 'float' = 1.0, top_k: 'Optional[int]' = None, top_p: 'Optional[float]' = None, stop_token_ids: 'Sequence[int]' = (), seed: 'int' = 0, nonfinite: 'str' = 'fail') -> 'GRPOObjective'
+```
+
+GRPO, DAPO, Dr. GRPO, GSPO and CISPO as an objective, with TRL 1.19's names and normalizations.
+
+
+#### `nnx.paradigms.rl.GRPOObjective`
+
+```python
+class nnx.paradigms.rl.GRPOObjective(reward_fn: 'Callable[[Any, Any], torch.Tensor]', ref_model: 'Optional[NNModel]' = None, *, num_generations: 'int' = 8, max_new_tokens: 'int' = 256, loss_type: 'str' = 'dapo', importance_sampling_level: 'str' = 'token', scale_rewards: 'str' = 'group', beta: 'float' = 0.0, epsilon: 'float' = 0.2, epsilon_high: 'Optional[float]' = None, num_iterations: 'int' = 1, mask_truncated_completions: 'bool' = False, temperature: 'float' = 1.0, top_k: 'Optional[int]' = None, top_p: 'Optional[float]' = None, stop_token_ids: 'Sequence[int]' = (), seed: 'int' = 0, nonfinite: 'str' = 'fail') -> 'None'
+```
+
+Group Relative Policy Optimization and its variants as an objective (see `grpo_objective`).
+
+##### `nnx.paradigms.rl.GRPOObjective.check_run`
+
+```python
+nnx.paradigms.rl.GRPOObjective.check_run(self, model: 'NNModel', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
+```
+
+Refuse a model that cannot sample, and a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
+
+##### `nnx.paradigms.rl.GRPOObjective.check_accumulation`
+
+```python
+nnx.paradigms.rl.GRPOObjective.check_accumulation(self, accumulate_grad_batches: 'int') -> 'None'
+```
+
+Refuse an update window this objective cannot train: called by ``NNModel.train`` and ``Trainer.train`` with the run's ``accumulate_grad_batches`` (microbatches per committed update), before any run is reserved. Raise to refuse; the default accepts every window.
+
+##### `nnx.paradigms.rl.GRPOObjective.spec`
+
+```python
+nnx.paradigms.rl.GRPOObjective.spec(self) -> 'dict[str, Any]'
+```
+
+The rollout and loss settings: part of the run id (FIX-161 (#1180)).
+
+##### `nnx.paradigms.rl.GRPOObjective.component_spec`
+
+```python
+nnx.paradigms.rl.GRPOObjective.component_spec(self) -> 'ComponentSpec'
+```
+
+No public description is currently available.
+
+##### `nnx.paradigms.rl.GRPOObjective.component_state`
+
+```python
+nnx.paradigms.rl.GRPOObjective.component_state(self) -> 'dict[str, Any]'
+```
+
+No public description is currently available.
+
+##### `nnx.paradigms.rl.GRPOObjective.check_component_state`
+
+```python
+nnx.paradigms.rl.GRPOObjective.check_component_state(self, state: 'Mapping[str, Any]', *, version: 'int') -> 'list[str]'
+```
+
+No public description is currently available.
+
+##### `nnx.paradigms.rl.GRPOObjective.load_component_state`
+
+```python
+nnx.paradigms.rl.GRPOObjective.load_component_state(self, state: 'Mapping[str, Any]', *, version: 'int') -> 'None'
+```
+
+No public description is currently available.
+
+
+#### `nnx.paradigms.rl.group_advantages`
+
+```python
+nnx.paradigms.rl.group_advantages(rewards: 'torch.Tensor', num_generations: 'int', scale_rewards: 'str') -> 'torch.Tensor'
+```
+
+``(N,)`` advantages: each reward minus its prompt group's mean, divided by the group's (``"group"``) or the whole batch's (``"batch"``) Bessel-corrected standard deviation plus ``1e-4``; ``"none"`` does not divide. Rows are grouped ``num_generations`` at a time, in order.
+
+
+#### `nnx.paradigms.rl.grpo_token_loss`
+
+```python
+nnx.paradigms.rl.grpo_token_loss(logp: 'torch.Tensor', old_logp: 'torch.Tensor', advantages: 'torch.Tensor', mask: 'torch.Tensor', *, loss_type: 'str', importance_sampling_level: 'str', epsilon_low: 'float', epsilon_high: 'float', beta: 'float', ref_logp: 'Optional[torch.Tensor]') -> 'tuple[torch.Tensor, torch.Tensor]'
+```
+
+The masked ``(N, C)`` per-token loss and the ``(N, 1)`` or ``(N, C)`` importance weight ``coef_1``, exactly as TRL 1.19's ``_compute_loss``.
+
+
+#### `nnx.paradigms.rl.grpo_loss_term`
+
+```python
+nnx.paradigms.rl.grpo_loss_term(per_token: 'torch.Tensor', mask: 'torch.Tensor', *, loss_type: 'str', max_new_tokens: 'int') -> 'LossTerm'
+```
+
+The ``"policy"`` term for one microbatch, so the engine's window value ``Σ numerators / Σ denominators`` is TRL 1.19's loss over the window.
+
+
+### 14.8. On-policy distillation
+
+Walkthrough at [Language modeling §9](lm.md#9-on-policy-distillation).
+
+#### `nnx.paradigms.onpolicy_distillation`
+
+```python
+module nnx.paradigms.onpolicy_distillation
+```
+
+On-policy distillation for language models: the student samples, the teacher scores every token.
+
+**Details**
+
+```text
+:func:`onpolicy_distill_objective` samples completions from the student
+(the model being trained) with :meth:`GenerativeNNModel.sample`, runs a
+frozen teacher over the same tokens, and pulls the student toward the
+teacher on its own trajectories:
+
+* ``mode="reverse_kl"`` — the sampled per-token reverse KL as a per-token
+  advantage, discount 0 (Thinking Machines, "On-Policy Distillation", 2025);
+* ``mode="gkd"`` — the generalized Jensen-Shannon divergence over the full
+  vocabulary with ``beta`` (Agarwal et al., 2024), as TRL 1.19's
+  ``DistillationTrainer`` computes it (``beta`` defaults to 1.0, reverse KL).
+```
+
+
+#### `nnx.paradigms.onpolicy_distillation.onpolicy_distill_objective`
+
+```python
+nnx.paradigms.onpolicy_distillation.onpolicy_distill_objective(teacher: 'NNModel', *, mode: 'str' = 'reverse_kl', beta: 'Optional[float]' = None, num_generations: 'int' = 1, max_new_tokens: 'int' = 256, temperature: 'float' = 1.0, top_k: 'Optional[int]' = None, top_p: 'Optional[float]' = None, stop_token_ids: 'Sequence[int]' = (), seed: 'int' = 0, nonfinite: 'str' = 'fail') -> 'OnPolicyDistillObjective'
+```
+
+Distill a frozen teacher into the student on the student's own samples.
+
+
+#### `nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective`
+
+```python
+class nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective(teacher: 'NNModel', *, mode: 'str' = 'reverse_kl', beta: 'Optional[float]' = None, num_generations: 'int' = 1, max_new_tokens: 'int' = 256, temperature: 'float' = 1.0, top_k: 'Optional[int]' = None, top_p: 'Optional[float]' = None, stop_token_ids: 'Sequence[int]' = (), seed: 'int' = 0, nonfinite: 'str' = 'fail') -> 'None'
+```
+
+On-policy distillation as an objective (see `onpolicy_distill_objective`).
+
+##### `nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.check_run`
+
+```python
+nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.check_run(self, model: 'NNModel', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
+```
+
+Refuse a model that cannot sample, and a teacher that is the student's net, lies inside it or shares a parameter with it; then freeze the teacher.
+
+##### `nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.spec`
+
+```python
+nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.spec(self) -> 'dict[str, Any]'
+```
+
+The rollout and loss settings: part of the run id (FIX-161 (#1180)).
+
+##### `nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.component_spec`
+
+```python
+nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.component_spec(self) -> 'ComponentSpec'
+```
+
+No public description is currently available.
+
+##### `nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.component_state`
+
+```python
+nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.component_state(self) -> 'dict[str, Any]'
+```
+
+No public description is currently available.
+
+##### `nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.check_component_state`
+
+```python
+nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.check_component_state(self, state: 'Mapping[str, Any]', *, version: 'int') -> 'list[str]'
+```
+
+No public description is currently available.
+
+##### `nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.load_component_state`
+
+```python
+nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.load_component_state(self, state: 'Mapping[str, Any]', *, version: 'int') -> 'None'
+```
+
+No public description is currently available.
+
+
+#### `nnx.paradigms.onpolicy_distillation.generalized_jsd`
+
+```python
+nnx.paradigms.onpolicy_distillation.generalized_jsd(student_logp: 'torch.Tensor', teacher_logp: 'torch.Tensor', beta: 'float') -> 'torch.Tensor'
+```
+
+Per-token generalized JSD summed over the vocabulary, ``(N, C)``: ``beta=0`` is ``KL(teacher ‖ student)``, ``beta=1`` is ``KL(student ‖ teacher)``, otherwise ``beta · KL(teacher ‖ m) + (1 − beta) · KL(student ‖ m)`` with ``m = (1 − beta) · student + beta · teacher``.
 
 
 ## 15. Embeddings (`nnx.embeddings`)
@@ -19839,6 +20869,84 @@ class nnx.export_conformance.ConformanceError
 ```
 
 A malformed conformance record, or artifacts that do not match it.
+
+
+### 16.3. Hugging Face datasets with a recorded identity (`from_hf_dataset`)
+
+Builds an `NNTabularDataset` from one split of a Hub dataset and records its repository, commit, config, split and a SHA-256 digest of the columns read, for `ExperimentManifest(data=...)`. Opt-in via `pip install "thekaveh-nnx[datasets]"`.
+
+#### `nnx.interop.hf_datasets.from_hf_dataset`
+
+```python
+nnx.interop.hf_datasets.from_hf_dataset(dataset: 'Any', *, feature_cols: 'Sequence[str]', target_col: 'str', repo_id: 'str', revision: 'str', split: 'str', config: 'Optional[str]' = None, batch_sizes: 'tuple[Optional[int], Optional[int], Optional[int]]' = (None, None, None), val_proportion: 'float' = 0.15, test_proportion: 'float' = 0.15, seed: 'Optional[int]' = None, standardize: 'bool' = False, name_override: 'Optional[str]' = None, target_dtype: 'Optional[torch.dtype]' = None) -> 'HFDataset'
+```
+
+Build an ``NNTabularDataset`` from one split of a Hub dataset and record which split and commit it was.
+
+**Details**
+
+```text
+``dataset`` is an in-memory ``datasets.Dataset`` loaded at ``revision``
+(``load_dataset(repo_id, config, split=split, revision=revision)``). The
+``feature_cols`` and ``target_col`` columns are read into a pandas frame in
+that order and passed to ``NNTabularDataset`` with the remaining arguments,
+which mean what they mean there. The identity's ``content`` is a SHA-256
+over those columns' names, dtypes and values: the same rows give the same
+digest however they were loaded, and one changed value changes it.
+
+Raises:
+    ImportError: ``datasets`` is not installed; the message names the
+        ``datasets`` extra.
+    TypeError: ``dataset`` is a ``DatasetDict``, an ``IterableDataset`` or
+        not a ``datasets.Dataset``.
+    ValueError: an empty ``repo_id``, ``split`` or ``config``; a
+        ``revision`` that is not a 40-character commit sha; a ``split`` or
+        ``config`` that contradicts the dataset's own; a repeated column;
+        a selected column that is not numeric or boolean.
+    KeyError: a selected column the dataset does not have.
+```
+
+
+#### `nnx.interop.hf_datasets.HFDataset`
+
+```python
+class nnx.interop.hf_datasets.HFDataset(dataset: 'NNTabularDataset', frame: 'pd.DataFrame', identity: 'HFDatasetIdentity') -> 'None'
+```
+
+The NNx dataset built from a Hugging Face split, the frame it was built from, and the split's identity.
+
+
+#### `nnx.interop.hf_datasets.HFDatasetIdentity`
+
+```python
+class nnx.interop.hf_datasets.HFDatasetIdentity(repo_id: 'str', revision: 'str', config: 'Optional[str]', split: 'str', columns: 'tuple[str, ...]', num_rows: 'int', content: 'IdentityRef') -> 'None'
+```
+
+Where a Hugging Face split came from, and a digest of the columns NNx read from it.
+
+##### `nnx.interop.hf_datasets.HFDatasetIdentity.source`
+
+```python
+nnx.interop.hf_datasets.HFDatasetIdentity.source(self) -> 'IdentityRef'
+```
+
+The declared Hub source: ``hf-datasets:<repo_id>@<revision>/<config>/<split>``.
+
+##### `nnx.interop.hf_datasets.HFDatasetIdentity.refs`
+
+```python
+nnx.interop.hf_datasets.HFDatasetIdentity.refs(self, name: 'str' = 'train') -> 'dict[str, IdentityRef]'
+```
+
+``{name: content digest, name + ".source": declared source}`` for ``ExperimentManifest(data=...)``.
+
+##### `nnx.interop.hf_datasets.HFDatasetIdentity.state`
+
+```python
+nnx.interop.hf_datasets.HFDatasetIdentity.state(self) -> 'dict[str, Any]'
+```
+
+The identity as JSON-like data, with ``content`` as its ``IdentityRef.state()``.
 
 
 ## 17. HuggingFace Hub + safetensors

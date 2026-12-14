@@ -28,10 +28,10 @@ from tqdm import tqdm
 
 from .. import _atomic_io
 from .._artifacts import file_digest, parse_json
-from .._confusion import LabelCounts, label_counts, label_kind, record_scores
+from .._confusion import ConfusionCounts, LabelCounts, label_counts, label_kind, record_scores
 from .._json_depth import MAX_JSON_DEPTH
 from .._metrics import _resolve_metric_with_provenance, _resolve_scheduler_metric, classification_edp
-from .._onnx import example_inputs, export_accepts_dynamo, export_kwargs
+from .._onnx import example_inputs, export_accepts_dynamo, export_default_is_dynamo, export_kwargs
 from .._optional import require, require_onnx, require_onnxscript
 from .._reparameterization import UNNAMED, legacy_reparameterized_paths, qualified_name
 from .._scheduler_clock import (
@@ -106,7 +106,7 @@ from ..precision import TRAIN as _PRECISION_TRAIN
 from ..precision import PrecisionPolicy, PrecisionUnsupportedError, ResolvedPrecision, resolve_precision
 from ..provenance import ExperimentManifest
 from ..seeding import _capture_rng_state, _restore_rng_state  # the loop's checkpointed RNG streams
-from ..tasks import TaskAdapter, _bounded_extra_metrics_error, _check_step_task, task_adapter
+from ..tasks import TaskAdapter, _bounded_extra_metrics_error, _CategoricalAdapter, _check_step_task, task_adapter
 from ..transforms import (
     _canonical_transforms,
     _is_qat_conversion,
@@ -1082,16 +1082,14 @@ def _replay_checkpoint_transform(
         # saved tensors are loaded.
         return _replay_on(net, transform, recorded)
     if _is_qat_conversion(transform):
-        from ..quantize.qat import _build_quantizer
+        from ..quantize.qat import _replay_conversion
 
         try:
             qat_config = transform.options["qat_config"]
             groupsize = transform.options["groupsize"]
         except KeyError as error:
             raise ValueError(f"invalid torchao_qat checkpoint transform: missing option {error.args[0]!r}") from error
-        quantizer = _build_quantizer(qat_config, groupsize=groupsize)
-        quantizer.prepare(net)
-        quantizer.convert(net)
+        _replay_conversion(net, qat_config, groupsize)
         return None
 
     raise ValueError(
@@ -2185,6 +2183,34 @@ def _global_records(
     order, and how many ranks' loss is additive (#503). Every rank sums the
     same values in the same order, so ``W`` is identical on every rank
     (#576)."""
+    parts = ddp.gather(
+        (
+            _cpu(terms.output),
+            _cpu(terms.target),
+            _cpu(terms.prediction),
+            _cpu(terms.valid),
+            _rank_scalars(terms, accumulation_state),
+        )
+    )
+    display, total, window = _global_loss([part[4] for part in parts], terms)
+
+    def joined(index: int) -> Optional[torch.Tensor]:
+        tensors = [part[index] for part in parts]
+        return None if tensors[0] is None else torch.cat(tensors)
+
+    output, target = joined(0), joined(1)
+    assert output is not None and target is not None
+    loss_tensor = torch.tensor(float("nan") if display is None else display, dtype=torch.float64)
+    record_terms = _StepLossTerms(output, target, joined(2), joined(3), loss_tensor, loss_tensor, total)
+    return record_terms, display, window
+
+
+def _rank_scalars(
+    terms: _StepLossTerms, accumulation_state: Optional[GradientAccumulationState]
+) -> tuple[float, Optional[float], tuple[float, float, bool]]:
+    """This rank's scalars in a records gather (FEAT-030, #503, #576): its
+    display loss, its loss normalization weight, and its window so far — the
+    loss numerator, the normalization weight and whether the loss is additive."""
     loss = float(terms.train_loss.detach())
     window = (
         (
@@ -2195,44 +2221,95 @@ def _global_records(
         if accumulation_state is not None
         else (0.0, 0.0, False)
     )
-    parts = ddp.gather(
-        (
-            _cpu(terms.output),
-            _cpu(terms.target),
-            _cpu(terms.prediction),
-            _cpu(terms.valid),
-            loss,
-            terms.normalization_weight,
-            window,
-        )
-    )
+    return loss, terms.normalization_weight, window
 
-    def joined(index: int) -> Optional[torch.Tensor]:
-        tensors = [part[index] for part in parts]
-        return None if tensors[0] is None else torch.cat(tensors)
 
-    weights = [part[5] for part in parts]
-    window_weight = float(sum(float(part[6][1]) for part in parts))
-    additive_ranks = sum(1 for part in parts if part[6][2])
+def _global_loss(
+    parts: Sequence[tuple[Any, ...]], terms: _StepLossTerms
+) -> tuple[Optional[float], Optional[float], tuple[float, int]]:
+    """The global display loss, total loss weight and window ``(W, additive
+    ranks)`` from every rank's ``(loss, normalization_weight, window)``
+    triple — the scalar half of the records gather (#503, #576)."""
+    weights = [part[1] for part in parts]
+    window_weight = float(sum(float(part[2][1]) for part in parts))
+    additive_ranks = sum(1 for part in parts if part[2][2])
     display: Optional[float]
     if any(weight is None for weight in weights):  # an additive (sum) loss
         # A rank whose task batch is all-masked (weight 0, a NaN loss) adds
         # nothing to the global batch's sum (#503).
         total: Optional[float] = None
-        display = float(sum(part[4] for part in parts if part[5] is None))
+        display = float(sum(part[0] for part in parts if part[1] is None))
     else:
         total = float(sum(weight or 0.0 for weight in weights))
         if total:
-            display = sum(part[4] * part[5] for part in parts if part[5]) / total
+            display = sum(part[0] * part[1] for part in parts if part[1]) / total
         elif terms.valid is not None:
             display = None  # an all-masked task batch has no loss of its own
         else:
-            display = sum(part[6][0] for part in parts) / window_weight if window_weight else 0.0
-    output, target = joined(0), joined(1)
-    assert output is not None and target is not None
-    loss_tensor = torch.tensor(float("nan") if display is None else display, dtype=torch.float64)
-    record_terms = _StepLossTerms(output, target, joined(2), joined(3), loss_tensor, loss_tensor, total)
-    return record_terms, display, (window_weight, additive_ranks)
+            display = sum(part[2][0] for part in parts) / window_weight if window_weight else 0.0
+    return display, total, (window_weight, additive_ranks)
+
+
+def _counted_records(model: Any, adapter: Any, ctx: TrainStepContext) -> bool:
+    """Whether the default step's global record can come from gathered
+    confusion counts instead of gathered outputs (FEAT-206): a categorical
+    task driven by NNx's ``_CategoricalAdapter``, or a task-free
+    CrossEntropyLoss / NLLLoss model, with no extra_metrics and no training
+    metric that reads outputs. Every rank decides alike: the inputs are the
+    same on every rank."""
+    if ctx.extra_metrics or (ctx.epoch_summary is not None and ctx.epoch_summary.observes_outputs):
+        return False
+    if adapter is not None:
+        return isinstance(adapter, _CategoricalAdapter)
+    return isinstance(model.loss_fn, (torch.nn.CrossEntropyLoss, torch.nn.NLLLoss))
+
+
+def _rank_counts(model: Any, adapter: Any, terms: _StepLossTerms) -> ConfusionCounts:
+    """This rank's confusion counts of one default-step batch (FEAT-206)."""
+    counts = ConfusionCounts()
+    if adapter is not None:
+        assert terms.valid is not None
+        valid = terms.valid
+        if bool(valid.any()):
+            counts.update(
+                terms.target[valid].detach().cpu().numpy(), terms.output[valid].argmax(dim=1).detach().cpu().numpy()
+            )
+        return counts
+    assert terms.prediction is not None
+    target, prediction = _classification_metric_tensors(model.loss_fn, terms.target, terms.prediction)
+    counts.update(target.detach().cpu().numpy(), prediction.detach().cpu().numpy())
+    return counts
+
+
+def _global_counts(
+    ddp: Any, model: Any, adapter: Any, terms: _StepLossTerms, accumulation_state: Optional[GradientAccumulationState]
+) -> tuple[ConfusionCounts, Optional[float], Optional[float], tuple[float, int]]:
+    """The records gather with each rank's confusion counts in place of its
+    outputs (FEAT-206): the merged counts (rank order), the display loss,
+    the total loss weight and the global window — every value identical on
+    every rank."""
+    parts = ddp.gather((_rank_counts(model, adapter, terms), _rank_scalars(terms, accumulation_state)))
+    merged = ConfusionCounts()
+    for counts, _ in parts:
+        merged.merge(counts)
+    display, total, window = _global_loss([scalars for _, scalars in parts], terms)
+    return merged, display, total, window
+
+
+def _counted_record(
+    counts: ConfusionCounts, adapter: Any, loss: Optional[float], loss_weight: Optional[float]
+) -> NNEvaluationDataPoint:
+    """The global batch's record from merged confusion counts (FEAT-206),
+    equal to the record built from the gathered outputs."""
+    if adapter is not None:
+        accumulator = adapter.accumulator(bounded=True)
+        accumulator._counts, accumulator.count = counts, counts.count
+        return accumulator.result(loss=loss if loss_weight != 0 else None)
+    if not counts.count:
+        return NNEvaluationDataPoint(loss=loss)
+    accuracy, precision, recall, f1 = record_scores(counts)
+    edp = NNEvaluationDataPoint(accuracy=accuracy, f1=f1, recall=recall, precision=precision, extra={})
+    return edp.with_loss(value=cast(float, loss)).with_error(value=float(1 - accuracy))
 
 
 def _window_is_masked(
@@ -3489,14 +3566,23 @@ def default_train_step(ctx: TrainStepContext) -> NNEvaluationDataPoint:
                 terms.backward_loss.backward()
 
     # The batch's records: this rank's, or under DDP the global batch's.
+    counted: Optional[ConfusionCounts] = None
     global_window = (0.0, 0)
     if ddp is None:
         record_terms = terms
+    elif _counted_records(model, adapter, ctx):
+        counted, loss_value, total, global_window = _global_counts(ddp, model, adapter, terms, accumulation_state)
+        record_terms = replace(terms, normalization_weight=total)
     else:
         record_terms, loss_value, global_window = _global_records(ddp, terms, accumulation_state)
 
     if ctx.epoch_summary is not None:
-        _observe_epoch_summary(ctx.epoch_summary, model, record_terms, adapter)
+        if counted is not None:
+            ctx.epoch_summary.observe_weights(
+                record_terms.normalization_weight, None if adapter is not None else float(counted.count)
+            )
+        else:
+            _observe_epoch_summary(ctx.epoch_summary, model, record_terms, adapter)
 
     # FEAT-030: the window's global loss denominator W and the number of
     # ranks whose loss is additive (read from the records gather, #576)
@@ -3560,6 +3646,8 @@ def default_train_step(ctx: TrainStepContext) -> NNEvaluationDataPoint:
         if committed:
             ctx.report_update()
 
+    if counted is not None:
+        return _counted_record(counted, adapter, loss_value, record_terms.normalization_weight)
     if adapter is not None:
         assert record_terms.valid is not None
         accumulator = adapter.accumulator(keep_arrays=bool(ctx.extra_metrics))
@@ -4360,8 +4448,8 @@ class NNModel(_HubMixinBase):
         input_names: Optional[list[str]] = None,
         output_names: Optional[list[str]] = None,
         dynamic_batch: bool = True,
-        opset_version: int = 17,
-        dynamo: bool = False,
+        opset_version: Optional[int] = None,
+        dynamo: Optional[bool] = None,
     ) -> str:
         """Export the underlying network to ONNX format.
 
@@ -4373,23 +4461,24 @@ class NNModel(_HubMixinBase):
             output_names: optional list of human-readable output port names.
             dynamic_batch: when True (default), marks dim 0 as dynamic so
                 the exported model accepts any batch size at inference.
-            opset_version: ONNX opset to target. 17 is broadly supported
-                by current runtimes.
-            dynamo: when False (the default on every torch version), uses
-                PyTorch's legacy TorchScript-based exporter, which needs the
-                `onnx` package (`pip install thekaveh-nnx[onnx]`). NNx passes
-                ``dynamo`` to `torch.onnx.export` explicitly, so it keeps this
-                default although `torch.onnx.export` itself defaults to the
-                `torch.export`-based exporter from torch 2.9. From torch 2.8
-                the legacy path emits a ``DeprecationWarning`` ("You are
-                using the legacy TorchScript-based ONNX export"). When True,
-                uses the `torch.export`-based exporter (torch>=2.5; supports
-                >2 GB models via external data), which requires `onnxscript`
-                (`pip install thekaveh-nnx[onnx-dynamo]`). Executed ONNX
-                Runtime parity is tested for a 4-8-2 ``FeedFwdNN`` and one small
-                ``TransformerNN`` and ``ConvNN`` configuration under each exporter
-                (``nnx.export_conformance``); other configurations have no
-                executed-parity test.
+            opset_version: ONNX opset to target. None (default) asks the
+                TorchScript exporter for 17, which current runtimes broadly
+                support, and the `torch.export`-based exporter for 18, the
+                lowest opset it writes without converting the graph down.
+            dynamo: None (default) follows `torch.onnx.export`'s own
+                default: the `torch.export`-based exporter on torch>=2.9 and
+                the legacy TorchScript-based exporter on earlier torch.
+                True selects the `torch.export`-based exporter (torch>=2.5;
+                supports >2 GB models via external data, written to
+                ``<path>.data`` beside the file); False selects the
+                TorchScript-based one, which torch deprecates from 2.8 (it
+                emits a ``DeprecationWarning``). `pip install
+                thekaveh-nnx[onnx]` installs what both need (`onnx`, and
+                `onnxscript` for the `torch.export`-based exporter).
+                Executed ONNX Runtime parity is tested for a 4-8-2
+                ``FeedFwdNN`` and one small ``TransformerNN`` and ``ConvNN``
+                configuration under each exporter (``nnx.export_conformance``);
+                other configurations have no executed-parity test.
 
         Returns the path written. Network is put in eval mode for tracing.
         A network that declares ``onnx_export_unsupported`` (a graph
@@ -4416,9 +4505,9 @@ class NNModel(_HubMixinBase):
         not removed.
 
         Raises:
-            ImportError: ``dynamo=False`` without the ``onnx`` package, or
-                ``dynamo=True`` without ``onnxscript``; the message names
-                the extra (``thekaveh-nnx[onnx]`` / ``[onnx-dynamo]``) and
+            ImportError: no ``onnx`` package, or the `torch.export`-based
+                exporter (``dynamo=True``, or the default on torch>=2.9)
+                without ``onnxscript``; the message names the extra and
                 nothing is written.
             NotImplementedError: the network declares
                 ``onnx_export_unsupported`` (a graph classifier); nothing is
@@ -4436,16 +4525,26 @@ class NNModel(_HubMixinBase):
                 "to_onnx() passes positional tensor inputs only; export a keyword-input module through a wrapper "
                 "module whose forward takes them positionally"
             )
+        follows_torch = dynamo is None
+        if dynamo is None:
+            # Follow torch.onnx.export's own default: the torch.export-based exporter from torch 2.9, the
+            # TorchScript one before it (torch 2.4 has no `dynamo` argument).
+            dynamo = export_default_is_dynamo()
+        if opset_version is None:
+            # The torch.export-based exporter writes opset 18 or later; asked for 17 it converts the graph down,
+            # and a graph the converter cannot convert (a TransformerNN) silently stays at 18.
+            opset_version = 18 if dynamo else 17
+        # Without `onnx` torch raises an error naming no extra: refuse first, with an ImportError that does.
+        require_onnx(f"to_onnx(dynamo={dynamo})")
         if dynamo:
-            # Lazy-import: keep `onnxscript` out of NNx's required deps so a plain
-            # `pip install thekaveh-nnx[onnx]` (the legacy path) still works. A missing
-            # one names the onnx-dynamo extra instead of letting torch surface a less
-            # actionable failure.
-            require_onnxscript("to_onnx(dynamo=True)")
-        else:
-            # Without `onnx` torch's legacy exporter raises a RuntimeError
-            # naming no extra: refuse first, with an ImportError that does.
-            require_onnx("to_onnx(dynamo=False)")
+            # `onnxscript` stays out of NNx's required deps: a missing one names the onnx-dynamo extra
+            # instead of letting torch surface a less actionable failure.
+            require_onnxscript(
+                "to_onnx() (torch.onnx.export's default exporter on torch>=2.9 is the torch.export-based one; "
+                "pass dynamo=False for the TorchScript one)"
+                if follows_torch
+                else "to_onnx(dynamo=True)"
+            )
 
         example_input = example_inputs(example_input, net=self.net, device=self.device)
 
@@ -4486,10 +4585,8 @@ class NNModel(_HubMixinBase):
         training_modes = _capture_training_modes(self.net)
         self.net.eval()
         unread: list[str] = []
-        # torch>=2.9 defaults torch.onnx.export to the dynamo-based exporter,
-        # which requires `onnxscript`. We pass `dynamo` through explicitly so
-        # the default (False) keeps the legacy tracing path regardless of
-        # the installed torch version — plain `pip install onnx` is enough.
+        # `dynamo` is resolved above and passed explicitly (except on torch 2.4, which has no such argument),
+        # so the exporter chosen above is the one torch runs.
         try:
             try:
                 if dynamo and not export_accepts_dynamo():
@@ -5434,9 +5531,9 @@ class NNModel(_HubMixinBase):
                 "fresh run)"
             )
         if params.seed is not None:
-            from ..seeding import set_seed
+            from ..seeding import _set_seed
 
-            set_seed(params.seed)
+            _set_seed(params.seed, determinism=params.determinism)
 
         from ..optimizers import build_optimizer
 
@@ -5832,6 +5929,7 @@ class NNModel(_HubMixinBase):
                 .with_precision(precision)
                 .with_compile(_record_of(compile_session))
                 .with_fused_optimizers({"default": uses_fused(optimizer)})  # after a resume restored its state
+                .with_determinism(None if params.seed is None else params.determinism)
             )
             ctx.run = run
             if resumed.rng_state is not None:

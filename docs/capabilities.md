@@ -88,7 +88,9 @@ first trained model, see the [README](../README.md#2-install) and the
   problem without reading data. `probe(batch)` runs an eval-mode no-grad
   forward pass, plus a train-mode loss pass when the batch has a target. It
   then restores the ambient state. `fit()` trains a distinct attempt. See
-  `examples/experiment_plan.py`.
+  `examples/experiment_plan.py`. The `nnx` command validates, fits and
+  resumes a plan read from a YAML file and exports a run's checkpoint
+  (Quickstart recipes §2.23).
 - **Budgeted search** (`optuna` extra). `nnx.search.search(plan, space, ...)`
   runs a sequential Optuna study over an experiment plan; each trial fits a new
   plan in its own run directory. See
@@ -142,12 +144,17 @@ first trained model, see the [README](../README.md#2-install) and the
   distills from stored teacher probabilities, aligned by sample and candidate
   id, without a live teacher.
 - **Contrastive and augmentation.** SimCLR (NT-Xent), Mixup and CutMix step
-  factories.
+  factories, and SigLIP's sigmoid loss as `sigmoid_contrastive_loss` and a
+  batch-coupled `siglip_objective` with a learnable scale and bias.
 - **Mixture of Experts.** Sparse top-k routing with a Switch-style
   load-balancing loss, and a drop-in `nnx.MoELinear`.
 - **I-JEPA.** Masked-patch latent prediction against an EMA target encoder,
   with `JEPAPredictor`, `build_target_encoder`, `update_ema`,
   `random_block_mask` and a small `ViTNN` encoder. See [I-JEPA](jepa.md).
+- **LeJEPA.** Multi-view invariance plus SIGReg, an Epps–Pulley test of
+  random projections against an isotropic Gaussian, as
+  `lejepa_objective`, with no EMA target or predictor. `SIGReg` is also
+  exported on its own.
 - **DPO.** Preference-pair fine-tuning against a frozen reference policy. See
   [DPO](dpo.md).
 
@@ -204,13 +211,13 @@ clipping.
 - **Decoding order.** `LogitsChain.builder()` sorts logit processors into the
   canonical order. `OrderedLogitsPipeline` runs stages exactly as declared,
   through `generate(logits_pipeline=...)`.
-- **ONNX export.** `NNModel.to_onnx(path, example_input)` uses PyTorch's
-  legacy TorchScript-based exporter by default (`dynamo=False`), which needs
-  the `onnx` extra. NNx keeps this default on every torch version, although
-  `torch.onnx.export` itself defaults to the `torch.export`-based exporter
-  from torch 2.9, and from torch 2.8 the legacy path emits a
-  `DeprecationWarning`. `dynamo=True` uses the `torch.export`-based
-  exporter, which also needs `onnxscript` (`onnx-dynamo` extra).
+- **ONNX export.** `NNModel.to_onnx(path, example_input)` follows
+  `torch.onnx.export`'s default exporter: the `torch.export`-based one on
+  torch 2.9 and later (its weights go to `<path>.data` beside the file), the
+  legacy TorchScript-based one on earlier torch. `dynamo=True` or
+  `dynamo=False` selects one; torch deprecates the TorchScript-based exporter
+  from 2.8. The `onnx` extra installs what both need (`onnx` and
+  `onnxscript`).
   `nnx.export_conformance` checks numerical parity in ONNX Runtime
   (`onnx-runtime` extra) for a 4-8-2 `FeedFwdNN` and one small `TransformerNN` and `ConvNN`
   configuration under each exporter; other configurations have no
@@ -233,6 +240,10 @@ clipping.
 - **Datasets.** `NNDataset` (torchvision, `vision` extra), `NNGraphDataset`
   (PyTorch Geometric, `graph` extra), `NNTabularDataset` (pandas) and
   `NNPreferenceDataset` (DPO preference triples).
+- **Hugging Face datasets.** `nnx.interop.from_hf_dataset` builds an
+  `NNTabularDataset` from one split of a Hub dataset and records its
+  repository, commit, config, split and a content digest for provenance
+  (`datasets` extra).
 - **Reproducible splits.** `nnx.data_splits.plan_split` plans group,
   chronological and stratified splits into a JSON `SplitManifest`, which
   `NNTabularDataset` replays by sample id. See `examples/split_replay.py`.
@@ -247,7 +258,9 @@ clipping.
   [Concepts §21](concepts.md#21-streaming-prediction-and-mergeable-metrics-nnxstreaming).
 - **Calibration.** `nnx.calibration.fit_temperature` fits one temperature on a
   named calibration split and reports NLL, Brier and reliability before and
-  after. See `examples/calibration_offline.py`.
+  after. `fit_vector_scaling` and `fit_matrix_scaling` fit a per-class scale and
+  bias or a full matrix, and `adaptive_ece` scores equal-mass bins. See
+  `examples/calibration_offline.py`.
 - **Abstention.** `nnx.abstention` accepts a prediction only above a
   probability or margin threshold; `select_threshold` tunes it against a risk
   ceiling. See `examples/abstention_offline.py`.

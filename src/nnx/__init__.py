@@ -152,7 +152,7 @@ from .nn.callbacks import (
     WandbCallback,
 )
 from .nn.dataset.nn_dataset_base import NNDatasetBase
-from .nn.dataset.nn_preference_dataset import NNPreferenceDataset
+from .nn.dataset.nn_preference_dataset import NNPreferenceDataset, NNUnpairedPreferenceDataset
 from .nn.dataset.nn_tabular_dataset import NNTabularDataset
 from .nn.enum.activations import Activations
 from .nn.enum.checkpoints import Checkpoints
@@ -223,23 +223,36 @@ from .optimizers import (
 from .paradigms import (
     DPO_LOSS_TYPES,
     DPOObjective,
+    GRPOObjective,
     JEPAObjective,
     JEPAPredictor,
     JEPATrainStep,
+    KTOObjective,
+    LeJEPAObjective,
+    LogitScaleBias,
+    OnPolicyDistillObjective,
+    SigLIPObjective,
+    SIGReg,
     born_again_train,
     build_target_encoder,
     cutmix_train_step_factory,
     dpo_objective,
     dpo_train_step_factory,
     feature_kd_train_step_factory,
+    grpo_objective,
     jepa_objective,
     jepa_train_step_factory,
     kd_train_step_factory,
+    kto_objective,
+    lejepa_objective,
     mixup_train_step_factory,
     moe_train_step_factory,
     nt_xent_loss,
+    onpolicy_distill_objective,
     random_block_mask,
     response_logprobs,
+    siglip_objective,
+    sigmoid_contrastive_loss,
     simclr_train_step_factory,
     update_ema,
 )
@@ -479,6 +492,7 @@ __all__ = [
     "NNTabularDataset",
     "NNDatasetBase",
     "NNPreferenceDataset",
+    "NNUnpairedPreferenceDataset",
     # Helpers
     "Utils",
     "VisUtils",
@@ -587,6 +601,10 @@ __all__ = [
     "born_again_train",
     "simclr_train_step_factory",
     "nt_xent_loss",
+    "sigmoid_contrastive_loss",
+    "siglip_objective",
+    "SigLIPObjective",
+    "LogitScaleBias",
     "mixup_train_step_factory",
     "cutmix_train_step_factory",
     # I-JEPA (joint embedding predictive architecture)
@@ -602,10 +620,21 @@ __all__ = [
     "NNViTParams",
     "ViTBlock",
     "dpo_train_step_factory",
+    # LeJEPA (multi-view invariance + SIGReg)
+    "lejepa_objective",
+    "LeJEPAObjective",
+    "SIGReg",
+    # On-policy RL (GRPO family) and on-policy distillation
+    "grpo_objective",
+    "GRPOObjective",
+    "onpolicy_distill_objective",
+    "OnPolicyDistillObjective",
     "response_logprobs",
     "DPOObjective",
     "dpo_objective",
     "DPO_LOSS_TYPES",
+    "KTOObjective",
+    "kto_objective",
     # Mixture-of-Experts
     "MoELinear",
     "moe_train_step_factory",

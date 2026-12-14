@@ -23,6 +23,15 @@ def _validate_resume_mode(mode: object, owner: str) -> None:
         raise ValueError(f"{owner}.resume_mode must be one of {', '.join(repr(m) for m in RESUME_MODES)}, got {mode!r}")
 
 
+def _validate_determinism(mode: object, owner: str) -> None:
+    from ...seeding import DETERMINISM_MODES
+
+    if mode not in DETERMINISM_MODES:
+        raise ValueError(
+            f"{owner}.determinism must be one of {', '.join(repr(m) for m in DETERMINISM_MODES)}, got {mode!r}"
+        )
+
+
 def _checkpoint_tag(value: object, owner: str, *, resuming: bool) -> Any:
     """``resume_from_checkpoint`` as the plain tag string it serializes as:
     a :class:`Checkpoints` member becomes its value (so the enum and the
@@ -161,6 +170,7 @@ def _validate_common(params: Any, owner: str, flags: tuple[str, ...]) -> None:
     if params.parent_run_id is not None and params.resume_from_run_id is not None:
         raise ValueError("set resume_from_run_id or parent_run_id, not both")
     _validate_resume_mode(params.resume_mode, owner)
+    _validate_determinism(params.determinism, owner)
 
 
 def _common_state(params: Any, d: dict[str, object]) -> None:
@@ -210,7 +220,8 @@ class NNTrainParams:
 
     `seed` reseeds the global RNG streams (Python random, NumPy, torch
     CPU+CUDA, cuDNN) when NNModel.train() runs. None disables seeding
-    (default). A loader or sampler with its own `torch.Generator` is not
+    (default). `determinism` chooses what a seed does to cuDNN's flags (see
+    `docs/concepts.md` §13). A loader or sampler with its own `torch.Generator` is not
     reseeded: rebuild it (or reseed its generator) before each fit for
     the same shuffle order.
 
@@ -283,6 +294,11 @@ class NNTrainParams:
     resume_from_checkpoint: Optional[str] = field(repr=False, default="last")
     parent_run_id: Optional[str] = field(repr=False, default=None)
     overwrite_existing: bool = field(repr=False, default=False)
+    # DEC-028 — what `seed` does to the cuDNN flags: "strict" (default)
+    # deterministic kernels, no autotuning; "seeded" leaves both flags as the
+    # process has them; "fast" turns autotuning on. Runtime-only: recorded in
+    # metadata.yaml, never in state() or the run id.
+    determinism: str = field(repr=False, default="strict")
     # FEAT-150 — False silences what train() prints: the "Run Details..."
     # table, the progress bar and the "Run saved to" line. Runtime-only:
     # never part of state() or the run id. The environment switch that hides

@@ -19,6 +19,14 @@ def export_accepts_dynamo() -> bool:
     return "dynamo" in inspect.signature(torch.onnx.export).parameters
 
 
+def export_default_is_dynamo() -> bool:
+    """Whether this torch's ``torch.onnx.export`` defaults to the
+    ``torch.export``-based exporter (``dynamo=True``: torch>=2.9). Read from
+    the attribute at each call."""
+    parameter = inspect.signature(torch.onnx.export).parameters.get("dynamo")
+    return parameter is not None and parameter.default is True
+
+
 def export_kwargs(
     *,
     input_names: Sequence[str],
@@ -31,10 +39,12 @@ def export_kwargs(
     """The keyword arguments of one ``torch.onnx.export`` call: the dynamo
     exporter takes ``dynamic_shapes``, the TorchScript one ``dynamic_axes``,
     and ``dynamo=`` is passed whenever this torch accepts it, so the
-    TorchScript exporter stays the default on torch>=2.9."""
+    exporter the caller resolved is the one torch runs. The dynamo exporter
+    also gets ``verbose=False``: torch's default prints progress lines."""
     kwargs: dict[str, Any] = {"input_names": input_names, "output_names": output_names, "opset_version": opset_version}
     if dynamo:
         kwargs["dynamic_shapes"] = dynamic_shapes
+        kwargs["verbose"] = False  # torch's own default prints eight progress lines on this exporter
     else:
         kwargs["dynamic_axes"] = dynamic_axes
     if export_accepts_dynamo():

@@ -144,7 +144,8 @@ class IdentityRef:
     - ``declared`` — a name you supplied (a dataset id, a split name): it is
       recorded and compared, but **never reported as verified**;
     - ``digest`` — a content digest NNx computed (:func:`hash_file`,
-      :func:`hash_bytes`): equal digests are verified equality;
+      :func:`hash_bytes`, :func:`nnx.interop.from_hf_dataset`): equal digests
+      are verified equality;
     - ``unknown`` — not known.
     """
 

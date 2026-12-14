@@ -218,6 +218,7 @@ def _fake_dynamo_export(fail: bool):
 
 
 def test_external_data_moves_beside_the_target_under_the_exporters_name(tmp_path, monkeypatch):
+    pytest.importorskip("onnx")
     monkeypatch.setitem(sys.modules, "onnxscript", types.ModuleType("onnxscript"))
     monkeypatch.setattr(torch.onnx, "export", _fake_dynamo_export(fail=False))
     path = tmp_path / "model.onnx"
@@ -228,6 +229,7 @@ def test_external_data_moves_beside_the_target_under_the_exporters_name(tmp_path
 
 
 def test_a_failed_export_leaves_no_external_data_behind(tmp_path, monkeypatch):
+    pytest.importorskip("onnx")
     path = tmp_path / "model.onnx"
     path.write_bytes(b"previous export")
     monkeypatch.setitem(sys.modules, "onnxscript", types.ModuleType("onnxscript"))

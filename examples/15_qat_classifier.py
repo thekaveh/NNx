@@ -18,8 +18,9 @@ schemes. The flow:
      — ``NNModel.train`` re-saves it after ``on_train_end`` fires, so
      the on-disk state carries the int4 scales/zeros, not the pre-convert
      FP32 tensors. ``NNModel.from_checkpoint`` reloads it: the checkpoint
-     records the ``torchao_qat`` transform, and the loader replays the
-     same prepare→convert before it loads the quantized state dict,
+     records the ``torchao_qat`` transform, and the loader rebuilds the
+     converted layers (empty ``Int8DynActInt4WeightLinear`` modules) before
+     it loads the quantized state dict,
      and ``check_reload`` asserts that the reloaded model gives the
      converted model's validation logits. Accuracy alone could not show
      a broken reload: a corrupted checkpoint can keep every prediction.
@@ -208,7 +209,7 @@ def main():
 
     callback = QATLifecycleCallback(qat_config="8da4w")
     step_fn = qat_train_step_factory(qat_config="8da4w")
-    print("QATLifecycleCallback initialized; quantizer = Int8DynActInt4WeightQATQuantizer")
+    print(f"QATLifecycleCallback initialized; base config = {type(callback.base_config).__name__}")
     print("qat_train_step_factory returned the default supervised step")
     print("(QAT integration happens via the callback's on_train_begin/end hooks).\n")
 
@@ -244,9 +245,10 @@ def main():
     # ---- Checkpoint round-trip. The LAST checkpoint is re-saved AFTER
     # ``on_train_end`` runs, so it holds the CONVERTED weights — the int4
     # scales/zeros are on disk, not the pre-convert FP32 tensors. A fresh
-    # net must go through the same prepare→convert (with the same
+    # net must first get the same converted layers (with the same
     # groupsize — the scales/zeros shapes depend on it) before it can
-    # absorb the quantized state dict.
+    # absorb the quantized state dict; from_checkpoint does that from the
+    # recorded torchao_qat transform.
     print("\n" + "=" * 60)
     print("Phase 5: checkpoint round-trip (quantized state persists)")
     print("=" * 60)

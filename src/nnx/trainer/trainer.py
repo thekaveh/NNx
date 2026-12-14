@@ -469,9 +469,9 @@ class Trainer:
         precision = _trainer_precision(self.model, objective)
 
         if params.seed is not None:
-            from ..seeding import set_seed
+            from ..seeding import _set_seed
 
-            set_seed(params.seed)
+            _set_seed(params.seed, determinism=params.determinism)
 
         # `strict_param_groups=True` is the multi-optim contract: each
         # optimizer owns only the parameters its specs explicitly match,
@@ -812,6 +812,7 @@ class Trainer:
                 run.with_resume_status(resume_status)
                 .with_precision(precision)
                 .with_fused_optimizers({name: uses_fused(optimizer) for name, optimizer in optimizers.items()})
+                .with_determinism(None if params.seed is None else params.determinism)
             )
             ctx.run = run
             if resumed.rng_state is not None:

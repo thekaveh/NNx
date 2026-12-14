@@ -100,8 +100,8 @@ def netron_export(
     training_modes = _capture_training_modes(net)
     net.eval()
     try:
-        # Mirror NNModel.to_onnx — pin to the legacy TorchScript path so
-        # plain `pip install onnx` is enough; the dynamo path needs
+        # Pin the legacy TorchScript path, which NNModel.to_onnx no longer
+        # defaults to, so plain `pip install onnx` is enough; the dynamo path needs
         # `onnxscript` which we keep off the viz dep set.
         torch.onnx.export(
             net,

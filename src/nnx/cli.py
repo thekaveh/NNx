@@ -1,0 +1,209 @@
+"""The ``nnx`` command: validate, fit, resume and export one experiment.
+
+The configuration file is a run's ``run.yaml`` plus a ``data`` section, so a
+finished run's ``runs/<id>/run.yaml`` is a valid starting point::
+
+    model: {net: feed_fwd, loss: cross_entropy, device: cpu}
+    net: {input_dim: 8, output_dim: 3, hidden_dims: '[16]', dropout_prob: 0.1, activation: relu}
+    train: {n_epochs: 2, seed: 0}
+    data: {train: "my_data:train_loader", val: "my_data:val_loader", identity: toy-v1}
+
+The network is a built-in one (``model.net`` names an ``nnx.Nets`` value).
+``model``, ``net`` and ``train`` hold what ``NNModelParams.state()``,
+``NNParams.state()`` and ``NNTrainParams.state()`` write, so a sequence is
+its Python literal in quotes, as ``run.yaml`` stores it. A missing
+``train.optim`` or ``train.scheduler`` is taken whole from ``NNTrainParams``'
+defaults. ``data.train`` and ``data.val`` name zero-argument factories as
+``module:attribute``, imported with the working directory on ``sys.path`` and
+called once per fit; the optional ``data.identity`` becomes the run's
+``data_id``. A configuration names code to import: run only files you trust.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import os
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, Optional
+
+import torch
+import yaml
+
+from .nn.enum.checkpoints import Checkpoints
+from .nn.nn_model import NNModel
+from .nn.params.nn_checkpoint import NNCheckpoint
+from .nn.params.nn_model_params import NNModelParams
+from .nn.params.nn_params import NNParams
+from .nn.params.nn_train_params import NNTrainParams
+from .plans import ExperimentPlan, PlanError
+
+_SECTIONS = ("model", "net", "train", "data")
+_IGNORED = frozenset({"id"})  # a run.yaml's own id; the fit computes a new one
+_DATA_KEYS = frozenset({"train", "val", "identity"})
+
+
+class ConfigError(ValueError):
+    """A configuration file, an override or an argument the command cannot use."""
+
+
+def load_config(path: str, overrides: Sequence[str] = ()) -> dict[str, Any]:
+    """Read the YAML file ``path`` and apply ``key.path=value`` overrides."""
+    try:
+        doc = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    except OSError as error:
+        raise ConfigError(f"cannot read {path}: {error.strerror}") from error
+    if not isinstance(doc, dict):
+        raise ConfigError(f"{path}: the top level must be a mapping with model, net, train and data")
+    unknown = sorted(set(doc) - set(_SECTIONS) - _IGNORED)
+    if unknown:
+        raise ConfigError(f"{path}: unknown top-level keys {unknown}; expected model, net, train and data")
+    for item in overrides:
+        key, sep, raw = item.partition("=")
+        parts = key.split(".")
+        if not sep or not all(parts):
+            raise ConfigError(f"--set {item!r}: expected key.path=value")
+        if parts[0] not in _SECTIONS:
+            raise ConfigError(f"--set {item!r}: {parts[0]!r} is not one of model, net, train, data")
+        value = yaml.safe_load(raw)
+        if isinstance(value, (list, dict)):
+            value = raw  # state() stores a sequence as its Python literal string
+        node = doc
+        for part in parts[:-1]:
+            node = node.setdefault(part, {})
+            if not isinstance(node, dict):
+                raise ConfigError(f"--set {item!r}: {part!r} is not a mapping")
+        node[parts[-1]] = value
+    return doc
+
+
+def _factory(spec: Any, where: str) -> Any:
+    if not isinstance(spec, str) or spec.count(":") != 1:
+        raise ConfigError(f"{where}: expected 'module:attribute', got {spec!r}")
+    module_name, attribute = spec.split(":")
+    if os.getcwd() not in sys.path:  # a console script does not put the working directory on sys.path
+        sys.path.insert(0, os.getcwd())
+    try:
+        target = getattr(importlib.import_module(module_name), attribute)
+    except (ImportError, AttributeError) as error:
+        raise ConfigError(f"{where}: cannot import {spec!r}: {error}") from error
+    if not callable(target):
+        raise ConfigError(f"{where}: {spec!r} is not callable")
+    return target
+
+
+def build_plan(doc: dict[str, Any]) -> ExperimentPlan:
+    """The :class:`~nnx.plans.ExperimentPlan` a configuration describes."""
+    for key in _SECTIONS:
+        if not isinstance(doc.get(key), dict):
+            raise ConfigError(f"{key}: a mapping is required")
+    data = doc["data"]
+    if "train" not in data or set(data) - _DATA_KEYS:
+        raise ConfigError(f"data: expected train and optionally val and identity, got {sorted(data)}")
+    defaults = NNTrainParams(n_epochs=1).state()
+    train_state = {"optim": defaults["optim"], "scheduler": defaults["scheduler"], **doc["train"]}
+    try:
+        model = NNModelParams.from_state(doc["model"])
+        net = NNParams.resolve_from_state(doc["net"]) if model.builtin else None
+        train = NNTrainParams.from_state(train_state)
+    except KeyError as error:
+        raise ConfigError(f"model / net / train: missing key {error}") from error
+    except (TypeError, ValueError) as error:
+        raise ConfigError(f"model / net / train: {error}") from error
+    if not model.builtin:
+        raise ConfigError("model.net: the nnx command builds built-in networks only; build other modules in Python")
+    plan = ExperimentPlan().with_net(net).with_model(model).with_train(train)
+    plan = plan.with_data(train=_factory(data["train"], "data.train"))
+    if "val" in data:
+        plan = plan.with_data(val=_factory(data["val"], "data.val"))
+    if "identity" in data:
+        plan = plan.with_data(identity=data["identity"])
+    return plan
+
+
+def _validate(args: argparse.Namespace) -> int:
+    report = build_plan(load_config(args.config, args.set)).validate()
+    for diagnostic in report.diagnostics:
+        print(f"{diagnostic.path}: {diagnostic.message}", file=sys.stderr)
+    if report.ok:
+        print("ok")
+    return 0 if report.ok else 1
+
+
+def _fit(args: argparse.Namespace) -> int:
+    plan = build_plan(load_config(args.config, args.set))
+    if args.command == "resume":
+        plan = plan.resuming(args.run_id, checkpoint=args.checkpoint, mode=args.mode, epochs=args.epochs)
+    try:
+        result = plan.fit(attempt=args.attempt)
+    except FileExistsError as error:  # NNModel.train's message names overwrite_existing, which a plan never sets
+        raise ConfigError(f"attempt {args.attempt!r} already has a run for this configuration") from error
+    print(result.run.id)
+    return 0
+
+
+def _export(args: argparse.Namespace) -> int:
+    checkpoint = NNCheckpoint.load(args.run_id, Checkpoints(args.checkpoint), root=args.root)
+    if checkpoint is None:
+        raise ConfigError(f"run {args.run_id!r} has no {args.checkpoint!r} checkpoint")
+    if args.format == "safetensors":
+        checkpoint.to_file(args.out, format="safetensors")
+    else:
+        if not args.example_shape:
+            raise ConfigError("--format onnx needs --example-shape, for example --example-shape 1,8")
+        try:
+            shape = tuple(int(size) for size in args.example_shape.split(","))
+        except ValueError as error:
+            raise ConfigError(f"--example-shape {args.example_shape!r}: expected integers such as 1,8") from error
+        try:
+            NNModel.from_checkpoint(checkpoint).to_onnx(args.out, torch.zeros(shape))
+        except (ImportError, NotImplementedError, ValueError) as error:
+            raise ConfigError(str(error)) from error
+    print(args.out)
+    return 0
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="nnx", description="Validate, fit, resume and export NNx experiments.")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    def with_config(sub: argparse.ArgumentParser) -> argparse.ArgumentParser:
+        sub.add_argument("config", help="YAML file with model, net, train and data sections")
+        sub.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="override a value")
+        return sub
+
+    with_config(commands.add_parser("validate", help="report configuration problems; train nothing"))
+    fit = with_config(commands.add_parser("fit", help="train one attempt and print its run id"))
+    fit.add_argument("--attempt", help="attempt id folded into the run id (default: a new one)")
+    resume = with_config(commands.add_parser("resume", help="train on from a run's checkpoint"))
+    resume.add_argument("run_id", metavar="RUN_ID")
+    resume.add_argument("--checkpoint", default="last", choices=[c.value for c in Checkpoints])
+    resume.add_argument("--mode", choices=("auto", "stateful", "weights_only"))
+    resume.add_argument("--epochs", choices=("additional", "planned"))
+    resume.add_argument("--attempt", help="attempt id folded into the run id (default: a new one)")
+    export = commands.add_parser("export", help="write a run's checkpoint as ONNX or safetensors")
+    export.add_argument("run_id", metavar="RUN_ID")
+    export.add_argument("--format", choices=("onnx", "safetensors"), required=True)
+    export.add_argument("--out", required=True, help="output file")
+    export.add_argument("--checkpoint", default="best", choices=[c.value for c in Checkpoints])
+    export.add_argument("--example-shape", help="input shape for ONNX tracing, for example 1,8")
+    export.add_argument("--root", help="directory that holds runs/ (default: the working directory)")
+    return parser
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    """Run the ``nnx`` command and return its exit status: 0 on success,
+    1 when ``validate`` finds problems, 2 when the input cannot be used."""
+    args = _parser().parse_args(argv)
+    handler = {"validate": _validate, "fit": _fit, "resume": _fit, "export": _export}[args.command]
+    try:
+        return handler(args)
+    except (ConfigError, PlanError) as error:
+        print(f"nnx {args.command}: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
