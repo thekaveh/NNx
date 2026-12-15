@@ -24,6 +24,7 @@ from torch.utils.data import DataLoader
 from .._frozen import FrozenMapping
 from .._validation import plain_str
 from ..monitors import MetricSpec, MonitorSpec
+from ..nn.params._pickling import pickle_with_trailing_defaults
 from ..nn.params.nn_optim_params import NNOptimParams
 from ..nn.params.nn_scheduler_params import NNSchedulerParams
 from ..nn.params.nn_train_params import (
@@ -92,12 +93,6 @@ class NNTrainerParams:
     save_phase_checkpoints: bool = True
     auto_step_schedulers: bool = True
     overwrite_existing: bool = field(repr=False, default=False)
-    # DEC-028 — see NNTrainParams.determinism.
-    determinism: str = field(repr=False, default="strict")
-    # FEAT-150 — False silences what Trainer.train() prints (the "Trainer Run
-    # Details..." table, the progress bar, the "Run saved to" line).
-    # Runtime-only: never part of state() or the run id.
-    verbose: bool = field(repr=False, default=True)
 
     train_loader: Optional[DataLoader] = field(repr=False, default=None)
     val_loader: Optional[DataLoader] = field(repr=False, default=None)
@@ -120,6 +115,14 @@ class NNTrainerParams:
     # metrics are unavailable; validation metrics come from evaluate().
     metrics: tuple[MetricSpec, ...] = ()
     monitor: Optional[MonitorSpec] = None
+    # Fields added after 0.5.0 go here, at the end: pickles restore fields by
+    # position (FIX-181).
+    # DEC-028 — see NNTrainParams.determinism.
+    determinism: str = field(repr=False, default="strict")
+    # FEAT-150 — False silences what Trainer.train() prints (the "Trainer Run
+    # Details..." table, the progress bar, the "Run saved to" line).
+    # Runtime-only: never part of state() or the run id.
+    verbose: bool = field(repr=False, default=True)
 
     def __post_init__(self):
         # Snapshot the configuration containers FIRST so every later check
@@ -228,3 +231,7 @@ class NNTrainerParams:
         from .params_builder import NNTrainerParamsBuilder
 
         return NNTrainerParamsBuilder()
+
+
+# A pickle written before a trailing field existed restores it with its default (FIX-181).
+pickle_with_trailing_defaults(NNTrainerParams)
