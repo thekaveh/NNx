@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Literal, Optional
 
 from ..._validation import plain_real, plain_str, require_count, require_finite_real
 from ..enum.schedulers import WSD_DECAY_SHAPES, Schedulers, _wsd_problem
+from ._pickling import pickle_with_trailing_defaults
 
 if TYPE_CHECKING:
     from .nn_scheduler_params_builder import NNSchedulerParamsBuilder
@@ -35,8 +36,6 @@ class NNSchedulerParams:
     max_lr: Optional[float] = None  # ONE_CYCLE
     total_steps: Optional[int] = None  # ONE_CYCLE, LINEAR_WARMUP_DECAY
     warmup_steps: Optional[int] = None  # LINEAR_WARMUP_DECAY
-    decay_fraction: Optional[float] = None  # WSD: the share of total_steps spent decaying, in (0, 1]
-    decay_shape: Optional[str] = None  # WSD: "linear", "cosine" or "1-sqrt"
 
     # FEAT-014: what one scheduler step counts. "epoch" (the default) steps
     # once per completed epoch, as always; "optimizer_update" steps once per
@@ -44,6 +43,10 @@ class NNSchedulerParams:
     # microbatch, masked window or skipped AMP step), so its horizons —
     # step_size, T_max, total_steps, warmup_steps — count updates.
     clock: SchedulerClockUnit = "epoch"
+    # Fields added after 0.5.0 go here, at the end: pickles restore fields by
+    # position (FIX-181).
+    decay_fraction: Optional[float] = None  # WSD: the share of total_steps spent decaying, in (0, 1]
+    decay_shape: Optional[str] = None  # WSD: "linear", "cosine" or "1-sqrt"
 
     def __post_init__(self):
         if self.kind is not None and not isinstance(self.kind, Schedulers):  # a string failed only in state()
@@ -223,3 +226,7 @@ class NNSchedulerParams:
         from .nn_scheduler_params_builder import NNSchedulerParamsBuilder
 
         return NNSchedulerParamsBuilder()
+
+
+# A pickle written before a trailing field existed restores it with its default (FIX-181).
+pickle_with_trailing_defaults(NNSchedulerParams)

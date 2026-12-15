@@ -28,6 +28,7 @@ from torch import nn
 
 from .._config import _freeze_config, _thaw_config
 from .._validation import plain_real, plain_str, require_finite_real
+from ..nn.params._pickling import pickle_with_trailing_defaults
 
 # Keys NNx itself sets on a factory's param group (FEAT-155), plus the
 # ``initial_lr`` an LR scheduler adds: an option may not shadow them.
@@ -170,6 +171,10 @@ class NNParamGroupSpec:
             weight_decay=state.get("weight_decay"),
             options=state.get("options"),
         )
+
+
+# A pickle written before a trailing field existed restores it with its default (FIX-181).
+pickle_with_trailing_defaults(NNParamGroupSpec)
 
 
 def build_param_groups(
