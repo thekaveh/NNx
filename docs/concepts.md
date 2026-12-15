@@ -754,9 +754,11 @@ training right after that batch. Set in `on_epoch_end`, it stops at that epoch
 boundary.
 
 `Trainer.train` calls update listeners after each committed update too (each
-`ctx.report_update(name)`, or each optimizer's event in an objective run), and
-refuses `ctx.stop_at_update`: it has no update-boundary stop. Set
-`ctx.should_stop` in `on_epoch_end` there.
+`ctx.report_update(name)`, or each optimizer's event in an objective run). It
+increments `committed_updates` before each call, so the count includes every
+optimizer's updates, and it starts at 0 in each `Trainer.train` call, a resumed
+one included. `Trainer.train` refuses `ctx.stop_at_update`: it has no
+update-boundary stop. Set `ctx.should_stop` in `on_epoch_end` there.
 
 On an epoch's last batch, the epoch completes and commits as usual. Inside an
 epoch, the epoch in progress is **discarded, never committed**. LAST, its
