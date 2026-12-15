@@ -5,8 +5,9 @@ where the platform has it, else ``os.fsync``), its directory and path
 variants, the atomic text and bytes writers, and the partial-file protocol
 (:func:`reserve_partial` / :func:`commit_partial` / :func:`discard_partial`,
 or the :func:`partial_file` context manager). Tests patch
-``nnx._atomic_io.full_fsync`` to see every flush. Internal; not part of the
-public API.
+``nnx._atomic_io.full_fsync`` to see every flush except a run file's:
+:func:`atomic_write_text` without ``full_flush`` calls ``os.fsync``
+directly. Internal; not part of the public API.
 """
 
 from __future__ import annotations
@@ -239,10 +240,12 @@ def fsync_file(path: str) -> None:
 
 def commit_partial(partial: str, path: str) -> None:
     """Rename the finished ``partial`` onto ``path``, after flushing it to stable
-    storage. It keeps the mode it was created with (:func:`reserve_partial`:
-    the umask in force at creation), unless ``path`` is an existing file: then
-    it takes that file's permission bits, so a re-export never widens them. A
-    failure before the rename leaves ``path`` untouched; the caller discards
+    storage. It keeps the partial's mode (:func:`reserve_partial` creates it
+    with the umask in force; a writer that renames its own file over the
+    partial, as ``safetensors.save_file`` does, leaves that file's mode, which
+    the caller resets), unless ``path`` is an existing file: then it takes
+    that file's permission bits, so a re-export never widens them. A failure
+    before the rename leaves ``path`` untouched; the caller discards
     ``partial`` (:func:`discard_partial`)."""
     existing = destination_mode(path)
     if existing is not None:

@@ -10,6 +10,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import tempfile
 import uuid
 from collections import OrderedDict
@@ -5201,7 +5202,11 @@ class NNModel(_HubMixinBase):
         # interrupted export never leaves a truncated weights file under the final name.
         weights_path = save_dir / _HUB_MODEL_FILENAME
         with _atomic_io.partial_file(weights_path) as partial:
+            plain_mode = stat.S_IMODE(os.stat(partial).st_mode)  # reserve_partial's: what a plain write gives
             save_file(tensors, partial)
+            # safetensors renames its own 0600 temporary file over the partial: give the weights the
+            # mode config.json and the manifest get (FIX-182)
+            os.chmod(partial, plain_mode)
 
         config: dict[str, Any] = {
             "params": self.params.state(),
