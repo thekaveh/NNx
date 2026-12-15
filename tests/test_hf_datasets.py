@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 
 import pytest
+import torch
 
 from nnx.interop import HFDataset, from_hf_dataset
 from nnx.provenance import ExperimentManifest, IdentityRef
@@ -97,3 +98,17 @@ def test_streaming_and_dict_inputs_are_refused(hf):
         _load(_split(hf).to_iterable_dataset())
     with pytest.raises(TypeError, match=r"DatasetDict with splits \['train'\]"):
         _load(hf.DatasetDict({"train": _split(hf)}))
+
+
+def test_a_boolean_feature_column_next_to_a_numeric_one_builds(hf):
+    """FIX-194: a bool column beside a numeric one used to fail inside torch.tensor."""
+    n = 40
+    rows = {"x1": [float(i) for i in range(n)], "flag": [i % 3 == 0 for i in range(n)], "y": [i % 2 for i in range(n)]}
+    result = _load(
+        hf.Dataset.from_dict(rows, split="train"), feature_cols=["x1", "flag"], val_proportion=0.0, test_proportion=0.0
+    )
+    assert result.frame["flag"].dtype == bool  # the frame, and so the digest, keep the source dtype
+    features = torch.cat([batch[0] for batch in result.dataset.train_loader])
+    features = features[features[:, 0].argsort()]
+    assert features.dtype == torch.float32
+    assert torch.equal(features, torch.tensor([[float(i), float(i % 3 == 0)] for i in range(n)]))

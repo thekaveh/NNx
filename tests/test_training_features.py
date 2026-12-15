@@ -1551,6 +1551,26 @@ def test_tabular_finite_integer_and_bool_features_still_build(values, dtype):
     assert X.dtype == dtype and X.shape == (3, 1)
 
 
+@pytest.mark.parametrize(
+    ("numeric", "dtype"),
+    [
+        (np.array([1.5, -2.0, 3.0]), torch.float32),
+        (np.array([1.5, -2.0, 3.0], dtype=np.float32), torch.float64),
+        (np.array([1, 2, 3]), torch.int64),
+    ],
+    ids=["float64-to-float32", "float32-to-float64", "int64"],
+)
+def test_tabular_boolean_features_next_to_numeric_ones_build(numeric, dtype):
+    """FIX-194: a bool column beside a numeric one made the frame's array
+    ``object``, which torch.tensor refused; the booleans become 0 and 1."""
+    df = pd.DataFrame({"x": numeric, "flag": [True, False, True], "y": [0, 1, 0]})
+    ds = _tabular(df, feature_cols=["x", "flag"], feature_dtype=dtype)
+    X = torch.cat([batch[0] for batch in ds.train_loader])
+    expected = torch.tensor(np.column_stack([numeric, [1, 0, 1]]), dtype=dtype)
+    assert X.dtype == dtype
+    assert torch.equal(X[X[:, 0].argsort()], expected[expected[:, 0].argsort()])
+
+
 def test_tabular_rejection_leaves_frame_and_rng_untouched(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     df = pd.DataFrame({"x": [1.0, float("inf"), 3.0], "y": [0, 1, 0]})
