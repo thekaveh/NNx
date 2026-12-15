@@ -1245,6 +1245,44 @@ def test_dpo_objective_checkpoints_its_reference_once(tmp_path, monkeypatch):
     assert os.path.isfile(os.path.join("runs", run.id, "components", "dpo.reference.pt"))
 
 
+def test_a_reused_dpo_objective_records_each_rounds_reference(tmp_path, monkeypatch):
+    """FIX-179: iterative DPO reuses one objective and sets reference := policy
+    between rounds. Round 2's weights file holds round 2's digest, and a
+    resume of round 2 with that reference is accepted."""
+    import os
+
+    from nnx import dpo_objective
+    from nnx.reference_models import _state_digest
+
+    monkeypatch.chdir(tmp_path)
+    tokenizer = _make_tokenizer(tmp_path)
+    set_seed(0)
+    policy, ref_model = _make_model(tokenizer), _make_model(tokenizer)
+    objective = dpo_objective(ref_model, pad_token_id=1)
+    loader = _preference_loader(tokenizer, n_pairs=4, batch_size=4)
+    round_1 = _state_digest(ref_model.net.state_dict())
+    _objective_fit(policy, loader, objective, n_epochs=1)
+    with torch.no_grad():
+        ref_model.net.load_state_dict(policy.net.state_dict())
+    run = _objective_fit(policy, loader, objective, n_epochs=1)
+    round_2 = _state_digest(ref_model.net.state_dict())
+    payload = torch.load(os.path.join("runs", run.id, "components", "dpo.reference.pt"), weights_only=True)
+    assert round_2 != round_1
+    assert payload["digest"] == _state_digest(payload["state_dict"]) == round_2
+    resumed = policy.train(
+        params=NNTrainParams(
+            n_epochs=2,
+            seed=0,
+            overwrite_existing=True,
+            train_loader=loader,
+            resume_from_run_id=run.id,
+            optim=NNOptimParams(name=Optims.SGD, max_lr=0.05, momentum=0.0, weight_decay=0.0),
+        ),
+        objective=dpo_objective(copy.deepcopy(ref_model), pad_token_id=1),
+    )
+    assert resumed.resume_status is not None and "dpo.reference" in resumed.resume_status.restored_components
+
+
 def test_dpo_objective_refuses_a_reference_inside_the_policy_before_any_run(tmp_path, monkeypatch):
     from nnx import dpo_objective
 
