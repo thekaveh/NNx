@@ -99,6 +99,7 @@ from ..monitors import (
     _not_ignored,
     _TrainEpochSummary,
 )
+from ..peft.lora import _merged_state_as_base
 from ..precision import EVALUATE as _PRECISION_EVALUATE
 from ..precision import FULL_PRECISION_ONLY as _FULL_PRECISION_ONLY
 from ..precision import PREDICT as _PRECISION_PREDICT
@@ -4607,21 +4608,24 @@ class NNModel(_HubMixinBase):
                         "ONNX exporter wasn't available before then). Upgrade torch or "
                         "call with dynamo=False."
                     )
-                torch.onnx.export(
-                    self.net,
-                    example_input,
-                    staged,
-                    **export_kwargs(
-                        input_names=in_names,
-                        output_names=out_names,
-                        opset_version=opset_version,
-                        dynamic_axes=dynamic_axes,
-                        dynamic_shapes=dynamic_shapes,
-                        dynamo=dynamo,
-                    ),
-                )
-                # Read while the net is still in eval mode, as the exporter traced it.
-                unread = _unread_state_keys(self.net, example_input)
+                # The TorchScript exporter and the unread-state check call state_dict(), which a merged LoRA
+                # layer refuses; inside this block its state is its base layer's merged weight and bias (FIX-175).
+                with _merged_state_as_base(self.net):
+                    torch.onnx.export(
+                        self.net,
+                        example_input,
+                        staged,
+                        **export_kwargs(
+                            input_names=in_names,
+                            output_names=out_names,
+                            opset_version=opset_version,
+                            dynamic_axes=dynamic_axes,
+                            dynamic_shapes=dynamic_shapes,
+                            dynamo=dynamo,
+                        ),
+                    )
+                    # Read while the net is still in eval mode, as the exporter traced it.
+                    unread = _unread_state_keys(self.net, example_input)
             finally:
                 _restore_training_modes(training_modes)
             _commit_export_dir(staging, path)

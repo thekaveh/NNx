@@ -190,6 +190,8 @@ class LoRALinear(nn.Module):
     disabled: bool = False
     use_rslora: bool = False
     init: str = "default"  # "pissa" once apply_lora_to(init="pissa") moved the base's top directions into A and B
+    # True only inside _merged_state_as_base: a merged layer's state is then its base layer's (FIX-175).
+    _state_as_base: bool = False
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.merged or self.disabled:
@@ -212,6 +214,10 @@ class LoRALinear(nn.Module):
 
     def _save_to_state_dict(self, destination, prefix, keep_vars):  # type: ignore[no-untyped-def]
         if self.merged:
+            if self._state_as_base:
+                # The base Linear, a child module, saves the merged weight and the bias; lora_A and lora_B,
+                # which the merged forward never reads, are left out (FIX-175).
+                return
             raise RuntimeError(
                 f"LoRALinear {prefix[:-1] or '<root>'} is merged into its base weight, so its state would count "
                 "the adapter twice. Call unmerge_lora(module) before state_dict()."
@@ -628,6 +634,10 @@ def merge_lora(module: nn.Module) -> int:
     (the adapter would count twice), and :func:`save_lora_weights` /
     :func:`load_lora_weights` with it. Unmerge first.
 
+    ``NNModel.to_onnx`` (under both exporters) and ``NNModel.to_pt2``
+    export a merged net: the graph holds each merged weight and bias,
+    and no ``lora_A`` / ``lora_B``.
+
     Every layer is checked before any weight changes. Raises:
         TypeError: a :class:`~nnx.peft.DoRALinear` layer is present.
         RuntimeError: a layer is inside :func:`disable_adapters`.
@@ -669,6 +679,26 @@ def unmerge_lora(module: nn.Module) -> int:
         weight.copy_((weight.to(delta.dtype) - delta).to(weight.dtype))
         layer.merged = False
     return len(layers)
+
+
+@contextmanager
+def _merged_state_as_base(module: nn.Module) -> Iterator[None]:
+    """Inside the ``with`` block, each merged :class:`LoRALinear` in ``module``
+    gives its base layer's state from ``state_dict()`` (the merged weight and
+    the bias) instead of refusing, and leaves out ``lora_A`` and ``lora_B``,
+    which its forward does not read. ``NNModel.to_onnx`` exports inside it:
+    the TorchScript exporter and the unread-state check both call
+    ``state_dict()`` (FIX-175). On exit, normal or by an exception, every
+    merged layer refuses ``state_dict()`` again. Unmerged layers are not
+    affected. A nested block leaves the flags to the outer one."""
+    layers = [layer for _, layer in _lora_layers(module) if layer.merged and not layer._state_as_base]
+    for layer in layers:
+        layer._state_as_base = True
+    try:
+        yield
+    finally:
+        for layer in layers:
+            del layer._state_as_base
 
 
 @contextmanager
