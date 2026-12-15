@@ -333,6 +333,28 @@ def test_the_feed_forward_length_is_read_from_the_network(tmp_path):
     assert field.contents() == 64
 
 
+def test_blocks_with_different_feed_forward_widths_are_refused(tmp_path):
+    """FIX-196: GGUF's feed_forward_length holds one width, so a network whose
+    blocks differ is refused before anything is written."""
+    from torch import nn
+
+    from nnx.interop.gguf import write_gguf
+
+    net = _tiny_transformer()  # 2 blocks of SwiGLU width 85
+    block = net.blocks[1]
+    block.ffn.w1 = nn.Linear(32, 64, bias=False)
+    block.ffn.w3 = nn.Linear(32, 64, bias=False)
+    block.ffn.w2 = nn.Linear(64, 32, bias=False)
+    with pytest.raises(ValueError) as caught:
+        write_gguf(net, _tiny_tokenizer(tmp_path), tmp_path / "out" / "resized.gguf", quantization="F32")
+    assert str(caught.value) == (
+        "write_gguf: the blocks' feed-forward widths differ (85 in blocks.0; 64 in blocks.1). GGUF stores one "
+        "feed_forward_length for every block, so the file would contradict its tensors; export a network whose "
+        "blocks share one width. Nothing was written."
+    )
+    assert not (tmp_path / "out").exists()
+
+
 def test_export_ollama_modelfile_emits_gguf_and_modelfile(tmp_path):
     from nnx.interop import export_ollama_modelfile
 
