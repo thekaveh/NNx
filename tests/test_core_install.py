@@ -372,6 +372,7 @@ calls = {
 def test_a_broken_hub_mixin_module_keeps_its_own_error(tmp_path):
     """FIX-186: huggingface_hub imports, but its hub_mixin module fails on an inner dependency. The stub said
     the package "became importable after nnx was imported; restart Python" and dropped the error."""
+    pytest.importorskip("huggingface_hub")  # the floor-deps lane installs no hub extra; nothing to break
     out = _run(
         _BROKEN_HUB_MIXIN
         + """
@@ -392,6 +393,7 @@ for name, call in calls.items():
 def test_a_hub_that_imports_only_after_nnx_says_restart_and_keeps_the_first_error(tmp_path):
     """FIX-186: when both imports work by the time of the call, the late-install message is raised from the
     error import nnx saw."""
+    pytest.importorskip("huggingface_hub")  # the floor-deps lane installs no hub extra; nothing to break
     out = _run(
         _BROKEN_HUB_MIXIN
         + """

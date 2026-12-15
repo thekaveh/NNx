@@ -90,12 +90,14 @@ for call in (
 def test_import_nnx_does_not_import_tokenizers():
     """FIX-186: tokenizers is imported when a tokenizer feature runs, like every other optional package."""
     code = r"""
+import importlib.util
 import sys
 import nnx
 assert "tokenizers" not in sys.modules, "import nnx imported tokenizers"
-tokenizer = nnx.train_bpe(texts=["hello world", "the cat sat"] * 4, vocab_size=32)
-assert "tokenizers" in sys.modules
-assert tokenizer.get_vocab_size() > 0
+if importlib.util.find_spec("tokenizers") is not None:  # the floor-deps lane installs no lm extra
+    tokenizer = nnx.train_bpe(texts=["hello world", "the cat sat"] * 4, vocab_size=32)
+    assert "tokenizers" in sys.modules
+    assert tokenizer.get_vocab_size() > 0
 """
     subprocess.run([sys.executable, "-c", code], check=True)
 
