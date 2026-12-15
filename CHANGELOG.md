@@ -125,6 +125,8 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 - **A fresh Hub save gives `model.safetensors` the mode its sibling files get.** `save_pretrained` wrote the weights 0600, because `safetensors` renames its own private temporary file into place, while `config.json`, `nnx_hub_manifest.json` and `README.md` follow the umask; a Hub directory saved to share was readable except for its weights. The weights now follow the umask too (0644 under the usual 022), and saving over an existing `model.safetensors` still keeps its mode. `docs/concepts.md` now also states that each run-bundle export gives its new generation and `bundle.json` the umask's mode.
 
+- **A failed `netron_export` leaves the previous file intact.** It exported straight onto `path`, which torch's exporter opens with `"wb"`, so an export that failed part-way left a truncated `.onnx` file where an earlier good one was. The export is now written into a hidden directory beside `path`, flushed, and moved onto it only once complete, as `NNModel.to_onnx` does; replacing a file still keeps its permission bits.
+
 ### Added
 
 - **The `nnx` command.** `nnx validate`, `nnx fit` and `nnx resume` run an `ExperimentPlan` read from a YAML file (a run's `run.yaml` plus a `data` section naming loader factories), with `--set key=value` overrides; `nnx export` writes a run's checkpoint as ONNX or safetensors. A command fit gets the same run id as the equivalent Python plan.
