@@ -20421,8 +20421,9 @@ GGUF write path for NNx TransformerNN.
 ```text
 GGUF is a container format used by llama.cpp-derived tools. NNx writes
 ``TransformerNN`` under the custom ``nnx_transformer`` architecture for
-inspection, archival exchange, or runtimes explicitly patched for NNx.
-Stock llama.cpp, Ollama, and LM Studio do not implement that architecture.
+inspection, archival exchange, or runtimes explicitly patched for NNx
+(stock llama.cpp, Ollama, and LM Studio do not implement it), or under
+stock llama.cpp's ``llama`` architecture with ``architecture="llama"``.
 
 Public surface:
 
@@ -20434,6 +20435,8 @@ Public surface:
 * :data:`SUPPORTED_QUANTIZATIONS` — the tuple of quantization strings
   ``write_gguf`` writes natively: ``('F32', 'F16', 'BF16', 'Q8_0', 'Q4_0')``. Other llama.cpp
   types route through ``llama-quantize`` instead.
+* :data:`SUPPORTED_ARCHITECTURES` — ``('nnx_transformer', 'llama')``, the
+  ``general.architecture`` labels ``write_gguf`` writes.
 
 Optional dependency: install with ``pip install 'thekaveh-nnx[gguf-write]'``
 (adds ``gguf>=0.19.0``). The ``gguf`` package is the upstream
@@ -20489,10 +20492,12 @@ Args:
         ``[PAD<id>]`` entries. llama.cpp's text tokenization of NNx's
         whitespace BPE vocabulary is not NNx's: feed token ids.
     quantization: One of ``"F32"``, ``"F16"``, ``"BF16"``, ``"Q8_0"``,
-        ``"Q4_0"``. Under Q8_0 / Q4_0, norms stay F32; a matrix whose
-        rows are not a multiple of 32 values is written as F16 and named
-        in a ``UserWarning``; a Q4_0 file writes its head
-        (``output.weight``, or the tied ``token_embd.weight``) as Q8_0.
+        ``"Q4_0"``. Norms and other 1-D tensors are written as F32 in
+        every mode, as llama.cpp's converter writes them. Under Q8_0 /
+        Q4_0, a matrix whose rows are not a multiple of 32 values is
+        written as F16 and named in a ``UserWarning``, and a Q4_0 file
+        writes its head (``output.weight``, or the tied
+        ``token_embd.weight``) as Q8_0.
         Other llama.cpp quantizations require the C++
         ``llama-quantize`` binary — see the ``ImportError`` message for
         the shell-out recipe.

@@ -145,6 +145,11 @@ print(len(reader.tensors))
 | `Q8_0` / `Q4_0` | Quantized directly with `gguf.quants`, tensor by tensor (below). |
 | `Q6_K` / `Q5_K_M` / `Q4_K_M` / other llama.cpp modes | Write F16 first, then use a compatible `llama-quantize` binary. |
 
+In every mode, norm weights (`*_norm.weight`) and any other 1-D tensor are
+written as F32, as llama.cpp's converter writes them: llama.cpp's CPU backend
+has no F16 or BF16 case for the norm multiply and aborts on such a file.
+`general.file_type` still names the requested mode.
+
 Under `Q8_0` and `Q4_0` the writer follows llama.cpp's converter and
 `llama-quantize`:
 
@@ -197,8 +202,8 @@ write_gguf(net, tokenizer, "out/model.gguf", architecture="llama")
 
 A test runs llama.cpp's `llama` graph, rebuilt in PyTorch from the file's
 tensors and keys, and matches the network's logits within 1e-4. A second
-test runs the file in llama-cpp-python when it is installed; no NNx extra
-installs it.
+test runs the file in llama-cpp-python at every quantization, each in its own
+process, when it is installed; no NNx extra installs it.
 
 The tokenizer is written as `gpt2` BPE. llama.cpp's byte-level text
 handling differs from NNx's whitespace BPE, so text prompts can tokenize
