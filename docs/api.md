@@ -20467,8 +20467,8 @@ Returns:
 
 Raises:
     TypeError: if a state entry is not a tensor; if a tensor is
-        sparse, quantized or on the meta device (a safetensors file
-        holds dense tensors with their data only); or if a tensor's
+        sparse, quantized, nested or on the meta device (a safetensors
+        file holds dense tensors with their data only); or if a tensor's
         dtype has no safetensors code (a complex tensor, for example).
         The message names the keys. Nothing is written.
 ```
