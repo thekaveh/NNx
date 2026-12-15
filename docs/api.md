@@ -20582,6 +20582,8 @@ Returns:
 Raises:
     ValueError: an architecture outside SUPPORTED_ARCHITECTURES, or (for ``"llama"``) a tokenizer with more
         tokens than ``vocab_size``. Raised before anything is written.
+    ValueError: when the blocks' feed-forward widths differ (a hand-resized ``ffn``): GGUF stores one
+        ``feed_forward_length`` for every block. Raised before anything is written.
     ImportError: when ``gguf`` is not installed, or when a
         quantization is requested that requires ``llama-quantize``.
     ValueError: when an unknown quantization label is passed.
