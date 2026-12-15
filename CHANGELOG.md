@@ -127,6 +127,8 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 - **A failed `netron_export` leaves the previous file intact.** It exported straight onto `path`, which torch's exporter opens with `"wb"`, so an export that failed part-way left a truncated `.onnx` file where an earlier good one was. The export is now written into a hidden directory beside `path`, flushed, and moved onto it only once complete, as `NNModel.to_onnx` does; replacing a file still keeps its permission bits.
 
+- **A broken Hub or `tokenizers` install keeps its own import error.** When `huggingface_hub` imported but its `hub_mixin` module failed (a broken inner dependency), `save_pretrained`, `push_to_hub` and `from_pretrained` said the package "became importable after nnx was imported; restart Python" and dropped the real error; they now raise the mixin module's own import error, and the restart message, still raised when both import by the time of the call, carries the error `import nnx` saw as its cause. `tokenizers` is now imported when `NNTokenizerParams` or `train_bpe` runs, through the same check as every other optional package: a missing package still names `pip install "thekaveh-nnx[lm]"`, and an installed one that fails to import raises its own error instead of being reported as missing. `import nnx` no longer imports `tokenizers`.
+
 ### Added
 
 - **The `nnx` command.** `nnx validate`, `nnx fit` and `nnx resume` run an `ExperimentPlan` read from a YAML file (a run's `run.yaml` plus a `data` section naming loader factories), with `--set key=value` overrides; `nnx export` writes a run's checkpoint as ONNX or safetensors. A command fit gets the same run id as the equivalent Python plan.

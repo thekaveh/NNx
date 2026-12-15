@@ -341,3 +341,71 @@ def test_a_broken_huggingface_hub_keeps_its_own_error(tmp_path):
         tmp_path=tmp_path,
     )
     assert "kept its cause" in out
+
+
+_BROKEN_HUB_MIXIN = """
+import importlib.abc, sys
+
+class _BrokenMixin(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "huggingface_hub.hub_mixin":
+            raise ModuleNotFoundError("No module named 'hub_mixin_inner_dep'", name="hub_mixin_inner_dep")
+        return None
+
+_blocker = _BrokenMixin()
+sys.meta_path.insert(0, _blocker)
+import nnx
+import nnx.nn.nn_model as nn_model
+assert nn_model._HUB_AVAILABLE is False
+model = nnx.NNModel(
+    net_params=nnx.NNParams(input_dim=2, output_dim=2, hidden_dims=[2], dropout_prob=0.0, activation=nnx.Activations.RELU),
+    params=nnx.NNModelParams(net=nnx.Nets.FEED_FWD, device=nnx.Devices.CPU, loss=nnx.Losses.CROSS_ENTROPY),
+)
+calls = {
+    "from_pretrained": lambda: nnx.NNModel.from_pretrained("any/repo"),
+    "save_pretrained": lambda: model.save_pretrained("saved"),
+    "push_to_hub": lambda: model.push_to_hub("any/repo"),
+}
+"""
+
+
+def test_a_broken_hub_mixin_module_keeps_its_own_error(tmp_path):
+    """FIX-186: huggingface_hub imports, but its hub_mixin module fails on an inner dependency. The stub said
+    the package "became importable after nnx was imported; restart Python" and dropped the error."""
+    out = _run(
+        _BROKEN_HUB_MIXIN
+        + """
+for name, call in calls.items():
+    try:
+        call()
+    except ModuleNotFoundError as error:
+        assert error.name == "hub_mixin_inner_dep", (name, error)
+        assert "restart" not in str(error) and "thekaveh-nnx" not in str(error), (name, error)
+        print(name, "kept its cause")
+""",
+        blocked=(),
+        tmp_path=tmp_path,
+    )
+    assert out.count("kept its cause") == 3, out
+
+
+def test_a_hub_that_imports_only_after_nnx_says_restart_and_keeps_the_first_error(tmp_path):
+    """FIX-186: when both imports work by the time of the call, the late-install message is raised from the
+    error import nnx saw."""
+    out = _run(
+        _BROKEN_HUB_MIXIN
+        + """
+sys.meta_path.remove(_blocker)  # the inner dependency is installed after import nnx
+for name, call in calls.items():
+    try:
+        call()
+    except ImportError as error:
+        assert "restart Python to use the Hub" in str(error), (name, error)
+        assert isinstance(error.__cause__, ModuleNotFoundError), (name, repr(error.__cause__))
+        assert error.__cause__.name == "hub_mixin_inner_dep", (name, error.__cause__)
+        print(name, "names the first error")
+""",
+        blocked=(),
+        tmp_path=tmp_path,
+    )
+    assert out.count("names the first error") == 3, out

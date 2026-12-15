@@ -171,8 +171,17 @@ try:
     from huggingface_hub import PyTorchModelHubMixin as _HubMixinBase  # pyright: ignore[reportAssignmentType]
 
     _HUB_AVAILABLE = True
-except ImportError:  # pragma: no cover — gated by optional dep
+except ImportError as _hub_error:  # pragma: no cover — gated by optional dep
+    _HUB_IMPORT_ERROR = _hub_error  # the except target is unbound when the block ends
     _HUB_IMPORTED_LATE = "huggingface_hub became importable after nnx was imported; restart Python to use the Hub"
+
+    def _raise_hub_unavailable() -> NoReturn:
+        """Raise why the Hub mixin is missing (FIX-186): the ``hub`` extra's install command when
+        ``huggingface_hub`` is not installed; the error that importing ``huggingface_hub`` or its
+        ``hub_mixin`` module raises now; else the restart message, caused by the error ``import nnx`` saw."""
+        require("huggingface_hub", "Hugging Face Hub integration")
+        require("huggingface_hub.hub_mixin", "Hugging Face Hub integration")
+        raise ImportError(_HUB_IMPORTED_LATE) from _HUB_IMPORT_ERROR
 
     class _HubMixinBase:
         """No-op stub installed when ``huggingface_hub`` could not be imported.
@@ -180,14 +189,15 @@ except ImportError:  # pragma: no cover — gated by optional dep
         Any attempt to call save_pretrained / from_pretrained / push_to_hub
         raises the ImportError :func:`nnx._optional.require` gives: one
         naming the ``thekaveh-nnx[hub]`` extra when the package is
-        missing, or an installed package's own import error.
+        missing, or the import error of an installed package or of its
+        ``hub_mixin`` module. When both import by then, it says to restart
+        Python, with the error ``import nnx`` saw as the cause.
         """
 
         _optional_stub = True  # the API reference renders the real mixin's methods only
 
         def _hub_unavailable(self) -> NoReturn:
-            require("huggingface_hub", "Hugging Face Hub integration")
-            raise ImportError(_HUB_IMPORTED_LATE)
+            _raise_hub_unavailable()
 
         def save_pretrained(self, *args, **kwargs):
             self._hub_unavailable()
@@ -197,8 +207,7 @@ except ImportError:  # pragma: no cover — gated by optional dep
 
         @classmethod
         def from_pretrained(cls, *args, **kwargs):
-            require("huggingface_hub", "Hugging Face Hub integration")
-            raise ImportError(_HUB_IMPORTED_LATE)
+            _raise_hub_unavailable()
 
     _HUB_AVAILABLE = False
 
