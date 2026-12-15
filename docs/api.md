@@ -4813,7 +4813,7 @@ The record as plain JSON (``nnx.decision-record/1``), as `write_records` writes 
 nnx.decisions.benchmark.Record.from_state(state: 'Mapping[str, Any]') -> 'Record'
 ```
 
-Rebuild a record from `state` (one line of a `read_records` file); a mapping that is not a ``nnx.decision-record/1`` record, or whose keys or fields do not validate, raises `BenchmarkError`.
+Rebuild a record from `state` (one line of a `read_records` file); a mapping that is not a ``nnx.decision-record/1`` record, or whose keys or fields do not validate, raises `BenchmarkError`. ``p_false`` is present only when the provider gave one, so ``"p_false": null`` is refused, as the published schema refuses it.
 
 
 #### `nnx.decisions.benchmark.write_records`

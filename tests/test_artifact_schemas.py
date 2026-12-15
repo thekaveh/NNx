@@ -378,3 +378,57 @@ def test_checks_beyond_the_schema_are_left_to_the_reader(tmp_path, name, path, v
     assert _validator(name).is_valid(state)
     with pytest.raises(_ERRORS[name]):
         _read(name, state, tmp_path)
+
+
+# --- p_false (FIX-187) ------------------------------------------------------------------------------
+
+
+def _record(line: int, **changes: Any) -> dict[str, Any]:
+    """Line ``line`` of the golden records (0 a distribution, 1 a Boolean, 2 unsupported, 3 failed), changed."""
+    lines = (GOLDEN / "decision-record.v1.jsonl").read_text(encoding="utf-8").splitlines()
+    return {**json.loads(lines[line]), **changes}
+
+
+# write_records writes p_false only when the provider gave one, so neither side reads a null; only a Boolean answer
+# carries it, and it is a probability.
+P_FALSE_REFUSED_BY_BOTH = [
+    pytest.param(1, {"p_true": 0.7, "p_false": None}, id="boolean-null"),
+    pytest.param(0, {"p_false": None}, id="distribution-null"),
+    pytest.param(3, {"p_false": None}, id="failed-null"),
+    pytest.param(1, {"p_true": 0.7, "p_false": 1.5}, id="above-1"),
+    pytest.param(1, {"p_true": 0.7, "p_false": -0.3}, id="below-0"),
+    pytest.param(1, {"p_true": 0.7, "p_false": True}, id="boolean-value"),
+    pytest.param(1, {"p_true": 0.7, "p_false": "0.3"}, id="string"),
+    pytest.param(0, {"p_false": 0.3}, id="distribution"),
+    pytest.param(2, {"p_false": 0.3}, id="unsupported"),
+    pytest.param(3, {"p_false": 0.3}, id="failed"),
+]
+
+
+@pytest.mark.parametrize(("line", "changes"), P_FALSE_REFUSED_BY_BOTH)
+def test_a_malformed_p_false_is_refused_by_the_schema_and_the_reader(tmp_path, line, changes):
+    state = _record(line, **changes)
+    assert not _validator("decision-record").is_valid(state)
+    with pytest.raises(BenchmarkError):
+        Record.from_state(state)
+    path = tmp_path / "records.jsonl"
+    path.write_text(json.dumps(state) + "\n", encoding="utf-8")
+    with pytest.raises(BenchmarkError, match="records.jsonl:1: "):
+        read_records(path)
+
+
+def test_an_explicit_null_p_false_is_refused_with_its_reason():
+    with pytest.raises(BenchmarkError, match=r"record 'q-2': p_false is written only when the provider gave one"):
+        Record.from_state(_record(1, p_true=0.7, p_false=None))
+
+
+def test_a_given_p_false_is_read_by_both_and_its_sum_is_checked_by_the_reader_only():
+    for p_false in (0.3, 0.3000005):  # within PROBABILITY_TOLERANCE of 1 - p_true
+        state = _record(1, p_true=0.7, p_false=p_false)
+        assert _validator("decision-record").is_valid(state)
+        assert Record.from_state(state).state() == state
+    for p_true, p_false in ((0.7, 0.31), (0.5, 0.500001)):  # the schema's description lists this check
+        state = _record(1, p_true=p_true, p_false=p_false)
+        assert _validator("decision-record").is_valid(state)
+        with pytest.raises(BenchmarkError, match="not 1"):
+            Record.from_state(state)
