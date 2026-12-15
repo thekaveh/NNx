@@ -20758,6 +20758,12 @@ Write a TransformerNN + tokenizer as a Hugging Face ``LlamaForCausalLM`` directo
 **Details**
 
 ```text
+The files are written into a hidden ``.nnx-hf-llama-*`` directory beside
+``out_dir`` and move in only once all are written, ``config.json`` last;
+each is flushed to stable storage before its rename, and ``out_dir``
+after the last one. A failure while writing leaves the previous export
+intact; one while moving files in can leave files of both exports.
+
 Args:
     transformer_nn: the network. Its query/key rows are reordered for
         Hugging Face's rotate-half RoPE; every other weight is copied.
@@ -20766,6 +20772,7 @@ Args:
         ``<unk>`` and ``<pad>`` become the special tokens when present.
     out_dir: the checkpoint directory. Existing files of the same names
         are replaced; other files are kept.
+
     dtype: ``"float32"``, ``"float16"`` or ``"bfloat16"`` weights.
 
 Returns:

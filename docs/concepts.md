@@ -494,7 +494,7 @@ than PyTorch's storage-remapping callback contract.
 **File permissions.** A file NNx saves to a path you name gets the mode a
 plain `open(path, "w")` gives under the current umask: Hub files
 (`config.json`, `nnx_hub_manifest.json`, `tokenizer.json`), ONNX, GGUF and
-state-dict exports, PEFT adapter files, `FeedFwdNN.to_file` and
+state-dict exports, `write_hf_llama` checkpoints, PEFT adapter files, `FeedFwdNN.to_file` and
 `TransformerNN.to_file` weights, the Ollama `Modelfile`, run bundles, calibration,
 abstention, comparison and benchmark artifacts, benchmark and teacher
 records, split manifests, standardizers, export-conformance reports and
