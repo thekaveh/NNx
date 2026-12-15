@@ -13,7 +13,7 @@ import pytest
 import torch
 
 from nnx import ExperimentPlan, NNModelParams, NNParams, NNTrainParams
-from nnx.cli import load_config, main
+from nnx.cli import build_plan, load_config, main
 from nnx.nn.enum.activations import Activations
 from nnx.nn.enum.checkpoints import Checkpoints
 from nnx.nn.enum.devices import Devices
@@ -204,3 +204,142 @@ def test_cli_run_id_matches_python_plan(workdir, capsys, monkeypatch):
         .with_data(data.train_loader, val=data.val_loader, identity="toy-v1")
     )
     assert plan.fit(attempt="a1").run.id == cli_run_id
+
+
+# --- FIX-193: unusable input exits 2 with one line, sys.path is restored -------------------------
+
+WSD_CONFIG = """
+model: {net: feed_fwd, loss: cross_entropy, device: cpu}
+net: {input_dim: 8, output_dim: 3, hidden_dims: '[16]', dropout_prob: 0.0, activation: relu}
+train:
+  n_epochs: 1
+  seed: 0
+  scheduler: {kind: wsd, clock: optimizer_update, total_steps: 4, warmup_steps: 1, decay_fraction: 0.5,
+              decay_shape: cosine, min_lr: 0.0, factor: 0.5, patience: 1, cooldown: 0, threshold: 0.0001}
+data: {train: cli_toy_data:train_loader, identity: toy-v1}
+"""
+
+
+def _refused(argv: list[str], capsys) -> str:
+    """Run ``argv``; assert exit 2 and exactly one stderr line, and return it."""
+    assert main(argv) == 2
+    err = capsys.readouterr().err
+    assert err.endswith("\n") and err.count("\n") == 1, err
+    return err.rstrip("\n")
+
+
+@pytest.mark.parametrize(
+    ("argv", "files", "message"),
+    [
+        (
+            ["validate", "broken.yaml"],
+            {"broken.yaml": "model: {net: feed_fwd\n  bad: [\n"},
+            "nnx validate: broken.yaml: not valid YAML: expected ',' or '}', but got ':' at line 2, column 6",
+        ),
+        (
+            ["validate", "binary.yaml"],
+            {"binary.yaml": b"\xff\xfe\x00"},
+            "nnx validate: binary.yaml: not UTF-8 text: invalid start byte at byte 0",
+        ),
+        (
+            ["validate", "experiment.yaml", "--set", "train.n_epochs=[1"],
+            {},
+            "nnx validate: --set 'train.n_epochs=[1': not valid YAML: expected ',' or ']', but got '<stream end>' "
+            "at line 1, column 3",
+        ),
+        (
+            ["resume", "experiment.yaml", "no-such-run"],
+            {},
+            "nnx resume: run 'no-such-run' has no 'last' checkpoint",
+        ),
+        (
+            ["resume", "experiment.yaml", "../etc"],
+            {},
+            "nnx resume: run id must not contain path separators or `..`; got '../etc'",
+        ),
+        (
+            ["export", "../etc", "--format", "safetensors", "--out", "x.safetensors"],
+            {},
+            "nnx export: run id must not contain path separators or `..`; got '../etc'",
+        ),
+    ],
+    ids=["malformed-yaml", "not-utf8", "set-not-yaml", "resume-missing-run", "resume-bad-run-id", "export-bad-run-id"],
+)
+def test_unusable_input_exits_2_with_one_line(workdir, capsys, argv, files, message):
+    for name, content in files.items():
+        if isinstance(content, bytes):
+            (workdir / name).write_bytes(content)
+        else:
+            (workdir / name).write_text(content)
+    assert _refused(argv, capsys) == message
+
+
+def test_unusable_export_arguments_exit_2_with_one_line(workdir, capsys, monkeypatch):
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+    onnx = ["export", run_id, "--format", "onnx", "--out", "model.onnx", "--checkpoint", "last"]
+    positive = "expected positive integers such as 1,8"
+    assert _refused([*onnx, "--example-shape", "0,8"], capsys) == f"nnx export: --example-shape '0,8': {positive}"
+    assert _refused([*onnx, "--example-shape=-1,8"], capsys) == f"nnx export: --example-shape '-1,8': {positive}"
+    message = _refused([*onnx, "--example-shape", "1,9"], capsys)  # torch words the reason by version
+    assert message.startswith(
+        "nnx export: --example-shape '1,9': the run's network cannot take an input of shape (1, 9): "
+    )
+    assert message.endswith("mat1 and mat2 shapes cannot be multiplied (1x9 and 8x16)")
+    safetensors = ["export", run_id, "--format", "safetensors", "--checkpoint", "last"]
+    with monkeypatch.context() as missing:  # the hub extra is not installed
+        missing.setitem(sys.modules, "safetensors", None)
+        missing.setitem(sys.modules, "safetensors.torch", None)
+        assert _refused([*safetensors, "--out", "model.safetensors"], capsys) == (
+            'nnx export: NNCheckpoint.to_file(format="safetensors") needs safetensors: '
+            'pip install "thekaveh-nnx[hub]" (or pip install safetensors)'
+        )
+    pytest.importorskip("safetensors")
+    (workdir / "a_file").write_text("")
+    message = _refused([*safetensors, "--out", "a_file/model.safetensors"], capsys)
+    assert message.startswith("nnx export: cannot write a_file/model.safetensors: ")
+
+
+def test_an_onnx_export_to_a_missing_directory_exits_2(workdir, capsys):
+    pytest.importorskip("onnx")
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+    argv = ["export", run_id, "--format", "onnx", "--out", "missing/model.onnx", "--example-shape", "1,8"]
+    assert _refused(argv, capsys).startswith("nnx export: cannot write missing/model.onnx: ")
+
+
+def test_a_corrupted_checkpoint_is_refused_by_resume_and_export(workdir, capsys):
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+    last = workdir / "runs" / run_id / "checkpoints" / "last.pt"
+    last.write_bytes(last.read_bytes()[:100])
+    refusal = f"{run_id}/last: digest mismatch in last.pt — the file changed after it was written"
+    assert _refused(["resume", "experiment.yaml", run_id], capsys) == f"nnx resume: {refusal}"
+    export = ["export", run_id, "--format", "safetensors", "--out", "x.safetensors", "--checkpoint", "last"]
+    assert _refused(export, capsys) == f"nnx export: {refusal}"
+
+
+def test_a_resume_its_components_refuse_exits_2_with_one_line(workdir, capsys):
+    (workdir / "wsd.yaml").write_text(WSD_CONFIG)
+    assert main(["fit", "wsd.yaml"]) == 0  # 4 updates use the whole total_steps=4 budget
+    run_id = _last_line(capsys)
+    message = _refused(["resume", "wsd.yaml", run_id, "--epochs", "additional"], capsys)
+    assert message.startswith(
+        "nnx resume: cannot restore component state: incompatible component 'nnx.scheduler_clock': "
+        "resuming at update 4 with 4 planned updates would pass the scheduler's budget of 4 (total_steps)"
+    )
+
+
+def test_sys_path_is_restored_and_factories_import_from_the_working_directory(workdir, capsys):
+    (workdir / "cli_toy_helper.py").write_text("from cli_toy_data import train_loader\n")
+    (workdir / "cli_toy_lazy.py").write_text(
+        "def train_loader():\n    from cli_toy_helper import train_loader\n\n    return train_loader()\n"
+    )
+    before = list(sys.path)
+    build_plan(load_config("experiment.yaml"))
+    assert sys.path == before
+    assert main(["validate", "experiment.yaml"]) == 0
+    assert sys.path == before
+    # the factory imports a module from the working directory when the fit calls it
+    assert main(["fit", "experiment.yaml", "--set", "data.train=cli_toy_lazy:train_loader"]) == 0
+    assert sys.path == before
