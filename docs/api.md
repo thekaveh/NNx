@@ -246,13 +246,19 @@ Args:
     output_names: optional list of human-readable output port names.
     dynamic_batch: when True (default), marks dim 0 as dynamic so
         the exported model accepts any batch size at inference.
+        ``torch.export`` fixes a batch of 1 as a constant, so the
+        `torch.export`-based exporter traces a 1-row example as two
+        copies of that row.
     opset_version: ONNX opset to target. None (default) asks the
         TorchScript exporter for 17, which current runtimes broadly
         support, and the `torch.export`-based exporter for 18, the
         lowest opset it writes without converting the graph down.
     dynamo: None (default) follows `torch.onnx.export`'s own
         default: the `torch.export`-based exporter on torch>=2.9 and
-        the legacy TorchScript-based exporter on earlier torch.
+        the legacy TorchScript-based exporter on earlier torch. A
+        TorchScript net (``torch.jit.ScriptModule``) takes the
+        TorchScript-based exporter on every torch, because
+        ``torch.export`` cannot trace it.
         True selects the `torch.export`-based exporter (torch>=2.5;
         supports >2 GB models via external data, written to
         ``<path>.data`` beside the file); False selects the
@@ -20748,7 +20754,7 @@ architectures, quantized exports, Netron files, GGUF / Ollama artifacts —
 stays structural or container-only: a checker pass or a parser round trip
 never promotes a target to executed parity.
 Run every profile with ``python scripts/check_export_conformance.py
---output conformance.json`` (needs ``thekaveh-nnx[onnx-runtime,onnx-dynamo]``).
+--output conformance.json`` (needs ``thekaveh-nnx[onnx-runtime,onnx]``).
 Nothing here imports ``onnx`` or ``onnxruntime`` until a profile runs.
 ```
 
