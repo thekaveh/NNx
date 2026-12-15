@@ -42,8 +42,26 @@ def test_exported_files_keep_the_mode_a_plain_write_gives(tmp_path):
     reference.write_text("x", encoding="utf-8")
     expected = stat.S_IMODE(reference.stat().st_mode)
     # config.json is written through the atomic writer, which must not leave mkstemp's 0600.
-    # model.safetensors is created by safetensors itself, with its own mode, as before this change.
     assert stat.S_IMODE((tmp_path / "config.json").stat().st_mode) == expected
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+@pytest.mark.parametrize(("umask", "expected"), [(0o022, 0o644), (0o027, 0o640)], ids=["umask-022", "umask-027"])
+def test_a_fresh_save_gives_the_weights_the_mode_of_their_sibling_files(tmp_path, umask, expected):
+    """FIX-182: safetensors renames its own 0600 temporary file over the reserved partial, so a fresh
+    model.safetensors was private beside readable config.json, manifest and README.md."""
+    old = os.umask(umask)
+    try:
+        _tiny_model().save_pretrained(str(tmp_path / "hub"))
+    finally:
+        os.umask(old)
+    modes = {entry.name: stat.S_IMODE(entry.stat().st_mode) for entry in (tmp_path / "hub").iterdir()}
+    assert modes == {
+        "README.md": expected,
+        "config.json": expected,
+        "model.safetensors": expected,
+        "nnx_hub_manifest.json": expected,
+    }
 
 
 def test_a_failed_export_state_dict_leaves_the_previous_file_intact(tmp_path, monkeypatch):

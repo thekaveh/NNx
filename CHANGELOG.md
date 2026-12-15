@@ -123,6 +123,8 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 - **`write_hf_llama` flushes its files and keeps the mode of the files it replaces.** It renamed its files into place without flushing them, so a power loss could leave zero-length files under the final names; a re-export widened files the user had made private to the umask's mode; and a fresh `model.safetensors` was 0600 beside 0644 JSON files. Each file is now flushed before it is renamed and the directory after the last one, a re-export keeps an existing file's permission bits, and a new file gets the mode a plain write gives, as the other exports do.
 
+- **A fresh Hub save gives `model.safetensors` the mode its sibling files get.** `save_pretrained` wrote the weights 0600, because `safetensors` renames its own private temporary file into place, while `config.json`, `nnx_hub_manifest.json` and `README.md` follow the umask; a Hub directory saved to share was readable except for its weights. The weights now follow the umask too (0644 under the usual 022), and saving over an existing `model.safetensors` still keeps its mode. `docs/concepts.md` now also states that each run-bundle export gives its new generation and `bundle.json` the umask's mode.
+
 ### Added
 
 - **The `nnx` command.** `nnx validate`, `nnx fit` and `nnx resume` run an `ExperimentPlan` read from a YAML file (a run's `run.yaml` plus a `data` section naming loader factories), with `--set key=value` overrides; `nnx export` writes a run's checkpoint as ONNX or safetensors. A command fit gets the same run id as the equivalent Python plan.
