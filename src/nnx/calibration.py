@@ -1215,8 +1215,20 @@ def _lbfgs(
     raise AssertionError("unreachable")  # the loop returns at iteration == max_iterations
 
 
+def _numbers_only(value: Any) -> bool:
+    """Whether ``value`` (nested lists or tuples, or an array) holds only
+    real numbers: a bool or a string is not one, as in the published schema."""
+    if isinstance(value, np.ndarray):
+        return value.dtype.kind in "fiu"
+    if isinstance(value, (list, tuple)):
+        return all(_numbers_only(item) for item in value)
+    return isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool)
+
+
 def _parameters(value: Any, shape: tuple[int, ...], what: str) -> tuple[Any, ...]:
     """Finite float parameters of exactly ``shape``, as (nested) tuples."""
+    if not _numbers_only(value):  # np.asarray would read True as 1.0 and "0.5" as 0.5 (FIX-192)
+        raise CalibrationError(f"{what} must be finite numbers of shape {shape}; a bool or a string is not a number")
     with _malformed(what):
         array = np.asarray(value, dtype=np.float64)
     if array.shape != shape or not np.isfinite(array).all():

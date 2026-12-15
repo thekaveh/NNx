@@ -262,11 +262,13 @@ class ConformalSets(JsonArtifact):
             raise ConformalError(str(exc)) from exc
         n = checked(require_count, self.n_calibration, "n_calibration", owner="ConformalSets", error=ConformalError)
         object.__setattr__(self, "n_calibration", n)
-        if conformal_rank(n, self.alpha) != self.rank:
+        rank = checked(require_count, self.rank, "rank", owner="ConformalSets", error=ConformalError, minimum=1)
+        if conformal_rank(n, self.alpha) != rank:  # an integer, as n_calibration and seed are (FIX-192)
             raise ConformalError(
-                f"rank {self.rank!r} contradicts n_calibration={n} and alpha={self.alpha!r} "
+                f"rank {rank!r} contradicts n_calibration={n} and alpha={self.alpha!r} "
                 f"(ceil((n + 1)(1 - alpha)) = {conformal_rank(n, self.alpha)})"
             )
+        object.__setattr__(self, "rank", rank)
         object.__setattr__(self, "seed", _seed(self.seed, "ConformalSets"))
 
     @property
