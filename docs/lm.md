@@ -621,7 +621,7 @@ Out of scope:
 
 1. samples `num_generations` completions per prompt with `GenerativeNNModel.sample` (§4.8);
 2. calls `reward_fn(samples, batch)`, which returns one float per completion: a `(B * num_generations,)` tensor, in `samples`' row order (prompt 0's completions first);
-3. turns rewards into advantages: each reward minus its prompt group's mean, divided by the group's standard deviation plus `1e-4` (`scale_rewards="group"`), by the batch's (`"batch"`), or not divided (`"none"`);
+3. turns rewards into advantages: each reward minus its prompt group's mean, divided by the group's standard deviation plus `1e-4` (`scale_rewards="group"`), by the batch's (`"batch"`), or not divided (`"none"`). `"batch"` takes the standard deviation over the batch the objective receives, so it is batch-coupled and needs `accumulate_grad_batches=1`;
 4. returns the clipped policy-gradient loss as loss terms, so the shared update engine runs backward, gradient accumulation, mixed precision, clipping and the optimizer step.
 
 ```python

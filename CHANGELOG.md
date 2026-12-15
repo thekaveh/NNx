@@ -108,6 +108,8 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **`load_lora_weights` refuses an adapter saved with other LoRA settings.** `save_lora_weights` now records each layer's `r`, `alpha` and `scaling` in the file, and `load_lora_weights` raises a `ValueError` before copying anything when a recorded `r` or `scaling` differs from the target layer's, instead of loading an adapter that then runs at the wrong scale. Files saved earlier still load, with a `UserWarning`.
 - **Two more warnings point at your code.** `to_onnx`'s dropped-tensor warning and the run chart's "history journal is unreadable" warning are attributed to the first caller outside NNx, like NNx's other warnings, and are shown on every call instead of once
 
+- **`grpo_objective(scale_rewards="batch")` refuses gradient accumulation.** `"batch"` divides the advantages by the standard deviation of the rewards in the batch the objective receives, so with `accumulate_grad_batches` above 1 each microbatch was scaled by its own standard deviation and the update depended on the accumulation setting. The objective is now batch-coupled for that setting, and `NNModel.train` and `Trainer.train` refuse the accumulation before any run is reserved. `"group"` and `"none"` are unchanged.
+
 ### Added
 
 - **The `nnx` command.** `nnx validate`, `nnx fit` and `nnx resume` run an `ExperimentPlan` read from a YAML file (a run's `run.yaml` plus a `data` section naming loader factories), with `--set key=value` overrides; `nnx export` writes a run's checkpoint as ONNX or safetensors. A command fit gets the same run id as the equivalent Python plan.
