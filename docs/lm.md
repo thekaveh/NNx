@@ -578,7 +578,12 @@ offline.
   `net.forward_with_cache(tokens, past_kvs=nnx.StaticKVCache(capacity))`
   to use one directly. On CPU it speeds up batched decoding, not batch 1;
   `uv run python -m scripts.bench.generate_throughput --rows 32` measures
-  both caches.
+  both caches. The static cache is for inference: each call overwrites
+  buffers an earlier call's backward pass reads, so `forward_with_cache`
+  refuses it while grad is enabled and the net has trainable parameters.
+  Wrap direct calls in `torch.no_grad()`, or use the tuple cache to
+  backpropagate through cached calls. A reused cache must come from a net
+  with the same layer count, key/value head count and head size.
 
     Once
     generation slides past the window, the cache is rebuilt each step for

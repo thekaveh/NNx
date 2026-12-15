@@ -112,6 +112,8 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 - **A registered bidirectional `TransformerNN` is refused for generation and causal-LM training.** `GenerativeNNModel` and `CausalLMTask` (`check_run` and `logits`) read `causal=False` only from `net_params`, which is `None` for a registered (`ModelSpec`) net, so a factory-built bidirectional `TransformerNN` decoded with `generate_ids(use_cache=False)` and trained as a causal LM. Both now also read the net's own `params`, and `CausalLMTask` also refuses a bidirectional `NNModel(module=...)` net.
 
+- **`StaticKVCache` refuses a cache from another head layout, and use under autograd.** `TransformerNN.forward_with_cache` now refuses a non-empty `StaticKVCache` whose key/value head count or head size differs from the model's with a `ValueError`, before any buffer is written; before, the first layer's buffer was overwritten and attention failed with a raw shape `RuntimeError`. It also refuses a `StaticKVCache` while grad is enabled and the net has a parameter that requires grad: the cache is written in place, so a second call broke the first call's backward pass. Call it under `torch.no_grad()`, as `generate`, `generate_ids` and `sample` do, or use the tuple cache.
+
 ### Added
 
 - **The `nnx` command.** `nnx validate`, `nnx fit` and `nnx resume` run an `ExperimentPlan` read from a YAML file (a run's `run.yaml` plus a `data` section naming loader factories), with `--set key=value` overrides; `nnx export` writes a run's checkpoint as ONNX or safetensors. A command fit gets the same run id as the equivalent Python plan.
