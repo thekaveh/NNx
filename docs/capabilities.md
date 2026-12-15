@@ -15,7 +15,7 @@ first trained model, see the [README](../README.md#2-install) and the
   stopping, gradient clipping, gradient accumulation and seeded reproducibility
   are built in.
 - **Schedulers.** The `Schedulers` enum provides `REDUCE_LR_ON_PLATEAU`,
-  `STEP`, `COSINE_ANNEALING`, `ONE_CYCLE` and `LINEAR_WARMUP_DECAY`. A
+  `STEP`, `COSINE_ANNEALING`, `ONE_CYCLE` and `LINEAR_WARMUP_DECAY`, `WSD` (warmup-stable-decay with a linear, cosine or 1-sqrt decay) and `CONSTANT`. A
   scheduler steps once per epoch by default, or once per committed optimizer
   update with `NNSchedulerParams(clock="optimizer_update")`.
 - **Precision.** `PrecisionPolicy` selects FP32, FP16 or BF16 explicitly.
@@ -50,9 +50,11 @@ first trained model, see the [README](../README.md#2-install) and the
   stores only the factory's id, version and config, so runs reload offline. See
   [Concepts §3.1](concepts.md#31-optimizers-adamw-registered-factories-and-the-shared-build-hook).
 - **Callbacks.** The `Callback` base class has `on_{train,epoch}_{begin,end}`
-  hooks. Built in: `EarlyStopping`, `LRMonitor`, `ModelCheckpoint` (custom
-  epoch tags), `TensorBoardCallback` (`tensorboard` extra) and `WandbCallback`
-  (`wandb` extra). A legacy `Callable[[List[IDP]], None]` is still accepted.
+  hooks, plus `on_optimizer_update`, which objective runs call once per
+  committed optimizer update. Built in: `EarlyStopping`, `LRMonitor`,
+  `ModelCheckpoint` (custom epoch tags), `TensorBoardCallback` (`tensorboard`
+  extra) and `WandbCallback` (`wandb` extra), and `EMACallback` (weight averaging, `nnx.ema`, with the shared `EMATeacher`); `TensorBoardCallback` and `WandbCallback` are `Logger`s, the base of NNx's experiment loggers, with `CSVLogger` and `MLflowLogger` (`mlflow` extra). A legacy
+  `Callable[[List[IDP]], None]` is still accepted.
 - **Data-parallel training.** `model.train(params, distributed=nnx.distributed.DDP())` runs
   one process per device under `torchrun` on one machine. NNx partitions the
   data and keeps every update equal to the union batch's, and one rank writes
@@ -86,7 +88,9 @@ first trained model, see the [README](../README.md#2-install) and the
   problem without reading data. `probe(batch)` runs an eval-mode no-grad
   forward pass, plus a train-mode loss pass when the batch has a target. It
   then restores the ambient state. `fit()` trains a distinct attempt. See
-  `examples/experiment_plan.py`.
+  `examples/experiment_plan.py`. The `nnx` command validates, fits and
+  resumes a plan read from a YAML file and exports a run's checkpoint
+  (Quickstart recipes §2.23).
 - **Budgeted search** (`optuna` extra). `nnx.search.search(plan, space, ...)`
   runs a sequential Optuna study over an experiment plan; each trial fits a new
   plan in its own run directory. See
@@ -127,6 +131,11 @@ first trained model, see the [README](../README.md#2-install) and the
 - **Diffusion (DDPM).** `nnx.diffusion` provides LINEAR and COSINE noise
   schedules and a conditional MLP denoiser (`DiffusionMLP`). Train with a step
   factory or `diffusion_objective`, and sample with `sample`.
+- **Flow matching.** `flow_matching_objective` trains velocity or
+  clean-sample prediction on straight noise-to-data paths, with uniform or
+  logit-normal times, an optional minibatch optimal-transport coupling
+  (`flow-ot` extra) and label dropout for classifier-free guidance.
+  Sample with `ode_sample` (Euler or Heun steps, classifier-free guidance).
 - **Distillation.** `kd_train_step_factory` mixes Hinton-style soft and hard
   losses with a frozen teacher. `feature_kd_train_step_factory` adds an MSE
   term between named intermediate activations. `born_again_train` iterates
@@ -135,12 +144,17 @@ first trained model, see the [README](../README.md#2-install) and the
   distills from stored teacher probabilities, aligned by sample and candidate
   id, without a live teacher.
 - **Contrastive and augmentation.** SimCLR (NT-Xent), Mixup and CutMix step
-  factories.
+  factories, and SigLIP's sigmoid loss as `sigmoid_contrastive_loss` and a
+  batch-coupled `siglip_objective` with a learnable scale and bias.
 - **Mixture of Experts.** Sparse top-k routing with a Switch-style
   load-balancing loss, and a drop-in `nnx.MoELinear`.
 - **I-JEPA.** Masked-patch latent prediction against an EMA target encoder,
   with `JEPAPredictor`, `build_target_encoder`, `update_ema`,
   `random_block_mask` and a small `ViTNN` encoder. See [I-JEPA](jepa.md).
+- **LeJEPA.** Multi-view invariance plus SIGReg, an Epps–Pulley test of
+  random projections against an isotropic Gaussian, as
+  `lejepa_objective`, with no EMA target or predictor. `SIGReg` is also
+  exported on its own.
 - **DPO.** Preference-pair fine-tuning against a frozen reference policy. See
   [DPO](dpo.md).
 
@@ -197,14 +211,26 @@ clipping.
 - **Decoding order.** `LogitsChain.builder()` sorts logit processors into the
   canonical order. `OrderedLogitsPipeline` runs stages exactly as declared,
   through `generate(logits_pipeline=...)`.
-- **ONNX export.** `NNModel.to_onnx(path, example_input)` uses the legacy
-  `torch.onnx.export`, which needs the `onnx` extra. `dynamo=True` uses the
-  `torch.export`-based exporter, which also needs `onnxscript` (`onnx-dynamo`
-  extra). `nnx.export_conformance` checks numerical parity in ONNX Runtime
-  (`onnx-runtime` extra). See [Export conformance](export-conformance.md).
-- **Experimental GGUF** (`gguf-write` extra). `nnx.interop.write_gguf` writes
-  an NNx-tagged GGUF file. Stock llama.cpp, Ollama and LM Studio do not
-  implement its architecture. See [Experimental GGUF export](gguf.md).
+- **ONNX export.** `NNModel.to_onnx(path, example_input)` follows
+  `torch.onnx.export`'s default exporter: the `torch.export`-based one on
+  torch 2.9 and later (its weights go to `<path>.data` beside the file), the
+  legacy TorchScript-based one on earlier torch. `dynamo=True` or
+  `dynamo=False` selects one; torch deprecates the TorchScript-based exporter
+  from 2.8. The `onnx` extra installs what both need (`onnx` and
+  `onnxscript`).
+  `nnx.export_conformance` checks numerical parity in ONNX Runtime
+  (`onnx-runtime` extra) for a 4-8-2 `FeedFwdNN` and one small `TransformerNN` and `ConvNN`
+  configuration under each exporter; other configurations have no
+  executed-parity test. See
+  [Export conformance](export-conformance.md).
+- **`.pt2` export** (torch ≥ 2.6, no extra). `NNModel.to_pt2(path, example_input)`
+  captures the network with `torch.export` and compiles it with AOTInductor
+  into one `.pt2` package that Python (`torch._inductor.aoti_load_package`)
+  and C++ (`torch::inductor::AOTIModelPackageLoader`) load without NNx.
+  Compiling needs a C++ compiler. `tests/test_to_pt2.py` matches every logit
+  of the three models of [Export conformance](export-conformance.md) §1 at
+  batches 1, 2, 3 and 7.
+- **Experimental GGUF** (`gguf-write` extra). `nnx.interop.write_gguf` writes an NNx-tagged GGUF file by default, which stock llama.cpp, Ollama and LM Studio do not implement, or llama.cpp's stock `llama` architecture with `architecture="llama"`. See [Experimental GGUF export](gguf.md).
 - **Embeddings** (`embeddings` extra). `nnx.embeddings` trains a text embedder
   from `(anchor, positive)` pairs and exports a FAISS index for downstream
   retrieval. See [Embeddings](embeddings.md).
@@ -214,6 +240,10 @@ clipping.
 - **Datasets.** `NNDataset` (torchvision, `vision` extra), `NNGraphDataset`
   (PyTorch Geometric, `graph` extra), `NNTabularDataset` (pandas) and
   `NNPreferenceDataset` (DPO preference triples).
+- **Hugging Face datasets.** `nnx.interop.from_hf_dataset` builds an
+  `NNTabularDataset` from one split of a Hub dataset and records its
+  repository, commit, config, split and a content digest for provenance
+  (`datasets` extra).
 - **Reproducible splits.** `nnx.data_splits.plan_split` plans group,
   chronological and stratified splits into a JSON `SplitManifest`, which
   `NNTabularDataset` replays by sample id. See `examples/split_replay.py`.
@@ -228,10 +258,16 @@ clipping.
   [Concepts §21](concepts.md#21-streaming-prediction-and-mergeable-metrics-nnxstreaming).
 - **Calibration.** `nnx.calibration.fit_temperature` fits one temperature on a
   named calibration split and reports NLL, Brier and reliability before and
-  after. See `examples/calibration_offline.py`.
+  after. `fit_vector_scaling` and `fit_matrix_scaling` fit a per-class scale and
+  bias or a full matrix, and `adaptive_ece` scores equal-mass bins. See
+  `examples/calibration_offline.py`.
 - **Abstention.** `nnx.abstention` accepts a prediction only above a
   probability or margin threshold; `select_threshold` tunes it against a risk
   ceiling. See `examples/abstention_offline.py`.
+- **Conformal prediction sets.** `nnx.conformal.fit_conformal_sets` fits a
+  split-conformal threshold (LAC or APS) on a held-out split; its sets hold
+  the true label with probability at least `1 - alpha`. See
+  [Concepts §30](concepts.md#30-conformal-prediction-sets-nnxconformal).
 - **Multi-seed comparisons.** `nnx.comparison` summarizes repeated runs
   without pooling incompatible observations and pairs two configurations by
   replicate key. See `examples/compare_seeds.py`.

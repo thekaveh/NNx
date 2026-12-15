@@ -6,6 +6,9 @@
 recursive-include tests *.py
 # Fixture files the tests read (stored runs, release-note snapshots).
 recursive-include tests/fixtures *.yaml *.csv *.md
+# The artifact schemas and the golden vectors their tests read.
+recursive-include schemas *.json
+recursive-include tests/golden *.json *.jsonl *.safetensors
 
 # Ship the historical record + contributor onramp in the sdist. setuptools
 # auto-includes LICENSE + README (via pyproject metadata) but not these,

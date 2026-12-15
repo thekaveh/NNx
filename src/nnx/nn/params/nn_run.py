@@ -1,17 +1,13 @@
 from __future__ import annotations
 
-import contextlib
 import errno
 import hashlib
 import html
 import io
 import json
 import os
-import secrets
 import shutil
-import stat
 import tempfile
-import warnings
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -24,12 +20,16 @@ import pandas as pd
 import yaml
 from filelock import FileLock
 
+from ... import _atomic_io
 from ..._metrics import _resolve_metric
 from ..._validation import plain_str
 from ..._warnings import _warn_at_user_frame
 from ...compilation import CompileRecord
 from ...components import ResumeStatus
 from ...history import (
+    _IDPS_CSV,
+    _METADATA_YAML,
+    _RUN_YAML,
     _SERIES,
     HISTORY_DIR,
     HistoryCorruptionError,
@@ -40,13 +40,7 @@ from ...history import (
 from ...precision import ResolvedPrecision
 from ...provenance import ATTEMPT_FILE, MANIFEST_FILE, ProvenanceRecord, load_provenance
 from ..enum.checkpoints import Checkpoints
-from ..params.nn_checkpoint import (
-    _UNSUPPORTED_FLUSH,
-    NNCheckpoint,
-    NNCheckpointTransform,
-    _fsync_directory,
-    _full_fsync,
-)
+from ..params.nn_checkpoint import NNCheckpoint, NNCheckpointTransform
 from ..params.nn_iteration_data_point import NNIterationDataPoint
 from ..params.nn_model_params import NNModelParams
 from ..params.nn_optim_params import NNOptimParams
@@ -250,154 +244,33 @@ def _validate_new_run_id(run_id: str) -> str:
     return run_id
 
 
-def _atomic_write_text(path: str, content: str, *, plain_mode: bool = False) -> None:
-    """Write `content` to `path` atomically — fsync, rename. A
-    KeyboardInterrupt during the rename either leaves the prior file
-    intact OR the new file fully written; never a half-written file.
-
-    The temporary file is created next to the resolved destination (also
-    for a bare filename, so the rename never crosses filesystems) and is
-    owned by this call until the rename: a failure while opening, writing,
-    flushing or closing it, or in the rename itself — a
-    ``KeyboardInterrupt`` included — releases the descriptor (through the
-    file object that owns it, never by a bare descriptor number that
-    another thread may have reused), unlinks that temp and re-raises the
-    original exception; a cleanup error never replaces it. An ``fsync``
-    the filesystem does not support (``ENOTSUP``, ``EINVAL``, ...) is
-    tolerated and does not abort the write; a real I/O error (``EIO``, a
-    full disk) is raised before the rename, so the destination keeps its
-    previous content (#552). Once the rename has returned, the temp name is
-    never touched again. (FIX-025; ordinary exceptions only — SIGKILL or
-    power loss can still leave a stale temp.) The rename itself is not
-    flushed: a caller that needs it durable flushes the directory. The temporary
-    file is ``mkstemp``'s, mode 0600, which the rename keeps: run and provenance
-    files stay private. ``plain_mode=True`` (a file the user exports) creates it
-    as a plain write creates a file (masked by the umask in force at the write), the mode a plain
-    ``open(path, "w")`` gives, and gives it an existing destination's permission
-    bits before the rename, so a re-export never widens them.
-    """
-    directory = os.path.dirname(os.path.abspath(path))
-    prefix = f".{os.path.basename(path)}."
-    committed = False
-    tmp = ""
-    try:
-        if plain_mode:
-            raw, tmp = _create_exclusive(directory, prefix, "")
-        else:
-            fd, tmp = tempfile.mkstemp(prefix=prefix, dir=directory)
-            try:
-                raw = io.FileIO(fd, "w", closefd=True)
-            except BaseException:
-                _quietly(os.close, fd)  # FileIO never took ownership of the descriptor
-                raise
-        try:
-            # Explicit utf-8 — the default text encoding varies by platform
-            # locale (cp1252 on Windows pre-3.15 / PEP 686). yaml.safe_dump
-            # output is ASCII-safe today, but pinning utf-8 here makes the
-            # contract platform-independent if a future state() ever emits
-            # non-ASCII (e.g., a user-supplied tokenizer path with unicode).
-            f = io.TextIOWrapper(io.BufferedWriter(raw), encoding="utf-8")
-            try:
-                f.write(content)
-                f.flush()
-                try:
-                    os.fsync(raw.fileno())
-                except OSError as error:
-                    # fsync isn't supported on every filesystem (e.g., some
-                    # network mounts): the atomic rename is still useful
-                    # without it. Any other error is a failed write.
-                    if error.errno not in _UNSUPPORTED_FLUSH:
-                        raise
-            except BaseException:
-                _quietly(f.close)
-                raise
-            f.close()
-        finally:
-            # Idempotent: FileIO releases the descriptor at most once, even
-            # when the text wrapper's close raised part-way.
-            _quietly(raw.close)
-        if plain_mode:
-            existing = _destination_mode(path)
-            if existing is not None:
-                os.chmod(tmp, existing)
-        os.replace(tmp, path)
-        committed = True
-    except BaseException:
-        if not committed:
-            # Still ours: the rename did not happen.
-            _quietly(os.unlink, tmp)
-        raise
+# Moved to nnx._atomic_io (FEAT-071): the old names forward through the module attribute.
+def _atomic_write_text(path: str, content: str, *, plain_mode: bool = False, full_flush: bool = False) -> None:
+    _atomic_io.atomic_write_text(path, content, plain_mode=plain_mode, full_flush=full_flush)
 
 
 def _create_exclusive(directory: str, prefix: str, suffix: str) -> tuple[io.FileIO, str]:
-    """Create a new file ``<directory>/<prefix><16 hex digits><suffix>`` and
-    return it, open for writing, with its path. It is created as a plain
-    ``open(path, "w")`` creates a file, so the kernel masks it with the umask
-    in force now and nothing reads or changes the process umask. ``O_EXCL``
-    makes the name this call's own: an existing file or symlink of that name
-    is never opened, symlinks included. Raises ``FileExistsError`` when 100
-    names in a row are taken."""
-    for _ in range(100):
-        name = os.path.join(directory, f"{prefix}{secrets.token_hex(8)}{suffix}")
-        try:
-            return io.FileIO(name, "x"), name
-        except FileExistsError:
-            continue
-    raise FileExistsError(errno.EEXIST, "no unused temporary name", os.path.join(directory, f"{prefix}*{suffix}"))
+    return _atomic_io.create_exclusive(directory, prefix, suffix)
 
 
 def _destination_mode(path: str) -> Optional[int]:
-    """The permission bits of the regular file at ``path`` (followed through a
-    symlink), or ``None`` when there is none: a writer replacing it gives its
-    new file these bits, so a re-export never widens what the user set."""
-    try:
-        status = os.stat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    return stat.S_IMODE(status.st_mode) if stat.S_ISREG(status.st_mode) else None
+    return _atomic_io.destination_mode(path)
 
 
 def _reserve_partial(path: str) -> str:
-    """An empty, uniquely named file beside ``path``, for a writer to fill
-    before :func:`_commit_partial` renames it onto ``path`` (the same
-    filesystem, so the rename is atomic)."""
-    directory = os.path.dirname(os.path.abspath(path))
-    # Created as a plain write of ``path`` creates a file: the umask in force now applies.
-    raw, partial = _create_exclusive(directory, f".{os.path.basename(path)}.", ".partial")
-    raw.close()
-    return partial
+    return _atomic_io.reserve_partial(path)
 
 
 def _fsync_file(path: str) -> None:
-    """Flush the file at ``path`` to stable storage (through a writable
-    descriptor: Windows' fsync needs one, and fails a read-only handle with
-    ``EBADF``, which the flush would tolerate as unsupported). The file is one
-    NNx just wrote; an error opening it propagates."""
-    fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
-    try:
-        _full_fsync(fd)
-    finally:
-        os.close(fd)
+    _atomic_io.fsync_file(path)
 
 
 def _commit_partial(partial: str, path: str) -> None:
-    """Rename the finished ``partial`` onto ``path``, after flushing it to stable
-    storage. It keeps the mode it was created with (:func:`_reserve_partial`:
-    the umask in force at creation), unless ``path`` is an existing file: then
-    it takes that file's permission bits, so a re-export never widens them. A
-    failure before the rename leaves ``path`` untouched; the caller discards
-    ``partial`` (:func:`_discard_partial`)."""
-    existing = _destination_mode(path)
-    if existing is not None:
-        os.chmod(partial, existing)
-    _fsync_file(partial)
-    os.replace(partial, path)
+    _atomic_io.commit_partial(partial, path)
 
 
 def _discard_partial(partial: str) -> None:
-    """Remove a partial file a failed write left behind (if it still exists)."""
-    with contextlib.suppress(OSError):
-        os.unlink(partial)
+    _atomic_io.discard_partial(partial)
 
 
 def _reserve_export_dir(path: str) -> tuple[str, str]:
@@ -427,8 +300,8 @@ def _commit_export_dir(staging: str, path: str) -> None:
         raise FileNotFoundError(errno.ENOENT, "the writer left no file to commit", os.path.join(staging, name))
     for entry in entries:
         if entry != name:
-            _commit_partial(os.path.join(staging, entry), os.path.join(directory, entry))
-    _commit_partial(os.path.join(staging, name), path)
+            _atomic_io.commit_partial(os.path.join(staging, entry), os.path.join(directory, entry))
+    _atomic_io.commit_partial(os.path.join(staging, name), path)
     os.rmdir(staging)
 
 
@@ -438,12 +311,7 @@ def _discard_export_dir(staging: str) -> None:
 
 
 def _quietly(fn, *args) -> None:
-    """Run a cleanup step without letting its failure replace the exception
-    that is already propagating."""
-    try:
-        fn(*args)
-    except BaseException:
-        pass
+    _atomic_io.quietly(fn, *args)
 
 
 def _release_empty_reservation(run_path: str) -> None:
@@ -465,9 +333,9 @@ def _release_empty_reservation(run_path: str) -> None:
     for name in entries:
         path = os.path.join(run_path, name)
         if name == HISTORY_DIR and os.path.isdir(path) and not os.path.islink(path):
-            _quietly(shutil.rmtree, path)
+            _atomic_io.quietly(shutil.rmtree, path)
         else:
-            _quietly(os.remove, path)
+            _atomic_io.quietly(os.remove, path)
     if not os.listdir(run_path):
         os.rmdir(run_path)
 
@@ -565,7 +433,7 @@ def _is_run_entry(runs_root: str, entry: str) -> bool:
     except ValueError:
         return False  # no reader opens it by this name (glob characters; a Windows alias on Windows)
     run_path = os.path.join(runs_root, entry)
-    return os.path.isdir(run_path) and os.path.isfile(os.path.join(run_path, "run.yaml"))
+    return os.path.isdir(run_path) and os.path.isfile(os.path.join(run_path, _RUN_YAML))
 
 
 def _read_run_idps(run_path: str) -> list[NNIterationDataPoint]:
@@ -574,7 +442,7 @@ def _read_run_idps(run_path: str) -> list[NNIterationDataPoint]:
     interrupt during its first save, after ``run.yaml`` and before
     ``idps.csv``, committed nothing (#522). Without the file, any other run
     is malformed. Shared by ``NNRun.load`` and ``nnx.history``."""
-    csv_path = os.path.join(run_path, "idps.csv")
+    csv_path = os.path.join(run_path, _IDPS_CSV)
     if not os.path.lexists(csv_path) and _uncommitted(run_path):
         return []
     return _read_idps_csv(csv_path)
@@ -585,6 +453,36 @@ def _idps_csv_text(idps: list[NNIterationDataPoint]) -> str:
     return pd.json_normalize(data=[idp.state() for idp in idps]).to_csv()
 
 
+class _MalformedRunYaml(ValueError):
+    """A ``run.yaml`` that does not hold a mapping (:func:`_read_run_yaml`)."""
+
+
+def _read_run_yaml(run_path: str) -> dict[str, Any]:
+    """The mapping the run at ``run_path`` records in ``run.yaml``. Read with
+    ``yaml.safe_load``, never FullLoader: a tampered file must not build
+    Python objects through ``!!python/object`` tags. A missing or unreadable
+    file raises ``OSError``, malformed YAML ``yaml.YAMLError``, and anything
+    but a mapping (an empty file loads as ``None``) :class:`_MalformedRunYaml`,
+    naming the file."""
+    yaml_path = os.path.join(run_path, _RUN_YAML)
+    with open(yaml_path, encoding="utf-8") as f:
+        rep = yaml.safe_load(f)
+    if not isinstance(rep, dict):
+        raise _MalformedRunYaml(f"malformed run.yaml at {yaml_path}: expected a mapping, got {type(rep).__name__}")
+    return rep
+
+
+def _read_idps_frame(csv_path: str) -> tuple[list[dict[Any, Any]], tuple[str, ...]]:
+    """The rows of an ``idps.csv`` (one dict per row) and its column names,
+    floats parsed round-trip: ``to_csv`` writes each float's shortest
+    round-trip repr, and pandas' default parser misreads about one in five
+    by one ULP. Raises what ``pandas.read_csv`` raises."""
+    # "round_trip" is accepted by every supported pandas, though pandas 2.x
+    # leaves it out of the parameter's annotation.
+    frame = pd.read_csv(csv_path, float_precision=cast(Any, "round_trip"))
+    return frame.to_dict(orient="records"), tuple(str(column) for column in frame.columns)
+
+
 def _read_idps_csv(csv_path: str) -> list[NNIterationDataPoint]:
     """Every record of an ``idps.csv``, its floats parsed round-trip, so a
     loaded run's finite values equal the trained run's bit for bit
@@ -593,10 +491,7 @@ def _read_idps_csv(csv_path: str) -> list[NNIterationDataPoint]:
     back as absent: ``None``, a dropped ``extra`` / ``metrics`` key, or no
     record when every value was NaN."""
     try:
-        # "round_trip" is accepted by every supported pandas, though pandas 2.x
-        # leaves it out of the parameter's annotation.
-        frame = pd.read_csv(csv_path, float_precision=cast(Any, "round_trip"))
-        raw_idps = frame.to_dict(orient="records")
+        raw_idps, _ = _read_idps_frame(csv_path)
     except FileNotFoundError as e:
         # A committed or legacy run that lost its history (#522): name the file.
         raise ValueError(f"missing idps.csv at {csv_path}: {e.strerror}") from e
@@ -655,7 +550,7 @@ def _point_best(best_run_path: str, run_path: str) -> None:
         # Atomic write so a KeyboardInterrupt during the fallback can't
         # leave a half-written POINTER.txt that confuses _read_best_pointer.
         os.makedirs(best_run_path, exist_ok=True)
-        _atomic_write_text(os.path.join(best_run_path, "POINTER.txt"), run_path)
+        _atomic_io.atomic_write_text(os.path.join(best_run_path, "POINTER.txt"), run_path)
 
 
 def _read_best_pointer(best_run_path: str) -> Optional[str]:
@@ -895,14 +790,32 @@ def _recorded_attempt_token(run_path: str) -> Optional[str]:
     """The attempt token the run at ``run_path`` records in its
     ``metadata.yaml`` (#553); ``None`` for a run recorded without one, or
     when unreadable."""
-    status = _load_resume_status(_read_metadata(os.path.join(run_path, "metadata.yaml")))
+    status = _load_resume_status(_read_metadata(os.path.join(run_path, _METADATA_YAML)))
     return None if status is None else status.attempt_token
+
+
+def _load_determinism(metadata: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """The ``determinism`` record in ``metadata.yaml`` (DEC-028); ``None``
+    for a run without a seed, runs written before it, or when unreadable."""
+    value = metadata.get("determinism") if metadata is not None else None
+    return value if value in ("strict", "seeded", "fast") else None
 
 
 def _load_compile(metadata: Optional[Mapping[str, Any]]) -> Optional[CompileRecord]:
     """The compile record in ``metadata.yaml`` (FEAT-029); ``None`` for an
     eager run, runs written before it, or when unreadable."""
     return _metadata_record(metadata, "compile", CompileRecord.from_record)
+
+
+def _load_fused_optimizers(metadata: Optional[Mapping[str, Any]]) -> Optional[dict[str, bool]]:
+    """Which optimizers ran torch's fused kernel, from ``metadata.yaml``
+    (FEAT-146); ``None`` for runs written before it or when unreadable."""
+    record = metadata.get("fused_optimizers") if metadata is not None else None
+    if not isinstance(record, dict) or not all(
+        isinstance(name, str) and isinstance(fused, bool) for name, fused in record.items()
+    ):
+        return None
+    return dict(record)
 
 
 def _load_precision(metadata: Optional[Mapping[str, Any]]) -> Optional[ResolvedPrecision]:
@@ -940,6 +853,10 @@ class NNRun:
     # keeps its run id byte-for-byte; a recipe run gets its own id.
     transforms: tuple[NNCheckpointTransform, ...] = field(default=())
 
+    # FIX-161: the objective's identity (nnx.objectives._objective_identity: name, a non-default nonfinite policy,
+    # spec()). Omitted from state() when None, so every run without an objective keeps its run id.
+    objective: Optional[Mapping[str, Any]] = field(default=None)
+
     _id: str = field(init=False, repr=False)
     _state: dict[str, object] = field(init=False, repr=False)
     idps: Optional[list[NNIterationDataPoint]] = field(repr=False, default=None)
@@ -965,6 +882,14 @@ class NNRun:
     # ``None`` for an eager run. Runtime/provenance only — never part of
     # state() or the run id; written to metadata.yaml.
     compile: Optional[CompileRecord] = field(repr=False, compare=False, default=None)
+    # Whether each optimizer ran torch's fused kernel (FEAT-146), by name
+    # ("default" for NNModel.train). Runtime only — never part of state()
+    # or the run id; written to metadata.yaml.
+    fused_optimizers: Optional[dict[str, bool]] = field(repr=False, compare=False, default=None)
+    # The train params' `determinism` when the run had a seed (DEC-028);
+    # ``None`` without a seed and for runs written before it.
+    # Runtime/provenance only — never part of state() or the run id.
+    determinism: Optional[str] = field(repr=False, compare=False, default=None)
 
     def __str__(self):
         # Delegate to NNSchedulerParams.__str__ for the scheduler block —
@@ -1025,6 +950,10 @@ class NNRun:
             # Canonical key order: run.yaml round-trips sorted keys and the id
             # hashes the state, so a reloaded run keeps its id.
             state["transforms"] = json.loads(json.dumps([t.state() for t in self.transforms], sort_keys=True))
+        if self.objective is not None:
+            # Canonical key order, as for transforms: run.yaml sorts keys (FIX-161).
+            object.__setattr__(self, "objective", json.loads(json.dumps(dict(self.objective), sort_keys=True)))
+            state["objective"] = self.objective
 
         id = hashlib.md5(str(state).encode("utf-8")).hexdigest()
 
@@ -1110,11 +1039,9 @@ class NNRun:
             try:
                 return _journal_epoch_series(self.history, last_epoch)
             except (HistoryCorruptionError, OSError) as exc:
-                warnings.warn(
+                _warn_at_user_frame(
                     f"run {self.id}'s history journal is unreadable ({exc}); the chart shows only the "
                     f"{len(self.idps or [])} records in memory, and their oldest epoch may be partial",
-                    RuntimeWarning,
-                    stacklevel=3,
                 )
         epoch_buckets: dict[int, list[NNIterationDataPoint]] = defaultdict(list)
         for idp in cast(list[NNIterationDataPoint], self.idps or []):
@@ -1203,6 +1130,12 @@ class NNRun:
     def with_compile(self, value: Optional[CompileRecord]) -> NNRun:
         return replace(self, compile=value)
 
+    def with_fused_optimizers(self, value: Optional[dict[str, bool]]) -> NNRun:
+        return replace(self, fused_optimizers=value)
+
+    def with_determinism(self, value: Optional[str]) -> NNRun:
+        return replace(self, determinism=value)
+
     def with_idps(self, value: list[NNIterationDataPoint]) -> NNRun:
         return replace(self, idps=value)
 
@@ -1252,14 +1185,14 @@ class NNRun:
                 # Inside the release guard (FIX-025): a failed marker write
                 # must not strand the empty reservation, which would make a
                 # retry of the same run fail with "already exists".
-                _atomic_write_text(os.path.join(run_path, _HISTORY_PROTOCOL_FILE), "1\n")
+                _atomic_io.atomic_write_text(os.path.join(run_path, _HISTORY_PROTOCOL_FILE), "1\n")
                 # The new runs/<id>/ entry is durable before the first LAST
                 # (#552), as the entries inside it are (history.save_epoch,
                 # NNCheckpoint.save).
-                _fsync_directory(runs_root)
+                _atomic_io.fsync_directory(runs_root)
                 yield
             except BaseException:
-                _quietly(_release_empty_reservation, run_path)
+                _atomic_io.quietly(_release_empty_reservation, run_path)
                 raise
 
     def checkpoints(self, root: Optional[str] = None) -> list[Optional[NNCheckpoint]]:
@@ -1300,9 +1233,9 @@ class NNRun:
         run_path = os.path.join(runs_root, self.id)
         best_run_path = os.path.join(runs_root, _BEST_POINTER)
 
-        csv_path = os.path.join(run_path, "idps.csv")
-        yaml_path = os.path.join(run_path, "run.yaml")
-        metadata_path = os.path.join(run_path, "metadata.yaml")
+        csv_path = os.path.join(run_path, _IDPS_CSV)
+        yaml_path = os.path.join(run_path, _RUN_YAML)
+        metadata_path = os.path.join(run_path, _METADATA_YAML)
 
         if not os.path.exists(run_path):
             os.makedirs(run_path)
@@ -1324,7 +1257,7 @@ class NNRun:
         # and True from 5.1 onward; we pin to the post-5.1 alphabetical
         # ordering so a future major-version bump can't silently shift
         # the file shape downstream tooling diffs against).
-        _atomic_write_text(yaml_path, yaml.safe_dump(self.state(), sort_keys=True))
+        _atomic_io.atomic_write_text(yaml_path, yaml.safe_dump(self.state(), sort_keys=True))
 
         # Env snapshot: written separately so it does NOT contribute to
         # run.id (which is md5(state())). Captures library/torch/python
@@ -1339,12 +1272,16 @@ class NNRun:
             metadata["precision"] = self.precision.record()
         if self.compile is not None:
             metadata["compile"] = self.compile.record()
-        _atomic_write_text(metadata_path, yaml.safe_dump(metadata, sort_keys=True))
+        if self.fused_optimizers is not None:
+            metadata["fused_optimizers"] = dict(self.fused_optimizers)
+        if self.determinism is not None:
+            metadata["determinism"] = self.determinism
+        _atomic_io.atomic_write_text(metadata_path, yaml.safe_dump(metadata, sort_keys=True))
 
         if self.history is None:
             # `or []`: idps defaults to None on the dataclass; an empty
             # frame round-trips cleanly through read_csv on load.
-            _atomic_write_text(csv_path, _idps_csv_text(self.idps or []))
+            _atomic_io.atomic_write_text(csv_path, _idps_csv_text(self.idps or []))
         # A journal run (FEAT-036) has written and published its records in
         # runs/<id>/history/ already; `idps` is only its window.
 
@@ -1439,24 +1376,9 @@ class NNRun:
             raise _no_best_pointer(root)
         id = resolved
         run_path = os.path.join(_runs_root(root), id)
-        yaml_path = os.path.join(run_path, "run.yaml")
+        yaml_path = os.path.join(run_path, _RUN_YAML)
 
-        with open(yaml_path, encoding="utf-8") as f:
-            # safe_load — never FullLoader. NNRun.state() is a plain dict
-            # of primitive types (strings / ints / floats / lists / nested
-            # dicts), so safe_load round-trips it losslessly. Using
-            # FullLoader would let a tampered or attacker-supplied
-            # run.yaml instantiate arbitrary Python objects via the
-            # `!!python/object/...` tag — defense-in-depth even though
-            # the file is normally application-written. Matches the
-            # safe_dump/safe_load pair the sibling metadata.yaml has
-            # always used (see seeding.py's "yaml.safe_load-compatible"
-            # comment for the metadata round-trip).
-            rep = yaml.safe_load(f)
-        if not isinstance(rep, dict):
-            # An empty / truncated-to-zero file safe_loads to None and
-            # would otherwise die on rep.get(...) with no file context.
-            raise ValueError(f"malformed run.yaml at {yaml_path}: expected a mapping, got {type(rep).__name__}")
+        rep = _read_run_yaml(run_path)
 
         journal = _JournalReader(os.path.join(run_path, HISTORY_DIR)) if has_journal(run_path) else None
         idps: list[NNIterationDataPoint] = []
@@ -1485,7 +1407,7 @@ class NNRun:
                 trainer = None
 
             model = NNModelParams.from_state(rep["model"])
-            metadata = _read_metadata(os.path.join(run_path, "metadata.yaml")) if sidecars else None
+            metadata = _read_metadata(os.path.join(run_path, _METADATA_YAML)) if sidecars else None
             return NNRun(
                 # resolve_from_state: a TRANSFORMER run's net params must
                 # come back as NNTransformerParams, not be downgraded to
@@ -1496,10 +1418,13 @@ class NNRun:
                 trainer=trainer,
                 salt=rep.get("salt"),
                 transforms=tuple(NNCheckpointTransform.from_state(item) for item in rep.get("transforms") or ()),
+                objective=rep.get("objective"),
                 idps=idps,
                 resume_status=_load_resume_status(metadata),
                 precision=_load_precision(metadata),
                 compile=_load_compile(metadata),
+                fused_optimizers=_load_fused_optimizers(metadata),
+                determinism=_load_determinism(metadata),
                 provenance=_load_provenance_tolerantly(id, root) if sidecars else None,
                 # realpath: a run loaded through runs/best keeps its own journal.
                 history=os.path.realpath(journal.directory) if journal is not None else None,

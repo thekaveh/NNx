@@ -14,10 +14,12 @@ import errno
 import os
 import stat
 import tempfile
+import types
 from unittest import mock
 
 import pytest
 
+import nnx._atomic_io as atomic_io
 import nnx.nn.params.nn_run as nn_run
 from nnx.nn.params.nn_run import _atomic_write_text
 
@@ -88,9 +90,9 @@ def _inject(monkeypatch, fail, record, error=None):
             raise Injected("replace")
         return real_replace(src, dst)
 
-    monkeypatch.setattr(nn_run.tempfile, "mkstemp", mkstemp)
+    monkeypatch.setattr(atomic_io.tempfile, "mkstemp", mkstemp)
     monkeypatch.setattr(
-        nn_run, "io", SimpleNamespace(FileIO=file_io, TextIOWrapper=text_wrapper, BufferedWriter=io.BufferedWriter)
+        atomic_io, "io", SimpleNamespace(FileIO=file_io, TextIOWrapper=text_wrapper, BufferedWriter=io.BufferedWriter)
     )
     monkeypatch.setattr(nn_run.os, "replace", replace)
 
@@ -422,9 +424,76 @@ def test_a_failed_plain_mode_write_leaves_no_temp(tmp_path, monkeypatch):
 
 def test_create_exclusive_never_opens_a_taken_name(tmp_path, monkeypatch):
     names = iter(["taken", "free"])
-    monkeypatch.setattr(nn_run.secrets, "token_hex", lambda nbytes: next(names))
+    monkeypatch.setattr(atomic_io.secrets, "token_hex", lambda nbytes: next(names))
     (tmp_path / ".x.taken.partial").write_text("someone else's", encoding="utf-8")
     raw, path = nn_run._create_exclusive(str(tmp_path), ".x.", ".partial")
     raw.close()
     assert os.path.basename(path) == ".x.free.partial"
     assert (tmp_path / ".x.taken.partial").read_text(encoding="utf-8") == "someone else's"
+
+
+def _fake_full_fsync(monkeypatch, command=None):
+    """F_FULLFSYNC present: record each fcntl command, or run ``command`` for it."""
+    calls: list[int] = []
+
+    def fcntl(fd, cmd, *args):
+        calls.append(cmd)
+        return command(fd, cmd) if command is not None else 0
+
+    monkeypatch.setattr(atomic_io, "fcntl", types.SimpleNamespace(F_FULLFSYNC=51, fcntl=fcntl))
+    return calls
+
+
+@pytest.mark.parametrize("full_flush", [True, False], ids=["standalone", "run-file"])
+def test_a_standalone_artifact_gets_full_fsync_and_a_run_file_keeps_fsync(tmp_path, monkeypatch, full_flush):
+    full_calls = _fake_full_fsync(monkeypatch)
+    fsync_calls: list[int] = []
+    real_fsync = os.fsync
+    monkeypatch.setattr(nn_run.os, "fsync", lambda fd: fsync_calls.append(fd) or real_fsync(fd))
+    _atomic_write_text(str(tmp_path / "artifact.json"), "x", full_flush=full_flush)
+    assert (full_calls, len(fsync_calls)) == (([51], 0) if full_flush else ([], 1))
+
+
+def test_json_artifacts_are_flushed_with_full_fsync(tmp_path, monkeypatch):
+    """JsonArtifact.save, the comparison and benchmark reports all go through nnx._artifacts.atomic_write."""
+    from nnx._artifacts import atomic_write
+
+    full_calls = _fake_full_fsync(monkeypatch)
+    atomic_write(tmp_path / "report.json", "{}")
+    assert full_calls == [51]
+
+
+def test_a_real_full_flush_error_fails_a_standalone_write_before_the_rename(tmp_path, monkeypatch):
+    def eio(fd, cmd):
+        raise OSError(errno.EIO, "Input/output error")
+
+    _fake_full_fsync(monkeypatch, command=eio)
+    target = tmp_path / "split.json"
+    target.write_text("old", encoding="utf-8")
+    with pytest.raises(OSError) as caught:
+        _atomic_write_text(str(target), "new", full_flush=True)
+    assert caught.value.errno == errno.EIO
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["split.json"]
+    assert target.read_text(encoding="utf-8") == "old"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_user_exports_get_the_plain_mode_and_run_files_stay_private(tmp_path):
+    from nnx._artifacts import atomic_write
+    from nnx.decisions.benchmark import write_records
+    from nnx.preprocessing import Standardizer
+
+    old = os.umask(0o022)
+    try:
+        atomic_write(tmp_path / "export.json", "{}\n", plain_mode=True)
+        atomic_write(tmp_path / "internal.json", "{}\n")
+        Standardizer.fit([[1.0], [3.0]], rows=[0, 1], dtype="float64").save(tmp_path / "standardizer.json")
+        write_records(tmp_path / "records.jsonl", [])
+    finally:
+        os.umask(old)
+
+    def mode(name):
+        return stat.S_IMODE((tmp_path / name).stat().st_mode)
+
+    assert mode("export.json") == mode("standardizer.json") == mode("records.jsonl") == 0o644
+    assert mode("internal.json") == 0o600  # the default, which run files use

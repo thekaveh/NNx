@@ -1,6 +1,6 @@
 # 3. Quickstart recipes
 
-Sections continue [Quickstart](quickstart.md)'s numbering: §2.2–§2.22 and §3.
+Sections continue [Quickstart](quickstart.md)'s numbering: §2.2–§2.23 and §3.
 
 Run the [minimal example](quickstart.md#1-minimal-example) first. The recipes here assume its imports, data loaders and `model`. A block marked `...` is partial: fill in the elided arguments.
 
@@ -294,6 +294,21 @@ resolved `batch_sizes` slot is a placeholder `1` when you requested it as
 `NNGraphDataset(sampler="full")` rejects every explicit size, since the whole
 graph is always one batch.
 
+**Loader workers and pinned memory.** `NNDataset`, `NNTabularDataset` and
+`NNPreferenceDataset` also take `n_workers` (default `0`: load in the
+training process), `pin_memory` (default `False`) and `persistent_workers`
+(default `False`; needs `n_workers > 0`), and pass them to all three of
+their `DataLoader`s. Workers are seeded with
+`nnx.seeding.dataloader_worker_init_fn`. `pin_memory=True` helps a CUDA
+model only: training then copies each pinned batch with
+`non_blocking=True`. The shuffle order does not depend on `n_workers`, so
+a dataset without random transforms yields the same batches. Random
+transforms in workers draw from per-worker streams, `persistent_workers=True`
+draws fewer numbers from the global stream, and an exact warm resume needs
+`n_workers=0` (NNx warns otherwise). `NNGraphDataset` keeps its own
+`n_workers` (default `4`) for the neighbor sampler. `state()` records an
+option only when it differs from its default; loaders never enter a run id.
+
 ### 2.6. Custom metrics
 
 Declared, registered metrics receive the input they declare: decoded labels,
@@ -355,6 +370,15 @@ NNX_TQDM_DISABLE=1 python your_train_script.py
 ```
 
 `NNX_TQDM_DISABLE` is read by both `NNModel.train()` and `Trainer.train()`. Any value of `1` / `true` / `yes` (case-insensitive) disables the bar; anything else leaves it enabled.
+
+To silence one run from code, set `verbose=False` on its training parameters:
+`NNTrainParams(..., verbose=False)` for `NNModel.train()`, and
+`NNTrainerParams(..., verbose=False)` or
+`NNTrainerParams.builder().verbose(False)` for `Trainer.train()`. The run then
+prints nothing itself: no "Run Details..." table, no progress bar and no "Run
+saved to" line. Warnings still show. `verbose` is not part of the run id, so the
+same configuration keeps its id and run directory whichever value it has. With
+`verbose=True`, the default, `NNX_TQDM_DISABLE` still hides the bar.
 
 ### 2.8. TensorBoard
 
@@ -750,6 +774,38 @@ A weights-only checkpoint (a `ModelCheckpoint` snapshot) exports an
 `"inference"` bundle, which rebuilds the model but refuses `resume()`. See
 [Concepts §22](concepts.md#22-run-bundles-nnxbundles).
 
+### 2.23. Run a plan from the command line
+
+The `nnx` command runs one `ExperimentPlan` from a YAML file. The file is a
+run's `run.yaml` (its `model`, `net` and `train` sections) plus a `data`
+section that names zero-argument loader factories as `module:attribute`:
+
+```yaml
+# experiment.yaml; my_data.py in the working directory defines both factories
+model: {net: feed_fwd, loss: cross_entropy, device: cpu}
+net: {input_dim: 8, output_dim: 3, hidden_dims: '[16]', dropout_prob: 0.1, activation: relu}
+train: {n_epochs: 10, seed: 7}   # optim and scheduler default as in NNTrainParams
+data: {train: "my_data:train_loader", val: "my_data:val_loader", identity: toy-v1}
+```
+
+```bash
+nnx validate experiment.yaml                      # every plan problem; exit 1 if any, trains nothing
+nnx fit experiment.yaml --set train.n_epochs=20   # prints the new run id
+nnx resume experiment.yaml RUN_ID --epochs additional
+nnx export RUN_ID --format onnx --out model.onnx --example-shape 1,8
+nnx export RUN_ID --format safetensors --out model.safetensors --checkpoint last
+```
+
+Values are written the way `state()` writes them: a sequence is a quoted
+Python literal (`hidden_dims: '[16]'`, `--set net.hidden_dims=[32,16]`), and
+a float needs a decimal point (`3.0e-4`; YAML reads `3e-4` as text). A
+missing `train.optim` or `train.scheduler` is the `NNTrainParams` default,
+taken whole: to change one optimizer value, write the whole `optim` mapping.
+The network must be a built-in one. The file names code that the command
+imports from the working directory, so run only files you trust. A command
+fit and the §2.20 plan with the same parameters, data identity and
+`--attempt` get the same run id.
+
 ## 3. Beyond supervised classification
 
 For tasks where loss isn't `loss_fn(net(X), Y)` — autoencoder reconstruction, VAE composite loss, recommendation pairwise loss, diffusion noise prediction — pass `train_step_fn=` to `train()`. Link prediction with negative sampling is built in (§3.9). See [Concepts → Custom training paradigms](concepts.md#6-custom-training-paradigms).
@@ -762,7 +818,7 @@ Load external pretrained weights, freeze layers by glob pattern, and (optionally
 
 ```python
 # For a net with `encoder` / `head` submodules (FeedFwdNN uses `layers.0`, `layers.1`, ...;
-# check `named_parameters()` — a pattern that matches nothing is silently empty).
+# a pattern that matches no name in `named_parameters()` raises a ValueError).
 param_groups=[
     NNParamGroupSpec(name_pattern="encoder.*bias", lr_multiplier=0.01, weight_decay=0.0),
     NNParamGroupSpec(name_pattern="encoder.*",     lr_multiplier=0.01),
@@ -792,7 +848,7 @@ For DDPM-style diffusion: `nnx.diffusion.{NoiseSchedulers, DiffusionMLP, diffusi
 
 ### 3.6. Causal language models
 
-`nnx.lm_tasks.CausalLMTask(vocab_size=..., alignment="shift_inputs" | "pre_shifted", ignore_id=-100, pad_id=None, smoothing=0.0)` is the built-in next-token path for a `TransformerNN`: pass `objective=task.objective()` and `eval_step_fn=task.eval_step()` to `train()`. The ignore id, padding id and an optional loss mask pick the valid tokens. The objective divides by the window's valid-token count, so accumulation is token-weighted. Validation reports the unsmoothed token NLL as its loss, with `perplexity = exp(NLL)` and token accuracy. It reports no placeholder classification metrics. See [`docs/lm.md` §6](lm.md#6-how-it-composes-with-the-rest-of-nnx) and [`examples/11_tinystories_lm.py`](https://github.com/thekaveh/NNx/blob/main/examples/11_tinystories_lm.py).
+`nnx.lm_tasks.CausalLMTask(vocab_size=..., alignment="shift_inputs" | "pre_shifted", ignore_id=-100, pad_id=None, smoothing=0.0, z_loss=0.0)` is the built-in next-token path for a `TransformerNN`: pass `objective=task.objective()` and `eval_step_fn=task.eval_step()` to `train()`. The ignore id, padding id and an optional loss mask pick the valid tokens. The objective divides by the window's valid-token count, so accumulation is token-weighted. Validation reports the unsmoothed token NLL as its loss, with `perplexity = exp(NLL)` and token accuracy. It reports no placeholder classification metrics. See [`docs/lm.md` §6](lm.md#6-how-it-composes-with-the-rest-of-nnx) and [`examples/11_tinystories_lm.py`](https://github.com/thekaveh/NNx/blob/main/examples/11_tinystories_lm.py).
 
 
 ### 3.7. Ranking and retrieval evaluation
@@ -853,3 +909,50 @@ their rank behaviour (`Callback.distributed`) and `TensorBoardCallback` /
 `WandbCallback` go through `distributed.writer_only(...)`. See
 [Architecture §3](architecture.md#3-single-node-data-parallelism-nnxdistributed) and
 [`examples/ddp_supervised.py`](https://github.com/thekaveh/NNx/blob/main/examples/ddp_supervised.py).
+
+For sharded, tensor, pipeline or multi-machine training, see [§3.11](#311-train-with-another-framework-then-continue-in-nnx).
+
+### 3.11. Train with another framework, then continue in NNx
+
+`nnx.distributed` covers data parallelism on one machine. For sharded (FSDP),
+tensor, context, pipeline or expert parallelism, or several machines, train
+the NNx network with Accelerate, Lightning Fabric or torchtitan, then bring
+the weights back. An NNx network is a plain `torch.nn.Module`, so the
+handoff is its `state_dict`:
+
+```python
+import torch
+from nnx import NNModel, NNRun
+from nnx.provenance import ExperimentManifest, hash_file
+
+# 1. Export.
+model = NNModel(net_params=net_params, params=model_params)
+torch.save(model.net.state_dict(), "initial.pt")
+
+# 2. Train the same module elsewhere. With Accelerate, for example:
+#      net = NNModel(net_params=net_params, params=model_params).net
+#      net.load_state_dict(torch.load("initial.pt", weights_only=True))
+#      net, optimizer, loader = accelerator.prepare(net, optimizer, loader)
+#      ...  # train under FSDP2 or tensor parallelism
+#      state = accelerator.get_state_dict(net)  # every rank: gathers the full weights
+#      if accelerator.is_main_process:
+#          torch.save(state, "trained.pt")
+
+# 3. Import, and record where the weights came from.
+weights = hash_file("trained.pt")
+model = NNModel(net_params=net_params, params=model_params)
+model.net.load_state_dict(torch.load("trained.pt", weights_only=True))
+manifest = ExperimentManifest(
+    model=model_params.state(),
+    data={"initial_weights": weights},
+    config={"initial_weights_from": "accelerate", "strategy": "fsdp2"},
+)
+run = model.train(params=train_params, provenance=manifest, salt=weights.value)
+print(NNRun.load(run.id).provenance.manifest.data["initial_weights"])
+```
+
+`load_state_dict` is strict, so a parameter renamed by the other framework
+fails here instead of training from partly random weights. `salt` keeps
+this run apart from one with the same configuration that started from
+NNx's own initial weights; the manifest records the file's SHA-256 in
+`runs/<id>/provenance.json` (see [Concepts](concepts.md)).

@@ -351,3 +351,12 @@ def test_the_probability_tolerances_are_one_constant():
     assert PROBABILITY_TOLERANCE is _probability.SUM_TOLERANCE
     assert offline_distillation.PROBABILITY_TOLERANCE is _probability.SUM_TOLERANCE
     assert _probability.SUM_TOLERANCE == 1e-6
+
+
+def test_boolean_results_with_different_given_false_differ():
+    d = Boolean("Q?").digest()
+    a = BooleanResult(d, 0.7, given_p_false=0.3000005)
+    b = BooleanResult(d, 0.7, given_p_false=0.3)
+    c = BooleanResult(d, 0.7)
+    assert a != b and a != c
+    assert len({a, b, c}) == 3

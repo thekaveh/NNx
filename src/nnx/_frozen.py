@@ -5,7 +5,7 @@ standard library only."""
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from typing import Generic, Optional, TypeVar
+from typing import Any, Generic, Optional, TypeVar
 
 _V = TypeVar("_V")
 
@@ -60,3 +60,15 @@ class FrozenMapping(Mapping[str, _V], Generic[_V]):
 
     def __reduce__(self):
         return (FrozenMapping, (self._items,))
+
+
+def thaw_json(value: Any) -> Any:
+    """The plain JSON form of a frozen JSON-like value: every mapping as a
+    ``dict`` and every tuple as a ``list``, at every depth; anything else as
+    it is. Shared by ``_config._thaw_config``, ``provenance._thaw`` and
+    ``transforms._plain``."""
+    if isinstance(value, Mapping):
+        return {key: thaw_json(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [thaw_json(item) for item in value]
+    return value

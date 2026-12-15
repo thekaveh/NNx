@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/thekaveh/NNx/main/schemas/abstention-policy.v1.schema.json",
+  "title": "NNx abstention policy (nnx.abstention/1, artifact policy)",
+  "description": "Written by nnx.abstention.AbstentionPolicy.save and to_json. Read by AbstentionPolicy.load, from_json and from_state. The policy id is \"sha256:\" followed by the SHA-256 of the canonical JSON of this object (keys sorted, separators \",\" and \":\", non-ASCII characters as UTF-8, numbers as Python's repr). A row is accepted when its float64 score is at or above threshold: the top probability (max_probability) or the gap between the top two (margin). A set_size policy reads conformal prediction sets instead: a row is accepted when its set holds at most threshold labels, an integer from 1 to one less than the number of labels (readers check the upper bound, which depends on labels), and conformal_id names the ConformalSets whose sets it reads; the other kinds carry no conformal_id.",
+  "type": "object",
+  "required": ["format", "artifact", "kind", "threshold", "labels", "model_id", "tuning_split_id", "input_field", "calibrator_id"],
+  "additionalProperties": false,
+  "properties": {
+    "format": {"const": "nnx.abstention/1"},
+    "artifact": {"const": "policy"},
+    "kind": {"enum": ["max_probability", "margin", "set_size"]},
+    "threshold": {"type": "number"},
+    "labels": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "minItems": 2,
+      "uniqueItems": true
+    },
+    "model_id": {"type": "string", "minLength": 1},
+    "tuning_split_id": {"type": "string", "minLength": 1},
+    "input_field": {"enum": ["probabilities", "calibrated_probabilities"]},
+    "calibrator_id": {"type": ["string", "null"], "minLength": 1},
+    "conformal_id": {"type": "string", "minLength": 1}
+  },
+  "allOf": [
+    {
+      "if": {"required": ["input_field"], "properties": {"input_field": {"const": "calibrated_probabilities"}}},
+      "then": {"properties": {"calibrator_id": {"type": "string"}}},
+      "else": {"properties": {"calibrator_id": {"type": "null"}}}
+    },
+    {
+      "if": {"required": ["kind"], "properties": {"kind": {"const": "set_size"}}},
+      "then": {"required": ["conformal_id"], "properties": {"threshold": {"type": "integer", "minimum": 1}}},
+      "else": {"properties": {"threshold": {"minimum": 0, "maximum": 1}, "conformal_id": false}}
+    }
+  ]
+}

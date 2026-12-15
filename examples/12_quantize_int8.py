@@ -28,8 +28,8 @@ the real-world tradeoff is task-dependent.
 
 Requires the ``quantize`` extra (for ``torchao``) and the ``onnx`` extra
 (the step-5 sanity check calls ``NNModel.to_onnx`` on the quantized
-model — the legacy TorchScript exporter still needs the ``onnx`` PyPI
-package, even though the ``quantize`` extra alone covers steps 1-4):
+model, which needs the ``onnx`` extra even though the ``quantize`` extra
+alone covers steps 1-4):
 
     pip install 'thekaveh-nnx[quantize,onnx]'
 
@@ -283,7 +283,7 @@ def main():
         size = os.path.getsize(onnx_path)
         # Structural only: the file was written, but no runtime executed it, so no
         # parity is claimed. Executed conformance covers only the FP32
-        # feed-forward profiles in nnx.export_conformance (docs/export-conformance.md).
+        # profiles in nnx.export_conformance (docs/export-conformance.md).
         print(f"wrote {onnx_path} ({size} bytes) — structural only: exported, not executed (no parity claimed)")
 
 

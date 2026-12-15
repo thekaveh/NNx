@@ -3,8 +3,10 @@
 NNx ships first-class interop with the HuggingFace ecosystem:
 
 1. **safetensors** as an opt-in checkpoint format on `NNCheckpoint` —
-   safe (no arbitrary-code unpickling), mmap-friendly, and readable by
-   ComfyUI / vLLM / AutoGPTQ / `transformers` tools.
+safe (no arbitrary-code unpickling), mmap-friendly, and readable by
+any safetensors reader. The tensors keep NNx's own parameter names and
+NNx's `config.json` has no `architectures` field, so loading the file as
+a model in vLLM or `transformers` is not supported today.
 2. **`PyTorchModelHubMixin`** on `NNModel` — free `save_pretrained` /
    `push_to_hub` / `from_pretrained` for distributing models via the
    Hub.
@@ -33,8 +35,8 @@ Use safetensors when **any** of the following is true:
   outside your machine. Pickle checkpoints can execute arbitrary code
   on load (see the security note on `NNCheckpoint.from_file`);
   safetensors cannot.
-- You need to load weights into a non-Python tool (ComfyUI, vLLM,
-  AutoGPTQ, `transformers`-aware loaders).
+- You need to read the tensors outside NNx, or outside Python, with a
+safetensors reader.
 - You care about mmap-based zero-copy loads — safetensors files are
   laid out so the underlying tensors can be mapped directly from disk.
 
@@ -309,3 +311,35 @@ See [Concepts §22](concepts.md#22-run-bundles-nnxbundles) and
   takes `(net_params, params)` keyword args at `__init__`. It also takes
   the keyword-only `module=` / `batch_adapter=` for your own modules. The
   mixin is purely additive. Existing code keeps working unchanged.
+
+## 5. Export a TransformerNN as a Hugging Face Llama checkpoint
+
+`nnx.interop.write_hf_llama` writes a `TransformerNN` and its tokenizer as a
+`transformers.LlamaForCausalLM` directory: `config.json` (with
+`"architectures": ["LlamaForCausalLM"]`), `model.safetensors`,
+`tokenizer.json`, `tokenizer_config.json` and `generation_config.json`.
+It needs the `hub` extra.
+
+```python
+from nnx.interop import write_hf_llama
+
+write_hf_llama(net, tokenizer, "out/llama-hf", dtype="bfloat16")
+# or, from a GenerativeNNModel with a tokenizer:
+model.to_hf_llama("out/llama-hf")
+```
+
+NNx rotates consecutive channel pairs of each attention head; Hugging Face's
+Llama rotates the two halves of the head. The export reorders each head's
+query and key rows so `transformers` computes the same logits; the tests
+check this within 1e-4.
+
+- The export refuses what `write_gguf` refuses (a PEFT adapter, an unbaked
+  prune mask, a legacy weight-norm hook, state the tensor map does not read),
+  and any `NNTransformerParams` option it cannot express.
+- `num_key_value_heads` is `n_kv_heads` for a grouped-query network (`NNTransformerParams(n_kv_heads=k)`)
+  and `num_attention_heads` otherwise.
+- Only `tokenizer.json` carries the tokenizer. NNx's `train_bpe` tokenizer
+  splits on whitespace, not GPT-2 bytes, so other runtimes that rebuild a
+  tokenizer from the vocabulary alone can tokenize text differently; feed
+  them token ids.
+- Loading the directory in vLLM, SGLang or MLX-LM is not tested here.

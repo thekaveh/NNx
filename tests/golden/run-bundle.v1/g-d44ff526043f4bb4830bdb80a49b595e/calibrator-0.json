@@ -1,0 +1,21 @@
+{
+  "fit": {
+    "config": {},
+    "result": {}
+  },
+  "format": "nnx.calibration/1",
+  "kind": "temperature",
+  "labels": [
+    "caf\u00e9",
+    "\u65e5\u672c",
+    "plain"
+  ],
+  "model_id": "sha256:713917d58a9235ffc8de1d66ddb13366f12e51ae8ae1837745e25853ea696685",
+  "split": {
+    "calibration": "calibration",
+    "disjointness": "unverified",
+    "test": null,
+    "train": null
+  },
+  "temperature": 1.5
+}

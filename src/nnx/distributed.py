@@ -63,9 +63,12 @@ library must get right on top:
 Exactness holds for deterministic forwards: batch normalization (running
 statistics per rank) is refused, and stochastic layers such as dropout draw
 each rank's own stream, so they match a single process only in
-distribution. Global records cost one gather of every batch's outputs and
-targets per step, and validation gathers every scored output once — sized
-for supervised models, not for huge vocabularies.
+distribution. Global records cost one gather per step: of each rank's
+confusion counts for a categorical task or a task-free CrossEntropyLoss /
+NLLLoss model without ``extra_metrics`` or output-based training metrics,
+and of every batch's outputs and targets otherwise. Validation gathers every
+scored output once. The outputs gathers suit supervised models, not huge
+vocabularies.
 
 Scope: one node, FP32, the default train and validation steps, one
 optimizer, a fixed topology without batch normalization, map-style datasets. Out: multi-node or elastic

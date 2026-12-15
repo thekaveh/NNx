@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import contextlib
-import errno
 import hashlib
 import json
 import os
@@ -21,11 +20,7 @@ import numpy as np
 import torch
 from filelock import FileLock
 
-try:
-    import fcntl
-except ImportError:  # Windows
-    fcntl = None  # type: ignore[assignment]
-
+from ... import _atomic_io
 from ..._artifacts import file_sha256
 from ..._optional import require
 from ...monitors import MonitorRecord
@@ -225,48 +220,17 @@ def _tensor_state_dict(state: Any, *, operation: str) -> dict[str, torch.Tensor]
     return {key: value.detach().contiguous().clone() for key, value in state.items()}
 
 
-# A flush the filesystem or descriptor does not support (FIX-030): tolerated.
-# Anything else (EIO, ENOSPC, EDQUOT, ...) is a failed write and propagates.
-_UNSUPPORTED_FLUSH = frozenset(
-    code
-    for code in (errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", None), errno.EINVAL, errno.ENOTTY, errno.EBADF)
-    if code is not None
-)
+# Moved to nnx._atomic_io (FEAT-071). The old names stay importable and forward through the module
+# attribute, so patching nnx._atomic_io.full_fsync intercepts every caller.
+_UNSUPPORTED_FLUSH = _atomic_io.UNSUPPORTED_FLUSH
 
 
 def _full_fsync(fd: int) -> None:
-    """Flush ``fd`` to stable storage (FIX-030): ``fcntl(fd, F_FULLFSYNC)``
-    where the platform has it — on macOS ``fsync`` only reaches the drive's
-    cache, which a power loss can drop — else ``os.fsync``. A filesystem that
-    does not support ``F_FULLFSYNC`` falls back to ``os.fsync``, and one that
-    supports neither does not fail the save; a real I/O error (``EIO``,
-    ``ENOSPC``, ...) is raised, so a save never reports success over it."""
-    full = getattr(fcntl, "F_FULLFSYNC", None)
-    if fcntl is not None and full is not None:
-        try:
-            fcntl.fcntl(fd, full)
-            return
-        except OSError as error:
-            if error.errno not in _UNSUPPORTED_FLUSH:
-                raise
-    try:
-        os.fsync(fd)
-    except OSError as error:
-        if error.errno not in _UNSUPPORTED_FLUSH:
-            raise
+    _atomic_io.full_fsync(fd)
 
 
 def _fsync_directory(path: str) -> None:
-    """Persist a rename: flush the directory (a no-op where unsupported —
-    on Windows a directory cannot be opened); a real I/O error raises."""
-    try:
-        fd = os.open(path, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        _full_fsync(fd)
-    finally:
-        os.close(fd)
+    _atomic_io.fsync_directory(path)
 
 
 class _HashingWriter:
@@ -336,9 +300,29 @@ def _atomic_torch_save(obj, path: str, *, durable: bool = True) -> str:
                 raise
             handle.flush()
             if durable:
-                _full_fsync(handle.fileno())
+                _atomic_io.full_fsync(handle.fileno())
         os.replace(tmp, path)
         return writer.hexdigest()
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def _publish_alias(source: str, path: str, obj) -> None:
+    """Publish ``path`` as a hard link to the file ``source`` (FIX-165), so
+    the bytes are written once; where the filesystem refuses hard links,
+    write ``obj`` to ``path`` again without flushing it (a compatibility
+    copy nothing resumes from). Either way ``path`` is replaced atomically."""
+    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", dir=os.path.dirname(os.path.abspath(path)))
+    os.close(fd)
+    os.remove(tmp)
+    try:
+        os.link(source, tmp)
+    except OSError:
+        _atomic_torch_save(obj, path, durable=False)
+        return
+    try:
+        os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
@@ -384,16 +368,7 @@ def _read_manifest(checkpoint_path: str) -> Optional[dict[str, Any]]:
 
 def _write_manifest(checkpoint_path: str, manifest: dict[str, Any], *, staged: bool = False) -> None:
     path = _staged_manifest_path(checkpoint_path) if staged else _manifest_path(checkpoint_path)
-    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", dir=os.path.dirname(os.path.abspath(path)))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(manifest, handle, sort_keys=True, indent=1)
-            handle.flush()
-            _full_fsync(handle.fileno())
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+    _atomic_io.atomic_write_text(path, json.dumps(manifest, sort_keys=True, indent=1), full_flush=True)
 
 
 @contextlib.contextmanager
@@ -444,7 +419,7 @@ def _publish(checkpoint_path: str, written: str, manifest: dict[str, Any]) -> No
         _write_manifest(checkpoint_path, manifest)
         with contextlib.suppress(FileNotFoundError):
             os.remove(_staged_manifest_path(checkpoint_path))
-    _fsync_directory(os.path.dirname(checkpoint_path))
+    _atomic_io.fsync_directory(os.path.dirname(checkpoint_path))
 
 
 def _manifest_problem(directory: str, checkpoint_name: str, manifest: Mapping[str, Any]) -> Optional[str]:
@@ -554,6 +529,55 @@ def _idp_from_nested_state(state: dict) -> NNIterationDataPoint:
     )
 
 
+@dataclass(frozen=True)
+class _TrainingStateParts:
+    """A fit's optimizers and schedulers for one checkpoint, keyed by optimizer
+    name: ``""`` for NNModel.train's one optimizer, a Trainer's names
+    otherwise (SMELL-10). :meth:`save_keywords` gives the
+    :meth:`NNCheckpoint.save` keywords of the on-disk sidecar format."""
+
+    optimizers: Mapping[str, Any]
+    schedulers: Mapping[str, Any]
+    optimizer_types: Mapping[str, Any]
+    scheduler_types: Mapping[str, Any]
+    topologies: Mapping[str, Any]
+    factories: Mapping[str, Any]
+    optimizer_configs: Optional[Mapping[str, Any]] = None
+    scheduler_configs: Optional[Mapping[str, Any]] = None
+
+    @property
+    def single(self) -> bool:
+        """NNModel.train's one unnamed optimizer (key ``""``)."""
+        return set(self.optimizers) == {""}
+
+    def save_keywords(self) -> dict[str, Any]:
+        """The singular ``optimizer_*`` / ``scheduler_*`` keywords for one
+        unnamed optimizer, the name-keyed plural ones otherwise."""
+        if self.single:
+            optimizer_configs = self.optimizer_configs or {}
+            scheduler_configs = self.scheduler_configs or {}
+            return {
+                "optimizer_state": self.optimizers[""],
+                "scheduler_state": self.schedulers[""],
+                "optimizer_type": self.optimizer_types[""],
+                "scheduler_type": self.scheduler_types[""],
+                "optimizer_topology": self.topologies[""],
+                "optimizer_factory": self.factories[""],
+                "optimizer_config": optimizer_configs.get(""),
+                "scheduler_config": scheduler_configs.get(""),
+            }
+        return {
+            "optimizers_state": dict(self.optimizers),
+            "optimizer_types": dict(self.optimizer_types),
+            "optimizer_topologies": dict(self.topologies),
+            "optimizer_factories": dict(self.factories),
+            "optimizer_configs": None if self.optimizer_configs is None else dict(self.optimizer_configs),
+            "scheduler_configs": None if self.scheduler_configs is None else dict(self.scheduler_configs),
+            "schedulers_state": dict(self.schedulers),
+            "scheduler_types": dict(self.scheduler_types),
+        }
+
+
 @dataclass(frozen=True, kw_only=True, slots=True)
 class NNCheckpoint:
     """Model state plus the recipes needed to rebuild its module topology.
@@ -605,7 +629,7 @@ class NNCheckpoint:
                   ``longdouble`` or ``timedelta64``, an arbitrary object)
                   raises ``TypeError`` naming its type before any file is
                   written. Safe to mmap, readable by
-                  ComfyUI/vLLM/AutoGPTQ/HF tools, and proof against
+                  any safetensors reader, and proof against
                   arbitrary-code-execution on load. Requires the
                   ``thekaveh-nnx[hub]`` extra. Portable, so a runtime-only
                   module (``reconstructible=False``) is rejected
@@ -703,7 +727,7 @@ class NNCheckpoint:
         try:
             save_file(tensors, tmp, metadata=metadata)
             with open(tmp, "rb+") as handle:  # durable before the rename, like the pickle path
-                _full_fsync(handle.fileno())
+                _atomic_io.full_fsync(handle.fileno())
             os.replace(tmp, path)
         finally:
             if os.path.exists(tmp):
@@ -771,7 +795,7 @@ class NNCheckpoint:
         ``run.yaml``.
 
         When `optimizer_state` is supplied, a generation-addressed sibling
-        file holds the training state, plus a fixed-name compatibility copy.
+        file holds the training state, plus a fixed-name compatibility alias (a hard link to it; a copy where the filesystem refuses hard links).
         This sidecar is used by NNModel.train when NNTrainParams'
         resume_from_run_id / resume_from_checkpoint name this checkpoint, to
         warm-resume with the prior optimizer momentum / Adam state.
@@ -786,7 +810,7 @@ class NNCheckpoint:
             os.makedirs(checkpoints_dir, exist_ok=True)
             # The new checkpoints/ entry is durable before the first point is
             # published there: the run's first LAST stays reachable (#552).
-            _fsync_directory(os.path.dirname(checkpoints_dir))
+            _atomic_io.fsync_directory(os.path.dirname(checkpoints_dir))
         sidecar_path = ckpt_path + ".opt.pt"
         with FileLock(ckpt_path + ".lock"):
             ordinal = _next_generation(ckpt_path)
@@ -873,8 +897,9 @@ class NNCheckpoint:
                     ),
                 }
                 _publish(ckpt_path, checkpoint_tmp, _manifest(ordinal, generation, completed, counters, files))
-                # the legacy alias: a resume reads the generation sidecar, so no flush (FIX-030)
-                _atomic_torch_save(training_state, sidecar_path, durable=False)
+                # the legacy alias: a hard link to the generation sidecar, so its bytes are written once (FIX-165);
+                # a resume reads the generation sidecar, so the alias is never flushed (FIX-030)
+                _publish_alias(generation_sidecar_path, sidecar_path, training_state)
                 for old_sidecar in _generation_sidecar_paths(ckpt_path):
                     if old_sidecar != generation_sidecar_path:
                         os.remove(old_sidecar)

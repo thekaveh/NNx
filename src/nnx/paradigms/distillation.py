@@ -32,6 +32,8 @@ back, so the teacher's modes are the same after the call as before it.
 
 from __future__ import annotations
 
+from typing import Union
+
 import torch
 import torch.nn.functional as F
 
@@ -113,6 +115,57 @@ def _freeze_teacher(net: torch.nn.Module, teacher: NNModel) -> None:
     the student. The student's training never touches a separate teacher;
     the freeze guards against accidental gradient flow."""
     freeze_apart(net, teacher.net, role="KD teacher", remedy=_TEACHER_REMEDY)
+
+
+def _kd_loss(
+    ctx: TrainStepContext,
+    m: NNModel,
+    Y: torch.Tensor,
+    student_logits: torch.Tensor,
+    teacher_logits: torch.Tensor,
+    *,
+    alpha: float,
+    temperature: float,
+    extra_loss: Union[float, torch.Tensor] = 0.0,
+    extra_trains: bool = False,
+    paradigm: str = "distillation",
+) -> NNEvaluationDataPoint:
+    """The shared tail of the KD step factories: the softened KL (weight
+    ``alpha``; none at ``alpha=0``), ``extra_loss`` (feature KD's
+    ``beta``-weighted MSE) and the hard term (weight ``1 - alpha``; none at
+    ``alpha=1``), scored through the task adapter when the model declares a
+    task; then the update and the record. ``extra_trains``: ``extra_loss``
+    gives something to learn from even when every target is masked (feature
+    KD with ``beta > 0``). ``paradigm`` names the step in its refusals."""
+    # KL(teacher || student) with both softened by T — the standard
+    # Hinton direction (see softened_kl for the F.kl_div contract).
+    # alpha=0 is plain supervised training: no soft term (a binary head has none).
+    soft_loss = softened_kl(student_logits, teacher_logits, temperature) if alpha > 0 else 0.0
+    adapter = m.task_adapter
+    if adapter is not None:
+        # A declared task scores the labels over its valid targets (#513), validated before any backward.
+        hard = task_term(adapter, m.loss_fn, student_logits, Y)
+        loss = alpha * soft_loss + extra_loss + ((1.0 - alpha) * hard.loss if alpha < 1 else 0.0)
+        assert isinstance(loss, torch.Tensor)
+        trains = alpha > 0 or extra_trains or hard.trains  # every target masked: nothing to learn from
+        loss_val = finalize_task_step(loss, ctx, trains=trains, paradigm=paradigm)
+        return task_record(adapter, [(1.0, hard)], loss=loss_val, extra_metrics=ctx.extra_metrics)
+    # alpha=1 is pure distillation: no hard term (an all-ignored batch would make it NaN).
+    hard_loss = m.loss_fn(_loss_input(m.loss_fn, student_logits), Y) if alpha < 1 else 0.0
+    loss = alpha * soft_loss + extra_loss + (1.0 - alpha) * hard_loss
+    assert isinstance(loss, torch.Tensor)  # 0 <= alpha <= 1: at least one term is a tensor
+    # Before the update: a refused batch changes nothing.
+    _check_scorable_target(m.loss_fn, Y, paradigm=paradigm.replace("_", " "))
+    loss_val = finalize_step(loss, ctx, paradigm=paradigm)
+    if alpha == 1:  # the labels are placeholders the loss never reads: no classification fields to score
+        return NNEvaluationDataPoint(loss=loss_val)
+    return _classification_edp_for_loss(
+        loss_fn=m.loss_fn,
+        target=Y,
+        prediction=predicted_labels(m.loss_fn, student_logits),
+        loss=loss_val,
+        extra_metrics=ctx.extra_metrics,
+    )
 
 
 def kd_train_step_factory(
@@ -200,37 +253,7 @@ def kd_train_step_factory(
             # student.device == teacher.device.
             teacher_logits = teacher._net_forward((X.to(teacher.device),), {}).to(m.device)
 
-        # KL(teacher || student) with both softened by T — the standard
-        # Hinton direction (see softened_kl for the F.kl_div contract).
-        # alpha=0 is plain supervised training: no soft term (a binary head has none).
-        soft_loss = softened_kl(student_logits, teacher_logits, temperature) if alpha > 0 else 0.0
-        adapter = m.task_adapter
-        if adapter is not None:
-            # A declared task scores the labels over its valid targets (#513), validated before any backward.
-            hard = task_term(adapter, m.loss_fn, student_logits, Y)
-            loss = alpha * soft_loss + (1.0 - alpha) * hard.loss if alpha < 1 else soft_loss
-            assert isinstance(loss, torch.Tensor)
-            trains = alpha > 0 or hard.trains  # every target masked at alpha=0: nothing to learn from
-            loss_val = finalize_task_step(loss, ctx, trains=trains, paradigm="distillation")
-            return task_record(adapter, [(1.0, hard)], loss=loss_val, extra_metrics=ctx.extra_metrics)
-        # alpha=1 is pure distillation: no hard term (an all-ignored batch would make it NaN).
-        hard_loss = m.loss_fn(_loss_input(m.loss_fn, student_logits), Y) if alpha < 1 else 0.0
-        loss = alpha * soft_loss + (1.0 - alpha) * hard_loss
-        assert isinstance(loss, torch.Tensor)  # 0 <= alpha <= 1: at least one term is a tensor
-        _check_scorable_target(
-            m.loss_fn, Y, paradigm="distillation"
-        )  # before the update: a refused batch changes nothing
-        loss_val = finalize_step(loss, ctx, paradigm="distillation")
-
-        if alpha == 1:  # the labels are placeholders the loss never reads: no classification fields to score
-            return NNEvaluationDataPoint(loss=loss_val)
-        return _classification_edp_for_loss(
-            loss_fn=m.loss_fn,
-            target=Y,
-            prediction=predicted_labels(m.loss_fn, student_logits),
-            loss=loss_val,
-            extra_metrics=ctx.extra_metrics,
-        )
+        return _kd_loss(ctx, m, Y, student_logits, teacher_logits, alpha=alpha, temperature=temperature)
 
     # finalize_step: full precision
     return full_precision_only(imperative_step(task_step(step, _KD_STEP_TASKS), paradigm="kd"))
@@ -398,30 +421,17 @@ def feature_kd_train_step_factory(
         # to how many pairs the user provided.
         feature_loss = feature_loss / len(auxiliary_layers)
 
-        # alpha=0 is plain supervised training: no soft term (a binary head has none).
-        soft_loss = softened_kl(student_logits, teacher_logits, temperature) if alpha > 0 else 0.0
-        adapter = m.task_adapter
-        if adapter is not None:
-            # As kd_train_step_factory: the labels over the task's valid targets (#513).
-            hard = task_term(adapter, m.loss_fn, student_logits, Y)
-            loss = alpha * soft_loss + beta * feature_loss + ((1.0 - alpha) * hard.loss if alpha < 1 else 0.0)
-            trains = alpha > 0 or beta > 0 or hard.trains  # all masked at alpha=0, beta=0: nothing to learn from
-            loss_val = finalize_task_step(loss, ctx, trains=trains, paradigm="feature_distillation")
-            return task_record(adapter, [(1.0, hard)], loss=loss_val, extra_metrics=ctx.extra_metrics)
-        # alpha=1 is pure distillation: no hard term (an all-ignored batch would make it NaN).
-        hard_loss = m.loss_fn(_loss_input(m.loss_fn, student_logits), Y) if alpha < 1 else 0.0
-        loss = alpha * soft_loss + beta * feature_loss + (1.0 - alpha) * hard_loss
-        _check_scorable_target(m.loss_fn, Y, paradigm="feature distillation")
-        loss_val = finalize_step(loss, ctx, paradigm="feature_distillation")
-
-        if alpha == 1:  # placeholder labels the loss never reads: no classification fields to score
-            return NNEvaluationDataPoint(loss=loss_val)
-        return _classification_edp_for_loss(
-            loss_fn=m.loss_fn,
-            target=Y,
-            prediction=predicted_labels(m.loss_fn, student_logits),
-            loss=loss_val,
-            extra_metrics=ctx.extra_metrics,
+        return _kd_loss(
+            ctx,
+            m,
+            Y,
+            student_logits,
+            teacher_logits,
+            alpha=alpha,
+            temperature=temperature,
+            extra_loss=beta * feature_loss,
+            extra_trains=beta > 0,
+            paradigm="feature_distillation",
         )
 
     # finalize_step: full precision

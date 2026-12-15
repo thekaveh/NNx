@@ -43,3 +43,13 @@ def test_a_loaded_runs_history_equals_the_trained_runs_bit_for_bit(tmp_path, mon
 
     loaded = NNRun.load(id=run.id)
     assert [_floats(idp.state()) for idp in loaded.idps] == trained
+
+
+def test_the_idps_frame_reader_returns_rows_and_column_names(tmp_path):
+    from nnx.nn.params.nn_run import _read_idps_frame
+
+    path = tmp_path / "idps.csv"
+    path.write_text("epoch_idx,train_edp.loss\n0,0.1\n1,0.30000000000000004\n", encoding="utf-8")
+    rows, columns = _read_idps_frame(str(path))
+    assert columns == ("epoch_idx", "train_edp.loss")
+    assert rows == [{"epoch_idx": 0, "train_edp.loss": 0.1}, {"epoch_idx": 1, "train_edp.loss": 0.30000000000000004}]

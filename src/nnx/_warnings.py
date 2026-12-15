@@ -49,3 +49,14 @@ def _warn_at_user_frame(
         # source from, and CPython raises while looking it up (before any
         # filter runs): warn without the source line rather than crash.
         warnings.warn_explicit(message, category, filename, lineno, module=module, registry=registry)
+
+
+def _warn_while_failing(message: str, category: type[Warning] = RuntimeWarning) -> None:
+    """Warn as :func:`_warn_at_user_frame` does while another error is already
+    propagating. If a warnings filter turns the warning into an exception
+    (``-W error``), that exception is dropped, so it never replaces the error
+    being raised (#507)."""
+    try:
+        _warn_at_user_frame(message, category)
+    except Exception:
+        pass

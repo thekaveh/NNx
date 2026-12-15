@@ -174,9 +174,14 @@ class DecisionProvider(Protocol):
     :class:`Capabilities` and answers one question for a batch of inputs
     with validated results, one per input."""
 
-    def capabilities(self) -> Capabilities: ...
+    def capabilities(self) -> Capabilities:
+        """What this provider declares it can answer (:class:`Capabilities`), checked before any model call or network
+        I/O."""
+        ...
 
-    def decide(self, question: Question, inputs: Any) -> list[DecisionResult]: ...
+    def decide(self, question: Question, inputs: Any) -> list[DecisionResult]:
+        """Answer ``question`` for every row of ``inputs``: one validated result per input, in input order."""
+        ...
 
 
 def _batch(inputs: Any) -> tuple[str, int]:
@@ -189,6 +194,18 @@ def _batch(inputs: Any) -> tuple[str, int]:
     raise UnsupportedCapability(
         f"a fixed-head provider reads tensor inputs (a tensor, an array or a tuple of them), got {type(inputs).__name__}"
     )
+
+
+def _input_modality(inputs: Any) -> Optional[str]:
+    """``"text"`` for a list of strings, ``"tensor"`` for a tensor or an
+    array, read from the first part of several inputs (a tuple), else
+    ``None``: unknown, the provider's to judge."""
+    first = inputs[0] if isinstance(inputs, tuple) and inputs else inputs
+    if isinstance(first, list) and first and all(isinstance(item, str) for item in first):
+        return "text"
+    if isinstance(first, np.ndarray) or (hasattr(first, "detach") and hasattr(first, "dtype")):
+        return "tensor"
+    return None
 
 
 def _refuse_hinge(loss_fn: Any) -> None:
@@ -398,6 +415,9 @@ class FixedHeadProvider:
                 )
 
     def capabilities(self) -> Capabilities:
+        """Boolean for a Bernoulli head, Choice (and Score when ``ordinal=True``) for a categorical one, over tensor
+        inputs, with the head's ``labels`` as the fixed label space and ``max_batch`` as given; training and export are
+        available (the wrapped ``NNModel`` trains and exports)."""
         if self._head == "bernoulli":
             primitives = frozenset({"boolean"})
         else:

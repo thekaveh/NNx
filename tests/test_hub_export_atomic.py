@@ -25,7 +25,7 @@ def test_failed_weights_write_leaves_no_partial_or_final_file(tmp_path, monkeypa
         model.save_pretrained(str(tmp_path))
     names = set(os.listdir(tmp_path))
     assert "model.safetensors" not in names
-    assert "model.safetensors.partial" not in names
+    assert not any(name.endswith(".partial") for name in names)
 
 
 def test_successful_save_leaves_only_the_final_files(tmp_path):

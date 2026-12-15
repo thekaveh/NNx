@@ -51,15 +51,17 @@ from .._scheduler_clock import (
     step_scheduler,
     uses_update_clock,
 )
-from .._update_engine import check_scaler_ownership, warn_unowned_trainables
+from .._update_engine import UpdateEvent, check_scaler_ownership, warn_unowned_trainables
 from .._warnings import _warn_at_user_frame
 from ..components import ComponentRegistry
 from ..history import HistoryJournal, _check_history, _dispatch_epoch_end, _training_history
 from ..monitors import MonitorRecord, MonitorSpec, MonitorTracker, _TrainEpochSummary
 from ..nn.enum.checkpoints import Checkpoints
+from ..nn.enum.optims import uses_fused
 from ..nn.nn_model import (
     _TRAINER_VALIDATION_SCORING,
     CallbackLike,
+    EvalStepFn,
     NNModel,
     _batch_sample_count,
     _CallbackContext,
@@ -69,8 +71,10 @@ from ..nn.nn_model import (
     _check_scaler_hook,
     _close_epoch_records,
     _default_validation,
+    _dispatch_batch_end,
     _dispatch_update,
     _enumerate_with_last,
+    _eval_step_validation,
     _monitored_plateau,
     _monitoring_preflight,
     _objective_engine,
@@ -92,7 +96,7 @@ from ..nn.params.nn_iteration_data_point import NNIterationDataPoint
 from ..nn.params.nn_run import NNRun, _print_run_saved
 from ..nn.params.nn_scheduler_params import NNSchedulerParams
 from ..nn.params.nn_train_params import NNTrainParams
-from ..objectives import _check_objective_run, _check_update_owner
+from ..objectives import _check_objective_run, _check_update_owner, _objective_identity
 from ..precision import (
     EVALUATE,
     PREDICT,
@@ -278,21 +282,21 @@ def _step_schedulers(scheds, val_edp, train_edp, *, epoch_idx: int, record: Opti
             step_scheduler(sched)
 
 
-def _refuse_update_listeners(ctx: Any) -> None:
-    """Update-boundary listeners and ``ctx.stop_at_update`` are an
-    NNModel.train feature; under Trainer.train they would silently never
-    fire. Checked after each callback dispatch, so a late registration is
-    refused too."""
+def _refuse_update_stop(ctx: Any) -> None:
+    """``ctx.stop_at_update`` is an NNModel.train feature: under Trainer.train it
+    would silently never stop. Checked after each callback dispatch and
+    update, so a late request is refused too."""
     if ctx.stop_at_update:
         raise ValueError(
             "a callback set ctx.stop_at_update, which Trainer.train does not deliver: Trainer has no "
             "update-boundary stop; set ctx.should_stop in on_epoch_end, or train with NNModel.train"
         )
-    if ctx.update_listeners:
-        raise ValueError(
-            "a callback registered ctx.update_listeners, which Trainer.train does not deliver: use "
-            "Callback.on_optimizer_update, or train with NNModel.train"
-        )
+
+
+def _call_update_listeners(ctx: Any) -> None:
+    """Tell ``ctx.update_listeners`` of one committed update (FEAT-153)."""
+    for listener in list(ctx.update_listeners):
+        listener(ctx)
 
 
 class Trainer:
@@ -323,6 +327,7 @@ class Trainer:
         objective: Optional[Callable[[Any], Any]] = None,
         provenance: Optional[ExperimentManifest] = None,
         history: Optional[HistoryJournal] = None,
+        eval_step_fn: Optional[EvalStepFn] = None,
     ) -> NNRun:
         """Run the multi-optimizer training loop and return the resulting NNRun.
 
@@ -366,6 +371,10 @@ class Trainer:
             components: extra checkpointable components;
                 callbacks and a step function that implement
                 :class:`~nnx.StatefulComponent` register automatically.
+
+            eval_step_fn: optional once-per-epoch validation override that receives the complete validation
+                loader, as NNModel.train's: called as ``eval_step_fn(EvalStepContext(...))`` under no-grad in
+                eval mode, each module's training mode restored after.
 
         Returns:
             NNRun with per-iteration idps, persisted under runs/<run.id>/
@@ -460,9 +469,9 @@ class Trainer:
         precision = _trainer_precision(self.model, objective)
 
         if params.seed is not None:
-            from ..seeding import set_seed
+            from ..seeding import _set_seed
 
-            set_seed(params.seed)
+            _set_seed(params.seed, determinism=params.determinism)
 
         # `strict_param_groups=True` is the multi-optim contract: each
         # optimizer owns only the parameters its specs explicitly match,
@@ -502,17 +511,17 @@ class Trainer:
             monitor=params.monitor,
             callbacks=callbacks,
             default_train_step=False,
-            default_eval_step=True,
+            default_eval_step=eval_step_fn is None,
             has_val_loader=params.val_loader is not None,
             owner="NNTrainerParams",
         )
         if params.val_loader is not None:
             from ..link_tasks import _link_eval_preflight
 
-            # Validation runs the default evaluate path, which refuses every
-            # batch of a link predictor: refused here, not after the first
-            # epoch (#548).
-            _link_eval_preflight(self.model, params.val_loader, None, trainer=True)
+            # Without eval_step_fn, validation runs the default evaluate path, which refuses
+            # every batch of a link predictor; a link task's evaluator is checked as NNModel.train
+            # checks it. Refused here, not after the first epoch (#548).
+            _link_eval_preflight(self.model, params.val_loader, eval_step_fn, trainer=eval_step_fn is None)
 
         optimizers = {
             name: build_optimizer(self.model.net, opt_params, strict_param_groups=True)
@@ -548,6 +557,7 @@ class Trainer:
             net=self.model.net_params,
             salt=salt,
             transforms=_recipe_transforms(self.model._topology_transforms),  # FEAT-016
+            objective=None if objective is None else _objective_identity(objective),  # FIX-161
         )
         with run.writable_lease(overwrite=params.overwrite_existing):
             return _with_attempt(
@@ -566,6 +576,7 @@ class Trainer:
                     history=history,
                     precision=precision,
                     scaler=scaler,
+                    eval_step_fn=eval_step_fn,
                 ),
             )
 
@@ -583,6 +594,7 @@ class Trainer:
         history: Optional[HistoryJournal] = None,
         precision: ResolvedPrecision,
         scaler: Optional[Any],
+        eval_step_fn: Optional[EvalStepFn] = None,
     ) -> NNRun:
         """Execute a validated multi-optimizer training session."""
         assert params.train_loader is not None
@@ -596,7 +608,7 @@ class Trainer:
         # a step function's updates are its own, so budgets are explicit.
         planned = planned_updates(train_loader, objective_window, params.n_epochs) if objective is not None else None
         scheduler_params = {name: params.schedulers.get(name, _DEFAULT_SCHEDULER_PARAMS) for name in optimizers}
-        _check_resume_horizons(params, scheduler_params, named=True)  # before any schedule refuses its own way
+        _check_resume_horizons(params, scheduler_params)  # before any schedule refuses its own way
         schedulers = {
             name: _monitored_plateau(
                 _build_scheduler(
@@ -639,13 +651,16 @@ class Trainer:
 
         # nnx.distributed.writer_only(...) outside DDP: simply built (FEAT-030).
         normalized_callbacks = NNModel._normalize_callbacks(_writer_owned_callbacks(callbacks))
+        from ..nn.callbacks import _hooks_batches
+
+        batch_hooked = any(_hooks_batches(cb) for cb in normalized_callbacks)
         summarize = (
             bool(params.metrics)
             or monitor is not None
             or any(isinstance(getattr(cb, "monitor", None), MonitorSpec) for cb in normalized_callbacks)
         )
         registry = ComponentRegistry.discover(
-            normalized_callbacks, trainer_step_fn, objective, explicit=list(components or [])
+            normalized_callbacks, trainer_step_fn, eval_step_fn, objective, explicit=list(components or [])
         )
         if tracker is not None:
             registry.register(tracker)  # its best continues across a stateful resume
@@ -671,7 +686,6 @@ class Trainer:
             schedulers=schedulers,
             factories=optimizer_factories,
             hyperparameters=hyperparameters,
-            named=True,
         )
         # #507/#536: from the restore until the first committed update a
         # failure hands the caller's model and RNG back, once (the resume's
@@ -705,11 +719,15 @@ class Trainer:
             # or ctx.trainer for the multi-optim view.
             ctx.optimizers = optimizers
             ctx.trainer = self
+            from ..optimizers import _OptimizerModes
+
+            optimizer_modes = _OptimizerModes(optimizers.values())
             if engine is not None:
 
                 def _dispatch_and_refuse(event: Any) -> None:
                     _dispatch_update(normalized_callbacks, ctx, event)
-                    _refuse_update_listeners(ctx)  # a stop or listener set at an update is refused there
+                    _call_update_listeners(ctx)
+                    _refuse_update_stop(ctx)  # a stop set at an update is refused there
 
                 engine.listeners.append(_dispatch_and_refuse)
                 # After the callbacks, which see the learning rate the update was
@@ -719,15 +737,35 @@ class Trainer:
                 )
                 ctx.update_count = engine.commits
 
+            # FEAT-153: a step function's reported updates reach the callbacks
+            # and update listeners too, counted per optimizer name.
+            reported = dict.fromkeys(optimizers, 0)
+            window_starts = dict.fromkeys(optimizers, 0)
+            where = {"epoch": 0, "batch": 0}
+
             def report_update(name: str) -> None:
                 if name not in optimizers:
                     raise ValueError(
                         f"report_update({name!r}): no optimizer of that name; this Trainer has {sorted(optimizers)}"
                     )
                 resume_window.close()  # an update NNx sees: a resume's rollback window ends (#507)
+                reported[name] += 1
+                event = UpdateEvent(
+                    optimizer=name,
+                    update_idx=reported[name],
+                    epoch_idx=where["epoch"],
+                    batch_idx=where["batch"],
+                    microbatches=where["batch"] - window_starts[name] + 1,
+                    losses={},
+                    loss=None,
+                )
+                window_starts[name] = where["batch"] + 1
+                _dispatch_update(normalized_callbacks, ctx, event)  # before the clock steps the schedule
                 clock = clocks.get(name)
                 if clock is not None:
                     clock.committed()
+                _call_update_listeners(ctx)
+                _refuse_update_stop(ctx)
 
             records = _training_history(run, history)  # FEAT-036: eager list or bounded journal
             ctx.history_retention = history.retention if history is not None else None
@@ -743,16 +781,17 @@ class Trainer:
                 type=Checkpoints.BEST,
             )
 
-            Utils.print_table(
-                header=False,
-                title="Trainer Run Details...",
-                data=Utils.flatten_dict(data=run.state()),
-            )
+            if params.verbose:
+                Utils.print_table(
+                    header=False,
+                    title="Trainer Run Details...",
+                    data=Utils.flatten_dict(data=run.state()),
+                )
 
         idx_iter = 0
         with (
             torch.set_grad_enabled(True),
-            _training_bar(n_iter) as tqdm_bar,
+            _training_bar(n_iter, verbose=params.verbose) as tqdm_bar,
             _CallbackFinalizer(normalized_callbacks, ctx, window=resume_window) as callback_lifecycle,
             # Innermost: a failure before the first committed update (a refused
             # on_train_begin, the component restore, the first epoch's start,
@@ -760,7 +799,7 @@ class Trainer:
             resume_window,
         ):
             callback_lifecycle.start()
-            _refuse_update_listeners(ctx)
+            _refuse_update_stop(ctx)
             # FEAT-005: reset hooks have run once; restore the validated
             # component states (all-or-nothing) before the first resumed epoch.
             if resumed.component_plan is not None:
@@ -769,7 +808,12 @@ class Trainer:
             if engine is not None:
                 ctx.update_count = engine.commits  # continues after a stateful resume
                 resume_window.watch(engine)
-            run = run.with_resume_status(resume_status).with_precision(precision)
+            run = (
+                run.with_resume_status(resume_status)
+                .with_precision(precision)
+                .with_fused_optimizers({name: uses_fused(optimizer) for name, optimizer in optimizers.items()})
+                .with_determinism(None if params.seed is None else params.determinism)
+            )
             ctx.run = run
             if resumed.rng_state is not None:
                 # #538: the resumed session's hooks have run; its first epoch
@@ -788,7 +832,7 @@ class Trainer:
                 _set_loader_epoch(params.train_loader, idx_epoch)
                 for cb in normalized_callbacks:
                     cb.on_epoch_begin(ctx)
-                _refuse_update_listeners(ctx)
+                _refuse_update_stop(ctx)
                 warn_unowned_trainables(self.model.net, optimizers.values(), unowned_warned)
 
                 records.begin_epoch()
@@ -806,6 +850,7 @@ class Trainer:
                     if engine is not None
                     else ((idx, batch, False) for idx, batch in enumerate(params.train_loader))
                 )
+                optimizer_modes.train()  # FEAT-156: train at the training weights
                 for idx_batch, batch, is_last_batch in batches:
                     # The rate this batch trains with, for an update clock
                     # NNx steps (read before the step, which may step it).
@@ -839,6 +884,9 @@ class Trainer:
                             epoch_idx=idx_epoch,
                             report_update=report_update,
                         )
+                        if idx_batch == 0:
+                            window_starts.update(dict.fromkeys(window_starts, 0))
+                        where["epoch"], where["batch"] = idx_epoch, idx_batch
                         train_edp = trainer_step_fn(step_ctx)
                         # #507: a custom step may never report an update, so its
                         # first return closes the window; an objective's closes
@@ -859,15 +907,21 @@ class Trainer:
                             update_count=engine.commits if engine is not None else None,
                         )
                     )
+                    if batch_hooked:
+                        _dispatch_batch_end(normalized_callbacks, ctx, idx_batch, train_edp, None)
+                        _refuse_update_stop(ctx)  # Trainer has no update-boundary stop
                     idx_iter += 1
                     tqdm_bar.update(1)
 
+                optimizer_modes.eval()  # FEAT-156: validate, call back and checkpoint at the evaluation weights
                 _require_epoch_batches(records, idx_epoch)
                 # #541: as NNModel.train, a tensor learning rate's copies are
                 # read back as floats once, before the callbacks and the commit.
                 records.settle_lrs()
 
-                if validate:
+                if validate and eval_step_fn is not None:
+                    val_edp = _eval_step_validation(self.model, params, eval_step_fn, idx_epoch)
+                elif validate:
                     assert params.val_loader is not None
                     val_edp = _default_validation(self.model, params, _TRAINER_VALIDATION_SCORING)
                 else:
@@ -907,7 +961,7 @@ class Trainer:
                 # ctx.idps: the running list, or the journal's window (the whole
                 # history, read back, for a callback declaring history_access="full").
                 _dispatch_epoch_end(normalized_callbacks, ctx, records)
-                _refuse_update_listeners(ctx)
+                _refuse_update_stop(ctx)
 
                 # NNModel.train's epoch commit (#536): history, then LAST (the
                 # commit marker), phase / BEST and the deferred writes; the
@@ -963,5 +1017,6 @@ class Trainer:
             )
 
         saved = records.finish(run)
-        _print_run_saved(run.id)
+        if params.verbose:
+            _print_run_saved(run.id)
         return saved

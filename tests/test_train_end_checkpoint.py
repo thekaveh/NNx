@@ -350,7 +350,7 @@ def test_epoch_text_save_failure_keeps_committed_history(tmp_path, monkeypatch):
     temp, and keeps the LAST-bounded history of committed epochs loadable."""
     import os
 
-    import nnx.nn.params.nn_run as nn_run
+    import nnx._atomic_io as atomic_io
     from nnx.nn.params.nn_run import NNRun
 
     monkeypatch.chdir(tmp_path)
@@ -359,17 +359,17 @@ def test_epoch_text_save_failure_keeps_committed_history(tmp_path, monkeypatch):
         pass
 
     boom = Boom("idps.csv write failed")
-    real_write = nn_run._atomic_write_text
+    real_write = atomic_io.atomic_write_text
     calls = {"idps": 0}
 
-    def flaky_write(path, content):
+    def flaky_write(path, content, **kwargs):
         if os.path.basename(path) == "idps.csv":
             calls["idps"] += 1
             if calls["idps"] == 2:  # the second epoch's history save
                 raise boom
-        return real_write(path, content)
+        return real_write(path, content, **kwargs)
 
-    monkeypatch.setattr(nn_run, "_atomic_write_text", flaky_write)
+    monkeypatch.setattr(atomic_io, "atomic_write_text", flaky_write)
 
     events: list[str] = []
     captured: dict = {}

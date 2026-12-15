@@ -17,12 +17,15 @@ training is out of scope.
 | Symbol | Notes |
 |---|---|
 | `nnx.Nets.TRANSFORMER` | Enum variant; dispatches to `TransformerNN` via `NNModelParams.net`. |
-| `nnx.TransformerNN` | `nn.Module` — decoder-only stack: token embed + N blocks + final RMSNorm + tied LM head. |
-| `nnx.NNTransformerParams` | Frozen dataclass (subclass of `NNParams`) — `vocab_size`, `n_layers`, `n_heads`, `d_model`, `ffn_mult`, `max_seq_len`, `rope_base`, `tie_embeddings`, `attn_dropout`, `resid_dropout`. Every optional field omits itself from `state()` when at its default. Construction validates the integer counts and head width; see the rules in [§3](#3-quickstart). |
+| `nnx.TransformerNN` | `nn.Module` — decoder-only stack: token embed + N blocks + final RMSNorm (or DyT) + tied LM head. |
+| `nnx.StaticKVCache` | Preallocated KV cache: `StaticKVCache(capacity)` passed as `past_kvs` to `TransformerNN.forward_with_cache` is written in place; `.length`, `.reset()`. `generate`, `generate_ids` and `sample` use one for a built-in `TransformerNN`. |
+| `nnx.NNTransformerParams` | Frozen dataclass (subclass of `NNParams`) — `vocab_size`, `n_layers`, `n_heads`, `d_model`, `ffn_mult`, `max_seq_len`, `rope_base`, `tie_embeddings`, `attn_dropout`, `resid_dropout`, `causal`, `qk_norm`, `attn_gate`, `n_kv_heads`, `norm`, `activation_checkpointing`. Every optional field omits itself from `state()` when at its default. Construction validates the integer counts and head width; see the rules in [§3](#3-quickstart). |
 | `nnx.NNTokenizerParams` | Wraps `tokenizers.Tokenizer`; `state()` returns `{"path": "<tokenizer.json>"}`. Available when `thekaveh-nnx[lm]` is installed. |
 | `nnx.train_bpe(...)` | Quick BPE training helper (Whitespace pre-tokenizer + BPE + BpeTrainer). |
-| `nnx.GenerativeNNModel` | `NNModel` subclass adding `generate(prompt, max_new_tokens, temperature, top_k, top_p, repetition_penalty, stop, seed, use_cache, logits_chain, on_token, logits_pipeline)`. |
-| `nnx.{TemperatureScaling, TopKFilter, TopPFilter, RepetitionPenalty, apply_chain}` | LogitsProcessor chain — same shape as HF transformers' `LogitsProcessorList`. |
+| `nnx.GenerativeNNModel` | `NNModel` subclass adding `generate(prompt, max_new_tokens, temperature, top_k, top_p, repetition_penalty, stop, seed, use_cache, logits_chain, on_token, logits_pipeline)`. Also `generate_ids(prompt_ids, ..., stop_token_ids) -> list[int]` on token ids, and a registered net with `forward_with_cache` (§4.7). `sample(prompts_ids, num_generations, ...) -> SampleBatch` decodes a batch (§4.8). |
+| `nnx.SampleBatch` | Frozen dataclass of tensors returned by `GenerativeNNModel.sample`: `prompt_ids`, `prompt_mask`, `completion_ids`, `completion_mask`, `logprobs`, `group_index`, `finished`; `.completions()` lists the generated ids. |
+| `nnx.{TemperatureScaling, TopKFilter, TopPFilter, RepetitionPenalty, apply_chain}` | LogitsProcessor chain — same shape as HF transformers' `LogitsProcessorList`. Each processes a `(rows, vocab)` batch; `token_history` is one `list[int]` for every row or a `(rows, T)` integer tensor with one history per row (negative entries are padding). |
+| `nnx.sample_next_tokens` | One token per row of `(rows, vocab)` logits with `sample_next_token`'s rules (greedy marker, argmax fallback) and one `torch.multinomial` call; one row gives `sample_next_token`'s token and random stream. |
 | `nnx.NNTransformerParamsBuilder` | Fluent variant-gated builder for `NNTransformerParams` — hides the dead parent-NNParams kwargs (`hidden_dims` / `activation` / `dropout_prob`); reach via `NNTransformerParams.builder()`. |
 | `nnx.LogitsChain` | Frozen-dataclass wrapper around `list[LogitsProcessor]` with `.apply(logits, token_history) -> Tensor`. Pass via `GenerativeNNModel.generate(logits_chain=...)`. |
 | `nnx.LogitsChainBuilder` | Fluent builder for `LogitsChain` — accepts processor calls in any order, sorts standard processors into NNx's canonical order at `.build()`. Reach via `LogitsChain.builder()`. |
@@ -240,6 +243,40 @@ Exceptions raised by the callback propagate to the caller; model training mode
 is still restored by `generate()`'s cleanup path. Decode accumulated IDs with
 the configured tokenizer when a text stream is required.
 
+### 4.7. Decode token ids and registered nets
+
+`generate_ids` runs the same loop as `generate` on token ids and returns the generated ids only. It needs no tokenizer. `stop_token_ids` ends generation right after one of those ids is emitted:
+
+```python
+ids = model.generate_ids([3, 7, 1, 9], max_new_tokens=32, top_k=20, seed=0, stop_token_ids=[2])
+```
+
+With the same seed and prompt ids, `generate_ids` emits the tokens that `generate(..., on_token=...)` reports.
+
+`GenerativeNNModel` also hosts a registered net (`NNModelParams(net=ModelSpec(...))`) when the module the factory builds has `forward_with_cache(tokens, past_kvs=None) -> (logits, cache)` and an integer `max_seq_len`. The loop passes the cache back unchanged and never looks inside it. A net without these members is refused at construction, naming the missing member. A runtime module (`NNModel(module=...)`) stays `NNModel`-only.
+
+### 4.8. Sample a batch of completions
+
+`sample` decodes several prompts, and several completions per prompt, in one batched forward pass per step, on the model's device:
+
+```python
+batch = model.sample(
+    [[3, 7, 1], [9, 4, 4, 2, 8]],
+    num_generations=4,
+    max_new_tokens=32,
+    temperature=0.8,
+    top_k=50,
+    stop_token_ids=[2],
+    seed=0,
+)
+batch.completion_ids   # (8, C) long; rows 0-3 answer prompt 0, rows 4-7 prompt 1
+batch.completion_mask  # (8, C) bool; True up to and including the stop id
+batch.logprobs         # (8, C) float32; log_softmax(logits / temperature) at each token
+batch.completions()    # list of generated id lists, padding dropped
+```
+
+Prompts of different lengths are left-padded with `pad_token_id` (default 0) and masked, so each row decodes as if alone. The window does not slide: the longest prompt plus `max_new_tokens` must fit `max_seq_len`. One seeded generator draws every row; with one prompt and `num_generations=1`, `sample` returns the ids `generate_ids` returns for the same seed. `logprobs` are taken before top-k and top-p, the definition TRL's GRPO trainer uses for its old log-probabilities.
+
 ## 5. Power-user decoding: `LogitsChain`
 
 Some decoding setups need custom logit processors, such as a logit-bias
@@ -332,7 +369,7 @@ offline.
       again.
     - The vocabulary size (the logits' last axis), the **ignore** id (`-100`)
       and an optional **padding** id.
-    - Label **smoothing** for the objective, and its **version**.
+    - Label **smoothing** for the objective, an optional **z-loss** weight (`z_loss`, default 0), and its **version**.
 
     Each batch may also carry an optional per-position **loss mask** (never an
     attention mask).
@@ -362,6 +399,14 @@ offline.
       record (`status="empty"`, no loss or metrics). No classification field is fabricated, and
       `MonitorSpec("nll")` (with `MetricSpec("nll")` declared) selects BEST on
       validation NLL.
+    - `CausalLMTask(..., z_loss=w)` with `w > 0` adds a second objective term,
+      `LossTerm("z_loss", Σ logsumexp(logits)², n, weight=w)` over the same
+      valid positions (PaLM's z-loss, arXiv:2204.02311; `1e-4` is the usual
+      weight). Training records report the weighted total as `loss`;
+      training and validation records add `metrics["z_loss"]`, the
+      unweighted per-token value. The validation `loss` stays the NLL. The
+      weight is part of the checkpointed task, so a resume with another
+      weight is refused. At `0` nothing changes.
     - The model never receives the attention mask. A mapping batch whose
       `attention_mask` has padding before a real token (left padding) is
       refused. `pad_id` alone does not detect left padding, and a batch
@@ -422,7 +467,10 @@ offline.
   `metrics["perplexity"]` — not `exp` of a smoothed or batch-averaged loss.
 - **Attention dropout and reduced precision** — with `attn_dropout=0` (or in
   eval mode), attention runs through `torch.nn.functional.scaled_dot_product_attention`.
-  A nonzero `attn_dropout` in train mode takes the manual, seed-deterministic
+  A full forward and a prefill pass `is_causal=True` and no mask tensor, so
+  PyTorch may choose FlashAttention on CUDA; a one-token decode step passes no
+  mask, and only several new tokens over a cache pass an explicit mask. A
+  nonzero `attn_dropout` in train mode takes the manual, seed-deterministic
   path.
 
     For FP16/BF16 layers, that path accumulates the scaled scores, additive
@@ -449,8 +497,8 @@ offline.
     checkpoint keys are unchanged.
 
     Double attention is covered too. For FP64 queries, the dropout-free SDPA
-    path upcasts the FP32 additive causal mask (and `PrefixTuner`'s
-    prefix/cache mask) to FP64. CPU `scaled_dot_product_attention` silently
+    path upcasts every explicit FP32 mask (several tokens over a cache, and
+    `PrefixTuner`'s prefix/cache mask) to FP64; the plain causal case passes no mask. CPU `scaled_dot_product_attention` silently
     mis-applies an FP32 mask to FP64 queries once the sequence reaches the
     kernel's vector width (8 tokens on AVX2, 16 on AVX512). FP16/BF16/FP32
     queries are unaffected and receive the mask unchanged.
@@ -467,6 +515,70 @@ offline.
   `forward_with_cache`, followed by incremental token-by-token decoding.
   A fixed 256-token CPU regression threshold requires at least 1.2× over
   full recomputation. Results on other workloads and hardware vary.
+- **Architecture options** — `NNTransformerParams` fields that change the
+  blocks. Each is left out of `state()` at its default, so a default config
+  keeps its run id; `run.yaml`, NNx checkpoints and `save_pretrained` keep
+  every option.
+    - `causal=False` (builder: `.causal(False)`) builds a bidirectional
+      encoder: every position attends to every position, as a masked
+      diffusion LM's denoiser or a masked LM needs. `forward_with_cache`,
+      `GenerativeNNModel`, `CausalLMTask`, `PrefixTuner` and GGUF export
+      refuse it; `PromptTuner` supports it.
+    - `qk_norm=True` (builder: `.qk_norm(True)`) applies an RMSNorm over
+      each head's query and key after the head split and before RoPE, as
+      Qwen3 does (OLMo 2 normalizes the whole projection instead). It adds
+      `blocks.{i}.attn.q_norm.weight` and `k_norm.weight`, each `head_dim`
+      wide. Cached decoding is unchanged. `PrefixTuner` and GGUF export
+      refuse it.
+    - `attn_gate="elementwise"` or `"headwise"` (builder: `.attn_gate(...)`) multiplies the attention output by
+      `sigmoid(w_gate(x))` before the output projection, as in "Gated Attention for Large Language Models"
+      (NeurIPS 2025) and Qwen3-Next. `w_gate` has `d_model` outputs (elementwise) or `n_heads` outputs
+      (headwise). Cached decoding is unchanged. `PrefixTuner` and GGUF export refuse it.
+    - `n_kv_heads=k` (builder: `.kv_heads(k)`) turns on grouped-query
+      attention: `k` key/value heads, each shared by `n_heads // k`
+      consecutive query heads. `k` must divide `n_heads`; `k == n_heads`
+      is the default multi-head attention. The KV cache holds `k` heads,
+      so it is `n_heads / k` times smaller, and `w_qkv` has
+      `d_model + 2 * k * head_dim` output rows. GGUF export writes
+      `head_count_kv = k`, and the Hugging Face Llama export writes
+      `num_key_value_heads = k`. `PrefixTuner` refuses it.
+    - `norm="dyt"` (builder: `.norm("dyt")`) replaces each block's two
+      RMSNorms and the output RMSNorm with Dynamic Tanh,
+      `weight * tanh(alpha * x) + bias` ("Transformers without
+      Normalization", CVPR 2025). `alpha` is one learnable scalar per
+      layer and starts at 0.5, the reference implementation's default.
+      At NNx's toy scale DyT learned more slowly than RMSNorm in the
+      roadmap study (val NLL 2.76 against 1.63 after 36 updates; 1.98
+      with a starting alpha of 2.0), so compare it against RMSNorm on
+      your own task. QK-norm (`qk_norm=True`) stays an RMSNorm. GGUF and
+      Hugging Face Llama exports refuse it.
+    - `activation_checkpointing=True` (builder:
+      `.activation_checkpointing(True)`) recomputes each block's
+      activations during backward instead of keeping them
+      (`torch.utils.checkpoint`, non-reentrant), so training holds about
+      one block's intermediates at a time. It costs about one extra
+      forward pass per step. Loss and gradients are unchanged, dropout
+      included; evaluation, `generate` and the KV cache are unaffected.
+      The setting is recorded in `state()`, so it gives the run its own
+      id; exports ignore it.
+- **Left-padded batches** — `TransformerNN.forward_with_cache(tokens, past_kvs,
+  attention_mask=mask)` runs prompts of different lengths in one batch. Pad
+  each prompt on the left; `mask` is a `(batch, cached + new)` bool tensor,
+  True at real tokens, that grows by one `True` column per decoded token.
+  Padding keys are never attended to, and each row's RoPE positions count
+  from its first real token, so a padded row gives its unpadded logits
+  (within 1e-5 in the tests). `position_ids=` sets the positions explicitly.
+  A `PrefixTuner`-patched net refuses both arguments.
+- **Preallocated cache** — for a built-in `TransformerNN` whose attention
+  is not replaced (no `PrefixTuner`), `generate`, `generate_ids` and
+  `sample` decode into an `nnx.StaticKVCache`: per-layer key/value buffers
+  sized to the prompt plus `max_new_tokens` (at most `max_seq_len`) and
+  written in place, instead of a tuple cache grown with `torch.cat` at
+  every step. The tokens are identical. Call
+  `net.forward_with_cache(tokens, past_kvs=nnx.StaticKVCache(capacity))`
+  to use one directly. On CPU it speeds up batched decoding, not batch 1;
+  `uv run python -m scripts.bench.generate_throughput --rows 32` measures
+  both caches.
 
     Once
     generation slides past the window, the cache is rebuilt each step for
@@ -487,6 +599,8 @@ The decoder-only LM path covers:
 - Integrations built on the LM path:
     - `PrefixTuner` / `PromptTuner` PEFT for frozen `TransformerNN` (see [Concepts §11](concepts.md#11-parameter-efficient-fine-tuning-lora-dora-ia3-prefix-prompt-adapters)).
     - `dpo_train_step_factory` preference fine-tuning (see [`docs/dpo.md`](dpo.md)).
+    - `grpo_objective` on-policy RL: GRPO, DAPO, Dr. GRPO, GSPO and CISPO (see [§8](#8-on-policy-rl-grpo-and-its-variants)).
+    - `onpolicy_distill_objective` on-policy distillation from a frozen teacher (see [§9](#9-on-policy-distillation)).
     - Experimental NNx-tagged GGUF export for inspection or patched runtimes (see
       [`docs/gguf.md`](gguf.md)).
 
@@ -496,5 +610,92 @@ Out of scope:
 - FlashAttention v3 (uses `torch.nn.functional.scaled_dot_product_attention`,
   which picks the best backend kernel automatically).
 - Tensor parallelism / FSDP / ZeRO sharding.
-- Production-scale RLHF / PPO (DPO is the lightweight preference path
-  NNx ships; full PPO is intentionally out of scope).
+- Production-scale RLHF: PPO with a learned value model, and rollouts
+  generated by a separate inference server or across machines. NNx ships
+  DPO for preferences and `grpo_objective` (§8) for on-policy RL with
+  rollouts sampled in the training process.
+
+## 8. On-policy RL: GRPO and its variants
+
+`grpo_objective(reward_fn, ref_model=None, ...)` trains a `GenerativeNNModel` with Group Relative Policy Optimization (GRPO) and the variants of TRL 1.19's `GRPOTrainer`, under the same option names. Pass it as `objective=` to `NNModel.train` or `Trainer.train`. Each training batch is a `(B, P)` tensor of prompt ids (all prompts in a batch have one length), or a tuple whose first item is one. For every batch the objective:
+
+1. samples `num_generations` completions per prompt with `GenerativeNNModel.sample` (§4.8);
+2. calls `reward_fn(samples, batch)`, which returns one float per completion: a `(B * num_generations,)` tensor, in `samples`' row order (prompt 0's completions first);
+3. turns rewards into advantages: each reward minus its prompt group's mean, divided by the group's standard deviation plus `1e-4` (`scale_rewards="group"`), by the batch's (`"batch"`), or not divided (`"none"`);
+4. returns the clipped policy-gradient loss as loss terms, so the shared update engine runs backward, gradient accumulation, mixed precision, clipping and the optimizer step.
+
+```python
+import torch
+from nnx import NNOptimParams, NNTrainParams, grpo_objective
+
+policy = ...     # a GenerativeNNModel after supervised fine-tuning
+reference = ...  # a second GenerativeNNModel with the same weights (needed only when beta > 0)
+
+
+def reward(samples, batch):
+    # samples.completion_ids is (N, C); samples.completion_mask is True up to and including the stop id.
+    return (samples.completion_ids[:, 0] == 7).float()  # one float per completion
+
+
+objective = grpo_objective(reward, reference, num_generations=8, max_new_tokens=32, loss_type="grpo", beta=0.04)
+prompts = [(torch.randint(8, 16, (4, 3)),) for _ in range(20)]  # 20 batches of 4 prompts, 3 tokens each
+policy.train(
+    params=NNTrainParams(n_epochs=1, train_loader=prompts, optim=NNOptimParams.builder().adamw(max_lr=1e-5).build()),
+    objective=objective,
+)
+```
+
+| Method | Arguments |
+|---|---|
+| DAPO (the default) | `loss_type="dapo"`, usually with `epsilon_high=0.28`: token losses summed and divided by the update window's token count |
+| GRPO | `loss_type="grpo"`: each completion's mean token loss, averaged over completions |
+| Dr. GRPO | `loss_type="dr_grpo"`, usually with `scale_rewards="none"`: divided by completions × `max_new_tokens` |
+| GSPO | `loss_type="grpo"`, `importance_sampling_level="sequence"`, `epsilon=3e-4`, `epsilon_high=4e-4`: one importance weight per completion |
+| CISPO | `loss_type="cispo"`: the importance weight is capped at `epsilon_high` (default 5.0) and detached, so clipped tokens still train |
+
+Other options:
+
+- `beta > 0` with `ref_model` adds the per-token KL penalty `exp(ℓ_ref − ℓ) − (ℓ_ref − ℓ) − 1` against the frozen reference. The reference is frozen when training starts and stored once per run, not in every checkpoint. A reference that is the policy's net, lies inside it or shares a parameter with it is refused.
+- `num_iterations=μ` reuses each rollout for μ optimizer updates. The loader must yield each prompt batch μ times in a row (`[batch for batch in batches for _ in range(μ)]`), and `accumulate_grad_batches` must be 1.
+- `mask_truncated_completions=True` gives no loss to completions that reached `max_new_tokens` without a stop id.
+- `temperature`, `top_k`, `top_p`, `stop_token_ids` and `seed` are passed to `sample`. Rollout `k` uses the seed `seed * 1_000_003 + k`, so a resumed run samples what an uninterrupted one would.
+
+Each step's record (`NNEvaluationDataPoint.extra`) holds `reward`, `reward_std`, `frac_reward_zero_std` (the share of groups whose rewards are all equal, which teach nothing), `completion_length`, `clip_ratio` and, with a reference, `kl`.
+
+Scope: rollouts are sampled in the training process, one batch at a time, by the model being trained. There is no separate inference server, no asynchronous or off-policy rollout queue, no value model (PPO), no dynamic sampling and no overlong shaping option (write length penalties into `reward_fn`).
+
+## 9. On-policy distillation
+
+`onpolicy_distill_objective(teacher, ...)` distills a frozen teacher into a `GenerativeNNModel` on the student's own samples. Pass it as `objective=` to `NNModel.train` or `Trainer.train`. Batches are prompt ids, as in [§8](#8-on-policy-rl-grpo-and-its-variants). For every batch the objective:
+
+1. samples `num_generations` completions per prompt from the student with `GenerativeNNModel.sample` (§4.8);
+2. runs the student and the frozen teacher over the same prompt and completion tokens;
+3. returns the per-token loss summed over completion tokens, which the shared update engine divides by the update window's completion-token count.
+
+```python
+import torch
+from nnx import NNOptimParams, NNTrainParams, onpolicy_distill_objective
+
+student = ...  # a GenerativeNNModel after supervised fine-tuning
+teacher = ...  # a larger GenerativeNNModel with the same tokenizer and vocabulary
+
+objective = onpolicy_distill_objective(teacher, mode="reverse_kl", num_generations=4, max_new_tokens=64)
+prompts = [(torch.randint(8, 16, (4, 3)),) for _ in range(20)]  # 20 batches of 4 prompts, 3 tokens each
+student.train(
+    params=NNTrainParams(n_epochs=1, train_loader=prompts, optim=NNOptimParams.builder().adamw(max_lr=1e-5).build()),
+    objective=objective,
+)
+```
+
+| `mode` | Per-token loss on the student's samples |
+|---|---|
+| `"reverse_kl"` (the default) | The sampled reverse KL `log p_student(token) − log p_teacher(token)` as a per-token penalty with no discount, trained as a policy gradient. It needs only the two models' log-probabilities of the sampled tokens. |
+| `"gkd"` | The generalized Jensen-Shannon divergence over the whole vocabulary, as in TRL 1.19's `DistillationTrainer`. `beta=0.0` is the forward KL(teacher ‖ student), `beta=1.0` (the default) the reverse KL(student ‖ teacher), and a value between them uses the mixture `(1 − beta)·student + beta·teacher`. |
+
+- `temperature` divides both models' logits, for sampling and in the loss.
+- The teacher must use the student's tokenizer and vocabulary. A teacher whose vocabulary size differs is refused on the first batch, and a teacher that is the student's net, lies inside it or shares a parameter with it is refused when training starts.
+- The teacher is frozen when training starts and stored once per run, not in every checkpoint.
+- Each step's record (`NNEvaluationDataPoint.extra`) holds `sampled_reverse_kl`, the mean of `log p_student − log p_teacher` over sampled tokens, which falls toward 0 as the student matches the teacher, and `completion_length`.
+- `mode="gkd"` holds both models' full `(completions, length, vocabulary)` log-probabilities in memory. `"reverse_kl"` reads only the sampled tokens', so it is the cheaper mode for a large vocabulary.
+
+Scope: the student generates every completion. There is no mix of dataset and student completions (the `lmbda` of TRL's experimental `GKDTrainer`), no reward-to-go variant, and no teacher with a different tokenizer.

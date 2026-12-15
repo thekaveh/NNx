@@ -11,7 +11,7 @@ release = [
 ]
 docs-publish = [
     "cairosvg==2.9.1",
-    "markdown==3.11.3",
+    "markdown==3.11.4",
     "pyyaml==6.0.4",
 ]
 
@@ -126,15 +126,21 @@ dev = [
     "onnx>=1.15",          # exercises NNModel.to_onnx in tests
     # Runs exported graphs against the CPU model in tests (FEAT-006).
     "onnxruntime>=1.17",
+    # Validates the published artifact schemas in tests/test_artifact_schemas.py.
+    "jsonschema>=4.18",
+    # Loads write_hf_llama's checkpoints in tests (FEAT-174).
+    "transformers>=5.0",
 ]
 tensorboard = ["tensorboard>=2.15"]
 notebook = ["ipython>=8.0"]
 wandb = ["wandb>=0.16"]
-onnx = ["onnx>=1.15"]
-# `onnx-dynamo` pulls `onnxscript`, required only when calling
-# `NNModel.to_onnx(..., dynamo=True)` to dispatch through PyTorch's new
-# `torch.export`-based ONNX exporter. The legacy TorchScript path
-# (the default) needs only `thekaveh-nnx[onnx]`.
+# `mlflow` backs nnx.loggers.MLflowLogger (FEAT-162). The skinny package is
+# the tracking client without the server, UI and ML-library extras.
+mlflow = ["mlflow-skinny>=3.0"]
+onnx = ["onnx>=1.15", "onnxscript>=0.1"]
+# `onnx` installs `onnxscript` for `NNModel.to_onnx`'s `torch.export`-based
+# exporter, the default on torch>=2.9. `onnx-dynamo` installs the same
+# packages; it is kept so install lines that name it keep working.
 onnx-dynamo = ["onnx>=1.15", "onnxscript>=0.1"]
 # `onnx-runtime` executes exported graphs in ONNX Runtime on CPU — the
 # export conformance profiles (`nnx.export_conformance`,
@@ -178,6 +184,8 @@ lm = [
     "tokenizers>=0.20",
     "datasets>=2.20",
 ]
+# Hugging Face datasets adapter: ``nnx.interop.from_hf_dataset``.
+datasets = ["datasets>=2.20"]
 # GGUF write path: ``nnx.interop.gguf.write_gguf`` + the Ollama
 # Modelfile bundle exporter. The ``gguf`` package is the upstream
 # llama-cpp-maintained Python writer — pulling it in only when the
@@ -193,6 +201,9 @@ jev = ["typesafe-sdk>=0.7,<0.8"]
 # Budgeted experiment search (FEAT-033): nnx.search drives an Optuna study;
 # `import nnx` never imports it.
 optuna = ["optuna>=4.0,<6"]
+# Minibatch optimal-transport pairing for flow matching
+# (`flow_matching_objective(coupling="ot")`): SciPy's linear_sum_assignment.
+flow-ot = ["scipy>=1.10"]
 docs = [
     "cairosvg==2.9.1",
     "mkdocs>=1.5,<2",
@@ -208,6 +219,9 @@ Repository = "https://github.com/thekaveh/NNx"
 Documentation = "https://thekaveh.github.io/NNx/"
 Changelog = "https://github.com/thekaveh/NNx/blob/main/CHANGELOG.md"
 Issues = "https://github.com/thekaveh/NNx/issues"
+
+[project.scripts]
+nnx = "nnx.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -258,9 +272,8 @@ filterwarnings = [
     # purely to keep pytest output focused on nnx-relevant warnings.
     "ignore:`torch.jit.script` is deprecated:DeprecationWarning",
     # `torch.onnx.export` legacy TorchScript path emits a DeprecationWarning
-    # in torch >= 2.8. Switching to the dynamo-based exporter requires the
-    # `onnxscript` dep — tracked separately; for now we keep the legacy path
-    # and silence the noise so pytest output stays focused.
+    # in torch >= 2.8. Tests that select it (`dynamo=False`, netron_export,
+    # the TorchScript conformance profiles) keep it out of pytest output.
     "ignore:You are using the legacy TorchScript-based ONNX export.*:DeprecationWarning",
     "ignore:The feature will be removed.*:DeprecationWarning:torch.onnx",
 ]

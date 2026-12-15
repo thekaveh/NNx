@@ -1,0 +1,19 @@
+{
+ "format": "nnx.run-bundle",
+ "version": 1,
+ "generation": "d44ff526043f4bb4830bdb80a49b595e",
+ "payloads": {
+  "calibrator-0.json": {
+   "sha256": "633f16fd232244a4b55a8ab619286e90e93dfefd81fe03d73dff9f7deb2b2a7b",
+   "size": 413
+  },
+  "model.safetensors": {
+   "sha256": "fc4cad738c21b8fe8fbc507444fa33dfdb5e45ad6e03d5a79896fbdf46e02567",
+   "size": 644
+  },
+  "state.json": {
+   "sha256": "f553cd70cf149f0611a0d5032d6767afb6983692711cf08cec15f88a02fa74df",
+   "size": 1423
+  }
+ }
+}

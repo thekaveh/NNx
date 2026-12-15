@@ -26,6 +26,10 @@ This module ships:
     LoRA parameters (``lora_A`` / ``lora_B``) so adapter checkpoints
     are tiny compared to a full ``state_dict``. Keys are selected by
     registered wrapper ownership, never by name substring.
+  - :func:`merge_lora(module)` / :func:`unmerge_lora(module)` — fold
+    ``scaling · B @ A`` into each base weight and take it out again;
+    :func:`disable_adapters(module)` — a ``with`` block in which every
+    LoRA / DoRA layer runs as its base layer.
 
 The fnmatch glob conventions match those of :func:`nnx.finetune.freeze`
 — dotted parameter / module names against shell wildcards. The two
@@ -37,20 +41,23 @@ hold fixed.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections import OrderedDict
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Union
 
 import torch
 from torch import nn
+from torch.nn.utils import parametrize
 
-from .._artifacts import atomic_torch_save
+from .._reparameterization import legacy_reparameterizations
 from .._validation import require_count, require_finite_real, shown
 from .._warnings import _warn_at_user_frame
 from ._mode import inherit_training_mode
 from ._ownership import owned_adapter_keys, select_owned
-from ._source import _refuse_shape_mismatch, _resolve_source_to_state_dict
-from ._targets import wrap_selected_linears
+from ._source import _load_owned, _resolve_source_to_state_dict, _save_owned
+from ._targets import select_linear_slots, wrap_selected_linears
 
 
 def _require_lora_options(r: object, alpha: object, dropout: object) -> int:
@@ -77,8 +84,21 @@ def _require_lora_options(r: object, alpha: object, dropout: object) -> int:
     return r
 
 
+def _require_flag(value: object, field: str, owner: str) -> bool:
+    if type(value) is not bool:
+        raise ValueError(f"{owner}: {field} must be True or False, got {shown(value)}")
+    return value
+
+
+def _lora_scaling(r: int, alpha: float, use_rslora: bool) -> float:
+    """``alpha / sqrt(r)`` with rsLoRA, else ``alpha / r``."""
+    return alpha / math.sqrt(r) if use_rslora else alpha / r
+
+
 class LoRALinear(nn.Module):
     """Linear layer wrapped with a LoRA low-rank residual.
+
+    ``use_rslora=True`` sets ``scaling = alpha / sqrt(r)`` (rsLoRA) instead of ``alpha / r``.
 
     The original :class:`nn.Linear` lives at ``self.base`` with its
     parameters frozen (``requires_grad=False``) on construction.
@@ -110,12 +130,14 @@ class LoRALinear(nn.Module):
         r: int = 8,
         alpha: float = 16.0,
         dropout: float = 0.0,
+        use_rslora: bool = False,
     ):
         super().__init__()
         if not isinstance(base, nn.Linear):
             raise TypeError(f"LoRALinear requires an nn.Linear base, got {type(base).__name__}")
         # Checked before the base is frozen.
         r = _require_lora_options(r, alpha, dropout)
+        _require_flag(use_rslora, "use_rslora", "LoRALinear")
 
         self.base = base
         # Freeze every parameter of the wrapped layer — the LoRA residual
@@ -125,9 +147,11 @@ class LoRALinear(nn.Module):
 
         self.r = r
         self.alpha = alpha
+        self.use_rslora = use_rslora
         # `scaling = alpha / r` keeps the effective LR independent of r
-        # — common LoRA convention.
-        self.scaling = alpha / r
+        # — common LoRA convention. rsLoRA's alpha / sqrt(r) keeps the
+        # update's scale stable as r grows (Kalajdzievski, 2023).
+        self.scaling = _lora_scaling(r, alpha, use_rslora)
 
         in_features = base.in_features
         out_features = base.out_features
@@ -161,7 +185,16 @@ class LoRALinear(nn.Module):
     def out_features(self) -> int:
         return self.base.out_features
 
+    # Class defaults, so a LoRALinear pickled before merge_lora existed loads unmerged and enabled.
+    merged: bool = False
+    disabled: bool = False
+    use_rslora: bool = False
+    init: str = "default"  # "pissa" once apply_lora_to(init="pissa") moved the base's top directions into A and B
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.merged or self.disabled:
+            # Merged: the base weight already holds (α/r)·B·A. Disabled: the base alone.
+            return self.base(x)
         # Base forward stays unchanged — frozen W·x + b. The LoRA path
         # adds (α/r) · B(A(dropout(x))).
         base_out = self.base(x)
@@ -169,10 +202,29 @@ class LoRALinear(nn.Module):
         return base_out + lora_out * self.scaling
 
     def extra_repr(self) -> str:
+        options = (", use_rslora=True" if self.use_rslora else "") + (
+            f", init={self.init}" if self.init != "default" else ""
+        )
         return (
             f"in_features={self.in_features}, out_features={self.out_features}, "
-            f"r={self.r}, alpha={self.alpha}, scaling={self.scaling}"
+            f"r={self.r}, alpha={self.alpha}, scaling={self.scaling}{options}"
         )
+
+    def _save_to_state_dict(self, destination, prefix, keep_vars):  # type: ignore[no-untyped-def]
+        if self.merged:
+            raise RuntimeError(
+                f"LoRALinear {prefix[:-1] or '<root>'} is merged into its base weight, so its state would count "
+                "the adapter twice. Call unmerge_lora(module) before state_dict()."
+            )
+        super()._save_to_state_dict(destination, prefix, keep_vars)
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if self.merged:
+            raise RuntimeError(
+                f"LoRALinear {prefix[:-1] or '<root>'} is merged into its base weight, so loading state into it "
+                "would count the adapter twice. Call unmerge_lora(module) before load_state_dict()."
+            )
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
 
 def apply_lora_to(
@@ -181,6 +233,9 @@ def apply_lora_to(
     r: int = 8,
     alpha: float = 16.0,
     dropout: float = 0.0,
+    use_rslora: bool = False,
+    init: str = "default",
+    freeze_others: bool = False,
 ) -> int:
     """Wrap every :class:`nn.Linear` submodule whose dotted name matches
     any of ``name_patterns`` with a :class:`LoRALinear`. Returns the
@@ -230,6 +285,18 @@ def apply_lora_to(
         alpha: LoRA scaling numerator, a finite real > 0 — passed through.
         dropout: dropout on the LoRA path, a finite real in ``[0, 1)`` —
             passed through.
+        use_rslora: ``True`` scales the residual by ``alpha / sqrt(r)``
+            (rsLoRA) instead of ``alpha / r``. A ``bool``.
+        init: ``"default"`` (Kaiming-uniform ``lora_A``, zero ``lora_B``:
+            the output is unchanged at step 0) or ``"pissa"``: ``lora_A``
+            and ``lora_B`` take the base weight's top-``r`` singular
+            directions and the base keeps the rest, so the output is
+            unchanged up to rounding. A PiSSA layer cannot be saved
+            adapter-only (:func:`save_lora_weights` refuses it).
+        freeze_others: ``True`` sets ``requires_grad=False`` on every
+            parameter of ``module`` except each LoRA layer's ``lora_A`` /
+            ``lora_B`` and each DoRA layer's ``magnitude``, whether
+            wrapped by this call or earlier. A ``bool``.
 
     Returns:
         The count of layers wrapped — unique registration slots, so a
@@ -237,13 +304,13 @@ def apply_lora_to(
         match).
 
     Raises:
-        ValueError: if ``r``, ``alpha`` or ``dropout`` is invalid (a
+        ValueError: if ``r``, ``alpha``, ``dropout``, ``use_rslora``, ``init`` or ``freeze_others`` is invalid (a
             ``bool``, a string, ``None``, a non-integral ``r``, NaN or out of
             range; the message names the field), if ``name_patterns`` is
             empty, if a selected Linear is registered under more than one
             name, or if its parent reads its weight directly
             (``nn.MultiheadAttention.out_proj``, a torch Transformer layer's
-            ``linear1`` / ``linear2``); nothing is modified.
+            ``linear1`` / ``linear2``), if ``init="pissa"`` meets a weight it cannot rewrite (tied, parametrized, pruned, quantized, on the meta device, NaN / infinite) or one with fewer rows or columns than ``r``, or if ``freeze_others=True`` finds no LoRA layer; nothing is modified.
 
     **Idempotency note:** if a layer is already a :class:`LoRALinear`,
     its inner ``.base`` is skipped — re-applying ``apply_lora_to``
@@ -252,18 +319,108 @@ def apply_lora_to(
     """
     # Options first, so a call that matches nothing refuses them too.
     r = _require_lora_options(r, alpha, dropout)
+    _require_flag(use_rslora, "use_rslora", "apply_lora_to")
+    _require_flag(freeze_others, "freeze_others", "apply_lora_to")
+    if init not in ("default", "pissa"):
+        raise ValueError(f"apply_lora_to: init must be 'default' or 'pissa', got {shown(init)}")
+    factors: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
+    if init == "pissa":
+        # Every SVD is computed, and every target checked, before the first wrapper is built.
+        targets = select_linear_slots(module, name_patterns, skip_inside=LoRALinear, helper="apply_lora_to")
+        owners = _parameter_owners(module)
+        paths = {id(sub): path for path, sub in module.named_modules()}
+        scaling = _lora_scaling(r, alpha, use_rslora)
+        for parent, attr in targets:
+            base = getattr(parent, attr)
+            factors[id(base)] = _pissa_factors(base, paths.get(id(base), attr), owners, r, scaling)
     # Two-phase: the whole matched set (aliases included — FIX-014) is
     # validated before the first wrapper is built, then each slot is wrapped.
-    return wrap_selected_linears(
+    count = wrap_selected_linears(
         module,
         name_patterns,
         skip_inside=LoRALinear,
         helper="apply_lora_to",
-        wrap=lambda base: LoRALinear(base, r=r, alpha=alpha, dropout=dropout),
+        wrap=lambda base: LoRALinear(base, r=r, alpha=alpha, dropout=dropout, use_rslora=use_rslora),
     )
+    if factors:
+        with torch.no_grad():
+            for _, layer in _lora_layers(module):
+                if id(layer.base) in factors:
+                    lora_A, lora_B = factors[id(layer.base)]
+                    layer.lora_A.copy_(lora_A)
+                    layer.lora_B.copy_(lora_B)
+                    weight = layer.base.weight
+                    delta = _lora_delta(layer)  # from the stored A and B, so the init output is the base's
+                    weight.copy_((weight.to(delta.dtype) - delta).to(weight.dtype))
+                    layer.init = "pissa"
+    if freeze_others:
+        _freeze_all_but_lora(module)
+    return count
 
 
 _LORA_OWNED = ("lora_A", "lora_B")
+
+
+_LORA_METADATA_ATTR = "nnx_lora"
+_LORA_METADATA_FORMAT = "nnx.lora"
+_LORA_METADATA_VERSION = 1
+
+
+def _lora_metadata(module: nn.Module) -> dict[str, Any]:
+    """The settings of every :class:`LoRALinear` in ``module`` (DoRA layers
+    included), keyed by wrapper path (``""`` for a root wrapper). Plain
+    ``int`` / ``float`` values, so ``torch.load(weights_only=True)`` reads
+    them back."""
+    layers = {
+        path: {"r": int(sub.r), "alpha": float(sub.alpha), "scaling": float(sub.scaling)}
+        for path, sub in module.named_modules()
+        if isinstance(sub, LoRALinear)
+    }
+    return {"format": _LORA_METADATA_FORMAT, "version": _LORA_METADATA_VERSION, "layers": layers}
+
+
+def _is_layer_record(record: object) -> bool:
+    return (
+        isinstance(record, dict)
+        and type(record.get("r")) is int
+        and type(record.get("alpha")) is float
+        and type(record.get("scaling")) is float
+    )
+
+
+def _refuse_lora_settings_mismatch(module: nn.Module, metadata: object, fn_name: str) -> None:
+    """Raise ``ValueError`` before anything is copied when the source's
+    recorded settings are malformed, newer than this NNx reads, or differ
+    (``r`` or ``scaling``) from a same-path layer of ``module``. Layers
+    present on one side only are not compared: their keys do not load."""
+    if (
+        not isinstance(metadata, dict)
+        or metadata.get("format") != _LORA_METADATA_FORMAT
+        or type(metadata.get("version")) is not int
+        or not isinstance(metadata.get("layers"), dict)
+        or not all(_is_layer_record(record) for record in metadata["layers"].values())
+    ):
+        raise ValueError(f"{fn_name}: the source's LoRA settings record is malformed, nothing was loaded")
+    if metadata["version"] > _LORA_METADATA_VERSION:
+        raise ValueError(
+            f"{fn_name}: the source records LoRA settings version {metadata['version']}; this NNx reads "
+            f"version {_LORA_METADATA_VERSION}, nothing was loaded. Upgrade NNx to load it."
+        )
+    mismatched = []
+    for path, sub in module.named_modules():
+        saved = metadata["layers"].get(path)
+        if not isinstance(sub, LoRALinear) or saved is None:
+            continue
+        if saved["r"] != sub.r or not math.isclose(saved["scaling"], sub.scaling, rel_tol=1e-6):
+            mismatched.append(
+                f"{path or '<root>'}: saved r={saved['r']}, alpha={saved['alpha']}, scaling={saved['scaling']}; "
+                f"here r={sub.r}, alpha={sub.alpha}, scaling={sub.scaling}"
+            )
+    if mismatched:
+        raise ValueError(
+            f"{fn_name}: the source was saved with other LoRA settings than this module's layers, nothing was "
+            f"loaded: {'; '.join(mismatched[:5])}. Wrap the module with the saved r and alpha before loading."
+        )
 
 
 def _lora_keys_only(module: nn.Module, state_dict: Mapping[str, Any]) -> dict:
@@ -295,6 +452,14 @@ def save_lora_weights(module: nn.Module, path: Union[str, Path]) -> str:
     not saved; the call warns (``UserWarning``) and names those layers.
     Persist a DoRA adapter with the full ``state_dict()``.
 
+    A layer initialised with ``init="pissa"`` is refused (``ValueError``, nothing written): its base weight no longer holds the original values, so persist it with the full ``state_dict()``.
+
+    The saved dict also records each wrapper's settings as its ``nnx_lora``
+    attribute: ``{"format": "nnx.lora", "version": 1, "layers": {path:
+    {"r": int, "alpha": float, "scaling": float}}}``. It is an attribute,
+    not a key, so every key stays a tensor; ``torch.load(path,
+    weights_only=True)`` returns it on the loaded ``OrderedDict``.
+
     Args:
         module: any module that has been processed by
             :func:`apply_lora_to`. If no LoRA params exist, an empty
@@ -306,6 +471,15 @@ def save_lora_weights(module: nn.Module, path: Union[str, Path]) -> str:
     """
     from .dora import DoRALinear  # dora imports lora at module level: a top-level import would cycle
 
+    pissa = [
+        name or "<root>" for name, sub in module.named_modules() if isinstance(sub, LoRALinear) and sub.init == "pissa"
+    ]
+    if pissa:
+        raise ValueError(
+            f"save_lora_weights cannot save {', '.join(pissa[:5])} adapter-only: PiSSA moved the top singular "
+            "directions out of the base weight, so lora_A / lora_B on the original base give another model. Save "
+            "the full module state_dict(). Nothing was written."
+        )
     dora_paths = [name or "<root>" for name, sub in module.named_modules() if isinstance(sub, DoRALinear)]
     if dora_paths:
         _warn_at_user_frame(  # attributed to the caller, not NNx
@@ -314,9 +488,10 @@ def save_lora_weights(module: nn.Module, path: Union[str, Path]) -> str:
             "full module state_dict().",
             UserWarning,
         )
-    sd = _lora_keys_only(module, module.state_dict())
-    atomic_torch_save(sd, str(path))
-    return str(path)
+    sd = OrderedDict(_lora_keys_only(module, module.state_dict()))
+    # Recorded as an attribute, not a key: every key stays a tensor and older readers load the file unchanged.
+    setattr(sd, _LORA_METADATA_ATTR, _lora_metadata(module))
+    return _save_owned(sd, path)
 
 
 def load_lora_weights(module: nn.Module, source: Union[str, Path, dict]) -> int:
@@ -340,12 +515,252 @@ def load_lora_weights(module: nn.Module, source: Union[str, Path, dict]) -> int:
     a full checkpoint — or one carrying colliding ``*.base.*`` keys —
     can never overwrite a frozen base tensor. A wrong-shaped owned key
     raises a size-mismatch ``RuntimeError`` before anything is copied.
+
+    When the source carries the ``nnx_lora`` record that
+    :func:`save_lora_weights` writes, a layer whose recorded ``r`` or
+    ``scaling`` differs from the same-path :class:`LoRALinear` in ``module``
+    raises ``ValueError`` before anything is copied, as does a malformed
+    record or a newer record version. A file without the record (saved
+    before NNx wrote it) loads as before, with one ``UserWarning`` per call
+    site; a plain dict source is not warned about.
     """
-    sd = _resolve_source_to_state_dict(source, "load_lora_weights")
-    sd = _lora_keys_only(module, sd)
-    _refuse_shape_mismatch(module, sd, "load_lora_weights")
-    result = module.load_state_dict(sd, strict=False)
-    # strict=False silently drops keys that don't exist on the module
-    # (e.g. loading into an un-adapted model) — subtract them so the
-    # return value is the number of tensors that actually landed.
-    return len(sd) - len(result.unexpected_keys)
+    merged = [path or "<root>" for path, sub in module.named_modules() if isinstance(sub, LoRALinear) and sub.merged]
+    if merged:
+        raise RuntimeError(
+            f"load_lora_weights: {', '.join(merged[:5])} merged into the base weight; call unmerge_lora(module) "
+            "first. Nothing was loaded."
+        )
+    raw = _resolve_source_to_state_dict(source, "load_lora_weights")
+    metadata = getattr(raw, _LORA_METADATA_ATTR, None)
+    sd = _lora_keys_only(module, raw)
+    if metadata is not None:
+        _refuse_lora_settings_mismatch(module, metadata, "load_lora_weights")
+    elif sd and isinstance(source, (str, Path)):
+        _warn_at_user_frame(
+            f"load_lora_weights: {source} records no LoRA settings (r, alpha, scaling), so they cannot be "
+            "checked against this module's layers. Re-save it with save_lora_weights to record them.",
+            UserWarning,
+            once_per_location=True,
+        )
+    return _load_owned(module, sd, "load_lora_weights")
+
+
+def _weight_rewrite_problem(base: nn.Linear) -> str | None:
+    """Why rewriting ``base.weight`` in place would not act like the LoRA
+    residual; ``None`` when it would. Shared by :func:`merge_lora` and
+    ``apply_lora_to(init="pissa")``."""
+    from .dora import _is_torchao_tensor  # dora imports lora at module level: a top-level import would cycle
+
+    if type(base).forward is not nn.Linear.forward or "forward" in base.__dict__:
+        return "the layer has its own forward, which may not read the weight linearly"
+    if parametrize.is_parametrized(base, "weight"):
+        return "the weight is parametrized (torch.nn.utils.parametrize) and is recomputed on every read"
+    masks, norms = legacy_reparameterizations(base)
+    if masks or norms:
+        return "the weight is recomputed by a prune mask or a legacy weight_norm / spectral_norm hook"
+    weight = base._parameters.get("weight")
+    if weight is None or _is_torchao_tensor(weight) or not weight.is_floating_point():
+        return "the weight is not a plain floating-point tensor (a quantized weight, say)"
+    return None
+
+
+def _lora_layers(module: nn.Module) -> list[tuple[str, LoRALinear]]:
+    return [(path or "<root>", sub) for path, sub in module.named_modules() if isinstance(sub, LoRALinear)]
+
+
+def _lora_delta(layer: LoRALinear) -> torch.Tensor:
+    """``scaling · B @ A`` in float32 (float64 for a float64 weight), on the weight's device."""
+    weight = layer.base.weight
+    compute = torch.float64 if weight.dtype == torch.float64 else torch.float32
+    delta = layer.lora_B.detach().to(device=weight.device, dtype=compute) @ layer.lora_A.detach().to(
+        device=weight.device, dtype=compute
+    )
+    return delta * layer.scaling
+
+
+def _refuse_unmergeable(module: nn.Module, layers: list[tuple[str, LoRALinear]], fn_name: str) -> None:
+    from .dora import DoRALinear  # dora imports lora at module level: a top-level import would cycle
+
+    dora = [path for path, layer in layers if isinstance(layer, DoRALinear)]
+    if dora:
+        raise TypeError(
+            f"{fn_name} cannot merge the DoRALinear layer(s) {', '.join(dora[:5])}: DoRA rescales the merged weight "
+            "by its magnitude, which unmerge_lora cannot undo. Nothing was changed."
+        )
+    disabled = [path for path, layer in layers if layer.disabled]
+    if disabled:
+        raise RuntimeError(
+            f"{fn_name}: {', '.join(disabled[:5])} disabled by disable_adapters; call it after the with block. "
+            "Nothing was changed."
+        )
+    owners = _parameter_owners(module)
+    for path, layer in layers:
+        problem = _weight_rewrite_problem(layer.base)
+        if problem is not None:
+            raise ValueError(
+                f"{fn_name} cannot rewrite the base weight of {path}: {problem}. Keep this adapter unmerged. "
+                "Nothing was changed."
+            )
+        own = "base.weight" if path == "<root>" else f"{path}.base.weight"
+        others = [name for name in owners.get(id(layer.base.weight), []) if name != own]
+        if others:
+            raise ValueError(
+                f"{fn_name} cannot rewrite the base weight of {path}: the tensor is also registered as "
+                f"{', '.join(others[:5])} (tied weights), which would change too. Nothing was changed."
+            )
+
+
+@torch.no_grad()
+def merge_lora(module: nn.Module) -> int:
+    """Add each LoRA layer's ``scaling · B @ A`` into its base weight, so the layer runs as one Linear.
+
+    Every :class:`LoRALinear` in ``module`` that is not merged yet is
+    merged; one already merged is skipped, so a second call returns 0.
+    A merged layer's forward is ``base(x)`` with the summed weight: no
+    second matmul and no LoRA dropout. The sum is computed in float32
+    (float64 for a float64 weight) and stored in the weight's dtype, so
+    a float16 / bfloat16 weight is rounded once. :func:`unmerge_lora`
+    subtracts the same product; train only unmerged layers, since an
+    update to ``lora_A`` / ``lora_B`` while merged makes unmerge
+    subtract a different product.
+
+    A merged layer refuses ``state_dict()`` and ``load_state_dict()``
+    (the adapter would count twice), and :func:`save_lora_weights` /
+    :func:`load_lora_weights` with it. Unmerge first.
+
+    Every layer is checked before any weight changes. Raises:
+        TypeError: a :class:`~nnx.peft.DoRALinear` layer is present.
+        RuntimeError: a layer is inside :func:`disable_adapters`.
+        ValueError: a base weight cannot be rewritten in place (its
+            layer has its own forward, the weight is parametrized, under
+            a prune mask or legacy norm hook, quantized, or tied to
+            another parameter inside ``module``).
+
+    Returns:
+        The number of layers merged by this call.
+    """
+    layers = [(path, layer) for path, layer in _lora_layers(module) if not layer.merged]
+    _refuse_unmergeable(module, layers, "merge_lora")
+    for _, layer in layers:
+        weight = layer.base.weight
+        delta = _lora_delta(layer)
+        weight.copy_((weight.to(delta.dtype) + delta).to(weight.dtype))
+        layer.merged = True
+    return len(layers)
+
+
+@torch.no_grad()
+def unmerge_lora(module: nn.Module) -> int:
+    """Subtract each merged LoRA layer's ``scaling · B @ A`` from its base weight and restore the LoRA forward.
+
+    The inverse of :func:`merge_lora`: layers that are not merged are
+    skipped, so a call on an unmerged module returns 0. The base weight
+    comes back up to float rounding (about 1e-7 relative for a float32
+    weight; one rounding step of the weight dtype for float16 /
+    bfloat16).
+
+    Returns:
+        The number of layers unmerged by this call.
+    """
+    layers = [layer for _, layer in _lora_layers(module) if layer.merged]
+    for layer in layers:
+        weight = layer.base.weight
+        delta = _lora_delta(layer)
+        weight.copy_((weight.to(delta.dtype) - delta).to(weight.dtype))
+        layer.merged = False
+    return len(layers)
+
+
+@contextmanager
+def disable_adapters(module: nn.Module) -> Iterator[int]:
+    """Run every LoRA and DoRA layer in ``module`` as its base layer inside a ``with`` block.
+
+    Inside the block each :class:`LoRALinear` (and
+    :class:`~nnx.peft.DoRALinear`) returns ``base(x)``, so the output
+    equals the model before the adapters were applied. On exit, normal
+    or by an exception, every layer gets back the flag it had, so the
+    blocks nest. No weight or ``requires_grad`` flag changes. IA3,
+    prefix and prompt tuners are not affected.
+
+    Raises:
+        RuntimeError: a layer is merged (its base weight holds the
+            adapter, so the base alone is not available); call
+            :func:`unmerge_lora` first.
+
+    Yields:
+        The number of LoRA / DoRA layers in ``module``.
+    """
+    layers = _lora_layers(module)
+    merged = [path for path, layer in layers if layer.merged]
+    if merged:
+        raise RuntimeError(
+            f"disable_adapters: {', '.join(merged[:5])} merged into the base weight, so the base alone is not "
+            "available; call unmerge_lora(module) first"
+        )
+    saved = [(layer, layer.disabled) for _, layer in layers]
+    for layer, _ in saved:
+        layer.disabled = True
+    try:
+        yield len(saved)
+    finally:
+        for layer, flag in saved:
+            layer.disabled = flag
+
+
+def _parameter_owners(module: nn.Module) -> dict[int, list[str]]:
+    """Every registration name of each parameter in ``module``, keyed by ``id``: two names on one tensor are a tie."""
+    owners: dict[int, list[str]] = {}
+    for path, sub in module.named_modules():
+        for name, param in sub._parameters.items():
+            if param is not None:
+                owners.setdefault(id(param), []).append(f"{path}.{name}" if path else name)
+    return owners
+
+
+@torch.no_grad()
+def _pissa_factors(
+    base: nn.Linear, path: str, owners: dict[int, list[str]], r: int, scaling: float
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """PiSSA's ``(lora_A, lora_B)`` for ``base``: the top-``r`` singular
+    triplets of its weight split as ``sqrt(S / scaling)`` on each side, so
+    ``scaling · B @ A`` is the weight's best rank-``r`` part. Refuses
+    (``ValueError``) a weight that cannot be rewritten in place."""
+    weight = base._parameters.get("weight")
+    problem = _weight_rewrite_problem(base)
+    own = f"{path}.weight" if path else "weight"
+    others = [name for name in owners.get(id(weight), []) if name != own]
+    if problem is None and others:
+        problem = f"the tensor is also registered as {', '.join(others[:5])} (tied weights), which would change too"
+    if problem is None and weight is not None:
+        if weight.is_meta:
+            problem = "the weight is on the meta device and has no values"
+        elif r > min(weight.shape):
+            problem = f"r={r} exceeds min(out_features, in_features)={min(weight.shape)}"
+        elif not bool(torch.isfinite(weight).all()):
+            problem = "the weight holds NaN or infinite values"
+    if problem is not None or weight is None:
+        raise ValueError(f"apply_lora_to(init='pissa') cannot initialize {path}: {problem}. Nothing was modified.")
+    compute = torch.float64 if weight.dtype == torch.float64 else torch.float32
+    U, S, Vh = torch.linalg.svd(weight.detach().to(compute), full_matrices=False)
+    root = (S[:r] / scaling).sqrt()
+    lora_A = root.unsqueeze(1) * Vh[:r]  # (r, in) = diag(root) @ Vh_r
+    lora_B = U[:, :r] * root.unsqueeze(0)  # (out, r) = U_r @ diag(root)
+    return lora_A.to(weight.dtype), lora_B.to(weight.dtype)
+
+
+def _freeze_all_but_lora(module: nn.Module) -> None:
+    """``requires_grad=False`` on every parameter of ``module`` except each
+    LoRA layer's ``lora_A`` / ``lora_B`` and each DoRA layer's ``magnitude``."""
+    from .dora import DoRALinear  # dora imports lora at module level: a top-level import would cycle
+
+    layers = _lora_layers(module)
+    if not layers:
+        raise ValueError(
+            "apply_lora_to(freeze_others=True): the module has no LoRA layer, so every parameter would be frozen. "
+            "Check the name patterns. Nothing was modified."
+        )
+    keep = {id(layer.lora_A) for _, layer in layers} | {id(layer.lora_B) for _, layer in layers}
+    keep |= {id(layer.magnitude) for _, layer in layers if isinstance(layer, DoRALinear)}
+    for param in module.parameters():
+        if id(param) not in keep:
+            param.requires_grad_(False)

@@ -12,7 +12,7 @@ from ..._optional import require
 from ..._validation import require_batch_sizes, require_count
 from ...preprocessing import SplitView, describe_transform
 from ...seeding import _global_rng_kept
-from .nn_dataset_base import NNDatasetBase
+from .nn_dataset_base import NNDatasetBase, _loader_options, _loader_state
 
 # The vision extra (FEAT-031): importing this module needs torchvision.
 if TYPE_CHECKING:
@@ -58,6 +58,13 @@ class NNDataset(NNDatasetBase):
     gains ``train_transform`` / ``eval_transform`` descriptions only when
     set — runtime callables are recorded by name and must be passed again
     to rebuild the dataset.
+
+    ``n_workers``, ``pin_memory`` and ``persistent_workers`` go to all
+    three ``DataLoader``s (FEAT-148). The defaults (``0``, ``False``,
+    ``False``) load in the training process, unpinned, as before;
+    ``persistent_workers=True`` needs ``n_workers > 0``. Workers are seeded
+    with :func:`nnx.seeding.dataloader_worker_init_fn`. ``state()`` records
+    an option only when it differs from its default.
     """
 
     ds_class: type[VisionDataset]
@@ -77,6 +84,12 @@ class NNDataset(NNDatasetBase):
     # the single shared transform and plain Subset splits).
     train_transform: Optional[Callable] = None
     eval_transform: Optional[Callable] = None
+    # FEAT-148: DataLoader workers, pinned host memory and persistent
+    # workers for all three loaders. The defaults build today's loaders
+    # (in-process, unpinned); state() records only a non-default value.
+    n_workers: int = 0
+    pin_memory: bool = False
+    persistent_workers: bool = False
 
     def __post_init__(self):
         if self.seed is not None:  # the split generator's seed domain
@@ -93,6 +106,7 @@ class NNDataset(NNDatasetBase):
         # is the only full-split sentinel; zero / False / malformed tuples
         # fail here, not after a download or deep inside DataLoader.
         requested = require_batch_sizes(self.batch_sizes, owner="NNDataset")
+        options = _loader_options(self, "NNDataset")
         dataset_factory = cast(Any, self.ds_class)
         full_train_dataset, test_dataset = (
             dataset_factory(root=self.root_dir, train=True, download=self.download, transform=self.transform),
@@ -153,7 +167,9 @@ class NNDataset(NNDatasetBase):
         object.__setattr__(self, "batch_sizes", resolved_batch_sizes)
 
         object.__setattr__(
-            self, "train_loader", DataLoader(shuffle=True, dataset=train_dataset, batch_size=resolved_batch_sizes[0])
+            self,
+            "train_loader",
+            DataLoader(shuffle=True, dataset=train_dataset, batch_size=resolved_batch_sizes[0], **options),
         )
 
         # val_proportion=0.0 → val_loader=None, matching the tabular /
@@ -163,13 +179,15 @@ class NNDataset(NNDatasetBase):
         object.__setattr__(
             self,
             "val_loader",
-            DataLoader(shuffle=False, dataset=val_dataset, batch_size=resolved_batch_sizes[1])
+            DataLoader(shuffle=False, dataset=val_dataset, batch_size=resolved_batch_sizes[1], **options)
             if len(val_dataset) > 0
             else None,
         )
 
         object.__setattr__(
-            self, "test_loader", DataLoader(shuffle=False, dataset=test_dataset, batch_size=resolved_batch_sizes[2])
+            self,
+            "test_loader",
+            DataLoader(shuffle=False, dataset=test_dataset, batch_size=resolved_batch_sizes[2], **options),
         )
 
         # train_loader.dataset is now a Subset (from random_split); shape/classes
@@ -195,4 +213,5 @@ class NNDataset(NNDatasetBase):
             if self.eval_transform is not None:
                 state["eval_transform"] = describe_transform(self.eval_transform)
 
+        state.update(_loader_state(self))
         object.__setattr__(self, "_state", state)

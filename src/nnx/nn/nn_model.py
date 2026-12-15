@@ -12,7 +12,6 @@ import re
 import shutil
 import tempfile
 import uuid
-import warnings
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Sized
 from dataclasses import dataclass, field, replace
@@ -27,10 +26,12 @@ from torch.optim import lr_scheduler
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
+from .. import _atomic_io
 from .._artifacts import file_digest, parse_json
-from .._confusion import LabelCounts, label_counts, label_kind, record_scores
+from .._confusion import ConfusionCounts, LabelCounts, label_counts, label_kind, record_scores
 from .._json_depth import MAX_JSON_DEPTH
 from .._metrics import _resolve_metric_with_provenance, _resolve_scheduler_metric, classification_edp
+from .._onnx import example_inputs, export_accepts_dynamo, export_default_is_dynamo, export_kwargs
 from .._optional import require, require_onnx, require_onnxscript
 from .._reparameterization import UNNAMED, legacy_reparameterized_paths, qualified_name
 from .._scheduler_clock import (
@@ -43,9 +44,9 @@ from .._scheduler_clock import (
     refuse_optimizer_name,
     uses_update_clock,
 )
-from .._update_engine import gradients_finite, scaler_step, warn_unowned_trainables
+from .._update_engine import UpdateEvent, gradients_finite, scale_in_place, scaler_step, warn_unowned_trainables
 from .._validation import is_sha256_hex
-from .._warnings import _warn_at_user_frame
+from .._warnings import _warn_at_user_frame, _warn_while_failing
 from ..compilation import CompileSpec, _CompileHolder, _CompileSession
 from ..components import _BUNDLE_ATTEMPT_PREFIX, ComponentRegistry, ComponentRestoreError, ResumeStatus
 from ..history import (
@@ -56,6 +57,8 @@ from ..history import (
     _ReplicaHistory,
     _training_history,
 )
+from ..models import _LAZY_RELOAD as _LAZY_RELOAD
+from ..models import _LAZY_RULE as _LAZY_RULE
 from ..models import (
     BatchAdapter,
     MissingModelFactoryError,
@@ -67,20 +70,23 @@ from ..models import (
     _has_pending_lazy,
     _is_pending_lazy,
     _lazy_layers_emulable,
-    _materialized_class_name,
-    _materialized_topology,
     _module_registrations,
     _pending_lazy_modules,
     _qualified,
     _same_class_once_materialized,
     _settle_loaded_lazy_layers,
     _submodule_at,
-    _unmaterialized_topology,
     _UnpackBatch,
     build_module,
     check_state_schema,
     default_batch_adapter,
 )
+from ..models import _descriptor_mismatch as _descriptor_mismatch
+from ..models import _fits_state as _fits_state
+from ..models import _LazyReload as _LazyReload
+from ..models import _match_lazy_module as _match_lazy_module
+from ..models import _resolve_net_descriptor as _resolve_net_descriptor
+from ..models import _saved_dtypes as _saved_dtypes
 from ..monitors import (
     MetricSpec,
     MonitorRecord,
@@ -100,10 +106,11 @@ from ..precision import TRAIN as _PRECISION_TRAIN
 from ..precision import PrecisionPolicy, PrecisionUnsupportedError, ResolvedPrecision, resolve_precision
 from ..provenance import ExperimentManifest
 from ..seeding import _capture_rng_state, _restore_rng_state  # the loop's checkpointed RNG streams
-from ..tasks import TaskAdapter, _bounded_extra_metrics_error, _check_step_task, task_adapter
+from ..tasks import TaskAdapter, _bounded_extra_metrics_error, _CategoricalAdapter, _check_step_task, task_adapter
 from ..transforms import (
     _canonical_transforms,
     _is_qat_conversion,
+    _module_types,
     _recipe_transforms,
     _replay_on,
     _replayable,
@@ -115,6 +122,7 @@ from ..utils import Utils, _capture_training_modes, _restore_training_modes, _wr
 from .enum.checkpoints import Checkpoints, phase_tag
 from .enum.devices import Devices
 from .enum.nets import Nets
+from .enum.optims import uses_fused
 from .params.nn_checkpoint import (
     _MODEL_CHECKPOINT_TAG,
     NNCheckpoint,
@@ -123,6 +131,7 @@ from .params.nn_checkpoint import (
     _refuse_non_tensor_state,
     _snapshot_state_dict,
     _tensor_state_dict,
+    _TrainingStateParts,
 )
 from .params.nn_evaluation_data_point import NNEvaluationDataPoint
 from .params.nn_iteration_data_point import NNIterationDataPoint
@@ -131,19 +140,15 @@ from .params.nn_optim_params import NNOptimParams, _validate_step_knobs
 from .params.nn_params import NNParams
 from .params.nn_run import (
     NNRun,
-    _atomic_write_text,
     _best_err,
     _commit_export_dir,
-    _commit_partial,
     _destination_mode,
     _discard_export_dir,
-    _discard_partial,
-    _fsync_file,
     _may_name_best_pointer,
     _print_run_saved,
+    _read_run_yaml,
     _recorded_attempt_token,
     _reserve_export_dir,
-    _reserve_partial,
     _resolve_run_id,
     _runs_root,
     _validate_run_id,
@@ -238,35 +243,6 @@ def _optimizer_topology(optimizer: torch.optim.Optimizer, net: torch.nn.Module) 
     ]
 
 
-def _named_training_state(
-    net: torch.nn.Module,
-    optimizers: Mapping[str, torch.optim.Optimizer],
-    schedulers: Mapping[str, Any],
-    optimizer_factories: Optional[Mapping[str, Optional[dict[str, Any]]]] = None,
-    hyperparameters: Optional[Mapping[str, Mapping[str, Any]]] = None,
-    topologies: Optional[Mapping[str, Any]] = None,
-) -> dict[str, Any]:
-    """A ``Trainer``'s name-keyed optimizer / scheduler bundle, as
-    ``NNCheckpoint.save`` keyword arguments (FEAT-005): states, types,
-    parameter ``topologies`` (now, unless given), registered-factory
-    identities and configured hyperparameters (#502,
-    ``_resume_hyperparameters`` by name), so a resume can validate each
-    optimizer as ``NNModel.train`` validates its one."""
-    configured = hyperparameters or {}
-    if topologies is None:
-        topologies = {name: _optimizer_topology(opt, net) for name, opt in optimizers.items()}
-    return {
-        "optimizers_state": {name: opt.state_dict() for name, opt in optimizers.items()},
-        "optimizer_types": {name: _component_type(opt) for name, opt in optimizers.items()},
-        "optimizer_topologies": dict(topologies),
-        "optimizer_factories": {name: (optimizer_factories or {}).get(name) for name in optimizers},
-        "optimizer_configs": {name: configured[name]["optimizer"] for name in optimizers if name in configured} or None,
-        "scheduler_configs": {name: configured[name]["scheduler"] for name in optimizers if name in configured} or None,
-        "schedulers_state": {name: sch.state_dict() for name, sch in schedulers.items()},
-        "scheduler_types": {name: _component_type(sch) for name, sch in schedulers.items()},
-    }
-
-
 def _loader_num_workers(train_loader: Any) -> int:
     """Worker count of a batch source, treating absent metadata as zero.
 
@@ -323,7 +299,7 @@ def _check_resume_horizon(
     # A planned resume (resume_epochs="planned") passes the whole plan's
     # n_epochs, so the default warm-up is the original session's.
     if (
-        str(kind) == "linear_warmup_decay"
+        str(kind) in ("linear_warmup_decay", "wsd")
         and not planned
         and not uses_update_clock(scheduler_params)
         and getattr(scheduler_params, "warmup_steps", None) is None
@@ -661,13 +637,11 @@ def _rollback_resume(
     try:
         net.load_state_dict(net_state)
     except Exception as error:
-        try:  # an error filter (-W error) must not replace the original error either (#507)
-            _warn_at_user_frame(
-                "the resume failed after its restore and the model could not be rolled back "
-                f"({type(error).__name__}: {error})",
-            )
-        except Exception:
-            pass
+        # an error filter (-W error) must not replace the original error either (#507)
+        _warn_while_failing(
+            "the resume failed after its restore and the model could not be rolled back "
+            f"({type(error).__name__}: {error})",
+        )
     finally:
         _restore_rng_state(rng_state, train_loader)
 
@@ -785,33 +759,36 @@ class _Optimization:
     schedulers: Mapping[str, Any]
     factories: Mapping[str, Optional[dict[str, Any]]]
     hyperparameters: Mapping[str, Mapping[str, Any]]
-    named: bool
+
+    @property
+    def named(self) -> bool:
+        """A Trainer's named optimizers: any name but ``""`` (NNTrainerParams
+        refuses an empty name)."""
+        return set(self.optimizers) != {""}
 
     def owner(self, name: str) -> str:
-        return _owner(name, named=self.named)
+        return _owner(name)
 
     def topologies(self, net: torch.nn.Module) -> dict[str, Any]:
         return {name: _optimizer_topology(optimizer, net) for name, optimizer in self.optimizers.items()}
 
-    def save_state(self, net: torch.nn.Module, topologies: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
-        """The ``NNCheckpoint.save`` keywords of the optimizer and scheduler
-        states, types and parameter ``topologies`` (now, unless given)."""
+    def save_state(self, net: torch.nn.Module, topologies: Optional[Mapping[str, Any]] = None) -> _TrainingStateParts:
+        """The optimizer and scheduler states, types, parameter ``topologies``
+        (now, unless given), factories and configured hyperparameters (#502),
+        keyed by optimizer name, for ``NNCheckpoint.save``
+        (:meth:`_TrainingStateParts.save_keywords`)."""
         topologies = self.topologies(net) if topologies is None else topologies
-        if self.named:
-            return _named_training_state(
-                net, self.optimizers, self.schedulers, self.factories, self.hyperparameters, topologies
-            )
-        optimizer, scheduler = self.optimizers[""], self.schedulers[""]
-        return {
-            "optimizer_state": optimizer.state_dict(),
-            "scheduler_state": scheduler.state_dict(),
-            "optimizer_type": _component_type(optimizer),
-            "scheduler_type": _component_type(scheduler),
-            "optimizer_topology": topologies[""],
-            "optimizer_factory": self.factories[""],
-            "optimizer_config": self.hyperparameters[""]["optimizer"],
-            "scheduler_config": self.hyperparameters[""]["scheduler"],
-        }
+        configured = self.hyperparameters
+        return _TrainingStateParts(
+            optimizers={name: optimizer.state_dict() for name, optimizer in self.optimizers.items()},
+            schedulers={name: scheduler.state_dict() for name, scheduler in self.schedulers.items()},
+            optimizer_types={name: _component_type(optimizer) for name, optimizer in self.optimizers.items()},
+            scheduler_types={name: _component_type(scheduler) for name, scheduler in self.schedulers.items()},
+            topologies=dict(topologies),
+            factories={name: self.factories.get(name) for name in self.optimizers},
+            optimizer_configs={n: configured[n]["optimizer"] for n in self.optimizers if n in configured} or None,
+            scheduler_configs={n: configured[n]["scheduler"] for n in self.optimizers if n in configured} or None,
+        )
 
     def saved(self, training_state: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
         """A training-state bundle's optimizer and scheduler entries, keyed
@@ -828,13 +805,13 @@ class _Optimization:
         return {key: {"": training_state.get(key)} for key in _ONE_OPTIMIZER_KEYS}
 
 
-def _owner(name: str, *, named: bool) -> str:
-    """The suffix naming a Trainer's optimizer in a refusal (none for
-    ``NNModel.train``'s one)."""
-    return f" for {name!r}" if named else ""
+def _owner(name: str) -> str:
+    """The suffix naming a Trainer's optimizer in a refusal: none for
+    ``NNModel.train``'s one (named ``""``)."""
+    return f" for {name!r}" if name else ""
 
 
-def _check_resume_horizons(params: Any, scheduler_params: Mapping[str, Any], *, named: bool) -> None:
+def _check_resume_horizons(params: Any, scheduler_params: Mapping[str, Any]) -> None:
     """The first of :func:`_resume_fit`'s checks, which both loops run
     before they build their schedulers (#536), so a schedule's own refusal
     never hides the resume's: a stateful resume of a one-cycle /
@@ -844,7 +821,7 @@ def _check_resume_horizons(params: Any, scheduler_params: Mapping[str, Any], *, 
         return
     planned = getattr(params, "resume_epochs", "additional") == "planned"
     for name, sched_params in scheduler_params.items():
-        _check_resume_horizon(sched_params, n_epochs=params.n_epochs, owner=_owner(name, named=named), planned=planned)
+        _check_resume_horizon(sched_params, n_epochs=params.n_epochs, owner=_owner(name), planned=planned)
 
 
 _ONE_OPTIMIZER_KEYS = (
@@ -1005,11 +982,9 @@ def _resume_fit(
             training_state,
             source.run_id,
             optimization.schedulers,
-            trainer=optimization.named,
             default_scheduler=default_scheduler,
         ),
         optimization.hyperparameters,
-        named=optimization.named,
     )
     completed = training_state.get("completed_epoch")
     start_epoch = int(completed) + 1 if completed is not None else source.checkpoint.idp.epoch_idx + 1
@@ -1107,16 +1082,14 @@ def _replay_checkpoint_transform(
         # saved tensors are loaded.
         return _replay_on(net, transform, recorded)
     if _is_qat_conversion(transform):
-        from ..quantize.qat import _build_quantizer
+        from ..quantize.qat import _replay_conversion
 
         try:
             qat_config = transform.options["qat_config"]
             groupsize = transform.options["groupsize"]
         except KeyError as error:
             raise ValueError(f"invalid torchao_qat checkpoint transform: missing option {error.args[0]!r}") from error
-        quantizer = _build_quantizer(qat_config, groupsize=groupsize)
-        quantizer.prepare(net)
-        quantizer.convert(net)
+        _replay_conversion(net, qat_config, groupsize)
         return None
 
     raise ValueError(
@@ -1323,6 +1296,42 @@ def _declared_module(
     return module
 
 
+def _load_hub_state(
+    module: torch.nn.Module,
+    state: Mapping[str, Any],
+    *,
+    net_params: Optional[NNParams],
+    params: NNModelParams,
+    transforms: Sequence[Any],
+    excluded: Any,
+    strict: bool,
+    call: str,
+    before_build: bool,
+) -> None:
+    """Load a Hub artifact's ``state`` into ``module`` as ``from_pretrained``
+    does: a transformed topology with no recorded recipe is refused first
+    (strict loads only), a registered module's state is checked against its
+    schema, then the state loads. A strict refusal that top-level submodules
+    or tensors explain gets the ``exclude_submodules`` hint (``call``: the
+    entry point, formatted with ``names``). ``before_build`` (the preflight,
+    on the meta module) prefixes the strict load's refusals with "refused
+    before the network was built: "; the recipe refusal is never prefixed."""
+    if not transforms and strict:
+        _refuse_unrecorded_recipe_state(state, module.state_dict())
+    try:
+        if net_params is None and strict:
+            check_state_schema(module, state, what=f"Hub artifact of {params.net}")
+        module.load_state_dict(state, strict=strict)
+    except (RuntimeError, ValueError) as error:
+        explained = _attached_submodules_error(error, module, state, call, excluded) if strict else None
+        if before_build:
+            refusal = explained if explained is not None else error
+            raise type(refusal)(f"refused before the network was built: {refusal}") from error
+        if explained is not None:
+            raise explained from error
+        raise
+
+
 def _refuse_shapes_before_build(
     weights_path: str,
     net_params: Optional[NNParams],
@@ -1346,16 +1355,17 @@ def _refuse_shapes_before_build(
         name: torch.empty(shape, device="meta")
         for name, shape in _without_submodules(_safetensors_shapes(weights_path), excluded).items()
     }
-    if not transforms and strict:
-        _refuse_unrecorded_recipe_state(state, module.state_dict())
-    try:
-        if net_params is None and strict:
-            check_state_schema(module, state, what=f"Hub artifact of {params.net}")
-        module.load_state_dict(state, strict=strict)
-    except (RuntimeError, ValueError) as error:
-        explained = _attached_submodules_error(error, module, state, call, excluded) if strict else None
-        refusal = explained if explained is not None else error
-        raise type(refusal)(f"refused before the network was built: {refusal}") from error
+    _load_hub_state(
+        module,
+        state,
+        net_params=net_params,
+        params=params,
+        transforms=transforms,
+        excluded=excluded,
+        strict=strict,
+        call=call,
+        before_build=True,
+    )
 
 
 # FEAT-086: the shared digest; the old name stays for the Hub manifest code.
@@ -1417,10 +1427,11 @@ def _write_hub_manifest(save_dir: Path) -> None:
             digest, size = _file_digest(str(save_dir / name))
             files[name] = {"sha256": digest, "size": size}
     manifest = {"files": files, "format": _HUB_MANIFEST_FORMAT, "version": _HUB_MANIFEST_VERSION}
-    _atomic_write_text(
+    _atomic_io.atomic_write_text(
         str(save_dir / _HUB_MANIFEST_FILENAME),
         json.dumps(manifest, sort_keys=True, indent=2),
         plain_mode=True,
+        full_flush=True,
     )
 
 
@@ -1494,6 +1505,12 @@ class _CallbackFinalizer:
         cleanup_errors: list[BaseException] = []
         if exc is not None and self._window is not None and not self._window.updated:
             self._ctx.failed_before_update = True
+        if exc is None:
+            self._ctx.train_status = "completed"
+        elif isinstance(exc, KeyboardInterrupt):
+            self._ctx.train_status = "cancelled"
+        else:
+            self._ctx.train_status = "failed"
         # FEAT-036: a journal run lends history_access="full" callbacks the
         # whole history (read back once); everyone else sees ctx.idps as is.
         history = getattr(self._ctx, "history_records", None)
@@ -1506,22 +1523,18 @@ class _CallbackFinalizer:
 
         if exc is not None:
             for cleanup_error in cleanup_errors:
-                try:  # an error filter (-W error) must not replace the training error (#507)
-                    _warn_at_user_frame(
-                        f"on_train_end cleanup failed while handling {type(exc).__name__}: {cleanup_error}",
-                    )
-                except Exception:
-                    pass
+                # an error filter (-W error) must not replace the training error (#507)
+                _warn_while_failing(
+                    f"on_train_end cleanup failed while handling {type(exc).__name__}: {cleanup_error}",
+                )
             return False
 
         if cleanup_errors:
             for cleanup_error in cleanup_errors[1:]:
-                try:  # nor the first on_train_end error
-                    _warn_at_user_frame(
-                        f"additional on_train_end cleanup failed: {cleanup_error}",
-                    )
-                except Exception:
-                    pass
+                # nor the first on_train_end error
+                _warn_while_failing(
+                    f"additional on_train_end cleanup failed: {cleanup_error}",
+                )
             if self._keep_error:
                 self.error = cleanup_errors[0]
                 return False
@@ -1805,7 +1818,7 @@ _DISTRIBUTED_STEP_SCORING = _Scoring("the default steps score", _DECLARE_TASK)
 _DISTRIBUTED_VALIDATION_SCORING = _Scoring("distributed validation without a task scores", _DECLARE_TASK)
 _EVALUATE_SCORING = _Scoring("evaluate() without a task scores", _DECLARE_TASK)
 _TRAIN_VALIDATION_SCORING = _Scoring("validation without a task scores", f"{_DECLARE_TASK}, or pass eval_step_fn")
-_TRAINER_VALIDATION_SCORING = _Scoring("validation without a task scores", _DECLARE_TASK)  # Trainer: no eval_step_fn
+_TRAINER_VALIDATION_SCORING = _TRAIN_VALIDATION_SCORING  # Trainer.train takes eval_step_fn too (FEAT-159)
 _STREAMING_EVAL_SCORING = _Scoring(
     "streaming_eval_step() without a task scores", f"{_DECLARE_TASK}, or pass your own eval_step_fn"
 )
@@ -1860,6 +1873,31 @@ def _default_validation(model: Any, params: Any, scoring: _Scoring) -> NNEvaluat
         _VALIDATION_SCORING.reset(token)
 
 
+def _eval_step_validation(model: Any, params: Any, eval_step_fn: EvalStepFn, epoch_idx: int) -> NNEvaluationDataPoint:
+    """One epoch's validation through ``eval_step_fn`` (#86), shared by
+    ``NNModel.train`` and ``Trainer.train`` (FEAT-159): LM / DPO /
+    regression validation metrics computed inside the loop, so they persist
+    through the incremental run save. Eval mode, as ``evaluate()`` scores:
+    dropout off, no batch-norm statistics from validation batches; the
+    modes come back after."""
+    assert params.val_loader is not None
+    training_modes = _capture_training_modes(model.net)
+    model.net.eval()
+    try:
+        with torch.no_grad():
+            return eval_step_fn(
+                EvalStepContext(
+                    model=model,
+                    val_loader=params.val_loader,
+                    extra_metrics=params.extra_metrics,
+                    epoch_idx=epoch_idx,
+                    metrics=params.metrics,
+                )
+            )
+    finally:
+        _restore_training_modes(training_modes)
+
+
 def _classification_edp_for_loss(
     *,
     loss_fn: torch.nn.Module,
@@ -1870,18 +1908,13 @@ def _classification_edp_for_loss(
     scoring: _Scoring = _DEFAULT_STEP_SCORING,
 ) -> NNEvaluationDataPoint:
     """The classification record of one batch; ``loss`` may be ``None``
-    (an objective's all-masked microbatch has no loss of its own)."""
+    (an objective's all-masked microbatch has no loss of its own). A batch
+    whose every target is ignored has nothing to score: its ``f1``,
+    ``recall``, ``accuracy`` and ``precision`` stay ``None``, never ``0.0``."""
     _check_scorable_target(loss_fn, target, scoring=scoring)
     metric_target, metric_prediction = _classification_metric_tensors(loss_fn, target, prediction)
     if metric_target.numel() == 0:
-        return NNEvaluationDataPoint(
-            f1=0.0,
-            recall=0.0,
-            accuracy=0.0,
-            precision=0.0,
-            loss=loss,
-            error=None,
-        )
+        return NNEvaluationDataPoint(loss=loss)
     edp = classification_edp(
         Y=metric_target,
         Y_hat=metric_prediction,
@@ -1951,9 +1984,10 @@ def _check_finite_gradients(module: torch.nn.Module) -> None:
 
 
 def _scale_gradients(module: torch.nn.Module, factor: float) -> None:
-    for parameter in module.parameters():
-        if parameter.grad is not None:
-            parameter.grad.mul_(factor)
+    """Multiply every gradient of ``module`` by ``factor`` in place (one
+    multi-tensor multiply per device and dtype; nothing when ``factor`` is
+    exactly 1, FEAT-147)."""
+    scale_in_place([parameter.grad for parameter in module.parameters() if parameter.grad is not None], factor)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2149,6 +2183,34 @@ def _global_records(
     order, and how many ranks' loss is additive (#503). Every rank sums the
     same values in the same order, so ``W`` is identical on every rank
     (#576)."""
+    parts = ddp.gather(
+        (
+            _cpu(terms.output),
+            _cpu(terms.target),
+            _cpu(terms.prediction),
+            _cpu(terms.valid),
+            _rank_scalars(terms, accumulation_state),
+        )
+    )
+    display, total, window = _global_loss([part[4] for part in parts], terms)
+
+    def joined(index: int) -> Optional[torch.Tensor]:
+        tensors = [part[index] for part in parts]
+        return None if tensors[0] is None else torch.cat(tensors)
+
+    output, target = joined(0), joined(1)
+    assert output is not None and target is not None
+    loss_tensor = torch.tensor(float("nan") if display is None else display, dtype=torch.float64)
+    record_terms = _StepLossTerms(output, target, joined(2), joined(3), loss_tensor, loss_tensor, total)
+    return record_terms, display, window
+
+
+def _rank_scalars(
+    terms: _StepLossTerms, accumulation_state: Optional[GradientAccumulationState]
+) -> tuple[float, Optional[float], tuple[float, float, bool]]:
+    """This rank's scalars in a records gather (FEAT-030, #503, #576): its
+    display loss, its loss normalization weight, and its window so far — the
+    loss numerator, the normalization weight and whether the loss is additive."""
     loss = float(terms.train_loss.detach())
     window = (
         (
@@ -2159,44 +2221,95 @@ def _global_records(
         if accumulation_state is not None
         else (0.0, 0.0, False)
     )
-    parts = ddp.gather(
-        (
-            _cpu(terms.output),
-            _cpu(terms.target),
-            _cpu(terms.prediction),
-            _cpu(terms.valid),
-            loss,
-            terms.normalization_weight,
-            window,
-        )
-    )
+    return loss, terms.normalization_weight, window
 
-    def joined(index: int) -> Optional[torch.Tensor]:
-        tensors = [part[index] for part in parts]
-        return None if tensors[0] is None else torch.cat(tensors)
 
-    weights = [part[5] for part in parts]
-    window_weight = float(sum(float(part[6][1]) for part in parts))
-    additive_ranks = sum(1 for part in parts if part[6][2])
+def _global_loss(
+    parts: Sequence[tuple[Any, ...]], terms: _StepLossTerms
+) -> tuple[Optional[float], Optional[float], tuple[float, int]]:
+    """The global display loss, total loss weight and window ``(W, additive
+    ranks)`` from every rank's ``(loss, normalization_weight, window)``
+    triple — the scalar half of the records gather (#503, #576)."""
+    weights = [part[1] for part in parts]
+    window_weight = float(sum(float(part[2][1]) for part in parts))
+    additive_ranks = sum(1 for part in parts if part[2][2])
     display: Optional[float]
     if any(weight is None for weight in weights):  # an additive (sum) loss
         # A rank whose task batch is all-masked (weight 0, a NaN loss) adds
         # nothing to the global batch's sum (#503).
         total: Optional[float] = None
-        display = float(sum(part[4] for part in parts if part[5] is None))
+        display = float(sum(part[0] for part in parts if part[1] is None))
     else:
         total = float(sum(weight or 0.0 for weight in weights))
         if total:
-            display = sum(part[4] * part[5] for part in parts if part[5]) / total
+            display = sum(part[0] * part[1] for part in parts if part[1]) / total
         elif terms.valid is not None:
             display = None  # an all-masked task batch has no loss of its own
         else:
-            display = sum(part[6][0] for part in parts) / window_weight if window_weight else 0.0
-    output, target = joined(0), joined(1)
-    assert output is not None and target is not None
-    loss_tensor = torch.tensor(float("nan") if display is None else display, dtype=torch.float64)
-    record_terms = _StepLossTerms(output, target, joined(2), joined(3), loss_tensor, loss_tensor, total)
-    return record_terms, display, (window_weight, additive_ranks)
+            display = sum(part[2][0] for part in parts) / window_weight if window_weight else 0.0
+    return display, total, (window_weight, additive_ranks)
+
+
+def _counted_records(model: Any, adapter: Any, ctx: TrainStepContext) -> bool:
+    """Whether the default step's global record can come from gathered
+    confusion counts instead of gathered outputs (FEAT-206): a categorical
+    task driven by NNx's ``_CategoricalAdapter``, or a task-free
+    CrossEntropyLoss / NLLLoss model, with no extra_metrics and no training
+    metric that reads outputs. Every rank decides alike: the inputs are the
+    same on every rank."""
+    if ctx.extra_metrics or (ctx.epoch_summary is not None and ctx.epoch_summary.observes_outputs):
+        return False
+    if adapter is not None:
+        return isinstance(adapter, _CategoricalAdapter)
+    return isinstance(model.loss_fn, (torch.nn.CrossEntropyLoss, torch.nn.NLLLoss))
+
+
+def _rank_counts(model: Any, adapter: Any, terms: _StepLossTerms) -> ConfusionCounts:
+    """This rank's confusion counts of one default-step batch (FEAT-206)."""
+    counts = ConfusionCounts()
+    if adapter is not None:
+        assert terms.valid is not None
+        valid = terms.valid
+        if bool(valid.any()):
+            counts.update(
+                terms.target[valid].detach().cpu().numpy(), terms.output[valid].argmax(dim=1).detach().cpu().numpy()
+            )
+        return counts
+    assert terms.prediction is not None
+    target, prediction = _classification_metric_tensors(model.loss_fn, terms.target, terms.prediction)
+    counts.update(target.detach().cpu().numpy(), prediction.detach().cpu().numpy())
+    return counts
+
+
+def _global_counts(
+    ddp: Any, model: Any, adapter: Any, terms: _StepLossTerms, accumulation_state: Optional[GradientAccumulationState]
+) -> tuple[ConfusionCounts, Optional[float], Optional[float], tuple[float, int]]:
+    """The records gather with each rank's confusion counts in place of its
+    outputs (FEAT-206): the merged counts (rank order), the display loss,
+    the total loss weight and the global window — every value identical on
+    every rank."""
+    parts = ddp.gather((_rank_counts(model, adapter, terms), _rank_scalars(terms, accumulation_state)))
+    merged = ConfusionCounts()
+    for counts, _ in parts:
+        merged.merge(counts)
+    display, total, window = _global_loss([scalars for _, scalars in parts], terms)
+    return merged, display, total, window
+
+
+def _counted_record(
+    counts: ConfusionCounts, adapter: Any, loss: Optional[float], loss_weight: Optional[float]
+) -> NNEvaluationDataPoint:
+    """The global batch's record from merged confusion counts (FEAT-206),
+    equal to the record built from the gathered outputs."""
+    if adapter is not None:
+        accumulator = adapter.accumulator(bounded=True)
+        accumulator._counts, accumulator.count = counts, counts.count
+        return accumulator.result(loss=loss if loss_weight != 0 else None)
+    if not counts.count:
+        return NNEvaluationDataPoint(loss=loss)
+    accuracy, precision, recall, f1 = record_scores(counts)
+    edp = NNEvaluationDataPoint(accuracy=accuracy, f1=f1, recall=recall, precision=precision, extra={})
+    return edp.with_loss(value=cast(float, loss)).with_error(value=float(1 - accuracy))
 
 
 def _window_is_masked(
@@ -2238,27 +2351,26 @@ def _compile_session(
     model: Any,
     spec: Optional[CompileSpec],
     train_step_fn: Any,
-    objective: Any,
     callbacks: Optional[list[Any]],
     precision: ResolvedPrecision,
 ) -> Optional[_CompileSession]:
     """A fit's compile session (FEAT-029), or ``None`` — the scope is
-    checked here, before any run is reserved: built-in non-graph nets, the
-    default step, full precision and no topology-changing callback."""
+    checked here, before any run is reserved: built-in non-graph nets, the default step or an objective, FP32 or BF16, and no topology-changing callback."""
     if spec is None:
         return None
     if not isinstance(spec, CompileSpec):
         raise TypeError(f"compile must be an nnx.compilation.CompileSpec or None, got {type(spec).__name__}")
-    if objective is not None or train_step_fn not in (None, default_train_step):
+    if train_step_fn not in (None, default_train_step):
         raise ValueError(
-            "compile= covers the built-in train step only; drop train_step_fn / objective, or compile inside your own step"
+            "compile= covers the built-in train step and objectives only; drop train_step_fn, or compile inside your own step"
         )
     net = model.params.net
     if not isinstance(net, Nets) or net in _GRAPH_NETS:
         raise ValueError(f"compile= covers the built-in non-graph nets only, got {net!r}")
-    if precision.effective != "fp32":
+    if precision.effective not in ("fp32", "bf16"):
         raise ValueError(
-            f"compile= covers full-precision (fp32) forwards only; this run trains in {precision.effective}"
+            f"compile= covers fp32 and bf16 forwards only; this run trains in {precision.effective}: train in "
+            "bf16 or fp32, or without compile="
         )
     from .callbacks import _changes_topology
 
@@ -2269,6 +2381,18 @@ def _compile_session(
             "not see; train without compile=, or without them"
         )
     return _CompileSession(model.net, spec)
+
+
+def _warn_uncompiled(session: _CompileSession) -> None:
+    """Warn when a compiled fit's first epoch ran no forward through the
+    compile session (FEAT-152): an objective that calls ``model.net``
+    directly trains eager while the run records ``compile=``."""
+    if session.record.effective != "pending":
+        return
+    _warn_at_user_frame(
+        "compile= compiled no forward in the first epoch: the objective calls model.net directly, so the run "
+        "trains eager; call ctx.forward(...) in the objective instead"
+    )
 
 
 def _record_of(session: Optional[_CompileSession]) -> Any:
@@ -2623,13 +2747,11 @@ def _with_attempt(
     try:
         recorder.complete()
     except Exception as record_error:  # the fit succeeded and is saved; do not lose it
-        try:  # an error filter (-W error) must not lose the saved run either
-            _warn_at_user_frame(
-                f"run {run.id} trained and saved, but its attempt could not be recorded as completed "
-                f"({record_error}); attempt.json still reads 'running'",
-            )
-        except Exception:
-            pass
+        # an error filter (-W error) must not lose the saved run either
+        _warn_while_failing(
+            f"run {run.id} trained and saved, but its attempt could not be recorded as completed "
+            f"({record_error}); attempt.json still reads 'running'",
+        )
     return result.with_provenance(recorder.record)
 
 
@@ -2687,11 +2809,21 @@ def _unread_state_keys(net: torch.nn.Module, example_input: tuple[torch.Tensor, 
     ]
 
 
+def _copies_async(value: Any, device: torch.device) -> bool:
+    """Whether ``value``'s copy to ``device`` may run without blocking the
+    host: a pinned CPU tensor going to an accelerator (FEAT-148). The copy
+    is queued on the current stream, before the kernels that read it."""
+    return device.type != "cpu" and isinstance(value, torch.Tensor) and value.device.type == "cpu" and value.is_pinned()
+
+
 def _to_device(value: Any, device: torch.device) -> Any:
     """Move a tensor (or anything with ``.to``, e.g. a graph batch) to the
-    device; other values pass through."""
+    device; other values pass through. A pinned CPU tensor is copied with
+    ``non_blocking=True`` (FEAT-148)."""
     to = getattr(value, "to", None)
-    return to(device) if callable(to) else value
+    if not callable(to):
+        return value
+    return to(device, non_blocking=True) if _copies_async(value, device) else to(device)
 
 
 def _set_loader_epoch(loader: Any, epoch: int) -> None:
@@ -2737,12 +2869,12 @@ def _observe_epoch_summary(
     summary.observe(terms.target, terms.output, None, terms.normalization_weight, float(scored.numel()))
 
 
-def _training_bar(n_iter: Optional[int]) -> tqdm:
+def _training_bar(n_iter: Optional[int], *, verbose: bool = True) -> tqdm:
     """The progress bar both training loops show: ``n_iter`` steps, blue,
     titled "Training", hidden when ``NNX_TQDM_DISABLE`` is ``1``, ``true`` or
-    ``yes`` (any case), as in tests, CI and non-TTY runs. Use it as a context
-    manager."""
-    disabled = os.environ.get("NNX_TQDM_DISABLE", "").lower() in {"1", "true", "yes"}
+    ``yes`` (any case), as in tests, CI and non-TTY runs, or when the run's
+    params set ``verbose=False`` (FEAT-150). Use it as a context manager."""
+    disabled = not verbose or os.environ.get("NNX_TQDM_DISABLE", "").lower() in {"1", "true", "yes"}
     return tqdm(colour="blue", total=n_iter, desc="Training", disable=disabled)
 
 
@@ -2929,7 +3061,7 @@ def _resume_hyperparameters(optim: Any, scheduler_params: Any, scheduler: Any) -
 
 
 def _source_hyperparameters(
-    run_id: str, schedulers: Mapping[str, Any], *, trainer: bool, default_scheduler: Any = None
+    run_id: str, schedulers: Mapping[str, Any], *, default_scheduler: Any = None
 ) -> dict[str, dict[str, Any]]:
     """For a sidecar written before #502: the hyperparameters the source
     run's ``run.yaml`` records, keyed like ``schedulers`` (``""`` for
@@ -2939,9 +3071,8 @@ def _source_hyperparameters(
     its parent's values while recording changed ones, so its ``run.yaml``
     is no record of what trained. The check is then skipped."""
     try:
-        with open(os.path.join(_runs_root(), _validate_run_id(run_id), "run.yaml"), encoding="utf-8") as handle:
-            rep = yaml.safe_load(handle)
-        if trainer:
+        rep = _read_run_yaml(os.path.join(_runs_root(), _validate_run_id(run_id)))
+        if set(schedulers) != {""}:
             from ..trainer.params import NNTrainerParams
 
             source = NNTrainerParams.from_state(rep["trainer"])
@@ -2963,7 +3094,7 @@ def _source_hyperparameters(
 
 
 def _check_resume_hyperparameters(
-    saved: Mapping[str, Mapping[str, Any]], built: Mapping[str, Mapping[str, Any]], *, named: bool
+    saved: Mapping[str, Mapping[str, Any]], built: Mapping[str, Mapping[str, Any]]
 ) -> None:
     """Refuse a stateful resume whose configured optimizer or scheduler
     hyperparameters differ from the ones the checkpoint was trained with
@@ -2986,7 +3117,7 @@ def _check_resume_hyperparameters(
             for key in [*after, *(key for key in before if key not in after)]:
                 old, new = before.get(key), after.get(key)
                 if json.dumps(old, sort_keys=True) != json.dumps(new, sort_keys=True):
-                    owner = f"{component} {name!r}" if named else component
+                    owner = f"{component} {name!r}" if name else component
                     differences.append(f"{owner} {key} (checkpoint {old!r}, configuration {new!r})")
     if differences:
         raise ValueError(
@@ -3002,13 +3133,13 @@ def _saved_hyperparameters(
     run_id: str,
     schedulers: Mapping[str, Any],
     *,
-    trainer: bool,
     default_scheduler: Any = None,
 ) -> dict[str, dict[str, Any]]:
     """The hyperparameters a training-state sidecar records (#502), keyed
     like ``schedulers``; a sidecar written before them falls back to the
     source run's ``run.yaml``."""
-    if trainer:
+    named = set(schedulers) != {""}
+    if named:
         optimizer_configs = training_state.get("optimizer_configs")
         if optimizer_configs is not None:
             scheduler_configs = training_state.get("scheduler_configs") or {}
@@ -3020,7 +3151,7 @@ def _saved_hyperparameters(
         return {
             "": {"optimizer": training_state["optimizer_config"], "scheduler": training_state.get("scheduler_config")}
         }
-    return _source_hyperparameters(run_id, schedulers, trainer=trainer, default_scheduler=default_scheduler)
+    return _source_hyperparameters(run_id, schedulers, default_scheduler=default_scheduler)
 
 
 def _monitoring_preflight(
@@ -3137,7 +3268,11 @@ def _objective_microbatch(
         )
     if not isinstance(result, ObjectiveResult):
         raise TypeError(f"an objective must return an ObjectiveResult, got {type(result).__name__}")
-    engine.accumulate(result.terms, closes_window=close_window)
+    # FEAT-152: a compiled fit's backward may compile on first use; its
+    # failure is recorded honestly (never retried), as in the default step.
+    session = getattr(model, "_compile_session", None)
+    with contextlib.nullcontext() if session is None else session.backward():
+        engine.accumulate(result.terms, closes_window=close_window)
     record = result.record
     loss = result.loss()
     if (
@@ -3187,6 +3322,130 @@ class _ObjectiveStep:
             close_window=ctx.batch_idx % window == window - 1 or ctx.is_last_batch,
             epoch_summary=ctx.epoch_summary,
         )
+
+
+class _UpdateAnnouncer:
+    """Counts each committed update on ``ctx`` and calls its update listeners
+    (FEAT-033), and delivers an update event to the callbacks that override
+    ``on_optimizer_update`` (FEAT-153). Under DDP, ``ddp_listening`` is agreed
+    at each epoch's start (#768); while it is set, a listener's or a hook's
+    error is held in ``errors`` until the batch's stop gather, which every
+    rank reaches (#540)."""
+
+    def __init__(self, ctx: Any, callbacks: Sequence[Any]) -> None:
+        self.ctx = ctx
+        self.callbacks = callbacks
+        self.ddp_listening = False
+        self.errors: list[BaseException] = []
+
+    def __call__(self) -> None:
+        # FEAT-033: count the committed update and tell the listeners.
+        ctx = self.ctx
+        ctx.committed_updates += 1
+        for listener in list(ctx.update_listeners):
+            if not self.ddp_listening:
+                listener(ctx)
+                continue
+            try:
+                listener(ctx)
+            except Exception as error:
+                self.errors.append(error)
+                break
+
+    def deliver(self, event: UpdateEvent) -> None:
+        """Hand ``event`` to every callback's ``on_optimizer_update`` (FEAT-153)."""
+        if not self.ddp_listening:
+            _dispatch_update(self.callbacks, self.ctx, event)
+            return
+        try:  # #540: held until the batch's stop gather, as a listener's error
+            _dispatch_update(self.callbacks, self.ctx, event)
+        except Exception as error:
+            self.errors.append(error)
+
+
+class _ReportUpdate:
+    """The step's ``report_update``: the hooked callbacks' update event
+    (FEAT-153), the clock's report (refusing an optimizer name, as ever), then
+    the update listeners. ``listening`` says whether anything needs a judged
+    step (``listens``), and ``skip_window()`` counts a built-in step's window
+    with nothing to learn from, which reports no update (#513)."""
+
+    def __init__(
+        self,
+        clock_report: Callable[..., None],
+        resume_window: Any,
+        ctx: Any,
+        announcer: _UpdateAnnouncer,
+        *,
+        hooked: bool,
+    ) -> None:
+        self.clock_report = clock_report
+        self.resume_window = resume_window
+        self.ctx = ctx
+        self.announcer = announcer
+        self.hooked = hooked
+        self.skipped_windows = 0
+        self.epoch_idx = 0
+        self.batch_idx = 0
+        self.window_start = 0  # the open window's first batch
+
+    def at(self, epoch_idx: int, batch_idx: int) -> None:
+        """Called before each batch's step (FEAT-153)."""
+        if batch_idx == 0:
+            self.window_start = 0
+        self.epoch_idx, self.batch_idx = epoch_idx, batch_idx
+
+    def skip_window(self) -> None:
+        self.skipped_windows += 1
+        self.window_start = self.batch_idx + 1
+
+    def __call__(self, *names: Any) -> None:
+        # A refused report is no update: refuse before the window
+        # closes, as Trainer checks its name first (#507).
+        refuse_optimizer_name(names)
+        self.resume_window.close()  # an update NNx sees: a resume's rollback window ends (#507)
+        if self.hooked:
+            # Before the clock steps the schedule: the callbacks see
+            # the learning rate the update was taken with, as in an
+            # objective run.
+            self.announcer.deliver(
+                UpdateEvent(
+                    optimizer="default",
+                    update_idx=self.ctx.committed_updates + 1,
+                    epoch_idx=self.epoch_idx,
+                    batch_idx=self.batch_idx,
+                    microbatches=self.batch_idx - self.window_start + 1,
+                    losses={},
+                    loss=None,
+                )
+            )
+        self.window_start = self.batch_idx + 1
+        self.clock_report(*names)
+        self.announcer()
+
+    @property
+    def listening(self) -> bool:
+        return listens(self.clock_report) or bool(self.ctx.update_listeners) or self.hooked
+
+
+def _stop_at_update(ctx: Any, ddp: Any, announcer: _UpdateAnnouncer, *, idx_epoch: int, is_last_batch: bool) -> bool:
+    """After each batch: agree a stop requested at an update on every rank
+    (gathered only when some rank listens; a held listener error is agreed
+    too, #540). A stop on the epoch's last batch sets ``ctx.should_stop`` (the
+    epoch is committed, then the fit stops); a stop before it returns
+    ``True``: the caller discards the epoch in progress and stops (FEAT-033).
+    Under DDP with no rank listening, the epoch-end gather decides instead."""
+    if ddp is not None and announcer.ddp_listening:
+        held = announcer.errors.pop() if announcer.errors else None
+        ctx.stop_at_update = any(
+            ddp.gather_agreed(bool(ctx.stop_at_update), held, f"epoch {idx_epoch}'s update listeners")
+        )
+    if ctx.stop_at_update and (ddp is None or announcer.ddp_listening):
+        if is_last_batch:
+            ctx.should_stop = True  # the epoch is complete: commit it, then stop
+        else:
+            return True
+    return False
 
 
 def _objective_engine(
@@ -3307,14 +3566,23 @@ def default_train_step(ctx: TrainStepContext) -> NNEvaluationDataPoint:
                 terms.backward_loss.backward()
 
     # The batch's records: this rank's, or under DDP the global batch's.
+    counted: Optional[ConfusionCounts] = None
     global_window = (0.0, 0)
     if ddp is None:
         record_terms = terms
+    elif _counted_records(model, adapter, ctx):
+        counted, loss_value, total, global_window = _global_counts(ddp, model, adapter, terms, accumulation_state)
+        record_terms = replace(terms, normalization_weight=total)
     else:
         record_terms, loss_value, global_window = _global_records(ddp, terms, accumulation_state)
 
     if ctx.epoch_summary is not None:
-        _observe_epoch_summary(ctx.epoch_summary, model, record_terms, adapter)
+        if counted is not None:
+            ctx.epoch_summary.observe_weights(
+                record_terms.normalization_weight, None if adapter is not None else float(counted.count)
+            )
+        else:
+            _observe_epoch_summary(ctx.epoch_summary, model, record_terms, adapter)
 
     # FEAT-030: the window's global loss denominator W and the number of
     # ranks whose loss is additive (read from the records gather, #576)
@@ -3378,6 +3646,8 @@ def default_train_step(ctx: TrainStepContext) -> NNEvaluationDataPoint:
         if committed:
             ctx.report_update()
 
+    if counted is not None:
+        return _counted_record(counted, adapter, loss_value, record_terms.normalization_weight)
     if adapter is not None:
         assert record_terms.valid is not None
         accumulator = adapter.accumulator(keep_arrays=bool(ctx.extra_metrics))
@@ -3638,236 +3908,6 @@ def _warn_positional_ids(caller: str) -> None:
     )
 
 
-def _resolve_net_descriptor(
-    net_params: Optional[NNParams],
-    params: NNModelParams,
-    module: Optional[torch.nn.Module],
-    *,
-    state: Optional[Callable[[], Mapping[str, Any]]] = None,
-    reloading: bool = False,
-    explain_state: Optional[Callable[[ValueError, torch.nn.Module], Optional[Exception]]] = None,
-    descriptor: Optional[RuntimeModule] = None,
-) -> NNModelParams:
-    """Check how a model's network is described (FEAT-006) and return the
-    params to keep — with a wrapped module's :class:`RuntimeModule`
-    descriptor filled in. ``state`` (``from_checkpoint``'s saved weights,
-    read only when needed; ``reloading`` there) lets a lazy ``module`` match a descriptor taken
-    after materialization once they are checked against it (#562);
-    ``explain_state`` explains that check's refusal, never a descriptor
-    mismatch. Nothing here changes ``module``: the caller materializes it
-    after its own checks."""
-    net = params.net
-    if module is not None:
-        if not isinstance(module, torch.nn.Module):
-            raise TypeError(f"module must be a torch.nn.Module, got {type(module).__name__}")
-        if net_params is not None:
-            raise ValueError("pass net_params (a built-in net) or module= (a caller-owned module), not both")
-        descriptor = RuntimeModule.of(module) if descriptor is None else descriptor
-        if net is None:
-            return replace(params, net=descriptor)
-        if isinstance(net, RuntimeModule):
-            if net != descriptor:
-                _match_lazy_module(net, descriptor, module, state, reloading=reloading, explain_state=explain_state)
-            return params
-        raise ValueError(
-            f"module= wraps a caller-owned module, so NNModelParams.net must be None (or that module's "
-            f"RuntimeModule descriptor), got {net}"
-        )
-    if isinstance(net, Nets):
-        if net_params is None:
-            raise ValueError("net_params must not be None")
-        return params
-    if isinstance(net, ModelSpec):
-        if net_params is not None:
-            raise ValueError(f"a registered ModelSpec ({net}) builds from its own config; pass net_params=None")
-        return params
-    if isinstance(net, RuntimeModule):
-        raise MissingModelFactoryError(
-            f"{net} is a runtime-only module (reconstructible=False) that no factory can build; pass module= "
-            f"(a {net.module} with the same topology)"
-        )
-    raise ValueError(
-        "NNModelParams.net is required: a Nets member, a registered nnx.models.ModelSpec, or pass module= to "
-        "wrap a torch.nn.Module"
-    )
-
-
-_LAZY_RULE = (
-    "a lazy layer (nn.LazyLinear and the like) changes the topology when it materializes at its first forward, "
-    "so a run started before vs after materialization gets a different run id"
-)
-
-
-def _descriptor_mismatch(
-    descriptor: RuntimeModule,
-    net: RuntimeModule,
-    *,
-    after_load: Optional[str] = None,
-    loaded: Optional[str] = None,
-    lazy: bool = True,
-) -> str:
-    """The refusal of a module whose descriptor differs from ``net``; one of
-    the same class may differ only by lazy materialization, so the message
-    states that rule and its remedies (#562) — unless ``lazy`` is false: the
-    saved weights already rule that out. ``after_load`` names the weights a
-    lazy module was compared after materializing from; ``loaded`` (``"wrap"``
-    or ``"reload"``) refuses a module whose lazy layers hold loaded weights
-    for a descriptor taken before materialization."""
-    message = (
-        f"module {descriptor.module} (topology {descriptor.topology}) does not match the descriptor "
-        f"{net.module} (topology {net.topology})"
-    )
-    if not lazy or not _same_class_once_materialized(descriptor.module, net.module):
-        return message
-    if loaded is not None:
-        remedy = (
-            "Reload into a fresh, unmaterialized instance instead"
-            if loaded == "reload"
-            else "Pass a fresh, unmaterialized instance instead, or reload a checkpoint into one with "
-            "NNModel.from_checkpoint(checkpoint, module=...)"
-        )
-        return (
-            f"{message}: the descriptor was taken before its lazy layers materialized, but they hold loaded "
-            f"weights (load_state_dict before any forward), so they count as materialized: {_LAZY_RULE}. {remedy}"
-        )
-    if after_load is not None:
-        return (
-            f"{message}, even once its lazy layers materialize from {after_load} as a dry run would: the layer "
-            "hyperparameters, shapes or dtypes differ, or the descriptor's module was not described as "
-            "materialized by NNx: it had weights loaded and then ran a forward before it was wrapped (torch's "
-            "forward on loaded weights leaves the in_channels / num_features of lazy conv and norm layers at 0), "
-            "or it holds a lazy layer its forward never reached. For those, prepare this module the same way: "
-            "load the run's weights into it (load_state_dict), and for the former run one forward, before passing "
-            "it"
-        )
-    return (
-        f"{message}. If the net has lazy layers: {_LAZY_RULE}. Reload a checkpoint whose descriptor was taken "
-        "before materialization into a fresh, unmaterialized instance, and wrap a module for a descriptor taken "
-        "after it once a dry-run forward (module(example_input)) has materialized it"
-    )
-
-
-def _match_lazy_module(
-    net: RuntimeModule,
-    descriptor: RuntimeModule,
-    module: torch.nn.Module,
-    weights: Optional[Callable[[], Mapping[str, Any]]],
-    *,
-    reloading: bool,
-    explain_state: Optional[Callable[[ValueError, torch.nn.Module], Optional[Exception]]] = None,
-) -> None:
-    """Accept ``module`` for the descriptor ``net`` it does not match exactly
-    only when it is the same class once materialized, with lazy layers still
-    to materialize, and materializing them from ``weights`` (or from the
-    weights they already hold) — checked against the module first — gives
-    exactly ``net``, as a dry run would (NNx describes a materialized lazy
-    module in that form). Anything else is refused; ``explain_state``
-    explains only the refusal of that check. Only checks: the caller loads
-    the weights and finishes the materialization (#562)."""
-    if not _same_class_once_materialized(descriptor.module, net.module) or not _has_pending_lazy(module):
-        # A materialized module whose shapes or names differ from the saved
-        # weights differs by more than lazy materialization.
-        lazy = True
-        if weights is not None:
-            # Only for the message: a refusal of the saved weights themselves
-            # (exclude_submodules) is from_checkpoint's, after this one.
-            with contextlib.suppress(ValueError, TypeError):
-                lazy = _fits_state(module, weights())
-        raise ValueError(_descriptor_mismatch(descriptor, net, lazy=lazy))
-    state = None if weights is None else weights()
-    if state is not None:
-        try:
-            check_state_schema(module, state, what=f"checkpoint of {net}")
-        except ValueError as error:
-            explained = explain_state(error, module) if explain_state is not None else None
-            if explained is not None:
-                own = {name for name, _ in module.named_children()} | {
-                    key for key in module.state_dict() if "." not in key
-                }
-                trimmed = {key: value for key, value in state.items() if key.split(".", 1)[0] in own}
-                if _fits_state(module, trimmed) and _materialized_topology(module, trimmed) == net.topology:
-                    raise explained from error
-                # Excluding the attached names would not help: the architecture differs.
-                raise ValueError(_descriptor_mismatch(descriptor, net, lazy=False)) from error
-            raise
-    topology = _materialized_topology(module, state or {})
-    if topology is None:
-        dry_run = "materialize it with a dry-run forward (module(example_input)) before passing it as module="
-        if not _lazy_layers_emulable(module):
-            remedy = f"Lazy layers torch does not ship infer their attributes only at a forward, so {dry_run}"
-        elif reloading and state is not None:
-            # The run's module never fully materialized, so it kept the
-            # descriptor it was wrapped with.
-            remedy = (
-                "The saved weights hold uninitialized tensors for its lazy layers: a lazy layer the forward never "
-                "reached during that run, which kept the descriptor it was wrapped with. Reload into a module "
-                "prepared as the run's was when wrapped: a fresh, unmaterialized instance if it was wrapped "
-                "uninitialized, or one dry-run the same way (module(example_input)) if it was dry-run first, or "
-                "into the trained module. If such a module is refused too, the layer hyperparameters or shapes "
-                "differ. Keep every lazy layer on the forward path"
-            )
-        elif reloading:
-            # from_checkpoint gives no weights to check once the checkpoint
-            # recorded transforms: they fit only the transformed topology.
-            remedy = (
-                "The saved weights do not give the shapes of its lazy layers (a checkpoint with recorded "
-                f"transforms holds the transformed module's weights), so {dry_run}"
-            )
-        else:
-            remedy = (
-                "Materialize it with a dry-run forward (module(example_input)) or load the run's weights into it "
-                "(load_state_dict) before wrapping it, or reload a checkpoint into it with "
-                "NNModel.from_checkpoint(checkpoint, module=...), which materializes it from the saved weights. A "
-                "lazy layer the forward never reaches stays unmaterialized, and so does "
-                "the descriptor of a run with one: pass a fresh, unmaterialized instance for it, and keep every lazy "
-                "layer on the forward path"
-            )
-        raise ValueError(
-            f"module {descriptor.module} has lazy layers that are not materialized yet, so it cannot be compared "
-            f"with the descriptor {net.module} (topology {net.topology}): {_LAZY_RULE}. {remedy}"
-        )
-    if topology != net.topology:
-        if _unmaterialized_topology(module) == net.topology:
-            # A fresh instance of this module matches: the descriptor was taken
-            # before materialization, and these lazy layers hold loaded weights.
-            raise ValueError(_descriptor_mismatch(descriptor, net, loaded="reload" if reloading else "wrap"))
-        materialized = RuntimeModule(_materialized_class_name(descriptor.module), topology)
-        source = "its loaded weights" if state is None else "the saved weights"
-        message = _descriptor_mismatch(materialized, net, after_load=source)
-        cast_to = _saved_dtypes(module, state or {})
-        if cast_to:
-            message += (
-                f". The saved weights are {cast_to}, unlike the module: cast it the same way (module.to(dtype)) "
-                "before reloading"
-            )
-        raise ValueError(message)
-
-
-def _saved_dtypes(module: torch.nn.Module, state: Mapping[str, Any]) -> str:
-    """The dtypes of the saved tensors whose dtype differs from the
-    module's, for a refusal; empty when none does."""
-    own = module.state_dict()
-    return ", ".join(
-        sorted(
-            {
-                str(value.dtype)
-                for key, value in state.items()
-                if isinstance(value, torch.Tensor)
-                and isinstance(own.get(key), torch.Tensor)
-                and value.dtype != own[key].dtype
-            }
-        )
-    )
-
-
-def _fits_state(module: torch.nn.Module, state: Mapping[str, Any]) -> bool:
-    try:
-        check_state_schema(module, state, what="")
-    except ValueError:
-        return False
-    return True
-
-
 # The attributes a pickle stores for _LazyTracker: its fields before it existed as one (#562).
 _LAZY_LEGACY_ATTRIBUTES = ("_lazy_wrap_keys", "_lazy_layers", "_lazy_places", "_lazy_stamp", "_lazy_wrapped")
 
@@ -3983,24 +4023,6 @@ def _lazy_legacy_state(lazy: Optional[_LazyTracker]) -> dict[str, Any]:
     if lazy is not None:
         return lazy.legacy_state()
     return {"_lazy_wrap_keys": None, "_lazy_layers": [], "_lazy_places": {}, "_lazy_stamp": None, "_lazy_wrapped": None}
-
-
-@dataclass(frozen=True)
-class _LazyReload:
-    """``from_checkpoint``'s saved weights (``None`` once transforms were
-    recorded: they fit only the transformed topology) and the explanation of
-    their check's refusal, for the module= check of the constructor it calls
-    (#562): that check runs on the module the constructor is given, which a
-    subclass may have adapted from the caller's. Only a constructor given
-    ``net``, the checkpoint's descriptor, uses them: another model a
-    subclass builds on the way is none of from_checkpoint's business."""
-
-    net: RuntimeModule
-    weights: Optional[Callable[[], Mapping[str, Any]]]
-    explain_state: Callable[[ValueError, torch.nn.Module], Optional[Exception]]
-
-
-_LAZY_RELOAD: contextvars.ContextVar[Optional[_LazyReload]] = contextvars.ContextVar("nnx_lazy_reload", default=None)
 
 
 class NNModel(_HubMixinBase):
@@ -4124,6 +4146,8 @@ class NNModel(_HubMixinBase):
             # for the reconstructibility checks (FEAT-016); a shape is None
             # where a rebuild leaves the tensor uninitialized (a lazy layer).
             self._reference_state = _state_shapes(self.net.state_dict())
+            # The class at every module path, for the module-type check (FIX-159).
+            self._reference_types = _module_types(self.net)
         # Built-in nets keep their own unpack_batch (the legacy path); other
         # modules see batches through an adapter (FEAT-006).
         self._batch_adapter: Optional[BatchAdapter] = (
@@ -4284,6 +4308,69 @@ class NNModel(_HubMixinBase):
             "surgery?): " + "; ".join(problems[:5])
         )
 
+    def _base_types(self) -> Optional[Mapping[str, type]]:
+        """``{registration path: class}`` of the modules the descriptor
+        builds, recorded when the model built its module; ``None`` for a
+        runtime module, and for an older factory model that recorded none."""
+        recorded = getattr(self, "_reference_types", None)
+        if recorded is None:
+            # An object that never ran this __init__ (an older pickle): a
+            # built-in net is rebuilt off the global random streams, once; a
+            # factory is never run twice (FEAT-006).
+            net, net_params = self.params.net, getattr(self, "net_params", None)
+            if not isinstance(net, Nets) or net_params is None:
+                return None
+            from ..seeding import _global_rng_kept
+
+            with _global_rng_kept():
+                recorded = _module_types(net(params=net_params))
+            self._reference_types = recorded
+        return MappingProxyType(recorded)
+
+    def _module_type_drift(self, *, untracked_peft: bool = False) -> Optional[str]:
+        """How the live module classes differ from a fresh build of the
+        descriptor plus its recorded recipe (FIX-159), as one message;
+        ``None`` when they match, or when nothing could tell: a runtime
+        module, a train-end transform that rebuilds its own topology, or a
+        whole-net replacement whose tensor names differ (loading refuses it
+        by name)."""
+        transforms = tuple(self._topology_transforms)
+        if not all(_replayable(t) for t in transforms):
+            return None
+        base_types, base_state = self._base_types(), self._base_state()
+        if base_types is None or base_state is None:
+            return None
+        from ..transforms import TransformOp, _expected_state, _expected_types, _module_type_problems
+
+        operations = [TransformOp.from_checkpoint_transform(t) for t in transforms]
+        expected = _expected_types(base_types, operations)
+        live = _module_types(self.net)
+        if live.get("") is not expected.get(""):
+            # model.net = OtherNet(...) (the GAN composite idiom): a different
+            # model, refused here only when its tensor names are the
+            # descriptor's, so that a reload would accept its weights.
+            expected_keys = set(_expected_state(base_state, operations)[0])
+            if _tensor_keys(self.net.state_dict()) != expected_keys:
+                return None
+        problems = _module_type_problems(live, expected, untracked_peft=untracked_peft)
+        if not problems:
+            return None
+        return (
+            "the model's module classes differ from a fresh build of its descriptor plus its recorded "
+            "transformation recipe, so a reload would load these weights into different code (an unrecorded "
+            "layer swap?): " + "; ".join(problems[:5])
+        )
+
+    def _refuse_module_type_drift(self) -> None:
+        # Untracked NNx PEFT wrappers keep training (examples/07): loading their checkpoints is refused by name.
+        drift = self._module_type_drift(untracked_peft=True)
+        if drift is not None:
+            raise ValueError(
+                drift
+                + "; apply topology changes through nnx.transforms.TransformRecipe so checkpoints can rebuild them, "
+                "or train the modified net as NNModel(module=...)"
+            )
+
     def _assert_reconstructible_topology(self) -> None:
         transforms = tuple(self._topology_transforms)
         if transforms and not all(_replayable(t) for t in transforms):
@@ -4301,6 +4388,7 @@ class NNModel(_HubMixinBase):
                     + "; apply topology changes through nnx.transforms.TransformRecipe so checkpoints can rebuild "
                     "them"
                 )
+            self._refuse_module_type_drift()
             return
         expected_keys = set(base_state)
         actual_keys = _tensor_keys(self.net.state_dict())
@@ -4323,7 +4411,8 @@ class NNModel(_HubMixinBase):
             raise ValueError(
                 f"{', '.join(reparameterized[:5])} carry a pruning reparameterization (weight_orig + weight_mask, "
                 "e.g. magnitude_prune(bake=False)) that the checkpoints could not rebuild; bake the masks first "
-                "(torch.nn.utils.prune.remove), or train the pruned net as NNModel(module=...)"
+                "(torch.nn.utils.prune.remove) and keep the zeros with nnx.prune.keep_masks(model, ...), or train the "
+                "pruned net as NNModel(module=...)"
             )
         low_rank_layers = _replaced_layers(actual_keys, expected_keys)[1]
         if low_rank_layers:
@@ -4350,6 +4439,7 @@ class NNModel(_HubMixinBase):
                 "(torch.nn.utils.parametrize.remove_parametrizations, or remove_weight_norm / remove_spectral_norm "
                 "for the legacy hooks), or train the net as NNModel(module=...)"
             )
+        self._refuse_module_type_drift()
 
     def to_onnx(
         self,
@@ -4358,8 +4448,8 @@ class NNModel(_HubMixinBase):
         input_names: Optional[list[str]] = None,
         output_names: Optional[list[str]] = None,
         dynamic_batch: bool = True,
-        opset_version: int = 17,
-        dynamo: bool = False,
+        opset_version: Optional[int] = None,
+        dynamo: Optional[bool] = None,
     ) -> str:
         """Export the underlying network to ONNX format.
 
@@ -4371,16 +4461,24 @@ class NNModel(_HubMixinBase):
             output_names: optional list of human-readable output port names.
             dynamic_batch: when True (default), marks dim 0 as dynamic so
                 the exported model accepts any batch size at inference.
-            opset_version: ONNX opset to target. 17 is broadly supported
-                by current runtimes.
-            dynamo: when False (default), uses the legacy TorchScript-based
-                `torch.onnx.export` path, which needs the `onnx` package
-                (`pip install thekaveh-nnx[onnx]`). When True, dispatches
-                to PyTorch's new `torch.export`-based exporter (default in
-                torch>=2.9, supports >2 GB models via external data,
-                faster). The
-                dynamo path requires `onnxscript`; install via
-                `pip install thekaveh-nnx[onnx-dynamo]`.
+            opset_version: ONNX opset to target. None (default) asks the
+                TorchScript exporter for 17, which current runtimes broadly
+                support, and the `torch.export`-based exporter for 18, the
+                lowest opset it writes without converting the graph down.
+            dynamo: None (default) follows `torch.onnx.export`'s own
+                default: the `torch.export`-based exporter on torch>=2.9 and
+                the legacy TorchScript-based exporter on earlier torch.
+                True selects the `torch.export`-based exporter (torch>=2.5;
+                supports >2 GB models via external data, written to
+                ``<path>.data`` beside the file); False selects the
+                TorchScript-based one, which torch deprecates from 2.8 (it
+                emits a ``DeprecationWarning``). `pip install
+                thekaveh-nnx[onnx]` installs what both need (`onnx`, and
+                `onnxscript` for the `torch.export`-based exporter).
+                Executed ONNX Runtime parity is tested for a 4-8-2
+                ``FeedFwdNN`` and one small ``TransformerNN`` and ``ConvNN``
+                configuration under each exporter (``nnx.export_conformance``);
+                other configurations have no executed-parity test.
 
         Returns the path written. Network is put in eval mode for tracing.
         A network that declares ``onnx_export_unsupported`` (a graph
@@ -4407,9 +4505,9 @@ class NNModel(_HubMixinBase):
         not removed.
 
         Raises:
-            ImportError: ``dynamo=False`` without the ``onnx`` package, or
-                ``dynamo=True`` without ``onnxscript``; the message names
-                the extra (``thekaveh-nnx[onnx]`` / ``[onnx-dynamo]``) and
+            ImportError: no ``onnx`` package, or the `torch.export`-based
+                exporter (``dynamo=True``, or the default on torch>=2.9)
+                without ``onnxscript``; the message names the extra and
                 nothing is written.
             NotImplementedError: the network declares
                 ``onnx_export_unsupported`` (a graph classifier); nothing is
@@ -4427,36 +4525,28 @@ class NNModel(_HubMixinBase):
                 "to_onnx() passes positional tensor inputs only; export a keyword-input module through a wrapper "
                 "module whose forward takes them positionally"
             )
+        follows_torch = dynamo is None
+        if dynamo is None:
+            # Follow torch.onnx.export's own default: the torch.export-based exporter from torch 2.9, the
+            # TorchScript one before it (torch 2.4 has no `dynamo` argument).
+            dynamo = export_default_is_dynamo()
+        if opset_version is None:
+            # The torch.export-based exporter writes opset 18 or later; asked for 17 it converts the graph down,
+            # and a graph the converter cannot convert (a TransformerNN) silently stays at 18.
+            opset_version = 18 if dynamo else 17
+        # Without `onnx` torch raises an error naming no extra: refuse first, with an ImportError that does.
+        require_onnx(f"to_onnx(dynamo={dynamo})")
         if dynamo:
-            # Lazy-import: keep `onnxscript` out of NNx's required deps so a plain
-            # `pip install thekaveh-nnx[onnx]` (the legacy path) still works. A missing
-            # one names the onnx-dynamo extra instead of letting torch surface a less
-            # actionable failure.
-            require_onnxscript("to_onnx(dynamo=True)")
-        else:
-            # Without `onnx` torch's legacy exporter raises a RuntimeError
-            # naming no extra: refuse first, with an ImportError that does.
-            require_onnx("to_onnx(dynamo=False)")
+            # `onnxscript` stays out of NNx's required deps: a missing one names the onnx-dynamo extra
+            # instead of letting torch surface a less actionable failure.
+            require_onnxscript(
+                "to_onnx() (torch.onnx.export's default exporter on torch>=2.9 is the torch.export-based one; "
+                "pass dynamo=False for the TorchScript one)"
+                if follows_torch
+                else "to_onnx(dynamo=True)"
+            )
 
-        # Normalize a single Tensor / np.ndarray to a length-1 tuple, then
-        # coerce each element. Without the np.ndarray case in the singleton
-        # check, a 2-D array like ``np.zeros((2, 4))`` falls into the
-        # iterable branch and is unpacked row-by-row — torch.onnx.export
-        # then sees a model with `N = first-dim` separate inputs instead of
-        # the one input the caller meant.
-        if isinstance(example_input, (torch.Tensor, np.ndarray)):
-            example_input = (example_input,)
-        # As predict(): floating inputs take the net's floating dtype (a NumPy
-        # float64 example would otherwise fail against float32 weights).
-        net_dtype = next((param.dtype for param in self.net.parameters() if param.is_floating_point()), None)
-
-        def _example(e: Any) -> torch.Tensor:
-            tensor = e if isinstance(e, torch.Tensor) else torch.from_numpy(_writable(np.asarray(e)))
-            if net_dtype is not None and tensor.is_floating_point() and tensor.dtype != net_dtype:
-                tensor = tensor.to(net_dtype)
-            return tensor.to(self.device)
-
-        example_input = tuple(_example(e) for e in example_input)
+        example_input = example_inputs(example_input, net=self.net, device=self.device)
 
         in_names = input_names or [f"input_{i}" for i in range(len(example_input))]
         out_names = output_names or ["output"]
@@ -4479,6 +4569,11 @@ class NNModel(_HubMixinBase):
             else:
                 dynamic_axes = {n: {0: "batch"} for n in in_names + out_names}
 
+        # The export is staged in a new hidden directory beside ``path`` and moved onto it only once complete:
+        # torch's legacy writer opens its target with "wb", so a failed export would otherwise truncate an
+        # existing model.onnx, and the exporter names external data after the file it writes (``<name>.data``),
+        # so it must write under the final name.
+        staging, staged = _reserve_export_dir(path)
         # Snapshot training mode so the train → to_onnx → train-more pattern
         # doesn't silently strand the caller in .eval() (BatchNorm running-
         # stats / Dropout masking would then stay disabled on the next train
@@ -4487,59 +4582,32 @@ class NNModel(_HubMixinBase):
         # embed_texts / lr_finder / viz.activation_map / viz.attribute /
         # viz.netron_export). The bare `self.net.eval()` here was the lone
         # exception.
-        # The export is staged in a new hidden directory beside ``path`` and moved onto it only once complete:
-        # torch's legacy writer opens its target with "wb", so a failed export would otherwise truncate an
-        # existing model.onnx, and the exporter names external data after the file it writes (``<name>.data``),
-        # so it must write under the final name.
-        staging, staged = _reserve_export_dir(path)
         training_modes = _capture_training_modes(self.net)
         self.net.eval()
         unread: list[str] = []
-        # torch>=2.9 defaults torch.onnx.export to the dynamo-based exporter,
-        # which requires `onnxscript`. We pass `dynamo` through explicitly so
-        # the default (False) keeps the legacy tracing path regardless of
-        # the installed torch version — plain `pip install onnx` is enough.
+        # `dynamo` is resolved above and passed explicitly (except on torch 2.4, which has no such argument),
+        # so the exporter chosen above is the one torch runs.
         try:
             try:
-                export_accepts_dynamo = "dynamo" in inspect.signature(torch.onnx.export).parameters
-                if dynamo:
-                    if not export_accepts_dynamo:
-                        raise RuntimeError(
-                            "to_onnx(dynamo=True) requires torch>=2.5 (the dynamo-based "
-                            "ONNX exporter wasn't available before then). Upgrade torch or "
-                            "call with dynamo=False."
-                        )
-                    torch.onnx.export(
-                        self.net,
-                        example_input,
-                        staged,
+                if dynamo and not export_accepts_dynamo():
+                    raise RuntimeError(
+                        "to_onnx(dynamo=True) requires torch>=2.5 (the dynamo-based "
+                        "ONNX exporter wasn't available before then). Upgrade torch or "
+                        "call with dynamo=False."
+                    )
+                torch.onnx.export(
+                    self.net,
+                    example_input,
+                    staged,
+                    **export_kwargs(
                         input_names=in_names,
                         output_names=out_names,
+                        opset_version=opset_version,
+                        dynamic_axes=dynamic_axes,
                         dynamic_shapes=dynamic_shapes,
-                        opset_version=opset_version,
-                        dynamo=True,
-                    )
-                elif export_accepts_dynamo:
-                    torch.onnx.export(
-                        self.net,
-                        example_input,
-                        staged,
-                        input_names=in_names,
-                        output_names=out_names,
-                        dynamic_axes=dynamic_axes,
-                        opset_version=opset_version,
-                        dynamo=False,
-                    )
-                else:
-                    torch.onnx.export(
-                        self.net,
-                        example_input,
-                        staged,
-                        input_names=in_names,
-                        output_names=out_names,
-                        dynamic_axes=dynamic_axes,
-                        opset_version=opset_version,
-                    )
+                        dynamo=dynamo,
+                    ),
+                )
                 # Read while the net is still in eval mode, as the exporter traced it.
                 unread = _unread_state_keys(self.net, example_input)
             finally:
@@ -4551,13 +4619,110 @@ class NNModel(_HubMixinBase):
         if unread:
             # After the commit: a warnings-as-errors filter raises here, but the correct export is already in place.
             shown = ", ".join(unread[:5]) + (", ..." if len(unread) > 5 else "")
-            warnings.warn(
+            _warn_at_user_frame(
                 f"to_onnx(): the network's state holds {len(unread)} tensor(s) the forward pass never reads "
                 f"({shown}); the exported graph does not carry them",
                 UserWarning,
-                stacklevel=2,
             )
         return path
+
+    def to_pt2(
+        self,
+        path: Union[str, os.PathLike[str]],
+        example_input: Union[torch.Tensor, tuple, np.ndarray],
+        *,
+        dynamic_batch: bool = True,
+    ) -> str:
+        """Compile the network ahead of time into a ``torch.export`` / AOTInductor ``.pt2`` package.
+
+        The package runs without NNx or Python model code: load it with
+        ``torch._inductor.aoti_load_package(path)`` in Python, or with
+        ``torch::inductor::AOTIModelPackageLoader`` in C++, and call it with
+        the same positional tensors as the network.
+
+        Args:
+            path: output file; must end in ``.pt2``. Missing parent
+                directories are created.
+            example_input: a tensor (or tuple of tensors for multi-input
+                nets) with realistic shape and dtype, as for :meth:`to_onnx`.
+                Floating inputs take the network's dtype; tensors move to
+                the model's device, which the package is compiled for.
+            dynamic_batch: when True (default), dimension 0 of every input
+                is dynamic, so the package accepts any batch size; the
+                example then needs a batch of 2 or more (``torch.export``
+                fixes a batch of 1 as a constant). When False, the package
+                accepts only the example's shapes.
+
+        Returns the path written. The network is put in eval mode for the
+        capture and every module's mode is restored afterwards. The package
+        is written beside ``path`` and renamed onto it only once complete,
+        so a failed compile leaves an existing file untouched.
+
+        Compiling needs a C++ compiler (AOTInductor builds a shared library)
+        and takes tens of seconds even for a small network. The package
+        checks no input shapes beyond what the kernels need: a wrong
+        feature width fails inside a kernel, not with a shape message.
+
+        Raises:
+            RuntimeError: torch older than 2.6 (no
+                ``torch._inductor.aoti_compile_and_package``).
+            TypeError: a mapping example (keyword inputs).
+            ValueError: a ``path`` not ending in ``.pt2``, or
+                ``dynamic_batch=True`` with an example batch smaller than 2.
+            Nothing is written on any of these refusals.
+        """
+        import torch._inductor  # not loaded by `import torch` on every version
+
+        compile_and_package = getattr(torch._inductor, "aoti_compile_and_package", None)
+        if compile_and_package is None:
+            raise RuntimeError(
+                f"to_pt2() requires torch>=2.6 (torch._inductor.aoti_compile_and_package); this is torch "
+                f"{torch.__version__}. Upgrade torch, or export with to_onnx()."
+            )
+        if isinstance(example_input, Mapping) or (
+            isinstance(example_input, (tuple, list)) and any(isinstance(e, Mapping) for e in example_input)
+        ):
+            raise TypeError(
+                "to_pt2() passes positional tensor inputs only; export a keyword-input module through a wrapper "
+                "module whose forward takes them positionally"
+            )
+        target = os.fspath(path)
+        if not target.endswith(".pt2"):
+            raise ValueError(f"to_pt2() writes a .pt2 package; got path {target!r}")
+        example = example_inputs(example_input, net=self.net, device=self.device)
+        dynamic_shapes = None
+        if dynamic_batch:
+            if any(tensor.dim() == 0 or tensor.shape[0] < 2 for tensor in example):
+                raise ValueError(
+                    "to_pt2(dynamic_batch=True) needs an example batch of 2 or more rows: torch.export "
+                    "specializes a batch of 1 to a constant. Pass a larger example, or dynamic_batch=False."
+                )
+            from torch.export import Dim
+
+            batch = Dim("batch", min=1)
+            dynamic_shapes = tuple({0: batch} for _ in example)
+        Path(target).parent.mkdir(parents=True, exist_ok=True)
+        partial = _atomic_io.reserve_partial(target)
+        training_modes = _capture_training_modes(self.net)
+        self.net.eval()
+        try:
+            try:
+                program = torch.export.export(self.net, example, dynamic_shapes=dynamic_shapes)
+            finally:
+                _restore_training_modes(training_modes)
+            staged = partial + ".pt2"  # AOTInductor writes the package itself, to a path ending in .pt2
+            try:
+                compile_and_package(program, package_path=staged)
+                os.replace(staged, partial)
+            except BaseException:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(staged)
+                raise
+            _atomic_io.commit_partial(partial, target)
+        except BaseException:
+            _atomic_io.discard_partial(partial)
+            raise
+        return target
 
     @classmethod
     def from_checkpoint(
@@ -4860,6 +5025,10 @@ class NNModel(_HubMixinBase):
         # Last, as it was when _save_pretrained ran after these: a non-tensor entry must be refused before
         # create_repo (push_to_hub) or any file is written, and checking it copies no tensor.
         _refuse_non_tensor_state(state, operation="Hugging Face Hub export")
+        # FIX-159: the same tensor names in different code (a parameter-free layer swap) would reload silently.
+        types = self._module_type_drift()
+        if types is not None:
+            raise ValueError(f"{refused}: {types}")
 
     def _only_attached_submodules(self, state: Optional[Mapping[str, Any]] = None) -> bool:
         """The live state is the base exactly, plus tensors under top-level
@@ -4929,15 +5098,8 @@ class NNModel(_HubMixinBase):
         # The weights are written to a partial file and renamed into place, so an
         # interrupted export never leaves a truncated weights file under the final name.
         weights_path = save_dir / _HUB_MODEL_FILENAME
-        partial_path = save_dir / (_HUB_MODEL_FILENAME + ".partial")
-        try:
-            save_file(tensors, str(partial_path))
-            _fsync_file(str(partial_path))
-            os.replace(partial_path, weights_path)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(partial_path)
-            raise
+        with _atomic_io.partial_file(weights_path) as partial:
+            save_file(tensors, partial)
 
         config: dict[str, Any] = {
             "params": self.params.state(),
@@ -4952,10 +5114,11 @@ class NNModel(_HubMixinBase):
         # the host locale's default encoding could mis-encode unicode
         # paths or non-ASCII tokenizer names round-tripped via
         # `params.state()`.
-        _atomic_write_text(
+        _atomic_io.atomic_write_text(
             str(save_dir / _HUB_CONFIG_FILENAME),
             json.dumps(config, sort_keys=True, indent=2),
             plain_mode=True,  # the mode a plain write gives
+            full_flush=True,
         )
         # Last: the files it lists (weights, config, tokenizer) are all written.
         _write_hub_manifest(save_dir)
@@ -5144,17 +5307,17 @@ class NNModel(_HubMixinBase):
         _replay_transforms(model, transforms)
         model._topology_transforms = _canonical_transforms(transforms)
         state_dict = _without_submodules(load_file(weights_path, device=str(torch_load_device)), excluded)
-        if not transforms and strict:
-            _refuse_unrecorded_recipe_state(state_dict, model.net.state_dict())
-        try:
-            if net_params is None and strict:
-                check_state_schema(model.net, state_dict, what=f"Hub artifact of {params.net}")
-            model.net.load_state_dict(state_dict, strict=strict)
-        except (RuntimeError, ValueError) as error:
-            explained = _attached_submodules_error(error, model.net, state_dict, call, excluded) if strict else None
-            if explained is not None:
-                raise explained from error
-            raise
+        _load_hub_state(
+            model.net,
+            state_dict,
+            net_params=net_params,
+            params=params,
+            transforms=transforms,
+            excluded=excluded,
+            strict=strict,
+            call=call,
+            before_build=False,
+        )
         return model
 
     def freeze(self, *patterns: str) -> int:
@@ -5195,13 +5358,8 @@ class NNModel(_HubMixinBase):
         """
         # Written beside ``path`` and renamed onto it only once complete: torch.save opens its target with "wb",
         # so a failed export would otherwise truncate an earlier export at the same path.
-        partial = _reserve_partial(path)
-        try:
+        with _atomic_io.partial_file(path) as partial:
             torch.save(self.net.state_dict(), partial)
-            _commit_partial(partial, path)
-        except BaseException:
-            _discard_partial(partial)
-            raise
         return path
 
     def train(
@@ -5305,7 +5463,7 @@ class NNModel(_HubMixinBase):
         The run lease prevents another process using ``overwrite_existing``
         from deleting or interleaving artifacts until final persistence ends.
         """
-        from ..objectives import _check_objective_run, _check_update_owner
+        from ..objectives import _check_objective_run, _check_update_owner, _objective_identity
 
         # Checked before anything else: one owner per optimizer update.
         _check_update_owner(train_step_fn, objective)
@@ -5373,9 +5531,9 @@ class NNModel(_HubMixinBase):
                 "fresh run)"
             )
         if params.seed is not None:
-            from ..seeding import set_seed
+            from ..seeding import _set_seed
 
-            set_seed(params.seed)
+            _set_seed(params.seed, determinism=params.determinism)
 
         from ..optimizers import build_optimizer
 
@@ -5400,7 +5558,7 @@ class NNModel(_HubMixinBase):
         _check_scaler_hook(precision, scaler, self.device.type)
         # FEAT-029: a compile request is checked (scope, backend) before any
         # run is reserved; the wrapper itself compiles lazily, on first use.
-        compile_holder = _CompileHolder(_compile_session(self, compile, train_step_fn, objective, callbacks, precision))
+        compile_holder = _CompileHolder(_compile_session(self, compile, train_step_fn, callbacks, precision))
         # FEAT-030: a DDP request is checked on every rank together (scope,
         # partitions, callbacks), then the DDP wrapper is built collectively.
         ddp_session, callbacks = _distributed_session(
@@ -5426,6 +5584,7 @@ class NNModel(_HubMixinBase):
                 net=self.net_params,
                 salt=salt,
                 transforms=_recipe_transforms(self._topology_transforms),  # FEAT-016: part of the run id when present
+                objective=None if objective is None else _objective_identity(objective),  # FIX-161
             )
             if ddp_session is None:
                 stack.enter_context(run.writable_lease(overwrite=params.overwrite_existing))
@@ -5579,7 +5738,7 @@ class NNModel(_HubMixinBase):
         # The default step, passed explicitly (qat_train_step_factory returns it) or not.
         uses_default_step = objective is None and train_step_fn in (None, default_train_step)
         train_metrics = params.metrics if uses_default_step else ()
-        _check_resume_horizons(params, {"": params.scheduler}, named=False)
+        _check_resume_horizons(params, {"": params.scheduler})
         # FEAT-014: an optimizer_update clock steps on committed updates; its
         # default horizon is the planned updates when NNx owns the windows
         # (the default step or an objective) and the loader has a length.
@@ -5634,7 +5793,6 @@ class NNModel(_HubMixinBase):
             schedulers={"": scheduler},
             factories={"": optimizer_factory_state(params.optim)},
             hyperparameters={"": _resume_hyperparameters(params.optim, params.scheduler, scheduler)},  # #502
-            named=False,
         )
 
         # Warm resume restores every stateful training component when the
@@ -5676,11 +5834,14 @@ class NNModel(_HubMixinBase):
                 n_iter = None
             best_checkpoint: Optional[NNCheckpoint] = NNCheckpoint.load(run=run.id, type=Checkpoints.BEST)
 
-            if writes:
+            if writes and params.verbose:
                 Utils.print_table(header=False, title="Run Details...", data=Utils.flatten_dict(data=run.state()))
 
             ctx = _CallbackContext(model=self, run=run, optimizer=optimizer)
             ctx.scheduler = scheduler  # read-only view for callbacks (#394)
+            from ..optimizers import _OptimizerModes
+
+            optimizer_modes = _OptimizerModes([optimizer])
             ctx.history_retention = history.retention if history is not None else None
             ctx.history_records = records
             # Default to the standard supervised step when the caller doesn't
@@ -5699,55 +5860,25 @@ class NNModel(_HubMixinBase):
             # #540: under DDP, an update listener's error (a writer-only
             # callback's, say) is held until the batch's stop gather, which
             # every rank reaches, and agreed there.
-            listener_errors: list[BaseException] = []
-            ddp_listening = False  # agreed at each epoch's start, below (#768)
+            announcer = _UpdateAnnouncer(ctx, normalized_callbacks)
 
-            def _announce_update() -> None:
-                # FEAT-033: count the committed update and tell the listeners.
-                ctx.committed_updates += 1
-                for listener in list(ctx.update_listeners):
-                    if not ddp_listening:
-                        listener(ctx)
-                        continue
-                    try:
-                        listener(ctx)
-                    except Exception as error:
-                        listener_errors.append(error)
-                        break
+            # FEAT-153: the callbacks that override on_optimizer_update hear
+            # every committed update, not only an objective's.
+            from .callbacks import _hooks_updates
 
-            class _ReportUpdate:
-                """The step's ``report_update``: the clock's (refusing an
-                optimizer name, as ever), then the update listeners. ``listening``
-                says whether anything needs a judged step (``listens``), and
-                ``skip_window()`` counts a built-in step's window with nothing to
-                learn from, which reports no update (#513)."""
+            hooked = any(_hooks_updates(cb) for cb in normalized_callbacks)
+            from .callbacks import _hooks_batches
 
-                def __init__(self) -> None:
-                    self.skipped_windows = 0
+            batch_hooked = any(_hooks_batches(cb) for cb in normalized_callbacks)
 
-                def skip_window(self) -> None:
-                    self.skipped_windows += 1
-
-                def __call__(self, *names: Any) -> None:
-                    # A refused report is no update: refuse before the window
-                    # closes, as Trainer checks its name first (#507).
-                    refuse_optimizer_name(names)
-                    resume_window.close()  # an update NNx sees: a resume's rollback window ends (#507)
-                    clock_report(*names)
-                    _announce_update()
-
-                @property
-                def listening(self) -> bool:
-                    return listens(clock_report) or bool(ctx.update_listeners)
-
-            update_reporter = _ReportUpdate()
+            update_reporter = _ReportUpdate(clock_report, resume_window, ctx, announcer, hooked=hooked)
             report_update: Callable[..., None] = update_reporter
 
             if engine is not None:
                 assert objective is not None
                 # Committed updates are announced to every callback.
                 engine.listeners.append(lambda event: _dispatch_update(normalized_callbacks, ctx, event))
-                engine.listeners.append(lambda event: _announce_update())
+                engine.listeners.append(lambda event: announcer())
                 if clock is not None:
                     # After the callbacks: they see the learning rate the update
                     # was taken with; the clock then steps the schedule.
@@ -5770,7 +5901,7 @@ class NNModel(_HubMixinBase):
 
         with (
             torch.set_grad_enabled(True),
-            _training_bar(n_iter) as tqdm_bar,
+            _training_bar(n_iter, verbose=params.verbose) as tqdm_bar,
             _CallbackFinalizer(
                 normalized_callbacks, ctx, keep_error=ddp is not None, window=resume_window
             ) as callback_lifecycle,
@@ -5797,6 +5928,8 @@ class NNModel(_HubMixinBase):
                 run.with_resume_status(resume_status)
                 .with_precision(precision)
                 .with_compile(_record_of(compile_session))
+                .with_fused_optimizers({"default": uses_fused(optimizer)})  # after a resume restored its state
+                .with_determinism(None if params.seed is None else params.determinism)
             )
             ctx.run = run
             if resumed.rng_state is not None:
@@ -5831,8 +5964,12 @@ class NNModel(_HubMixinBase):
                             cb.on_epoch_begin(ctx)
                     except Exception as caught:
                         start_error = caught
-                    ddp_listening = any(
-                        ddp.gather_agreed(bool(ctx.update_listeners), start_error, f"epoch {idx_epoch}'s start")
+                    announcer.ddp_listening = any(
+                        ddp.gather_agreed(
+                            bool(ctx.update_listeners) or hooked or batch_hooked,
+                            start_error,
+                            f"epoch {idx_epoch}'s start",
+                        )
                     )
                 warn_unowned_trainables(self.net, [optimizer], unowned_warned)  # unfrozen but never trained
 
@@ -5847,6 +5984,7 @@ class NNModel(_HubMixinBase):
                     if summarize
                     else None
                 )
+                optimizer_modes.train()  # FEAT-156: train at the training weights
                 for idx_batch, batch, is_last_batch in _enumerate_with_last(train_loader):
                     step_ctx = TrainStepContext(
                         model=self,
@@ -5869,6 +6007,7 @@ class NNModel(_HubMixinBase):
                     lr_used = float(optimizer.param_groups[0]["lr"]) if clock is not None else None
                     if compile_session is not None:
                         compile_session.where = {"phase": "train", "epoch": idx_epoch, "batch": idx_batch}
+                    update_reporter.at(idx_epoch, idx_batch)
                     train_edp = step_fn(step_ctx)
                     if not updates_seen:
                         resume_window.close()  # a custom step returned: a later failure keeps its training
@@ -5889,67 +6028,42 @@ class NNModel(_HubMixinBase):
                     idx_iter += 1
                     tqdm_bar.update(1)
 
-                    if ddp is not None and ddp_listening:
-                        # FEAT-030: a stop request is decided on every rank alike
-                        # (gathered only when some rank listens for updates), and
-                        # so is a listener's failure (#540).
-                        held = listener_errors.pop() if listener_errors else None
-                        ctx.stop_at_update = any(
-                            ddp.gather_agreed(bool(ctx.stop_at_update), held, f"epoch {idx_epoch}'s update listeners")
+                    if batch_hooked:
+                        _dispatch_batch_end(
+                            normalized_callbacks,
+                            ctx,
+                            idx_batch,
+                            train_edp,
+                            announcer.errors if announcer.ddp_listening else None,
                         )
-                    # Under DDP a mid-epoch stop needs the agreed request (no
-                    # rank listened: the epoch-end gather decides it instead).
-                    if ctx.stop_at_update and (ddp is None or ddp_listening):
-                        if is_last_batch:
-                            ctx.should_stop = True  # the epoch is complete: commit it, then stop
-                        else:
-                            # FEAT-033: stop at this update boundary; the epoch in
-                            # progress is discarded, never committed.
-                            stopped_mid_epoch = True
-                            records.discard_epoch()
-                            break
 
+                    if _stop_at_update(ctx, ddp, announcer, idx_epoch=idx_epoch, is_last_batch=is_last_batch):
+                        # FEAT-033: stop at this update boundary; the epoch in
+                        # progress is discarded, never committed.
+                        stopped_mid_epoch = True
+                        records.discard_epoch()
+                        break
+
+                # FEAT-156: validate, call back, checkpoint and finish at the evaluation weights (a mid-epoch stop included).
+                optimizer_modes.eval()
                 if stopped_mid_epoch:
                     break
 
                 _require_epoch_batches(records, idx_epoch)
+                if compile_session is not None and idx_epoch == start_epoch:
+                    _warn_uncompiled(compile_session)
                 # #541: a tensor learning rate's per-batch copies, read back as
                 # floats once, before validation, the callbacks and the commit.
                 records.settle_lrs()
 
-                if validate and compile_session is not None:
-                    compile_session.where = {"phase": "validation", "epoch": idx_epoch}
-                if validate and ddp is not None:
-                    # FEAT-030: each rank scores its own shard; one gather
-                    # gives every rank the same global record.
-                    val_edp = _distributed_validation(self, ddp, params)
-                elif validate and eval_step_fn is not None:
-                    assert params.val_loader is not None
-                    # #86: pluggable validation step (mirrors train_step_fn) —
-                    # LM/DPO/regression val metrics computed INSIDE the loop so
-                    # they persist through the incremental run save below.
-                    # Eval mode, as evaluate() scores: dropout off, no batch-norm
-                    # statistics from validation batches; the modes come back after.
-                    eval_training_modes = _capture_training_modes(self.net)
-                    self.net.eval()
-                    try:
-                        with torch.no_grad():
-                            val_edp = eval_step_fn(
-                                EvalStepContext(
-                                    model=self,
-                                    val_loader=params.val_loader,
-                                    extra_metrics=params.extra_metrics,
-                                    epoch_idx=idx_epoch,
-                                    metrics=params.metrics,
-                                )
-                            )
-                    finally:
-                        _restore_training_modes(eval_training_modes)
-                elif validate:
-                    assert params.val_loader is not None
-                    val_edp = _default_validation(self, params, _TRAIN_VALIDATION_SCORING)
-                else:
-                    val_edp = None
+                val_edp = self._validate_epoch(
+                    params,
+                    validate=validate,
+                    ddp=ddp,
+                    eval_step_fn=eval_step_fn,
+                    compile_session=compile_session,
+                    idx_epoch=idx_epoch,
+                )
                 record = _close_epoch_records(records, val_edp, train_edp, epoch_summary, tracker, monitor, idx_epoch)
 
                 if clock is not None:
@@ -5989,57 +6103,31 @@ class NNModel(_HubMixinBase):
                 # is never allowed to get ahead of the history.
                 # FEAT-029: the run and the checkpoint carry the compile
                 # record as it stands now (an eager restart included).
-                run = run.with_compile(_record_of(compile_session))
-                ctx.run = run
-                # FEAT-030: every rank's RNG streams go into the writer's
-                # checkpoint (a collective, so every rank takes part).
-                distributed_state = (
-                    None
-                    if ddp is None
-                    else _distributed_state(
-                        ddp, train_loader, params.val_loader, ddp.gather(_capture_rng_state(train_loader))
-                    )
+                # Phase tags follow the plan's logical epochs on a
+                # planned resume (#394), the session's otherwise.
+                run, best_checkpoint = self._commit_epoch_everywhere(
+                    run=run,
+                    ctx=ctx,
+                    records=records,
+                    idx_epoch=idx_epoch,
+                    local_epoch=idx_epoch if params.resume_epochs == "planned" else local_epoch,
+                    params=params,
+                    counters={
+                        "global_step": idx_iter,
+                        "committed_updates": ctx.committed_updates,
+                        "planned_n_epochs": start_epoch + session_epochs,
+                    },
+                    best_checkpoint=best_checkpoint,
+                    optimization=optimization,
+                    scaler=scaler,
+                    precision=precision,
+                    compile_session=compile_session,
+                    train_loader=train_loader,
+                    registry=registry,
+                    record=record,
+                    writes=writes,
+                    ddp=ddp,
                 )
-                commit_error: Optional[BaseException] = None
-                try:
-                    if writes:
-                        # The in-memory best is the one the save reports it
-                        # published as BEST (#536); a DDP replica writes no
-                        # checkpoint and tracks none.
-                        best_checkpoint = self._commit_epoch(
-                            records=records,
-                            run=run,
-                            ctx=ctx,
-                            idx_epoch=idx_epoch,
-                            # Phase tags follow the plan's logical epochs on a
-                            # planned resume (#394), the session's otherwise.
-                            local_epoch=idx_epoch if params.resume_epochs == "planned" else local_epoch,
-                            params=params,
-                            counters={
-                                "global_step": idx_iter,
-                                "committed_updates": ctx.committed_updates,
-                                "planned_n_epochs": start_epoch + session_epochs,
-                            },
-                            best_checkpoint=best_checkpoint,
-                            optimization=optimization,
-                            scaler=scaler,
-                            precision=precision,
-                            compile_session=compile_session,
-                            train_loader=train_loader,
-                            registry=registry,
-                            record=record,
-                            distributed_state=distributed_state,
-                        )
-                except Exception as caught:
-                    if ddp is None:
-                        raise
-                    commit_error = caught
-                if ddp is not None:
-                    from ..distributed import agree
-
-                    # The writer's commit, agreed: a failure stops every rank,
-                    # and replicas never run ahead of what is on disk.
-                    agree(commit_error, f"committing epoch {idx_epoch}")
 
                 self._update_tqdm_postfix(tqdm_bar, optimizer, val_edp, train_edp, record)
 
@@ -6114,7 +6202,7 @@ class NNModel(_HubMixinBase):
             from ..distributed import agree
 
             agree(final_error, "the final commit")
-        if writes:
+        if writes and params.verbose:
             _print_run_saved(run.id)
         return saved
 
@@ -6148,6 +6236,7 @@ class NNModel(_HubMixinBase):
         assert pre_transform_rng_state is not None  # captured whenever an epoch committed
         if not writes:
             return
+        registry.write_files(run.id, _runs_root())
         NNCheckpoint(
             idp=records.last,
             model_params=self.params,
@@ -6157,7 +6246,7 @@ class NNModel(_HubMixinBase):
         ).save(
             run=run.id,
             type=Checkpoints.LAST,
-            **optimization.save_state(self.net, topologies),
+            **optimization.save_state(self.net, topologies).save_keywords(),
             scaler_state=scaler.state_dict() if scaler is not None else None,
             precision=precision.record(),
             compile=_state_of(compile_session),
@@ -6602,7 +6691,7 @@ class NNModel(_HubMixinBase):
 
         X = tuple(_to_device(x, self.device) for x in args)
         inputs = {name: _to_device(value, self.device) for name, value in kwargs.items()}
-        Y = Y.to(self.device)
+        Y = Y.to(self.device, non_blocking=_copies_async(Y, self.device))
 
         Y_hat_logits = self._net_forward(X, inputs)
         X = (*X, *inputs.values())
@@ -6716,6 +6805,109 @@ class NNModel(_HubMixinBase):
         resolved = self.resolved_precision if isinstance(self, NNModel) else resolve_precision(self.params, self.device)
         return resolved.build_scaler()
 
+    def _validate_epoch(
+        self,
+        params: NNTrainParams,
+        *,
+        validate: bool,
+        ddp: Any,
+        eval_step_fn: Any,
+        compile_session: Optional[_CompileSession],
+        idx_epoch: int,
+    ) -> Optional[NNEvaluationDataPoint]:
+        """The epoch's validation record, or ``None`` when the fit does not
+        validate: each rank's shard gathered under DDP (FEAT-030), the caller's
+        ``eval_step_fn`` in eval mode (#86), or the default validation."""
+        if validate and compile_session is not None:
+            compile_session.where = {"phase": "validation", "epoch": idx_epoch}
+        if validate and ddp is not None:
+            # FEAT-030: each rank scores its own shard; one gather
+            # gives every rank the same global record.
+            val_edp = _distributed_validation(self, ddp, params)
+        elif validate and eval_step_fn is not None:
+            val_edp = _eval_step_validation(self, params, eval_step_fn, idx_epoch)
+        elif validate:
+            assert params.val_loader is not None
+            val_edp = _default_validation(self, params, _TRAIN_VALIDATION_SCORING)
+        else:
+            val_edp = None
+
+        return val_edp
+
+    def _commit_epoch_everywhere(
+        self,
+        *,
+        run: NNRun,
+        ctx: Any,
+        records: Any,
+        idx_epoch: int,
+        local_epoch: int,
+        params: Any,
+        counters: Optional[dict[str, Any]],
+        best_checkpoint: Optional[NNCheckpoint],
+        optimization: _Optimization,
+        scaler: Any,
+        precision: ResolvedPrecision,
+        compile_session: Optional[_CompileSession],
+        train_loader: Any,
+        registry: ComponentRegistry,
+        record: Any,
+        writes: bool,
+        ddp: Any,
+    ) -> tuple[NNRun, Optional[NNCheckpoint]]:
+        """Commit the epoch: stamp the run with the compile record as it stands
+        (FEAT-029), gather every rank's RNG streams under DDP (FEAT-030), let
+        the writer commit (history first, then the checkpoint, the commit
+        marker; #536), and agree the writer's outcome on every rank. Returns
+        the stamped run and the best checkpoint (unchanged on a replica)."""
+        run = run.with_compile(_record_of(compile_session))
+        ctx.run = run
+        # FEAT-030: every rank's RNG streams go into the writer's
+        # checkpoint (a collective, so every rank takes part).
+        distributed_state = (
+            None
+            if ddp is None
+            else _distributed_state(ddp, train_loader, params.val_loader, ddp.gather(_capture_rng_state(train_loader)))
+        )
+        commit_error: Optional[BaseException] = None
+        try:
+            if writes:
+                # The in-memory best is the one the save reports it
+                # published as BEST (#536); a DDP replica writes no
+                # checkpoint and tracks none.
+                best_checkpoint = self._commit_epoch(
+                    records=records,
+                    run=run,
+                    ctx=ctx,
+                    idx_epoch=idx_epoch,
+                    # Phase tags follow the plan's logical epochs on a
+                    # planned resume (#394), the session's otherwise.
+                    local_epoch=idx_epoch if params.resume_epochs == "planned" else local_epoch,
+                    params=params,
+                    counters=counters,
+                    best_checkpoint=best_checkpoint,
+                    optimization=optimization,
+                    scaler=scaler,
+                    precision=precision,
+                    compile_session=compile_session,
+                    train_loader=train_loader,
+                    registry=registry,
+                    record=record,
+                    distributed_state=distributed_state,
+                )
+        except Exception as caught:
+            if ddp is None:
+                raise
+            commit_error = caught
+        if ddp is not None:
+            from ..distributed import agree
+
+            # The writer's commit, agreed: a failure stops every rank,
+            # and replicas never run ahead of what is on disk.
+            agree(commit_error, f"committing epoch {idx_epoch}")
+
+        return run, best_checkpoint
+
     def _commit_epoch(
         self,
         *,
@@ -6747,6 +6939,9 @@ class NNModel(_HubMixinBase):
         # allowed to get ahead of the history.
         records.save_epoch(run)
         try:
+            # Files a component keeps beside the checkpoints (a frozen
+            # reference model's weights) exist before any sidecar names them.
+            registry.write_files(run.id, _runs_root())
             saved = self._save_checkpoints(
                 idp=records.last,
                 run_id=run.id,
@@ -6824,7 +7019,7 @@ class NNModel(_HubMixinBase):
         # FEAT-029: and so does the compile record (None for an eager run).
         # FEAT-030: a DDP run's world, partitions and every rank's RNG.
         training_state: dict[str, Any] = {
-            **(optimization.save_state(self.net) if optimization is not None else {}),
+            **(optimization.save_state(self.net).save_keywords() if optimization is not None else {}),
             "scaler_state": scaler.state_dict() if scaler is not None else None,
             "rng_state": _capture_rng_state(train_loader),
             "completed_epoch": completed_epoch,
@@ -6927,6 +7122,26 @@ class NNModel(_HubMixinBase):
         return out
 
 
+def _dispatch_batch_end(
+    callbacks: Sequence[Any], ctx: Any, batch_idx: int, record: Any, held: Optional[list[BaseException]]
+) -> None:
+    """Deliver one training batch's record to every ``on_batch_end``
+    (FEAT-154). With ``held`` (under DDP), the first error is appended
+    there for the batch's stop gather (#540) and the rest are skipped."""
+    for callback in callbacks:
+        hook = getattr(callback, "on_batch_end", None)
+        if not callable(hook):
+            continue
+        if held is None:
+            hook(ctx, batch_idx, record)
+            continue
+        try:
+            hook(ctx, batch_idx, record)
+        except Exception as error:
+            held.append(error)
+            return
+
+
 def _dispatch_update(callbacks: Sequence[Any], ctx: Any, event: Any) -> None:
     """Deliver one committed-update event (FEAT-004) to every callback."""
     ctx.update_count = event.update_idx
@@ -6981,3 +7196,6 @@ class _CallbackContext:
         # trained: a callback that changed the net in on_train_begin (QAT's
         # prepare) can hand it back instead of finishing its transform.
         self.failed_before_update: bool = False
+        # FEAT-161: how the fit ended, set before on_train_end: "completed",
+        # "failed", or "cancelled" (a KeyboardInterrupt). None until then.
+        self.train_status: Optional[str] = None

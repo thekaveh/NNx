@@ -18,13 +18,11 @@ import numpy as np
 from torch import nn
 
 from .._optional import require
-from ._common import positive_count
+from ._common import module_of, positive_count
 
 if TYPE_CHECKING:
     import plotly.graph_objects as go
 
-
-if TYPE_CHECKING:
     from ..nn.nn_model import NNModel
 
 
@@ -61,11 +59,7 @@ def weight_histogram(
     cols = positive_count(cols, "cols", owner="weight_histogram")
     go = require("plotly.graph_objects", "nnx.viz.weight_histogram")
     make_subplots = require("plotly.subplots", "nnx.viz.weight_histogram").make_subplots
-    # Local import to avoid a circular import at package init time.
-    from ..nn.nn_model import NNModel
-
-    if isinstance(model, NNModel):
-        model = model.net
+    model = module_of(model)
     # numel() > 0: the docstring promises empty tensors are skipped
     # (a zero-size histogram subplot renders as a confusing blank).
     # .float(): NumPy has no bfloat16.

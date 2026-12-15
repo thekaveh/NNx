@@ -8,6 +8,11 @@ threshold and **abstains** otherwise:
   abstention's reason is ``"below_probability_threshold"``;
 - ``"margin"`` — the score is the gap between the top two probabilities (a
   tied top two gives 0); the reason is ``"small_margin"``.
+- ``"set_size"`` — reads conformal prediction sets (:mod:`nnx.conformal`)
+  instead of probabilities: a row is accepted when its set holds at least
+  one and at most ``threshold`` labels; the reason is
+  ``"conformal_set_size"``. Build it with
+  :meth:`AbstentionPolicy.from_conformal`.
 
 Policies are pure functions over categorical probabilities ``[N, C]``
 (``C >= 2``) with stable sample ids and ordered labels. For bare
@@ -55,7 +60,9 @@ row, and the selective ``risk = incorrect_accepted / accepted`` over the
 accepted rows only. With nothing accepted, risk is **unavailable** (status
 ``"no_accepted"``), never 0. :func:`select_threshold` tunes a threshold on a
 named validation split — never the test split — against a risk ceiling that
-is **empirical** (measured on that split, not guaranteed elsewhere). The
+is **empirical** by default (measured on that split, not guaranteed
+elsewhere); ``basis="conformal_risk_control"`` bounds ``P(accepted and
+wrong)`` on new rows instead, in expectation. The
 risk-coverage curve ends in an **accept-none** endpoint (coverage 0, risk
 unavailable) that exists only on the curve: it is not a deployable
 threshold, and a policy cannot hold or load it.
@@ -65,6 +72,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from itertools import pairwise
 from types import MappingProxyType
 from typing import Any, Optional, cast
@@ -91,6 +99,7 @@ from ._probability import (
 from ._validation import checked, require_count, require_finite_real, required_id
 
 __all__ = [
+    "BASES",
     "FORMAT",
     "INPUT_FIELDS",
     "MAX_DEFAULT_CANDIDATES",
@@ -116,11 +125,15 @@ __all__ = [
 FORMAT = "nnx.abstention/1"
 """Format version of a serialized policy, report or selection."""
 
-POLICY_KINDS = ("max_probability", "margin")
+POLICY_KINDS = ("max_probability", "margin", "set_size")
 REASONS: Mapping[str, str] = MappingProxyType(
-    {"max_probability": "below_probability_threshold", "margin": "small_margin"}
+    {"max_probability": "below_probability_threshold", "margin": "small_margin", "set_size": "conformal_set_size"}
 )
 """The reason an abstained row carries, per policy kind (read-only)."""
+
+BASES = ("empirical", "conformal_risk_control")
+"""How :func:`select_threshold` reads ``risk_ceiling``: the selective risk met on the tuning split, or the
+conformal risk-control bound on ``P(accepted and wrong)`` (Angelopoulos et al. 2022)."""
 
 MAX_DEFAULT_CANDIDATES = 1001
 """The most default candidate thresholds: every distinct score up to this
@@ -157,6 +170,36 @@ def _kind(kind: Any) -> str:
     if kind not in POLICY_KINDS:
         raise AbstentionError(f"policy kind must be one of {POLICY_KINDS}, got {kind!r}")
     return kind
+
+
+def _score_kind(kind: Any) -> str:
+    """A kind scored from probabilities: ``"max_probability"`` or ``"margin"``."""
+    policy_kind = _kind(kind)
+    if policy_kind == "set_size":
+        raise AbstentionError(
+            "kind 'set_size' has no probability score: it reads conformal prediction sets "
+            "(nnx.conformal); build the policy with AbstentionPolicy.from_conformal(...)"
+        )
+    return policy_kind
+
+
+def _set_size(value: Any, n_labels: int) -> float:
+    """A set_size threshold: the largest accepted set size, an integer in
+    ``[1, n_labels - 1]``, stored as a float (as every policy threshold is)."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)  # a stored policy state holds 1.0
+    size = _checked(
+        require_count,
+        value,
+        "threshold",
+        minimum=1,
+        maximum=n_labels - 1,
+        domain_message=(
+            f"a set_size threshold is the largest accepted set size, an integer in [1, {n_labels - 1}] "
+            f"for {n_labels} labels, got {value!r}"
+        ),
+    )
+    return float(size)
 
 
 def _checked(check: Any, value: Any, what: str, **domain: Any) -> Any:
@@ -221,6 +264,15 @@ def _ids(values: Any) -> np.ndarray:
 
 def _strict_keys(state: Mapping[str, Any], known: set[str], what: str) -> None:
     check_keys(state, required=known, what=what, error=AbstentionError)
+
+
+def _view_decoded(source: Any, field_name: str) -> np.ndarray:
+    """A ``CalibratedPrediction``'s predicted classes for one view: the
+    calibrated argmax when its calibrator can change the argmax (vector and
+    matrix scaling set ``calibrated_decoded``), else the raw ``decoded``."""
+    if field_name == "calibrated_probabilities" and source.calibrated_decoded is not None:
+        return np.asarray(source.calibrated_decoded)
+    return np.asarray(source.decoded)
 
 
 def _check_tuning_split(split_id: Any, test_split_id: Any) -> str:
@@ -296,7 +348,7 @@ def scores(probabilities: Any, *, kind: str) -> tuple[np.ndarray, np.ndarray]:
     score (the top probability, or the top-two margin). A prediction's own
     ``decoded`` class is kept by :meth:`AbstentionPolicy.apply` and
     :func:`select_threshold` instead."""
-    policy_kind = _kind(kind)  # before any probability is read
+    policy_kind = _score_kind(kind)  # before any probability is read
     return _scores(categorical_probabilities(probabilities, error=AbstentionError, allow_empty=True), policy_kind)
 
 
@@ -351,7 +403,7 @@ def _declared(
             input_field=field_name,
             calibrator_id=source.calibrator_id if calibrated else None,
             sample_ids=source.sample_ids,
-            decoded=np.asarray(source.decoded),
+            decoded=_view_decoded(source, field_name),
             override=override_record(source.override, error=AbstentionError, what="a calibration override")
             if calibrated
             else None,
@@ -484,9 +536,10 @@ class AbstentionPolicy(JsonArtifact):
     """Accept a row when its score reaches ``threshold``; abstain otherwise.
 
     Args:
-        kind: ``"max_probability"`` or ``"margin"``.
+        kind: ``"max_probability"``, ``"margin"`` or ``"set_size"``.
         threshold: a finite number in ``[0, 1]``; a row is accepted when its
             score is at or above it.
+            For ``"set_size"``, the largest accepted conformal set size, an integer in ``[1, len(labels) - 1]``.
         labels: the ordered class names the probabilities' columns carry.
         model_id: the model the probabilities must come from.
         tuning_split_id: the validation split the threshold was chosen on.
@@ -494,6 +547,9 @@ class AbstentionPolicy(JsonArtifact):
             ``"calibrated_probabilities"``.
         calibrator_id: the calibrator of a calibrated field (required
             then, and ``None`` for raw probabilities).
+        conformal_id: the id of the ``nnx.conformal.ConformalSets`` whose
+            sets a ``"set_size"`` policy reads (required then, and ``None``
+            for the other kinds).
 
     Equality, hashing and :attr:`id` follow the canonical state.
     """
@@ -505,15 +561,44 @@ class AbstentionPolicy(JsonArtifact):
     tuning_split_id: str
     input_field: str = "probabilities"
     calibrator_id: Optional[str] = None
+    conformal_id: Optional[str] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "kind", _kind(self.kind))
-        object.__setattr__(self, "threshold", _threshold(self.threshold))
         object.__setattr__(self, "labels", _labels(self.labels))
+        if self.kind == "set_size":
+            object.__setattr__(self, "threshold", _set_size(self.threshold, len(self.labels)))
+            if self.conformal_id is None:
+                raise AbstentionError(
+                    "a set_size policy needs conformal_id=... naming the ConformalSets whose sets it reads"
+                )
+            object.__setattr__(self, "conformal_id", _id(self.conformal_id, "conformal_id"))
+        else:
+            object.__setattr__(self, "threshold", _threshold(self.threshold))
+            if self.conformal_id is not None:
+                raise AbstentionError(f"conformal_id applies to set_size policies only, not {self.kind}")
         object.__setattr__(self, "model_id", _id(self.model_id, "model_id"))
         object.__setattr__(self, "tuning_split_id", _id(self.tuning_split_id, "tuning_split_id"))
         object.__setattr__(self, "input_field", _field(self.input_field))
         object.__setattr__(self, "calibrator_id", _calibrator(self.input_field, self.calibrator_id))
+
+    @staticmethod
+    def from_conformal(sets: Any, *, max_set_size: int = 1) -> AbstentionPolicy:
+        """A set_size policy that accepts a row when its conformal set holds 1 to ``max_set_size`` labels."""
+        from .conformal import ConformalSets
+
+        if not isinstance(sets, ConformalSets):
+            raise AbstentionError(f"from_conformal() needs an nnx.conformal.ConformalSets, got {type(sets).__name__}")
+        return AbstentionPolicy(
+            kind="set_size",
+            threshold=max_set_size,
+            labels=sets.labels,
+            model_id=sets.model_id,
+            tuning_split_id=sets.split_id,
+            input_field=sets.input_field,
+            calibrator_id=sets.calibrator_id,
+            conformal_id=sets.id,
+        )
 
     @property
     def id(self) -> str:
@@ -525,7 +610,19 @@ class AbstentionPolicy(JsonArtifact):
         """The reason an abstained row carries."""
         return REASONS[self.kind]
 
-    def _check(self, labels: tuple[str, ...], model_id: str, input_field: str, calibrator_id: Optional[str]) -> None:
+    def _check(
+        self,
+        labels: tuple[str, ...],
+        model_id: str,
+        input_field: str,
+        calibrator_id: Optional[str],
+        conformal_id: Optional[str] = None,
+    ) -> None:
+        if self.kind == "set_size" and conformal_id is None:
+            raise AbstentionSchemaError(
+                "incompatible schema: a set_size policy reads conformal prediction sets "
+                "(nnx.conformal.PredictionSets), and this input carries none"
+            )
         mismatches = [
             f"{name} {got!r} differs from the policy's {want!r}"
             for name, got, want in (
@@ -533,6 +630,7 @@ class AbstentionPolicy(JsonArtifact):
                 ("model_id", model_id, self.model_id),
                 ("input_field", input_field, self.input_field),
                 ("calibrator_id", calibrator_id, self.calibrator_id),
+                ("conformal_id", conformal_id, self.conformal_id),
             )
             if got != want
         ]
@@ -561,7 +659,19 @@ class AbstentionPolicy(JsonArtifact):
         the policy's — otherwise :class:`AbstentionSchemaError`, before any
         probability is read. Malformed probabilities raise
         :class:`AbstentionError`. The input is never modified.
+
+        A ``set_size`` policy reads the ``PredictionSets`` of the
+        ``ConformalSets`` named by its ``conformal_id`` instead (the keywords
+        must then be omitted): a row is accepted when its set holds at least
+        one and at most ``threshold`` labels; its prediction is the set's
+        most probable label (the decoded class for an empty set) and its
+        score the set size.
         """
+        from .conformal import PredictionSets
+
+        if isinstance(source, PredictionSets) or self.kind == "set_size":
+            return self._apply_sets(source, labels, model_id, sample_ids, input_field, calibrator_id)
+
         declared = _declared(
             source,
             labels=labels,
@@ -594,8 +704,59 @@ class AbstentionPolicy(JsonArtifact):
             calibration_override=declared.override,
         )
 
+    def _apply_sets(
+        self, source: Any, labels: Any, model_id: Any, sample_ids: Any, input_field: Any, calibrator_id: Any
+    ) -> AbstentionResult:
+        from .conformal import PredictionSets
+
+        if self.kind != "set_size":
+            raise AbstentionSchemaError(
+                f"incompatible schema: a {self.kind} policy reads probabilities, not conformal prediction sets"
+            )
+        if not isinstance(source, PredictionSets):
+            raise AbstentionSchemaError(
+                "incompatible schema: a set_size policy reads conformal prediction sets "
+                f"(nnx.conformal.PredictionSets from ConformalSets.predict), got {type(source).__name__}"
+            )
+        given = [
+            name
+            for name, value in (
+                ("labels", labels),
+                ("model_id", model_id),
+                ("sample_ids", sample_ids),
+                ("input_field", input_field),
+                ("calibrator_id", calibrator_id),
+            )
+            if value is not None
+        ]
+        if given:
+            raise AbstentionError(f"PredictionSets carry their own schema; drop {given}")
+        self._check(source.labels, source.model_id, source.input_field, source.calibrator_id, source.conformal_id)
+        sizes = source.sizes
+        accepted = (sizes >= 1) & (sizes <= int(self.threshold))
+        top = np.where(source.sets, source.probabilities, -1.0).argmax(axis=1).astype(np.int64)
+        prediction = np.where(sizes >= 1, top, source.decoded)
+        score = sizes.astype(np.float64)
+        p, ids = source.probabilities.copy(), source.sample_ids.copy()
+        for array in (p, ids, prediction, score, accepted):
+            array.setflags(write=False)
+        return AbstentionResult(
+            policy_id=self.id,
+            kind=self.kind,
+            threshold=self.threshold,
+            input_field=self.input_field,
+            calibrator_id=self.calibrator_id,
+            model_id=self.model_id,
+            labels=self.labels,
+            sample_ids=ids,
+            probabilities=p,
+            prediction=prediction,
+            score=score,
+            accepted=accepted,
+        )
+
     def state(self) -> dict[str, Any]:
-        return {
+        state = {
             "format": FORMAT,
             "artifact": "policy",
             "kind": self.kind,
@@ -606,6 +767,9 @@ class AbstentionPolicy(JsonArtifact):
             "input_field": self.input_field,
             "calibrator_id": self.calibrator_id,
         }
+        if self.conformal_id is not None:  # omitted otherwise: existing policy ids are unchanged
+            state["conformal_id"] = self.conformal_id
+        return state
 
     @staticmethod
     def from_state(state: Mapping[str, Any]) -> AbstentionPolicy:
@@ -613,11 +777,22 @@ class AbstentionPolicy(JsonArtifact):
         non-deployable threshold such as a curve's accept-none endpoint —
         raises :class:`AbstentionError`."""
         state = _artifact(state, "policy")
-        _strict_keys(
+        check_keys(
             state,
-            {"format", "artifact", "kind", "threshold", "labels", "model_id", "tuning_split_id", "input_field"}
-            | {"calibrator_id"},
-            "policy",
+            required=(
+                "format",
+                "artifact",
+                "kind",
+                "threshold",
+                "labels",
+                "model_id",
+                "tuning_split_id",
+                "input_field",
+                "calibrator_id",
+            ),
+            optional=("conformal_id",),
+            what="policy",
+            error=AbstentionError,
         )
         return AbstentionPolicy(
             kind=state["kind"],
@@ -627,6 +802,7 @@ class AbstentionPolicy(JsonArtifact):
             tuning_split_id=state["tuning_split_id"],
             input_field=state["input_field"],
             calibrator_id=state["calibrator_id"],
+            conformal_id=state.get("conformal_id"),
         )
 
     @staticmethod
@@ -1039,12 +1215,29 @@ class CurvePoint(_Counted):
         }
 
 
-def _best(points: Sequence[CurvePoint], ceiling: float) -> Optional[CurvePoint]:
-    """The feasible point (deployable, some row accepted, risk within the
-    ceiling) with the highest coverage. Equal coverage means the same
-    accepted set, hence the same risk; the higher, more conservative
-    threshold then wins."""
-    feasible = [p for p in points if p.deployable and p.risk is not None and p.risk <= ceiling]
+def _basis(value: Any) -> str:
+    if value not in BASES:
+        raise AbstentionError(f"basis must be one of {BASES}, got {value!r}")
+    return value
+
+
+def _feasible(point: CurvePoint, ceiling: float, basis: str) -> bool:
+    """Whether a deployable point that accepts some row meets ``ceiling``:
+    its selective risk (``"empirical"``), or the conformal risk-control bound
+    ``(incorrect + 1) / (total + 1) <= ceiling`` in exact arithmetic
+    (``"conformal_risk_control"``)."""
+    if not point.deployable or point.risk is None:
+        return False
+    if basis == "empirical":
+        return point.risk <= ceiling
+    return Fraction(point.incorrect + 1, point.total + 1) <= Fraction(repr(ceiling))
+
+
+def _best(points: Sequence[CurvePoint], ceiling: float, basis: str = "empirical") -> Optional[CurvePoint]:
+    """The feasible point (see :func:`_feasible`) with the highest coverage.
+    Equal coverage means the same accepted set, hence the same risk; the
+    higher, more conservative threshold then wins."""
+    feasible = [p for p in points if _feasible(p, ceiling, basis)]
     return max(feasible, key=lambda p: (p.accepted, p.threshold), default=None)
 
 
@@ -1121,7 +1314,8 @@ def _view(source: Any, input_field: Optional[str]) -> tuple[Any, Optional[np.nda
                 "a CalibratedPrediction holds raw and calibrated probabilities; pass input_field="
                 "'probabilities' or 'calibrated_probabilities'"
             )
-        return getattr(source, _field(input_field)), np.asarray(source.decoded), _labels(source.labels), None
+        field_name = _field(input_field)
+        return getattr(source, field_name), _view_decoded(source, field_name), _labels(source.labels), None
     if is_prediction(source):
         labels = prediction_labels(
             source, None, error=AbstentionError, conflict_error=AbstentionSchemaError, what="a curve", minimum=2
@@ -1159,7 +1353,7 @@ def risk_coverage_curve(
     rises; risk is measured at each point, never assumed monotone. The last
     point is the accept-none endpoint.
     """
-    policy_kind = _kind(kind)  # before any probability is read
+    policy_kind = _score_kind(kind)  # before any probability is read
     probabilities, decoded, labels, logits = _view(source, input_field)
     p, eps = _probabilities(probabilities, logits, copy=False)
     if labels is not None:
@@ -1175,8 +1369,11 @@ class ThresholdSelection(JsonArtifact):
     ``status`` is ``"ok"`` with the chosen ``policy`` or
     ``"no_feasible_policy"`` with ``policy=None``. ``points`` lists every
     candidate threshold with its counts, coverage and risk, then the
-    accept-none endpoint. ``basis`` is ``"empirical"``: the ceiling was met
-    on ``split_id``, which does not guarantee it anywhere else.
+    accept-none endpoint. ``basis`` is ``"empirical"`` (the selective risk
+    met the ceiling on ``split_id``, which does not guarantee it anywhere
+    else) or ``"conformal_risk_control"`` (``(incorrect + 1) / (total + 1)``
+    met it, which bounds ``P(accepted and wrong)`` on new exchangeable rows
+    in expectation).
     ``labels``, ``model_id``, ``input_field`` and ``calibrator_id`` record
     what was tuned on — a chosen policy carries the same — so even a
     ``"no_feasible_policy"`` selection says which model and view failed.
@@ -1213,11 +1410,10 @@ class ThresholdSelection(JsonArtifact):
             raise AbstentionError("an 'ok' selection holds a policy and a 'no_feasible_policy' one holds none")
         if self.policy is not None and not isinstance(self.policy, AbstentionPolicy):
             raise AbstentionError(f"a selection's policy must be an AbstentionPolicy, got {self.policy!r}")
-        object.__setattr__(self, "kind", _kind(self.kind))
+        object.__setattr__(self, "kind", _score_kind(self.kind))
         object.__setattr__(self, "risk_ceiling", _unit(self.risk_ceiling, "risk_ceiling"))
         object.__setattr__(self, "split_id", _check_tuning_split(self.split_id, self.test_split_id))
-        if self.basis != "empirical":
-            raise AbstentionError(f"a selection's basis is 'empirical', got {self.basis!r}")
+        object.__setattr__(self, "basis", _basis(self.basis))
         points = tuple(self.points)
         if not points or not all(isinstance(p, CurvePoint) for p in points):
             raise AbstentionError("a selection's points are CurvePoints")
@@ -1238,7 +1434,7 @@ class ThresholdSelection(JsonArtifact):
                 "a selection's points"
             )
         object.__setattr__(self, "points", points)
-        best = _best(points, self.risk_ceiling)
+        best = _best(points, self.risk_ceiling, self.basis)
         if (best is None) != (self.policy is None) or (
             self.policy is not None
             and (
@@ -1258,8 +1454,13 @@ class ThresholdSelection(JsonArtifact):
     def require(self) -> AbstentionPolicy:
         """The chosen policy, or :class:`AbstentionError`."""
         if self.policy is None:
+            bound = (
+                f"risk <= {self.risk_ceiling}"
+                if self.basis == "empirical"
+                else f"the conformal risk-control bound (incorrect + 1) / (total + 1) <= {self.risk_ceiling}"
+            )
             raise AbstentionError(
-                f"no feasible policy: no {self.kind} threshold reaches risk <= {self.risk_ceiling} on split "
+                f"no feasible policy: no {self.kind} threshold reaches {bound} on split "
                 f"{self.split_id!r} with any accepted row"
             )
         return self.policy
@@ -1351,6 +1552,7 @@ def select_threshold(
     calibrator_id: Optional[str] = None,
     sample_ids: Any = None,
     candidates: Optional[Iterable[float]] = None,
+    basis: str = "empirical",
 ) -> ThresholdSelection:
     """Choose a ``kind`` threshold on the validation split ``split_id``.
 
@@ -1367,8 +1569,16 @@ def select_threshold(
     Nothing feasible gives ``status="no_feasible_policy"``. A ``split_id``
     equal to ``test_split_id`` is refused: tuning on the test split would
     leak it; so is a calibrated view's own calibration split, where its
-    temperature was fitted. The ceiling is empirical — met on this split, not
-    guaranteed.
+    temperature was fitted. With ``basis="empirical"`` (the default) the
+    ceiling is the selective risk met on this split, not guaranteed
+    elsewhere. With ``basis="conformal_risk_control"`` a candidate is
+    feasible when ``(incorrect + 1) / (total + 1) <= risk_ceiling`` (exact
+    arithmetic):
+    if the tuning rows and new rows are exchangeable, the chosen policy's
+    joint risk ``P(accepted and wrong)`` on a new row is at most the
+    ceiling in expectation over tuning draws (Angelopoulos et al.,
+    "Conformal Risk Control", 2022, Theorem 1). A ceiling below
+    ``1 / (total + 1)`` has no feasible policy.
 
     ``test_split_id`` is required: the held-out test split, which must differ
     from ``split_id``. ``None`` is refused.
@@ -1379,8 +1589,9 @@ def select_threshold(
         )
     tuning = _check_tuning_split(split_id, test_split_id)
     _check_not_calibration_split(source, tuning)
-    policy_kind = _kind(kind)
+    policy_kind = _score_kind(kind)
     ceiling = _unit(risk_ceiling, "risk_ceiling")
+    selection_basis = _basis(basis)
     declared = _declared(
         source,
         labels=labels,
@@ -1394,7 +1605,7 @@ def select_threshold(
     if p.shape[0] == 0:  # a threshold tuned on no rows would read as "no feasible policy"
         raise AbstentionError(f"select_threshold needs at least one tuning row on split {tuning!r}, got none")
     points = _points(p, decoded, targets, policy_kind, candidates)
-    best = _best(points, ceiling)
+    best = _best(points, ceiling, selection_basis)
     policy = None
     if best is not None:
         policy = AbstentionPolicy(
@@ -1418,6 +1629,7 @@ def select_threshold(
         input_field=declared.input_field,
         calibrator_id=declared.calibrator_id,
         test_split_id=test_split_id,
+        basis=selection_basis,
         calibration_override=declared.override,
     )
 
@@ -1460,37 +1672,9 @@ def decide(result: Any, policy: AbstentionPolicy, *, model_id: str) -> Selective
     otherwise). The result is returned unchanged inside a
     :class:`SelectiveDecision`, accepted or not.
     """
-    from .decisions.schema import ChoiceResult, ScoreResult
 
-    if not isinstance(result, (ChoiceResult, ScoreResult)):
-        raise TypeError(
-            f"decide() needs a ChoiceResult or ScoreResult (the answer to a Choice or Score), got {result!r}"
-        )
-    if not isinstance(policy, AbstentionPolicy):
-        raise TypeError(
-            f"decide() needs an AbstentionPolicy (a ThresholdSelection's is selection.require()), got {policy!r}"
-        )
-    distribution = tuple((option_id, float(p)) for option_id, p in result.distribution)
-    labels = _labels([option_id for option_id, _ in distribution])
-    # A provider's distribution is raw: declared as such, whatever the policy reads.
-    policy._check(labels, _id(model_id, "model_id"), "probabilities", None)
-    # nnx.decisions already validated the distribution (fsum within its own
-    # tolerance); it is scored as is, never re-validated or renormalized.
-    prediction, score = _scores(np.array([[p for _, p in distribution]], dtype=np.float64), policy.kind)
-    accepted = bool(score[0] >= policy.threshold)
-    index = int(prediction[0])
-    return SelectiveDecision(
-        result=result,
-        outcome=Outcome(
-            sample_id=None,
-            status="accepted" if accepted else "abstained",
-            prediction=labels[index],
-            prediction_index=index,
-            distribution=distribution,
-            score=float(score[0]),
-            reason=None if accepted else policy.reason,
-        ),
-        policy_id=policy.id,
-        input_field="probabilities",
-        calibrator_id=None,
-    )
+    # nnx.decisions imports this module at module level, and `import nnx`
+    # must not load nnx.decisions (FEAT-059 (#908)): import the implementation here.
+    from .decisions.selective import decide as _decide
+
+    return _decide(result, policy, model_id=model_id)

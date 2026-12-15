@@ -8,8 +8,8 @@ This script demonstrates NNx's GGUF container writer:
 
 The output uses ``general.architecture=nnx_transformer``. Stock llama.cpp,
 Ollama, and LM Studio do not implement that architecture; use the artifact for
-inspection or with a runtime explicitly patched for NNx. Do not relabel it as
-``llama`` because NNx and LLaMA use different RoPE layouts.
+inspection or with a runtime explicitly patched for NNx. ``write_gguf(..., architecture="llama")`` writes llama.cpp's stock ``llama``
+architecture instead (docs/gguf.md §5).
 
 For Q4_K_M / Q5_K_M / etc., write F16 here, then run ``llama-quantize``.
 Build it from a llama.cpp revision or patch set that supports the
@@ -87,7 +87,7 @@ def main() -> None:
 
     # --- 4. Pointer at the sub-F16 quantization recipe ---
     print(
-        "\n[gguf] For Q4_K_M / Q5_K_M / Q8_0 quantization, build `llama-quantize`\n"
+        "\n[gguf] Q8_0 and Q4_0 are written directly; for Q4_K_M / Q5_K_M / Q6_K, build `llama-quantize`\n"
         "       from a llama.cpp revision or patch that supports nnx_transformer\n"
         f"       and run: `llama-quantize {gguf_path} {gguf_path.with_suffix('.Q4_K_M.gguf')} Q4_K_M`"
     )

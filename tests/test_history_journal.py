@@ -22,9 +22,8 @@ import pytest
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 
+import nnx._atomic_io as atomic_io
 import nnx.history as history_module
-import nnx.nn.params.nn_checkpoint as nn_checkpoint_module
-import nnx.nn.params.nn_run as nn_run_module
 from nnx import Callback, EarlyStopping, LRMonitor
 from nnx.history import (
     HistoryCorruptionError,
@@ -187,15 +186,15 @@ def _history_writer_bytes(monkeypatch) -> list[int]:
     journal) — checkpoints excluded."""
     written: list[int] = []
     atomic, chunk, append = (
-        nn_run_module._atomic_write_text,
+        atomic_io.atomic_write_text,
         history_module._write_chunk_file,
         history_module._append_bytes,
     )
 
-    def counted_atomic(path, content):
+    def counted_atomic(path, content, **kwargs):
         if os.sep + "checkpoints" + os.sep not in path:
             written.append(len(content.encode("utf-8")))
-        return atomic(path, content)
+        return atomic(path, content, **kwargs)
 
     def counted_chunk(path, data):
         written.append(len(data))
@@ -205,7 +204,7 @@ def _history_writer_bytes(monkeypatch) -> list[int]:
         written.append(len(data))
         return append(path, data)
 
-    monkeypatch.setattr(nn_run_module, "_atomic_write_text", counted_atomic)
+    monkeypatch.setattr(atomic_io, "atomic_write_text", counted_atomic)
     monkeypatch.setattr(history_module, "_write_chunk_file", counted_chunk)
     monkeypatch.setattr(history_module, "_append_bytes", counted_append)
     return written
@@ -289,14 +288,14 @@ def _crash_at_chunk_write(monkeypatch, epoch: int):
 
 
 def _crash_at_manifest(monkeypatch, epoch: int):
-    original = nn_run_module._atomic_write_text
+    original = atomic_io.atomic_write_text
 
-    def fail(path, content):
+    def fail(path, content, **kwargs):
         if path.endswith("journal.json") and json.loads(content)["epochs"] == epoch + 1:
             raise _Boom("manifest")
-        return original(path, content)
+        return original(path, content, **kwargs)
 
-    monkeypatch.setattr(nn_run_module, "_atomic_write_text", fail)
+    monkeypatch.setattr(atomic_io, "atomic_write_text", fail)
 
 
 def _crash_before_last(monkeypatch, epoch: int, *, rollback: bool):
@@ -1127,6 +1126,17 @@ def test_a_migration_flushes_once(tmp_path, monkeypatch):
     assert len(syncs) == 1  # not once per migrated epoch
 
 
+def test_the_unreadable_journal_warning_points_at_the_callers_line():
+    """FEAT-084: attributed to the user's call, not to NNRun._repr_html_."""
+    import shutil
+
+    run = _fit("model", HistoryJournal(retention=7, chunk_size=2))
+    shutil.rmtree(run.history)
+    with pytest.warns(RuntimeWarning, match="journal is unreadable") as caught:
+        run._repr_html_()
+    assert [w.filename for w in caught if "journal is unreadable" in str(w.message)] == [__file__]
+
+
 def test_the_chart_falls_back_to_the_window_when_the_journal_is_gone():
     import shutil
 
@@ -1620,7 +1630,7 @@ class _FailFlushesFrom(Callback):
                 raise OSError(code, os.strerror(code))
             return real_fsync(fd)
 
-        patch.setattr(nn_checkpoint_module, "fcntl", types.SimpleNamespace(F_FULLFSYNC=51, fcntl=fail_or_flush))
+        patch.setattr(atomic_io, "fcntl", types.SimpleNamespace(F_FULLFSYNC=51, fcntl=fail_or_flush))
         patch.setattr(os, "fsync", fail_or_flush)
 
     def on_epoch_end(self, ctx) -> None:
@@ -1715,7 +1725,7 @@ def test_every_journal_file_reaches_the_flush_primitive_before_last(monkeypatch)
     flushed through the resume points' primitive before the first LAST."""
     flushed: list[tuple[int, int]] = []
     at_last: list[tuple[int, int]] = []
-    real_flush, real_save = nn_checkpoint_module._full_fsync, NNCheckpoint.save
+    real_flush, real_save = atomic_io.full_fsync, NNCheckpoint.save
 
     def flush(fd):
         flushed.append(_key(os.fstat(fd)))
@@ -1726,7 +1736,7 @@ def test_every_journal_file_reaches_the_flush_primitive_before_last(monkeypatch)
             at_last.extend(flushed)
         return real_save(self, *args, **kwargs)
 
-    monkeypatch.setattr(nn_checkpoint_module, "_full_fsync", flush)
+    monkeypatch.setattr(atomic_io, "full_fsync", flush)
     monkeypatch.setattr(NNCheckpoint, "save", save)
     run = _fit("model", HistoryJournal(retention=3, chunk_size=2), n_epochs=1)
     names = sorted(os.listdir(run.history))

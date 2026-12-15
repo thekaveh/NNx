@@ -1,0 +1,37 @@
+{
+  "about": "A TemperatureCalibrator: its file, canonical JSON, id, and the calibrated probabilities softmax(logits / temperature) in float64. Float-repr and Unicode cases: temperature 0.1 + 0.2, a bound written 1e-07, 100.0 keeping its .0, non-ASCII labels and model id.",
+  "calibrator": {
+    "format": "nnx.calibration/1",
+    "kind": "temperature",
+    "temperature": 0.30000000000000004,
+    "labels": ["café", "日本", "plain"],
+    "model_id": "model-α",
+    "split": {
+      "calibration": "calibration",
+      "train": "train",
+      "test": null,
+      "disjointness": "unverified"
+    },
+    "fit": {
+      "config": {
+        "max_temperature": 100.0,
+        "min_temperature": 1e-07
+      },
+      "result": {
+        "n_classes": 3
+      }
+    }
+  },
+  "canonical_json": "{\"fit\":{\"config\":{\"max_temperature\":100.0,\"min_temperature\":1e-07},\"result\":{\"n_classes\":3}},\"format\":\"nnx.calibration/1\",\"kind\":\"temperature\",\"labels\":[\"café\",\"日本\",\"plain\"],\"model_id\":\"model-α\",\"split\":{\"calibration\":\"calibration\",\"disjointness\":\"unverified\",\"test\":null,\"train\":\"train\"},\"temperature\":0.30000000000000004}",
+  "id": "sha256:1ddb624f21bf8245f38a2574931a5bd0409f4bff1bb8c69bb3cd80a2ccd99de1",
+  "logits": [
+    [2.0, 1.0, 0.1],
+    [0.5, 0.5, 0.5],
+    [-1.0, 3.0, 1e-07]
+  ],
+  "calibrated_probabilities": [
+    [0.9639017847652195, 0.03438622585711916, 0.001711989377661204],
+    [0.3333333333333333, 0.3333333333333333, 0.3333333333333333],
+    [1.6195206431942155e-06, 0.9999529826690454, 4.539781031156285e-05]
+  ]
+}

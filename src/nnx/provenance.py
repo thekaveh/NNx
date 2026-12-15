@@ -50,12 +50,14 @@ from typing import TYPE_CHECKING, Any, Optional, Union
 
 import numpy as np
 
+from . import _atomic_io
 from ._artifacts import check_keys, file_digest
 from ._config import _canonical_json
-from ._json_depth import MAX_JSON_DEPTH, too_deep
+from ._frozen import thaw_json
+from ._json_depth import MAX_JSON_DEPTH, loads_within, too_deep
 from ._probability import CONTAINER_ITERATORS, class_labels
 from ._validation import require_count
-from ._warnings import _warn_at_user_frame
+from ._warnings import _warn_at_user_frame, _warn_while_failing
 
 if TYPE_CHECKING:
     from .nn.params.nn_run import NNRun
@@ -142,7 +144,8 @@ class IdentityRef:
     - ``declared`` — a name you supplied (a dataset id, a split name): it is
       recorded and compared, but **never reported as verified**;
     - ``digest`` — a content digest NNx computed (:func:`hash_file`,
-      :func:`hash_bytes`): equal digests are verified equality;
+      :func:`hash_bytes`, :func:`nnx.interop.from_hf_dataset`): equal digests
+      are verified equality;
     - ``unknown`` — not known.
     """
 
@@ -286,12 +289,7 @@ def _freeze(value: Any) -> Any:
     return value
 
 
-def _thaw(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {key: _thaw(item) for key, item in value.items()}
-    if isinstance(value, tuple):
-        return [_thaw(item) for item in value]
-    return value
+_thaw = thaw_json
 
 
 @dataclass(frozen=True, eq=False)
@@ -559,10 +557,8 @@ def _run_dir(run_id: str, root: Optional[str]) -> str:
 
 
 def _write_json(path: str, value: Mapping[str, Any]) -> None:
-    from .nn.params.nn_run import _atomic_write_text
-
     # Atomic: an interrupted write leaves the previous file intact.
-    _atomic_write_text(path, canonical_bytes(value).decode("utf-8") + "\n")
+    _atomic_io.atomic_write_text(path, canonical_bytes(value).decode("utf-8") + "\n", full_flush=True)
 
 
 def load_provenance(run_id: str, root: Optional[str] = None) -> Optional[ProvenanceRecord]:
@@ -589,10 +585,8 @@ def _load_json(handle: Any) -> Any:
     """Parse a provenance file, refusing nesting past ``MAX_JSON_DEPTH``
     on every Python version (the parser's own limit varies by version and
     stack size), the bound :class:`ExperimentManifest` applies when built."""
-    value = json.load(handle)
-    if too_deep(value, MAX_JSON_DEPTH):
-        raise RecursionError("provenance JSON is nested too deeply")
-    return value
+    # The sentinel load_provenance turns into its "nested too deeply" ValueError.
+    return loads_within(handle.read(), lambda: RecursionError("provenance JSON is nested too deeply"))
 
 
 def _load_provenance(run_id: str, root: Optional[str]) -> Optional[ProvenanceRecord]:
@@ -772,10 +766,8 @@ class _AttemptRecorder:
         try:
             self._finish(status, error)
         except BaseException as record_error:  # never mask the training error
-            try:  # an error filter (-W error) must not replace the training error either
-                _warn_at_user_frame(f"could not record the {status} attempt {self.attempt.attempt_id}: {record_error}")
-            except Exception:
-                pass
+            # an error filter (-W error) must not replace the training error either
+            _warn_while_failing(f"could not record the {status} attempt {self.attempt.attempt_id}: {record_error}")
 
 
 # --- comparison ------------------------------------------------------------------------------

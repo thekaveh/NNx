@@ -69,12 +69,12 @@ import itertools
 import json
 import math
 import os
-import tempfile
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, NamedTuple, Optional, Union
 
-from ._json_depth import MAX_JSON_DEPTH, too_deep
+from . import _atomic_io
+from ._json_depth import MAX_JSON_DEPTH, loads_within
 from ._warnings import _warn_at_user_frame
 
 if TYPE_CHECKING:
@@ -94,6 +94,10 @@ __all__ = [
 JOURNAL_FORMAT = "nnx.history-journal"
 JOURNAL_VERSION = 1
 HISTORY_DIR = "history"
+# The run directory's own files (NNRun.save), named once for every reader.
+_RUN_YAML = "run.yaml"
+_METADATA_YAML = "metadata.yaml"
+_IDPS_CSV = "idps.csv"
 _MANIFEST = "journal.json"
 _INDEX = "index.jsonl"
 _EPOCHS = "epochs.jsonl"
@@ -188,14 +192,9 @@ def _loads(data: Union[str, bytes], what: str) -> Any:
     varies by version and stack size, and below it a deep value parsed."""
     # FIX-083: a deep journal.json raised a raw RecursionError, and a valid
     # manifest with a deep extra key was silently accepted.
-    deep = f"{what} is nested more than {MAX_JSON_DEPTH} levels deep"
-    try:
-        value = json.loads(data)
-    except RecursionError:  # past the parser's own limit
-        raise HistoryCorruptionError(deep) from None
-    if too_deep(value, MAX_JSON_DEPTH):
-        raise HistoryCorruptionError(deep)
-    return value
+    return loads_within(
+        data, lambda: HistoryCorruptionError(f"{what} is nested more than {MAX_JSON_DEPTH} levels deep")
+    )
 
 
 def _record(line: bytes, what: str) -> NNIterationDataPoint:
@@ -298,24 +297,8 @@ class _EpochStats:
 
 
 def _fsync_path(path: str) -> None:
-    """Flush a written file (or a directory entry) to stable storage as a
-    resume point's are (#552): a filesystem that cannot flush is tolerated,
-    a real I/O error (``EIO``, ...) raises before the epoch is published."""
-    from .nn.params.nn_checkpoint import _full_fsync
-
-    try:
-        # A file is opened for writing: Windows' fsync needs a writable handle.
-        fd = os.open(path, os.O_RDONLY if os.path.isdir(path) else os.O_RDWR)
-    except FileNotFoundError:
-        return  # never written (the index of a migration with no records): nothing to flush
-    except OSError:
-        if os.path.isdir(path):
-            return  # a directory is not openable on Windows: nothing to flush
-        raise  # a file that cannot be reopened (EACCES, EIO, ...) was never flushed
-    try:
-        _full_fsync(fd)
-    finally:
-        os.close(fd)
+    """:func:`nnx._atomic_io.fsync_path`, kept as this module's seam (tests patch it)."""
+    _atomic_io.fsync_path(path)
 
 
 def _unpublish(path: str, previous: Optional[str]) -> None:
@@ -325,16 +308,15 @@ def _unpublish(path: str, previous: Optional[str]) -> None:
     writer — or, if there was none, remove the new file, then flush the
     directory. Best effort: it runs while the epoch's error propagates, and
     a failure here never replaces that error."""
-    from .nn.params.nn_run import _atomic_write_text, _quietly
 
     def restore() -> None:
         if previous is None:
             os.remove(path)
         else:
-            _atomic_write_text(path, previous)
+            _atomic_io.atomic_write_text(path, previous)
         _fsync_path(os.path.dirname(path))
 
-    _quietly(restore)
+    _atomic_io.quietly(restore)
 
 
 def _fsync_run_directory(run: NNRun) -> None:
@@ -343,9 +325,7 @@ def _fsync_run_directory(run: NNRun) -> None:
     marker, is published (#552). A journal run's history is its manifest,
     flushed into ``history/``; the run's first LAST also flushes
     ``runs/<id>/`` when it creates ``checkpoints/`` there."""
-    from .nn.params.nn_checkpoint import _fsync_directory
-
-    _fsync_directory(_run_directory(run))
+    _atomic_io.fsync_directory(_run_directory(run))
 
 
 def _run_directory(run: NNRun) -> str:
@@ -362,20 +342,10 @@ def _append_bytes(path: str, data: bytes) -> None:
 
 
 def _write_chunk_file(path: str, data: bytes) -> None:
-    """A chunk is written once: an owned temporary file, renamed into place
-    (the temporary is removed if anything fails). Not fsynced here — see
+    """A chunk is written once, through an owned temporary file renamed into
+    place (removed if anything fails). Not fsynced here — see
     :func:`_append_bytes`."""
-    fd, temporary = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", dir=os.path.dirname(path))
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        os.replace(temporary, path)
-    except BaseException:
-        try:
-            os.remove(temporary)
-        except OSError:
-            pass
-        raise
+    _atomic_io.atomic_write_bytes(path, data, durable=False)
 
 
 def _empty_manifest(spec: HistoryJournal) -> dict[str, Any]:
@@ -570,11 +540,9 @@ class _JournalWriter:
         """Replace the manifest and flush its rename into ``history/``, before
         LAST, the commit marker. If that flush fails, the publish is undone
         (:meth:`unpublish`) and the flush's error is raised (#552)."""
-        from .nn.params.nn_run import _atomic_write_text
-
         self._ensure()
         text = _manifest_text(self.manifest())
-        _atomic_write_text(os.path.join(self.directory, _MANIFEST), text)
+        _atomic_io.atomic_write_text(os.path.join(self.directory, _MANIFEST), text)
         self._previous, self._published = self._published, text
         try:
             _fsync_path(self.directory)  # the rename is durable before LAST, the commit marker
@@ -595,10 +563,8 @@ class _JournalWriter:
         """Republish the manifest of the previous epoch (the current epoch
         could not commit) — an empty journal's before the first commit, as
         an eager run rolls back to an empty ``idps.csv``."""
-        from .nn.params.nn_run import _atomic_write_text
-
         previous = self._previous if self._previous is not None else _manifest_text(_empty_manifest(self.spec))
-        _atomic_write_text(os.path.join(self.directory, _MANIFEST), previous)
+        _atomic_io.atomic_write_text(os.path.join(self.directory, _MANIFEST), previous)
 
     def materialize(self) -> list[NNIterationDataPoint]:
         """Every record this writer has seen, read back from its chunks —
@@ -839,15 +805,15 @@ class _EagerHistory:
         try:
             _fsync_run_directory(run)  # idps.csv's rename is durable before LAST
         except BaseException:
-            from .nn.params.nn_run import _idps_csv_text, _quietly
+            from .nn.params.nn_run import _idps_csv_text
 
             # The epoch fails as if its history was never saved: idps.csv is
             # the previous epoch's again, rebuilt from the records it was
             # written from (no later epoch changes them), or, before the
             # first epoch, gone. Nothing is read back from disk each epoch.
             committed = self.records[: self._epoch_start]
-            csv_path = os.path.join(_run_directory(run), "idps.csv")
-            _quietly(lambda: _unpublish(csv_path, _idps_csv_text(committed) if committed else None))
+            csv_path = os.path.join(_run_directory(run), _IDPS_CSV)
+            _atomic_io.quietly(lambda: _unpublish(csv_path, _idps_csv_text(committed) if committed else None))
             raise
 
     def rollback_epoch(self, run: NNRun) -> None:
@@ -1149,7 +1115,7 @@ def _first_epoch(
     if reader is not None:
         return reader.first_epoch(committed)
     try:
-        frame = pd.read_csv(os.path.join(_run_path(run_id, root), "idps.csv"), nrows=1)
+        frame = pd.read_csv(os.path.join(_run_path(run_id, root), _IDPS_CSV), nrows=1)
     except (OSError, ValueError, pd.errors.EmptyDataError):
         return None
     if frame.empty or "epoch_idx" not in frame.columns:
@@ -1167,22 +1133,16 @@ def _parent(run_id: str, root: Optional[str]) -> tuple[Optional[str], Any, Optio
     from (#553; ``None`` before it did). Runs written before resume status
     fall back to the lineage in their ``run.yaml``. No checkpoint and no
     history is read."""
-    import yaml
-
-    from .nn.params.nn_run import _load_resume_status, _read_metadata
+    from .nn.params.nn_run import _load_resume_status, _read_metadata, _read_run_yaml
 
     run_path = _run_path(run_id, root)
-    status = _load_resume_status(_read_metadata(os.path.join(run_path, "metadata.yaml")))
+    status = _load_resume_status(_read_metadata(os.path.join(run_path, _METADATA_YAML)))
     if status is not None:
         if status.mode == "fresh" or status.source_run_id is None:
             return None, None, None, None
         source = status.source_run_id, status.source_checkpoint or "last"
         return (*source, status.source_epoch, status.source_attempt_token)
-    path = os.path.join(run_path, "run.yaml")
-    with open(path, encoding="utf-8") as handle:
-        state = yaml.safe_load(handle)
-    if not isinstance(state, dict):
-        raise ValueError(f"malformed run.yaml at {path}: expected a mapping")
+    state = _read_run_yaml(run_path)
     for section in (state.get("trainer"), state.get("train")):
         if isinstance(section, dict) and section.get("parent_run_id") is not None:
             return str(section["parent_run_id"]), section.get("parent_checkpoint") or "last", None, None
@@ -1319,7 +1279,7 @@ def _parent_prefix(
         )
         return
     parent_path = _run_path(parent, root)
-    if not os.path.isfile(os.path.join(parent_path, "run.yaml")):
+    if not os.path.isfile(os.path.join(parent_path, _RUN_YAML)):
         _warn_at_user_frame(
             f"run {run_id} resumed from run {parent}, which is no longer saved: its lineage starts at {run_id}",
         )
@@ -1379,10 +1339,10 @@ def export_history_csv(
     :func:`iter_history` for histories that do not fit."""
     import pandas as pd
 
-    from .nn.params.nn_run import _atomic_write_text
-
     records = [record.state() for record in iter_history(run_id, root, lineage=lineage)]
-    _atomic_write_text(os.fspath(path), pd.json_normalize(data=records).to_csv())
+    _atomic_io.atomic_write_text(
+        os.fspath(path), pd.json_normalize(data=records).to_csv(), plain_mode=True, full_flush=True
+    )
     return len(records)
 
 
@@ -1412,7 +1372,7 @@ def migrate_history(
     if _addresses_best_pointer(run_id, root):  # its lease is keyed by the run's own id
         raise ValueError("migrate a run by its own id, not through the runs/best pointer")
     run_path = _run_path(run_id, root)
-    if not os.path.isfile(os.path.join(run_path, "run.yaml")):
+    if not os.path.isfile(os.path.join(run_path, _RUN_YAML)):
         raise ValueError(f"no saved run {run_id} under {_runs_root(root)}")
     lease_path = _lease_path(_runs_root(root), run_id)  # the lock a training session holds
     os.makedirs(os.path.dirname(lease_path), exist_ok=True)
@@ -1444,7 +1404,7 @@ def _migrate_locked(
 
     from .nn.params.nn_run import _committed_epoch, _read_idps_csv
 
-    csv_path = os.path.join(run_path, "idps.csv")
+    csv_path = os.path.join(run_path, _IDPS_CSV)
     directory = os.path.join(run_path, HISTORY_DIR)
     if has_journal(run_path) and not os.path.isfile(csv_path):
         raise ValueError(f"run {run_id} already keeps its history in a journal")

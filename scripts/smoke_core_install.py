@@ -10,7 +10,7 @@ unset — naming the profile that environment was installed with::
 Profiles: ``core`` (no extra), ``vision``, ``graph``, ``plots`` and
 ``domains`` (all three). For every profile it checks that ``import nnx``
 loads none of torchvision / torch_geometric / plotly, that the package is
-the installed one and ships ``py.typed``, that the installed distributions
+the installed one and ships ``py.typed`` and the ``nnx`` command, that the installed distributions
 (the wheel's resolved Requires-Dist closure) hold exactly the profile's
 domain packages, and that a tiny CPU feed-forward model trains, predicts and
 saves / reloads. Each installed extra's own feature then runs, and every
@@ -170,6 +170,9 @@ def main(argv: list[str] | None = None) -> int:
     package_dir = Path(nnx.__file__).resolve().parent
     assert "site-packages" in package_dir.parts, f"nnx was imported from {package_dir}, not an installed artifact"
     assert (package_dir / "py.typed").is_file(), "the installed package ships no py.typed marker"
+    command = Path(sys.executable).with_name("nnx")  # the console script installed next to python
+    assert command.is_file(), f"the installed package has no `nnx` command at {command}"
+    subprocess.run([str(command), "--help"], check=True, capture_output=True)
     loaded = sorted(module for module in DOMAIN.values() if module in sys.modules)
     assert loaded == [], f"`import nnx` loaded domain packages: {loaded}"
 

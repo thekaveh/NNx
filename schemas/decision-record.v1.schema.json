@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/thekaveh/NNx/main/schemas/decision-record.v1.schema.json",
+  "title": "NNx decision record (nnx.decision-record/1)",
+  "description": "One line of a records file: nnx.decisions.write_records writes one object per line (strict JSON, sorted keys) and read_records reads them. Readers also refuse what this schema cannot express: repeated option ids in a distribution, probabilities that do not sum to 1 within 1e-6, a p_false whose sum with p_true is not 1 within 1e-6, and execution metadata nested deeper than NNx's JSON depth limit. A text field must hold a character other than whitespace, as Python's str.isspace defines it.",
+  "type": "object",
+  "required": ["format", "sample_id", "question_digest", "provider", "status"],
+  "additionalProperties": false,
+  "properties": {
+    "format": {"const": "nnx.decision-record/1"},
+    "sample_id": {"$ref": "#/$defs/text"},
+    "question_digest": {"$ref": "#/$defs/text"},
+    "provider": {"$ref": "#/$defs/text"},
+    "status": {"enum": ["answered", "unsupported", "failed"]},
+    "distribution": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/distribution"}]},
+    "p_true": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/probability"}]},
+    "p_false": {"description": "The provider's own false probability of a Boolean answer, written only when the provider gave one.", "$ref": "#/$defs/probability"},
+    "reason": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]},
+    "revision": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]},
+    "prompt_identity": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/text"}]},
+    "execution": {"description": "Free JSON metadata: batch, timing, budget.", "type": ["object", "null"]}
+  },
+  "if": {"required": ["status"], "properties": {"status": {"const": "answered"}}},
+  "then": {
+    "description": "An answer is a distribution (Choice, Score) or a p_true (Boolean), never both, and has no reason. Only a Boolean answer may carry p_false.",
+    "properties": {"reason": {"type": "null"}},
+    "oneOf": [
+      {"required": ["distribution"], "properties": {"distribution": {"type": "array"}, "p_true": {"type": "null"}, "p_false": false}},
+      {"required": ["p_true"], "properties": {"p_true": {"type": "number"}, "distribution": {"type": "null"}}}
+    ]
+  },
+  "else": {
+    "description": "An unsupported or failed record has a reason and no answer.",
+    "required": ["reason"],
+    "properties": {"reason": {"type": "string"}, "distribution": {"type": "null"}, "p_true": {"type": "null"}, "p_false": false}
+  },
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S"},
+    "probability": {"type": "number", "minimum": 0, "maximum": 1},
+    "distribution": {
+      "description": "[option id, probability] pairs.",
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "array",
+        "prefixItems": [{"type": "string", "minLength": 1}, {"$ref": "#/$defs/probability"}],
+        "minItems": 2,
+        "maxItems": 2
+      }
+    }
+  }
+}

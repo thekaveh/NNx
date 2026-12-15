@@ -9,6 +9,7 @@ from typing import Any, Optional, cast
 import numpy as np
 from sklearn import metrics
 
+from ..._confusion import label_counts, record_scores
 from ._pickling import pickle_with_trailing_defaults
 
 
@@ -64,12 +65,37 @@ def _csv_count(value: Any) -> bool:
 _is_count = _csv_count  # the old name, kept importable
 
 
+def _counted_scores(Y: Any, Y_hat: Any) -> Optional[tuple[float, float, float, float]]:
+    """``(accuracy, precision, recall, f1)`` from confusion counts, or
+    ``None`` when these labels go to scikit-learn instead (FEAT-144).
+
+    The counts give scikit-learn's ``accuracy_score`` and macro
+    ``precision_score`` / ``recall_score`` / ``f1_score`` with
+    ``zero_division=0`` bit for bit on signed-integer labels of one shape:
+    ``(N,)`` class labels, ``(N, 1)`` column vectors and ``(N, K)`` 0/1
+    indicator rows. Every other input (float, bool or string labels,
+    unequal shapes, other indicator values, no rows) returns ``None``, so
+    scikit-learn checks it and raises its own errors, as before."""
+    Y, Y_hat = np.asarray(Y), np.asarray(Y_hat)
+    if Y.shape != Y_hat.shape or Y.size == 0 or Y.dtype.kind != "i" or Y_hat.dtype.kind != "i":
+        return None
+    if Y.ndim not in (1, 2):
+        return None
+    if Y.ndim == 2 and Y.shape[1] > 1 and not (np.isin(Y, (0, 1)).all() and np.isin(Y_hat, (0, 1)).all()):
+        return None
+    counts = label_counts(Y)
+    counts.update(Y, Y_hat)
+    return record_scores(counts)
+
+
 @dataclass(frozen=True, kw_only=True, slots=True)
 class NNEvaluationDataPoint:
     """Per-batch / per-epoch evaluation metrics.
 
     The four classification fields (f1, recall, accuracy, precision) are
-    computed by `of()` via sklearn. `loss` and `error` are typically
+    computed by `of()`: from confusion counts for integer class labels and
+    0/1 indicator rows, through scikit-learn for any other labels, with
+    the same values either way. `loss` and `error` are typically
     attached after the fact by NNModel during training / evaluation.
 
     `extra` is a free-form dict of user-supplied custom metric names to
@@ -159,11 +185,20 @@ class NNEvaluationDataPoint:
         first, decoded predictions second — once on the arrays passed here
         (one batch in the default training step, the aggregate in
         `NNModel.evaluate`) and stored in the returned object's `extra` dict.
+
+        With ``average="macro"``, integer class labels and 0/1 indicator
+        rows are scored from confusion counts, which give scikit-learn's
+        values bit for bit without its per-call input checks (FEAT-144);
+        any other labels or average go through scikit-learn.
         """
         extra: dict[str, float] = {}
         if extra_metrics:
             for name, fn in extra_metrics.items():
                 extra[name] = float(fn(Y, Y_hat))
+        counted = _counted_scores(Y, Y_hat) if average == "macro" else None
+        if counted is not None:
+            accuracy, precision, recall, f1 = counted
+            return NNEvaluationDataPoint(accuracy=accuracy, f1=f1, recall=recall, precision=precision, extra=extra)
 
         return NNEvaluationDataPoint(
             accuracy=float(metrics.accuracy_score(y_true=Y, y_pred=Y_hat)),

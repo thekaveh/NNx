@@ -313,6 +313,7 @@ def test_interop_subpackage_imports():
 
     assert hasattr(interop, "write_gguf")
     assert hasattr(interop, "export_ollama_modelfile")
+    assert hasattr(interop, "write_hf_llama")
     assert hasattr(ollama, "export_ollama_modelfile")
     assert hasattr(writer, "write_gguf")
     assert hasattr(tensor_name_map, "map_tensors")
@@ -604,3 +605,40 @@ def test_the_warning_helper_is_standard_library_only_and_imported_at_module_leve
                 if isinstance(node, ast.ImportFrom) and any(a.name == "_warn_at_user_frame" for a in node.names):
                     local.append(f"{path.relative_to(root)}:{node.lineno}")
     assert local == []
+
+
+def test_nnx_decisions_imports_abstention_only_at_module_level():
+    """FEAT-060: abstention.decide's body lives in nnx.decisions.selective, so
+    nnx.decisions imports nnx.abstention at module level, never in a function."""
+    import ast
+    import pathlib
+
+    import nnx.decisions
+
+    root = pathlib.Path(nnx.decisions.__file__).parent
+    local = []
+    for path in sorted(root.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for function in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+            for node in ast.walk(function):
+                if isinstance(node, ast.ImportFrom) and node.level == 2 and node.module == "abstention":
+                    local.append(f"{path.name}:{node.lineno}")
+    assert local == []
+
+
+def test_the_lazy_module_descriptor_lives_in_nnx_models_and_stays_importable_from_nn_model():
+    """FEAT-078: nn_model re-exports the descriptor code nnx.models now owns."""
+    import nnx.models as models
+    import nnx.nn.nn_model as nn_model
+
+    for name in (
+        "_resolve_net_descriptor",
+        "_descriptor_mismatch",
+        "_match_lazy_module",
+        "_saved_dtypes",
+        "_fits_state",
+        "_LazyReload",
+        "_LAZY_RELOAD",
+        "_LAZY_RULE",
+    ):
+        assert getattr(nn_model, name) is getattr(models, name), name

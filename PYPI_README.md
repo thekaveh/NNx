@@ -44,6 +44,8 @@
 NNx is a lightweight PyTorch toolkit for repeatable training, evaluation and visualization. It provides frozen configuration objects, a supervised train, evaluate and predict loop, callbacks, metrics, and content-addressed checkpoints that support resume. Your models and per-step logic stay replaceable, so one loop serves standard, graph and transformer networks and other training methods. NNx is for researchers and engineers who want transparent PyTorch code without a larger training platform.
 <!-- executive-summary:end -->
 
+NNx is a PyTorch library. It is unrelated to Flax NNX (`flax.nnx`), Google's neural-network API for JAX, and to the `nnx` package on PyPI: install NNx with `pip install thekaveh-nnx`, not `pip install nnx`.
+
 ## 1. Overview
 
 ### 1.1. Capabilities
@@ -53,7 +55,7 @@ NNx is a lightweight PyTorch toolkit for repeatable training, evaluation and vis
 - **Tasks** — classification, regression, multilabel, ranking, graph classification and link prediction.
 - **Training methods** — custom step functions and objectives, distillation, contrastive learning, Mixup and CutMix, Mixture of Experts, diffusion, I-JEPA and DPO.
 - **Fine-tuning and transforms** — layer freezing, LoRA, DoRA, IA3, prefix and prompt tuning, quantization, pruning and model surgery.
-- **Networks and export** — feed-forward, convolutional, graph, transformer and ViT networks; a small language-model path; ONNX, Hub, safetensors and experimental GGUF / Ollama-bundle export. The GGUF file uses NNx's own `nnx_transformer` architecture, which stock llama.cpp, Ollama and LM Studio cannot load: running it needs a runtime patched for NNx.
+- **Networks and export** — feed-forward, convolutional, graph, transformer and ViT networks; a small language-model path; ONNX, Hub, safetensors and experimental GGUF / Ollama-bundle export. The GGUF file uses NNx's own `nnx_transformer` architecture by default, which stock llama.cpp, Ollama and LM Studio cannot load; `write_gguf(..., architecture="llama")` writes llama.cpp's stock `llama` architecture instead.
 - **Evaluation and decisions** — reproducible splits, calibration, abstention, multi-seed comparison and typed decisions.
 
 The [Capability reference](https://github.com/thekaveh/NNx/blob/main/docs/capabilities.md) describes each item with its entry points. [Concepts](https://github.com/thekaveh/NNx/blob/main/docs/concepts.md) explains how the parts fit together.
@@ -97,18 +99,21 @@ pip install "thekaveh-nnx[plots]"               # VisUtils, nnx.lr_finder, the N
 pip install "thekaveh-nnx[domains]"             # vision + graph + plots
 pip install "thekaveh-nnx[tensorboard]"         # TensorBoardCallback
 pip install "thekaveh-nnx[wandb]"               # WandbCallback
-pip install "thekaveh-nnx[onnx]"                # NNModel.to_onnx (legacy exporter)
-pip install "thekaveh-nnx[onnx-dynamo]"         # NNModel.to_onnx(dynamo=True): adds onnxscript
+pip install "thekaveh-nnx[mlflow]"              # MLflowLogger (mlflow-skinny)
+pip install "thekaveh-nnx[onnx]"                # NNModel.to_onnx (both exporters: onnx + onnxscript)
+pip install "thekaveh-nnx[onnx-dynamo]"         # same packages as [onnx]; kept for existing install lines
 pip install "thekaveh-nnx[onnx-runtime]"        # ONNX Runtime CPU execution: nnx.export_conformance parity profiles
 pip install "thekaveh-nnx[quantize]"            # nnx.quantize_int8 (torchao PTQ INT8)
 pip install "thekaveh-nnx[hub]"                 # safetensors checkpoints + HuggingFace Hub publish/load
 pip install "thekaveh-nnx[embeddings]"          # nnx.embeddings: FAISS export + sentence-transformers
 pip install "thekaveh-nnx[lm]"                  # HF BPE tokenizer (train_bpe, NNTokenizerParams) + datasets
+pip install "thekaveh-nnx[datasets]"            # nnx.interop.from_hf_dataset: HF datasets with a recorded identity
 pip install "thekaveh-nnx[gguf-write]"          # experimental NNx GGUF writer
 pip install "thekaveh-nnx[viz]"                 # nnx.viz: summary + weight_histogram + activation_map + attribute + gradient_flow + netron_export (netron_export also needs [onnx])
 pip install "thekaveh-nnx[viz-interactive]"     # adds Netron browser viewer for nnx.viz.netron_export(launch=True)
 pip install "thekaveh-nnx[jev]"                 # nnx.decisions.JevProvider (hosted Jev models)
 pip install "thekaveh-nnx[optuna]"              # nnx.search: budgeted experiment search
+pip install "thekaveh-nnx[flow-ot]"             # flow_matching_objective(coupling="ot"): SciPy's assignment solver
 pip install "thekaveh-nnx[notebook]"            # IPython clear_output for legacy function callbacks in notebooks
 pip install "thekaveh-nnx[docs]"                # local documentation build toolchain
 ```
@@ -290,7 +295,7 @@ By default the scheduler is `ReduceLROnPlateau` driven by the params dataclass. 
 ```python
 from nnx import Schedulers
 NNSchedulerParams(..., kind=Schedulers.COSINE_ANNEALING, T_max=100)
-# Or: STEP, ONE_CYCLE, LINEAR_WARMUP_DECAY
+# Or: STEP, ONE_CYCLE, LINEAR_WARMUP_DECAY, WSD, CONSTANT
 ```
 
 ### 4.10. Loading a run
@@ -315,7 +320,7 @@ The architecture separates user-facing orchestration, per-batch extension hooks,
 1. **User code** instantiates **`NNModel`** (supervised) or **`Trainer`** (multi-optimizer for GAN / actor-critic).
 2. The **`train_step_fn` / `eval_step_fn` / `trainer_step_fn`** hooks are the training extension bus. `diffusion`, `paradigms`, `quantize`, and `embeddings` provide hook-compatible factories; the diffusion, paradigm and embeddings steps share one step-finalization helper. The other specialization packages compose around the loop without hooks: model transforms (`finetune`, `peft`, `prune`, `surgery`), exchange formats (`interop`), inference utilities (`generation`) and diagnostics (`viz`).
 3. The **training-loop internals** run the per-batch step hook inside the data loop and save checkpoints once per completed epoch. Each scheduler steps once per completed epoch by default (`clock="epoch"`), or once per committed optimizer update with `NNSchedulerParams(clock="optimizer_update")`. Paradigm and diffusion step factories also apply a NaN guard and gradient clipping.
-4. The **Callback bus** fires `on_train_begin / on_epoch_begin / on_epoch_end / on_train_end` to every registered listener (`EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoardCallback`, `WandbCallback`).
+4. The **Callback bus** fires `on_train_begin / on_epoch_begin / on_epoch_end / on_train_end` to every registered listener (`EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoardCallback`, `WandbCallback`, `EMACallback`, `Logger`, `CSVLogger`, `MLflowLogger`).
 5. After `on_epoch_end`, **`NNRun`** and **`NNCheckpoint`** commit durable state in order: history → LAST → phase/BEST → deferred callback checkpoints.
 
 [Concepts §1](https://github.com/thekaveh/NNx/blob/main/docs/concepts.md#1-architecture) gives the full 8-layer breakdown, and [Architecture](https://github.com/thekaveh/NNx/blob/main/docs/architecture.md) gives the exact callback and commit ordering.
@@ -339,7 +344,7 @@ The documentation below covers the public API, architecture, extension contracts
 - [Embeddings + FAISS export](https://github.com/thekaveh/NNx/blob/main/docs/embeddings.md) — train a text embedder with contrastive learning and export a FAISS index.
 - [Model surgery](https://github.com/thekaveh/NNx/blob/main/docs/surgery.md) — the `nnx.surgery` primitives, their function-preservation contract, and the load, edit, refine and save workflow.
 - [API reference](https://github.com/thekaveh/NNx/blob/main/docs/api.md) — signatures and docstrings for public symbols.
-- [Comparison vs Lightning / HF / fastai / Composer](https://github.com/thekaveh/NNx/blob/main/docs/comparison.md) — when to use NNx or another PyTorch training toolkit, compared axis by axis.
+- [Comparison vs Lightning / HF / fastai](https://github.com/thekaveh/NNx/blob/main/docs/comparison.md) — when to use NNx or another PyTorch training toolkit, compared axis by axis.
 - [Architecture](https://github.com/thekaveh/NNx/blob/main/docs/architecture.md) — the system overview and exact training lifecycle, including callback, scheduler, history, and checkpoint ordering.
 - [External dependency contracts](https://github.com/thekaveh/NNx/blob/main/docs/external-contracts.md) — optional integrations, version sources and verification coverage; read it before changing dependency ranges or publish workflows.
 - [Export conformance](https://github.com/thekaveh/NNx/blob/main/docs/export-conformance.md) — what an ONNX export record proves, profile by profile.

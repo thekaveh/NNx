@@ -586,7 +586,10 @@ class RankingObjective(Objective):
     task configuration and the run's training units — pairs
     (``weighting="pair"``) or queries (``"query"``) scored, from 0 for each
     fresh run and restored on resume (a window the engine then skips is
-    still counted)."""
+    still counted). Batch-coupled: pairs are formed within one microbatch,
+    so :meth:`check_accumulation` refuses an update window of several."""
+
+    batch_coupled = True
 
     def __init__(self, task: RankingTask, *, nonfinite: str = "fail") -> None:
         super().__init__(nonfinite=nonfinite)
@@ -607,6 +610,10 @@ class RankingObjective(Objective):
                 "cross-batch pairs (and, under weighting='query', is counted twice). Set accumulate_grad_batches=1 "
                 "and use a larger batch_size instead, so every query's candidates sit in one batch."
             )
+
+    def spec(self) -> dict[str, Any]:
+        """The task's state (its cutoffs, grades and weighting): part of the run id (FIX-161)."""
+        return {"task": self.task.state()}
 
     def __call__(self, ctx: ObjectiveContext) -> ObjectiveResult:
         _refuse_extra_metrics(ctx, error=RankingError, message=_EXTRA_METRICS_REFUSAL)

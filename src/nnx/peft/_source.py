@@ -18,11 +18,14 @@ machine.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Union
 
 import torch
+from torch import nn
 
+from .._artifacts import atomic_torch_save
 from ..models import reshaped_keys
 
 PeftStateDictSource = Union[str, Path, dict]
@@ -73,3 +76,26 @@ def _refuse_shape_mismatch(module: Any, sd: dict, fn_name: str) -> None:
     mismatched = [f"{key}: {source} vs {target}" for key, source, target in reshaped_keys(sd, current, keys)]
     if mismatched:
         raise RuntimeError(f"{fn_name}: size mismatch, nothing was loaded: {'; '.join(mismatched[:5])}")
+
+
+def _save_owned(owned_state: Mapping[str, Any], path: Union[str, Path]) -> str:
+    """Save an adapter-only state dict (already restricted to the keys its
+    family owns) to ``path`` atomically (:func:`nnx._artifacts.atomic_torch_save`:
+    a failed save leaves the previous file intact); return ``str(path)`` so
+    calls chain."""
+    atomic_torch_save(owned_state, str(path))
+    return str(path)
+
+
+def _load_owned(module: nn.Module, owned_state: dict, fn_name: str) -> int:
+    """Load an adapter-only state dict (already restricted to the keys
+    ``module``'s own adapters register) into ``module``: refuse a
+    wrong-shaped key before anything is copied, then
+    ``load_state_dict(strict=False)``, and return the number of tensors
+    that landed."""
+    _refuse_shape_mismatch(module, owned_state, fn_name)
+    result = module.load_state_dict(owned_state, strict=False)
+    # strict=False silently drops keys that don't exist on the module
+    # (e.g. loading into an un-adapted model) — subtract them so the
+    # return value is the number of tensors that actually landed.
+    return len(owned_state) - len(result.unexpected_keys)

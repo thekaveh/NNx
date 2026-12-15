@@ -1,0 +1,194 @@
+"""FEAT-153: on_optimizer_update fires once per committed update on every training path."""
+
+from __future__ import annotations
+
+import pytest
+import torch
+from torch.utils.data import DataLoader, TensorDataset
+
+from nnx import (
+    Activations,
+    Callback,
+    Devices,
+    Losses,
+    Nets,
+    NNEvaluationDataPoint,
+    NNModel,
+    NNModelParams,
+    NNOptimParams,
+    NNParamGroupSpec,
+    NNParams,
+    NNTrainerParams,
+    NNTrainParams,
+    Optims,
+    Trainer,
+)
+from nnx.objectives import supervised_objective
+
+
+@pytest.fixture(autouse=True)
+def _quiet(monkeypatch, tmp_path):
+    monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
+    monkeypatch.chdir(tmp_path)
+
+
+def _model() -> NNModel:
+    torch.manual_seed(0)
+    return NNModel(
+        net_params=NNParams(input_dim=4, output_dim=2, hidden_dims=[8], dropout_prob=0.0, activation=Activations.RELU),
+        params=NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
+    )
+
+
+def _loader() -> DataLoader:
+    torch.manual_seed(0)
+    return DataLoader(TensorDataset(torch.randn(32, 4), torch.randint(0, 2, (32,))), batch_size=4, shuffle=False)
+
+
+def _params(accumulate: int = 1, **extra) -> NNTrainParams:
+    optim = NNOptimParams(
+        name=Optims.SGD, max_lr=0.1, momentum=0.0, weight_decay=0.0, accumulate_grad_batches=accumulate
+    )
+    return NNTrainParams(n_epochs=1, seed=0, train_loader=_loader(), optim=optim, **extra)
+
+
+class _Recorder(Callback):
+    def __init__(self) -> None:
+        self.events: list = []
+        self.counts: list[int] = []
+
+    def on_optimizer_update(self, ctx, event) -> None:
+        self.events.append(event)
+        self.counts.append(ctx.update_count)
+
+
+def test_the_default_step_announces_each_of_its_8_updates():
+    recorder = _Recorder()
+    _model().train(params=_params(), callbacks=[recorder])
+    assert [event.update_idx for event in recorder.events] == list(range(1, 9))
+    assert recorder.counts == list(range(1, 9))
+    assert [event.batch_idx for event in recorder.events] == list(range(8))
+    assert {event.optimizer for event in recorder.events} == {"default"}
+    assert {event.microbatches for event in recorder.events} == {1}
+    assert all(event.loss is None and event.losses == {} for event in recorder.events)
+
+
+def test_the_default_step_announces_one_update_per_accumulated_window():
+    recorder = _Recorder()
+    _model().train(params=_params(accumulate=2), callbacks=[recorder])
+    assert [event.update_idx for event in recorder.events] == [1, 2, 3, 4]
+    assert [event.batch_idx for event in recorder.events] == [1, 3, 5, 7]
+    assert {event.microbatches for event in recorder.events} == {2}
+
+
+def test_a_step_function_announces_each_update_it_reports():
+    def reporting(ctx):
+        ctx.optimizer.zero_grad()
+        (x,), y = ctx.model.net.unpack_batch(ctx.batch)
+        loss = ctx.model.loss_fn(ctx.model.net(x), y)
+        loss.backward()
+        ctx.optimizer.step()
+        ctx.report_update()
+        return NNEvaluationDataPoint(loss=float(loss.detach()), error=float(loss.detach()))
+
+    def silent(ctx):
+        ctx.optimizer.zero_grad()
+        (x,), y = ctx.model.net.unpack_batch(ctx.batch)
+        loss = ctx.model.loss_fn(ctx.model.net(x), y)
+        loss.backward()
+        ctx.optimizer.step()
+        return NNEvaluationDataPoint(loss=float(loss.detach()), error=float(loss.detach()))
+
+    recorder = _Recorder()
+    _model().train(params=_params(), train_step_fn=reporting, callbacks=[recorder])
+    assert len(recorder.events) == 8
+    quiet = _Recorder()
+    _model().train(params=_params(overwrite_existing=True), train_step_fn=silent, callbacks=[quiet])
+    assert quiet.events == []
+
+
+def test_an_objective_run_announces_each_update_once():
+    recorder = _Recorder()
+    _model().train(params=_params(accumulate=2), objective=supervised_objective(), callbacks=[recorder])
+    assert [event.update_idx for event in recorder.events] == [1, 2, 3, 4]  # no second dispatch from the step
+    assert all(isinstance(event.loss, float) for event in recorder.events)
+
+
+def test_an_update_listener_and_the_hook_both_hear_the_default_step():
+    seen: list[int] = []
+
+    class Both(_Recorder):
+        def on_train_begin(self, ctx) -> None:
+            ctx.update_listeners.append(lambda ctx: seen.append(ctx.committed_updates))
+
+    recorder = Both()
+    _model().train(params=_params(), callbacks=[recorder])
+    assert seen == list(range(1, 9))
+    assert len(recorder.events) == 8
+
+
+def _two_optimizer_params(n_epochs: int) -> NNTrainerParams:
+    return (
+        NNTrainerParams.builder()
+        .n_epochs(n_epochs)
+        .train_loader(_loader())
+        .optimizer(
+            "a",
+            NNOptimParams.builder()
+            .adam(max_lr=1e-2)
+            .param_groups([NNParamGroupSpec(name_pattern="layers.0.*")])
+            .build(),
+        )
+        .optimizer(
+            "b",
+            NNOptimParams.builder()
+            .sgd(max_lr=0.05)
+            .param_groups([NNParamGroupSpec(name_pattern="layers.1.*")])
+            .build(),
+        )
+        .build()
+    )
+
+
+def _reporting_two_step(ctx):
+    for optimizer in ctx.optimizers.values():
+        optimizer.zero_grad()
+    (x,), y = ctx.model.net.unpack_batch(ctx.batch)
+    loss = ctx.model.loss_fn(ctx.model.net(x), y)
+    loss.backward()
+    ctx.optimizers["a"].step()
+    ctx.report_update("a")
+    if ctx.batch_idx % 2 == 1:
+        ctx.optimizers["b"].step()
+        ctx.report_update("b")
+    return NNEvaluationDataPoint(loss=float(loss.detach()), error=float(loss.detach()))
+
+
+def test_trainer_announces_each_reported_update_and_calls_its_listeners():
+    seen: list[str] = []
+
+    class ListeningRecorder(_Recorder):
+        def on_train_begin(self, ctx) -> None:
+            ctx.update_listeners.append(lambda ctx: seen.append("u"))
+
+    recorder = ListeningRecorder()
+    Trainer(_model()).train(params=_two_optimizer_params(1), trainer_step_fn=_reporting_two_step, callbacks=[recorder])
+    a = [event for event in recorder.events if event.optimizer == "a"]
+    b = [event for event in recorder.events if event.optimizer == "b"]
+    assert [event.update_idx for event in a] == list(range(1, 9))
+    assert {event.microbatches for event in a} == {1}
+    assert [event.update_idx for event in b] == [1, 2, 3, 4]
+    assert [event.batch_idx for event in b] == [1, 3, 5, 7]
+    assert {event.microbatches for event in b} == {2}
+    assert len(seen) == 12
+
+
+def test_trainer_still_refuses_a_stop_at_an_update():
+    class Stopping(Callback):
+        def on_optimizer_update(self, ctx, event) -> None:
+            ctx.stop_at_update = True
+
+    with pytest.raises(ValueError, match="stop_at_update"):
+        Trainer(_model()).train(
+            params=_two_optimizer_params(1), trainer_step_fn=_reporting_two_step, callbacks=[Stopping()]
+        )

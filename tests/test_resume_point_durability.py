@@ -16,6 +16,7 @@ import types
 import pytest
 import torch
 
+import nnx._atomic_io as atomic_io
 import nnx.nn.params.nn_checkpoint as nn_checkpoint
 from nnx import Activations, Devices, Losses, Nets, NNModel, NNModelParams, NNParams, NNTrainParams
 from nnx.nn.enum.checkpoints import Checkpoints
@@ -41,7 +42,7 @@ class Recorder:
                 return 0
 
             fake.fcntl = fcntl
-        monkeypatch.setattr(nn_checkpoint, "fcntl", fake)
+        monkeypatch.setattr(atomic_io, "fcntl", fake)
 
         def fsync(fd):
             self.fsync_calls.append(fd)
@@ -67,7 +68,7 @@ def test_os_fsync_is_the_fallback(tmp_path, monkeypatch):
 
 def test_without_fcntl_at_all_os_fsync_is_used(tmp_path, monkeypatch):
     calls = Recorder(monkeypatch, full=False)
-    monkeypatch.setattr(nn_checkpoint, "fcntl", None)  # Windows
+    monkeypatch.setattr(atomic_io, "fcntl", None)  # Windows
     with open(tmp_path / "f", "wb") as handle:
         nn_checkpoint._full_fsync(handle.fileno())
         assert calls.fsync_calls == [handle.fileno()]

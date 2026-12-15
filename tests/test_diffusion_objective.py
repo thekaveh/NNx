@@ -622,3 +622,88 @@ def test_a_swapped_net_with_a_bare_tensor_unpack_batch_trains_as_one_input(batch
     assert all(loss is not None and math.isfinite(loss) for loss in losses[0])
     assert losses[0] == losses[1]
     assert all(torch.equal(a, b) for a, b in zip(swapped.net.parameters(), wrapped.net.parameters(), strict=True))
+
+
+# --- FEAT-188: moving onto StochasticObjective changes no draw ---------------------------------------------
+
+
+def _documented_draws(generator: torch.Generator, x_0: torch.Tensor, n: int) -> list[tuple[torch.Tensor, torch.Tensor]]:
+    """The stream DiffusionObjective draws for each microbatch: the
+    timesteps, then the noise, from its CPU generator."""
+    return [
+        (
+            torch.randint(0, SCHEDULE.T, (x_0.shape[0],), generator=generator),
+            torch.randn(x_0.shape, generator=generator, dtype=x_0.dtype),
+        )
+        for _ in range(n)
+    ]
+
+
+def test_the_draws_are_the_documented_stream_bit_for_bit():
+    """FEAT-188: committed before the refactor and passing on both sides of
+    it, so the refactor provably changes no timestep, noise or saved state."""
+    from nnx import ComponentSpec
+    from nnx.diffusion.objective import _schedule_fingerprint
+
+    x_0 = _points(5)
+    seeded = diffusion_objective(SCHEDULE, seed=123)
+    expected = _documented_draws(torch.Generator().manual_seed(123), x_0, 3)
+    for t_expected, eps_expected in expected:
+        t, eps = seeded.draw(x_0)
+        assert torch.equal(t, t_expected) and torch.equal(eps, eps_expected)
+    seeded.check_run(_model(), optimizers={}, callbacks=[])  # a new run restarts the stream
+    t, eps = seeded.draw(x_0)
+    assert torch.equal(t, expected[0][0]) and torch.equal(eps, expected[0][1])
+
+    torch.manual_seed(9)  # an unseeded objective takes one randint(0, 2**62) of the global RNG at first use
+    first = diffusion_objective(SCHEDULE).draw(x_0)
+    after_first_use = torch.get_rng_state()
+    torch.manual_seed(9)
+    seed = int(torch.randint(0, 2**62, (1,)).item())
+    assert torch.equal(torch.get_rng_state(), after_first_use)
+    ((t_expected, eps_expected),) = _documented_draws(torch.Generator().manual_seed(seed), x_0, 1)
+    assert torch.equal(first[0], t_expected) and torch.equal(first[1], eps_expected)
+
+    assert seeded.component_spec() == ComponentSpec("diffusion.objective", version=1)
+    state = seeded.component_state()
+    assert set(state) == {"spec", "generator"}
+    assert state["spec"] == {
+        "objective": "diffusion",
+        "loss": "noise_mse",
+        "T": SCHEDULE.T,
+        "schedule": _schedule_fingerprint(SCHEDULE),
+    }
+    restored = diffusion_objective(SCHEDULE, seed=123)
+    restored.load_component_state(copy.deepcopy(state), version=1)
+    for ours, theirs in zip(restored.draw(x_0), seeded.draw(x_0), strict=True):
+        assert torch.equal(ours, theirs)
+
+    # Both refusal texts are unchanged, word for word.
+    assert seeded.check_component_state({**state, "generator": [0]}, version=1) == [
+        "malformed diffusion objective generator state list"
+    ]
+    other = {**state["spec"], "T": 7}
+    assert seeded.check_component_state({**state, "spec": other}, version=1) == [
+        f"the checkpoint's diffusion objective {other!r} does not match this one {state['spec']!r}: resume "
+        "with the same schedule"
+    ]
+
+
+def test_a_seeded_run_trains_on_the_documented_stream():
+    """FEAT-188: a seeded objective trains loss for loss and weight for
+    weight like a noise_fn that replays the documented stream."""
+    loader = [(_points(4, seed=s), torch.zeros(4)) for s in range(3)]
+    replay_generator = torch.Generator().manual_seed(11)
+
+    def replay(x_0, generator):
+        ((t, eps),) = _documented_draws(replay_generator, x_0, 1)
+        return t, eps
+
+    seeded, replayed = _model(), _model()
+    run_a = seeded.train(_params(loader, n_epochs=2, seed=0), objective=diffusion_objective(SCHEDULE, seed=11))
+    run_b = replayed.train(
+        _params(loader, n_epochs=2, seed=0), objective=diffusion_objective(SCHEDULE, noise_fn=replay)
+    )
+    assert [idp.train_edp.loss for idp in run_a.idps] == [idp.train_edp.loss for idp in run_b.idps]
+    for key, value in seeded.net.state_dict().items():
+        assert torch.equal(replayed.net.state_dict()[key], value), key

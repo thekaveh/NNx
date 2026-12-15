@@ -1,6 +1,6 @@
 """Builder for NNTransformerParams — LM-path config.
 
-Six fluent methods present the TransformerNN-shaped knobs without
+Fluent setters present the TransformerNN-shaped knobs without
 exposing the dead parent-NNParams fields (`hidden_dims`, `activation`,
 `dropout_prob`) the dataclass inherits but the transformer path
 doesn't use. `.layers(n, heads, d_model)` enforces
@@ -10,7 +10,7 @@ chain step that introduced the mismatch, not at .build() much later.
 
 from __future__ import annotations
 
-from typing import Any, ClassVar, Optional
+from typing import Any, ClassVar, Literal, Optional
 
 from ..._builders import copy_containers, params_init_values
 from ..._validation import require_count
@@ -20,7 +20,7 @@ from .nn_transformer_params import NNTransformerParams
 class NNTransformerParamsBuilder:
     """Builder for `NNTransformerParams`.
 
-    Reach via `NNTransformerParams.builder()`. The six methods can be
+    Reach via `NNTransformerParams.builder()`. The setters can be
     chained in any order; `.build()` collects them, fills in the
     LM-path defaults for the dead parent-NNParams fields, and
     constructs the dataclass.
@@ -52,6 +52,12 @@ class NNTransformerParamsBuilder:
         "tie_embeddings",
         "attn_dropout",
         "resid_dropout",
+        "causal",
+        "qk_norm",
+        "attn_gate",
+        "norm",
+        "activation_checkpointing",
+        "n_kv_heads",
     )
     # Configuration containers a branch owns (carried by `from_params`).
     _CONTAINER_FIELDS: ClassVar[tuple[str, ...]] = ("hidden_dims", "activations", "dropout_probs")
@@ -208,6 +214,64 @@ class NNTransformerParamsBuilder:
         prior `.tied_embeddings(False)` followed by `.tied_embeddings(True)`
         leaves the dataclass at the default (which `state()` then omits)."""
         self._fields["tie_embeddings"] = value
+        return self
+
+    def causal(self, value: bool) -> NNTransformerParamsBuilder:
+        """Choose the attention direction. Default is True: each position
+        attends to itself and earlier positions (a decoder). False builds a
+        bidirectional encoder: every position attends to every position.
+        The fluent contract is "last call wins" — `.causal(False)` followed
+        by `.causal(True)` leaves the dataclass at the default (which
+        `state()` then omits)."""
+        self._fields["causal"] = value
+        return self
+
+    def qk_norm(self, value: bool) -> NNTransformerParamsBuilder:
+        """Toggle QK-norm: an RMSNorm over each head's query and key before
+        RoPE. Default is False. The fluent contract is "last call wins" —
+        `.qk_norm(True)` followed by `.qk_norm(False)` leaves the dataclass
+        at the default (which `state()` then omits)."""
+        self._fields["qk_norm"] = value
+        return self
+
+    def attn_gate(self, kind: Literal["none", "elementwise", "headwise"]) -> NNTransformerParamsBuilder:
+        """Gate the attention output: `"elementwise"` (one sigmoid gate per
+        channel), `"headwise"` (one per head) or `"none"` (the default). The
+        fluent contract is "last call wins" — `.attn_gate("headwise")`
+        followed by `.attn_gate("none")` leaves the dataclass at the default
+        (which `state()` then omits)."""
+        self._fields["attn_gate"] = kind
+        return self
+
+    def kv_heads(self, n: Optional[int]) -> NNTransformerParamsBuilder:
+        """Set the key/value head count for grouped-query attention
+        (`n_kv_heads`); it must divide the `heads` of `.layers()`. `None`
+        (or `n` equal to `heads`) is multi-head attention, the default. The
+        fluent contract is "last call wins" — `.kv_heads(2)` followed by
+        `.kv_heads(None)` leaves the dataclass at the default (which
+        `state()` then omits)."""
+        if n is None:
+            self._fields.pop("n_kv_heads", None)
+        else:
+            self._fields["n_kv_heads"] = n
+        return self
+
+    def norm(self, kind: Literal["rms", "dyt"]) -> NNTransformerParamsBuilder:
+        """Choose the block and output normalization: `"rms"` (RMSNorm, the
+        default) or `"dyt"` (Dynamic Tanh). The fluent contract is "last
+        call wins" — `.norm("dyt")` followed by `.norm("rms")` leaves the
+        dataclass at the default (which `state()` then omits)."""
+        self._fields["norm"] = kind
+        return self
+
+    def activation_checkpointing(self, value: bool) -> NNTransformerParamsBuilder:
+        """Toggle activation checkpointing: each block recomputes its
+        activations during backward instead of keeping them. Default is
+        False. The fluent contract is "last call wins" —
+        `.activation_checkpointing(True)` followed by
+        `.activation_checkpointing(False)` leaves the dataclass at the
+        default (which `state()` then omits)."""
+        self._fields["activation_checkpointing"] = value
         return self
 
     def build(self) -> NNTransformerParams:

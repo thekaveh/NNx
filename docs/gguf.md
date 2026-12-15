@@ -6,9 +6,7 @@ The writer is useful for inspecting the model with GGUF tooling, archiving a
 self-describing artifact, or handing it to a runtime explicitly patched for
 NNx.
 
-This support is experimental. NNx writes
-`general.architecture = "nnx_transformer"`, which stock llama.cpp, Ollama, and
-LM Studio do not implement. A structurally valid GGUF file is not automatically
+This support is experimental. By default NNx writes `general.architecture = "nnx_transformer"`, which stock llama.cpp, Ollama, and LM Studio do not implement; `architecture="llama"` writes llama.cpp's stock `llama` architecture (§5). A structurally valid GGUF file is not automatically
 an executable model for every GGUF consumer.
 
 ## 1. Install
@@ -30,9 +28,10 @@ pip install "thekaveh-nnx[gguf-write,lm]"
 
 | Symbol | Notes |
 |---|---|
-| `nnx.interop.write_gguf` | Write an NNx-tagged `.gguf` from a `TransformerNN` and tokenizer. F16, F32, and BF16 are written directly. |
+| `nnx.interop.write_gguf` | Write an NNx-tagged `.gguf` from a `TransformerNN` and tokenizer. F16, F32, BF16, Q8_0 and Q4_0 are written directly. |
 | `nnx.interop.export_ollama_modelfile` | Generate `model.gguf` plus a syntactically valid Modelfile. This does not add stock Ollama runtime support. |
-| `nnx.interop.gguf.SUPPORTED_QUANTIZATIONS` | Direct writer modes: `("F32", "F16", "BF16")`. |
+| `nnx.interop.gguf.SUPPORTED_QUANTIZATIONS` | Direct writer modes: `("F32", "F16", "BF16", "Q8_0", "Q4_0")`. |
+| `nnx.interop.gguf.SUPPORTED_ARCHITECTURES` | `("nnx_transformer", "llama")`; see §5. |
 
 ## 3. Write and inspect a GGUF
 
@@ -48,6 +47,7 @@ NNx records model dimensions, RoPE and normalization metadata, tokenizer
 metadata, and stable tensor names. The fused QKV projection is split into
 `attn_q`, `attn_k`, and `attn_v`; SwiGLU projections are similarly mapped to
 separate gate, up, and down tensors.
+With grouped-query attention (`NNTransformerParams(n_kv_heads=k)`), `attn_k` and `attn_v` hold `k` heads and `head_count_kv` records `k`.
 
 The writer reads each module's stored weight; it does not call the module.
 Bake or remove forward-pre-hook reparameterizations before exporting, and
@@ -96,6 +96,15 @@ the `TypeError` names every such key. Remove the entry from the network before
 exporting. A refused export
 writes no `.gguf`, `model.gguf` or Modelfile.
 
+They also refuse a `TransformerNN` built with an `NNTransformerParams`
+option that GGUF has no key or tensor for, with a `TypeError` naming the
+option. Save such a model with `NNModel.save_pretrained` instead:
+
+- `causal=False` (a bidirectional net).
+- `qk_norm=True` (no QK-norm tensors).
+- `attn_gate="elementwise"` or `"headwise"` (no attention-gate tensor).
+- `norm="dyt"` (llama.cpp applies RMSNorm; there is no DyT `alpha` or `bias` tensor).
+
 An untied copy of a tied net holds both of its weights, so its file computes
 what the net computes. Copy in the weights the net's forward reads (a
 parametrized module's `.weight` is the computed one). The weights of `net` are not changed, and the snippet's `net.eval()` switches its mode. Remove a legacy norm, and bake a prune mask, first.
@@ -133,7 +142,22 @@ print(len(reader.tensors))
 | Label | Path |
 |---|---|
 | `F32` / `F16` / `BF16` | Written directly with the Python `gguf` package. |
-| `Q8_0` / `Q6_K` / `Q5_K_M` / `Q4_K_M` / other llama.cpp modes | Write F16 first, then use a compatible `llama-quantize` binary. |
+| `Q8_0` / `Q4_0` | Quantized directly with `gguf.quants`, tensor by tensor (below). |
+| `Q6_K` / `Q5_K_M` / `Q4_K_M` / other llama.cpp modes | Write F16 first, then use a compatible `llama-quantize` binary. |
+
+Under `Q8_0` and `Q4_0` the writer follows llama.cpp's converter and
+`llama-quantize`:
+
+| Tensor | Written as |
+|---|---|
+| Norm weights (`*_norm.weight`) | F32 |
+| A matrix whose rows are not a multiple of 32 values | F16, named in a `UserWarning` |
+| The head (`output.weight`, or the tied `token_embd.weight`) in a `Q4_0` file | Q8_0 (`llama-quantize` would use Q6_K, which the Python package cannot write) |
+| Every other matrix | The requested type |
+
+A block holds 32 values of one row, so choose `d_model` and `ffn_mult`
+so that `d_model` and the feed-forward width `int(2 * ffn_mult * d_model / 3)`
+are multiples of 32 (for example `d_model=96, ffn_mult=4` gives 256).
 
 Build the official llama.cpp tools from source to obtain `llama-quantize`:
 
@@ -147,24 +171,40 @@ llama.cpp/build/bin/llama-quantize \
 ```
 
 Quantization support for a custom architecture depends on the chosen
-llama.cpp revision or patch set. `write_gguf(..., quantization="Q4_K_M")`
+llama.cpp revision or patch set. `write_gguf(..., quantization="Q4_K_M")` (or any label outside `SUPPORTED_QUANTIZATIONS`)
 raises an `ImportError` containing the two-step guidance instead of invoking an
 external binary implicitly.
 
 ## 5. Architecture compatibility
 
-Do not relabel an NNx artifact as `architecture="llama"` merely to get past a
-consumer's architecture check. `TransformerNN` uses an interleaved RoPE layout,
-while stock LLaMA loaders expect the LLaMA split-half convention; metadata and
-tensor-shape similarity do not make those computations equivalent. A relabeled
-file can load yet produce incorrect output.
+`write_gguf` writes one of two `general.architecture` labels
+(`nnx.interop.gguf.SUPPORTED_ARCHITECTURES`):
 
-Use the default `nnx_transformer` tag and one of these supported purposes:
+| `architecture=` | Runs in | Notes |
+|---|---|---|
+| `"nnx_transformer"` (default) | A runtime patched for NNx; generic GGUF parsers | Stock llama.cpp, Ollama and LM Studio do not implement it. |
+| `"llama"` | llama.cpp's `llama` architecture and tools built on it | Same tensors and keys, plus `llama.vocab_size`; the token list is padded to `vocab_size` with `[PAD<id>]` entries. |
 
-1. Inspect metadata and tensors with a generic GGUF parser.
-2. Archive or exchange a self-describing NNx model artifact.
-3. Load it with a runtime that explicitly implements the NNx architecture and
-   tensor layout.
+llama.cpp's `llama` architecture rotates consecutive pairs of each head's
+channels (`LLAMA_ROPE_TYPE_NORM`), which is the layout `TransformerNN`
+computes, so the tensors are written unchanged. Hugging Face's Llama
+rotates the two halves of each head instead; that is why the Hugging Face
+export reorders query and key rows and this one does not.
+
+```python
+write_gguf(net, tokenizer, "out/model.gguf", architecture="llama")
+```
+
+A test runs llama.cpp's `llama` graph, rebuilt in PyTorch from the file's
+tensors and keys, and matches the network's logits within 1e-4. A second
+test runs the file in llama-cpp-python when it is installed; no NNx extra
+installs it.
+
+The tokenizer is written as `gpt2` BPE. llama.cpp's byte-level text
+handling differs from NNx's whitespace BPE, so text prompts can tokenize
+differently in llama.cpp-based tools. Token ids are exact.
+
+Any other label raises `ValueError` before anything is written.
 
 ## 6. Modelfile bundle generation
 

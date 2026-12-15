@@ -220,6 +220,13 @@ class NNOptimParams:
             )
         object.__setattr__(self, "eps", eps)
         _validate_optim_param_groups(self)
+        for i, group in enumerate(self.param_groups or ()):
+            if group.options is not None:
+                raise ValueError(
+                    f"NNOptimParams param_groups[{i}] (name_pattern={group.name_pattern!r}) sets options, which only "
+                    "a registered optimizer factory reads (NNOptimFactoryParams); a built-in optimizer takes lr, "
+                    "lr_multiplier and weight_decay"
+                )
 
     def __str__(self):
         eps = f", eps={self.eps:g}" if self.eps != _ADAM_EPS_DEFAULT else ""

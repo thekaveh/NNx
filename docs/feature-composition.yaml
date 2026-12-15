@@ -50,7 +50,7 @@ scenarios:
     profile: {device: cpu, dtype: fp32, dependencies: []}
     expected: Steps only at window ends; a trailing partial window steps once at the epoch boundary.
     tests:
-      - tests/test_pass2_f_series.py::test_f2_accumulate_grad_batches_steps_trailing_partial_cycle
+      - tests/test_training_features.py::test_f2_accumulate_grad_batches_steps_trailing_partial_cycle
     rationale: Exact step counts under accumulation, asserted on the optimizer.
     status: verified
   - id: TC-02
@@ -320,10 +320,10 @@ scenarios:
     status: unsupported
   - id: MT-05
     group: model-transformations
-    features: [torch.compile, custom train step or non-FP32 precision]
-    entry_point: NNModel.train(compile=CompileSpec(), train_step_fn=... | precision=bf16)
+    features: [torch.compile, custom train step or fp16 precision]
+    entry_point: NNModel.train(compile=CompileSpec(), train_step_fn=... | precision=fp16)
     profile: {device: cpu, dtype: fp32, dependencies: []}
-    expected: Refused up front; compile covers the built-in train step in FP32 on built-in non-graph nets.
+    expected: Refused up front; compile covers the built-in train step and objectives in FP32 or BF16 on built-in non-graph nets.
     tests:
       - tests/test_compile_execution.py::test_out_of_scope_requests_are_refused_up_front
     rationale: Executed negative test; each refusal's type and message are asserted.

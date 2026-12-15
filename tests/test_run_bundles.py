@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 import torch
 
+import nnx._atomic_io as atomic_io
 import nnx.nn.params.nn_checkpoint as nn_checkpoint
 from nnx import (
     Activations,
@@ -602,7 +603,7 @@ def _fail_flushes(patch, code: int, applies=lambda fd: True) -> None:
             raise OSError(code, os.strerror(code))
         return real_fsync(fd)
 
-    patch.setattr(nn_checkpoint, "fcntl", types.SimpleNamespace(F_FULLFSYNC=51, fcntl=fail_or_flush))
+    patch.setattr(atomic_io, "fcntl", types.SimpleNamespace(F_FULLFSYNC=51, fcntl=fail_or_flush))
     patch.setattr(os, "fsync", fail_or_flush)
 
 
@@ -705,14 +706,14 @@ def test_every_bundle_file_and_directory_is_flushed(monkeypatch):
     (before and after the manifest rename) reach the flush primitive."""
     run, _, _ = _two_exports()
     flushed: list[tuple[int, int]] = []
-    real = nn_checkpoint._full_fsync
+    real = atomic_io.full_fsync
 
     def record(fd):
         stat = os.fstat(fd)
         flushed.append((stat.st_dev, stat.st_ino))
         return real(fd)
 
-    monkeypatch.setattr(nn_checkpoint, "_full_fsync", record)
+    monkeypatch.setattr(atomic_io, "full_fsync", record)
     info = export_bundle(run.id, "bundle")
 
     def key(path):

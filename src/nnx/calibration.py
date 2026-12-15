@@ -23,8 +23,13 @@ logits by a temperature you choose and fits nothing.
   computation — unless a named ``override`` records the mismatch, and returns
   a :class:`CalibratedPrediction` that keeps raw logits, raw probabilities,
   calibrated probabilities and the calibrator id as separate fields.
-- :func:`negative_log_likelihood`, :func:`brier_score` and
-  :func:`reliability_bins` score categorical probabilities; ``report`` puts
+- :func:`fit_vector_scaling` and :func:`fit_matrix_scaling` fit
+  ``softmax(logits * w + b)`` and ``softmax(logits @ W.T + b)`` (Guo et
+  al. 2017) with a NumPy L-BFGS and return a :class:`ScalingFit`. A
+  :class:`ScalingCalibrator` can change the argmax; its ``transform``
+  reports the new one as ``calibrated_decoded``.
+- :func:`negative_log_likelihood`, :func:`brier_score`, :func:`reliability_bins` and
+  :func:`adaptive_ece` score categorical probabilities; ``report`` puts
   them side by side before and after calibration on a held-out split and
   says so when calibration made things worse.
 
@@ -43,9 +48,9 @@ import hashlib
 import math
 import os
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Optional, Union, cast
+from typing import Any, ClassVar, Optional, Union, cast
 
 import numpy as np
 
@@ -79,10 +84,16 @@ __all__ = [
     "CalibrationMismatchError",
     "CalibrationReport",
     "ReliabilityBin",
+    "SCALING_KINDS",
+    "ScalingCalibrator",
+    "ScalingFit",
     "TemperatureCalibrator",
+    "adaptive_ece",
     "brier_score",
     "expected_calibration_error",
+    "fit_matrix_scaling",
     "fit_temperature",
+    "fit_vector_scaling",
     "model_fingerprint",
     "negative_log_likelihood",
     "reliability_bins",
@@ -385,6 +396,33 @@ def expected_calibration_error(bins: Iterable[ReliabilityBin]) -> Optional[float
     )
 
 
+def adaptive_ece(probabilities: Any, targets: Any, *, n_bins: int = 15) -> Optional[float]:
+    """Expected calibration error over ``n_bins`` equal-mass confidence bins (adaptive ECE).
+
+    The rows are sorted by top-1 confidence (stable, so ties keep row order)
+    and split into ``n_bins`` consecutive groups whose sizes differ by at most
+    one (``numpy.array_split``); the result is the row-weighted mean of
+    ``|accuracy - confidence|`` over the groups. The prediction is the first
+    class of maximal probability, as in :func:`reliability_bins`. ``None``
+    when there are no rows; with fewer rows than bins, each row is its own
+    group.
+    """
+    bins = _n_bins(n_bins)
+    p = _probabilities(probabilities, allow_empty=True)
+    y = _targets(targets, p.shape[0], p.shape[1])
+    if p.shape[0] == 0:
+        return None
+    top = p.argmax(axis=1)
+    confidence = p[np.arange(p.shape[0]), top]
+    correct = (top == y).astype(np.float64)
+    order = np.argsort(confidence, kind="stable")
+    total = 0.0
+    for members in np.array_split(order, bins):
+        if members.size:
+            total += members.size * abs(float(correct[members].mean()) - float(confidence[members].mean()))
+    return total / p.shape[0]
+
+
 # --- float64 softmax -----------------------------------------------------------------------------
 
 
@@ -455,20 +493,27 @@ class CalibratedPrediction:
     Attributes:
         logits: the raw logits as given (a copy; tensors become arrays).
         probabilities: uncalibrated float64 ``softmax(logits)``.
-        calibrated_probabilities: float64 ``softmax(logits / temperature)``.
-        decoded: argmax class indices of the raw logits — calibration never
-            changes the argmax.
+        calibrated_probabilities: float64 softmax of the calibrated logits
+            (``logits / temperature``, ``logits * w + b`` or ``logits @ W.T + b``).
+        decoded: argmax class indices of the raw logits. Temperature scaling
+            never changes the argmax; vector and matrix scaling can (see
+            ``calibrated_decoded``).
         labels: the ordered class names of the columns.
         sample_ids: ``int64[N]`` row identities (a ``PredictionResult``'s
             own ids, else ``transform``'s ``sample_ids=``, else ``0..N-1``).
         calibrator_id: :meth:`TemperatureCalibrator.digest` of the calibrator.
         model_id: the model id the logits were declared to come from.
-        temperature: the calibrator's temperature.
+        temperature: the calibrator's temperature; ``None`` for vector and
+            matrix scaling.
         override: ``None``, or the named override and the label / model-id
             mismatches it accepted.
         calibration_split_id: the split the calibrator was fitted on
             (``TemperatureCalibrator.split_id``); ``nnx.abstention`` refuses to
             tune a threshold on it. ``None`` when not known.
+        calibrated_decoded: argmax class indices of the calibrated logits for
+            a calibrator that can change the argmax (vector and matrix
+            scaling); ``None`` for temperature scaling, whose calibrated argmax
+            is ``decoded``.
     """
 
     logits: np.ndarray
@@ -479,9 +524,10 @@ class CalibratedPrediction:
     sample_ids: np.ndarray
     calibrator_id: str
     model_id: str
-    temperature: float
+    temperature: Optional[float]
     override: Optional[Mapping[str, Any]] = None
     calibration_split_id: Optional[str] = None
+    calibrated_decoded: Optional[np.ndarray] = None
 
     def decoded_labels(self) -> np.ndarray:
         """Decoded class names."""
@@ -551,8 +597,82 @@ def _fit_config(min_temperature: Any, max_temperature: Any, tolerance: Any, max_
     }
 
 
+class _BoundCalibrator:
+    """The identity checks every fitted calibrator makes before reading logits:
+    the declared labels and model id must equal the fitted ones, unless a
+    named override records the mismatch."""
+
+    _FITTED: ClassVar[str]
+    labels: tuple[str, ...]
+    model_id: str
+
+    def _identity(self, labels: tuple[str, ...], model_id: Any, override: Any) -> Optional[Mapping[str, Any]]:
+        """Compare the declared identity with the fitted one before anything
+        is read; return the override record, or raise on a mismatch."""
+        model = _id(model_id, "model_id")
+        if override is not None:
+            _id(override, "override")
+        if len(labels) != len(self.labels):
+            raise CalibrationMismatchError(
+                f"{len(labels)} labels {list(labels)} for a calibrator fitted on {len(self.labels)} classes "
+                f"{list(self.labels)}: {self._FITTED} fitted for one class count means nothing for another, "
+                "and no override can accept it"
+            )
+        mismatches: dict[str, Any] = {}
+        if labels != self.labels:
+            mismatches["labels"] = {"expected": list(self.labels), "actual": list(labels)}
+        if model != self.model_id:
+            mismatches["model_id"] = {"expected": self.model_id, "actual": model}
+        if not mismatches:
+            return None
+        if override is None:
+            details = []
+            if "labels" in mismatches:
+                details.append(f"labels {list(labels)} differ from the fitted label order {list(self.labels)}")
+            if "model_id" in mismatches:
+                details.append(f"model id {model!r} differs from the fitted model {self.model_id!r}")
+            raise CalibrationMismatchError(
+                "; ".join(details) + ". Refit on this model's calibration split, or pass a named "
+                "override=... to apply it anyway (the mismatch is recorded)"
+            )
+        return _override_record({"name": override, "mismatches": mismatches})
+
+    def _checked_logits(
+        self,
+        logits: Any,
+        labels: Any,
+        model_id: Any,
+        override: Any,
+        *,
+        copy: bool,
+        allow_empty: bool,
+        sample_ids: Any = None,
+        with_ids: bool = True,
+    ) -> tuple[np.ndarray, tuple[str, ...], Optional[np.ndarray], Optional[Mapping[str, Any]]]:
+        """Resolve the labels and sample ids and check the declared identity
+        **before** the logits are read; then read and validate them. Given
+        ``sample_ids`` name an array's rows and must equal a prediction's
+        own; ``with_ids=False`` (a report) skips the ids and returns
+        ``None`` for them."""
+        raw, resolved, own_ids = _labelled(logits, labels)
+        record = self._identity(resolved, model_id, override)
+        ids = None
+        if with_ids:
+            if own_ids is not None and not same_ids(sample_ids, own_ids, error=CalibrationError):
+                raise CalibrationError("sample_ids= contradicts the prediction's own sample_ids")
+            given = own_ids if own_ids is not None else sample_ids
+            ids = None if given is None else row_ids(given, None, error=CalibrationError)  # before the logits
+        array = _read_logits(raw, resolved, copy=copy, allow_empty=allow_empty)
+        if ids is not None and ids.shape[0] != array.shape[0]:
+            raise CalibrationError(
+                f"sample_ids must be one integer id per row ({array.shape[0]}), got shape {ids.shape} and dtype "
+                f"{ids.dtype}"
+            )
+        return array, resolved, ids, record
+
+
 @dataclass(frozen=True, eq=False)
-class TemperatureCalibrator(JsonArtifact):
+class TemperatureCalibrator(_BoundCalibrator, JsonArtifact):
     """A fitted scalar temperature bound to its label schema and model.
 
     Build one with :func:`fit_temperature`; reload one with :meth:`load` /
@@ -565,6 +685,8 @@ class TemperatureCalibrator(JsonArtifact):
     unfloored NLL, computed in the log domain). Equality,
     hashing and :attr:`id` follow the canonical state.
     """
+
+    _FITTED: ClassVar[str] = "a temperature"
 
     temperature: float
     labels: tuple[str, ...]
@@ -612,37 +734,6 @@ class TemperatureCalibrator(JsonArtifact):
 
     # --- applying ---------------------------------------------------------------------------
 
-    def _identity(self, labels: tuple[str, ...], model_id: Any, override: Any) -> Optional[Mapping[str, Any]]:
-        """Compare the declared identity with the fitted one before anything
-        is read; return the override record, or raise on a mismatch."""
-        model = _id(model_id, "model_id")
-        if override is not None:
-            _id(override, "override")
-        if len(labels) != len(self.labels):
-            raise CalibrationMismatchError(
-                f"{len(labels)} labels {list(labels)} for a calibrator fitted on {len(self.labels)} classes "
-                f"{list(self.labels)}: a temperature fitted for one class count means nothing for another, "
-                "and no override can accept it"
-            )
-        mismatches: dict[str, Any] = {}
-        if labels != self.labels:
-            mismatches["labels"] = {"expected": list(self.labels), "actual": list(labels)}
-        if model != self.model_id:
-            mismatches["model_id"] = {"expected": self.model_id, "actual": model}
-        if not mismatches:
-            return None
-        if override is None:
-            details = []
-            if "labels" in mismatches:
-                details.append(f"labels {list(labels)} differ from the fitted label order {list(self.labels)}")
-            if "model_id" in mismatches:
-                details.append(f"model id {model!r} differs from the fitted model {self.model_id!r}")
-            raise CalibrationMismatchError(
-                "; ".join(details) + ". Refit on this model's calibration split, or pass a named "
-                "override=... to apply it anyway (the mismatch is recorded)"
-            )
-        return _override_record({"name": override, "mismatches": mismatches})
-
     def transform(
         self,
         logits: Any,
@@ -678,39 +769,6 @@ class TemperatureCalibrator(JsonArtifact):
             sample_ids=sample_ids,
         )
         return self._calibrate(array, resolved, ids, model_id, record)
-
-    def _checked_logits(
-        self,
-        logits: Any,
-        labels: Any,
-        model_id: Any,
-        override: Any,
-        *,
-        copy: bool,
-        allow_empty: bool,
-        sample_ids: Any = None,
-        with_ids: bool = True,
-    ) -> tuple[np.ndarray, tuple[str, ...], Optional[np.ndarray], Optional[Mapping[str, Any]]]:
-        """Resolve the labels and sample ids and check the declared identity
-        **before** the logits are read; then read and validate them. Given
-        ``sample_ids`` name an array's rows and must equal a prediction's
-        own; ``with_ids=False`` (a report) skips the ids and returns
-        ``None`` for them."""
-        raw, resolved, own_ids = _labelled(logits, labels)
-        record = self._identity(resolved, model_id, override)
-        ids = None
-        if with_ids:
-            if own_ids is not None and not same_ids(sample_ids, own_ids, error=CalibrationError):
-                raise CalibrationError("sample_ids= contradicts the prediction's own sample_ids")
-            given = own_ids if own_ids is not None else sample_ids
-            ids = None if given is None else row_ids(given, None, error=CalibrationError)  # before the logits
-        array = _read_logits(raw, resolved, copy=copy, allow_empty=allow_empty)
-        if ids is not None and ids.shape[0] != array.shape[0]:
-            raise CalibrationError(
-                f"sample_ids must be one integer id per row ({array.shape[0]}), got shape {ids.shape} and dtype "
-                f"{ids.dtype}"
-            )
-        return array, resolved, ids, record
 
     def _calibrate(
         self,
@@ -1028,6 +1086,484 @@ def fit_temperature(
         },
     )
     return CalibrationFit("ok", calibrator, None, calibrator.fit_config, split)
+
+
+# --- vector and matrix scaling -------------------------------------------------------------------
+
+SCALING_KINDS = ("vector", "matrix")
+"""The scaling calibrators: ``"vector"`` (``logits * w + b``) and ``"matrix"`` (``logits @ W.T + b``)."""
+
+
+def _scaled(logits: np.ndarray, weights: np.ndarray, bias: np.ndarray) -> np.ndarray:
+    """The calibrated logits: ``logits * weights + bias`` for a ``(C,)``
+    weight vector, ``logits @ weights.T + bias`` for a ``(C, C)`` matrix."""
+    with np.errstate(over="ignore", invalid="ignore"):
+        scaled = (logits * weights if weights.ndim == 1 else logits @ weights.T) + bias
+    if scaled.size and not np.isfinite(scaled).all():
+        raise CalibrationError("the scaled logits overflow float64; check the logits' scale")
+    return scaled
+
+
+def _identity_parameters(kind: str, n_classes: int) -> np.ndarray:
+    """The flat parameter vector of the identity map: weights first, then a zero bias."""
+    weights = np.ones(n_classes) if kind == "vector" else np.eye(n_classes).ravel()
+    return np.concatenate([weights, np.zeros(n_classes)])
+
+
+def _unpack(theta: np.ndarray, kind: str, n_classes: int) -> tuple[np.ndarray, np.ndarray]:
+    split = n_classes if kind == "vector" else n_classes * n_classes
+    weights = theta[:split] if kind == "vector" else theta[:split].reshape(n_classes, n_classes)
+    return weights, theta[split:]
+
+
+def _scaling_objective(
+    logits: np.ndarray, targets: np.ndarray, kind: str, l2: float
+) -> Callable[[np.ndarray], tuple[float, np.ndarray]]:
+    """Mean NLL of ``softmax(scaled logits)`` plus ``l2 * (|W - I|^2 + |b|^2)``,
+    with its gradient, over the flat parameter vector."""
+    n, c = logits.shape
+    rows = np.arange(n)
+    identity = np.ones(c) if kind == "vector" else np.eye(c)
+
+    def value_and_gradient(theta: np.ndarray) -> tuple[float, np.ndarray]:
+        weights, bias = _unpack(theta, kind, c)
+        with np.errstate(over="ignore", invalid="ignore"):
+            scaled = (logits * weights if kind == "vector" else logits @ weights.T) + bias
+            scaled -= scaled.max(axis=1, keepdims=True)
+            log_p = scaled - np.log(np.exp(scaled).sum(axis=1, keepdims=True))
+        value = -float(log_p[rows, targets].mean())
+        residual = np.exp(log_p)
+        residual[rows, targets] -= 1.0
+        residual /= n
+        grad_w = (residual * logits).sum(axis=0) if kind == "vector" else residual.T @ logits
+        grad_b = residual.sum(axis=0)
+        if l2:
+            value += l2 * (float(((weights - identity) ** 2).sum()) + float((bias**2).sum()))
+            grad_w = grad_w + 2.0 * l2 * (weights - identity)
+            grad_b = grad_b + 2.0 * l2 * bias
+        return value, np.concatenate([grad_w.ravel(), grad_b])
+
+    return value_and_gradient
+
+
+def _lbfgs(
+    objective: Callable[[np.ndarray], tuple[float, np.ndarray]],
+    theta: np.ndarray,
+    *,
+    gradient_tolerance: float,
+    max_iterations: int,
+    memory: int = 10,
+) -> tuple[np.ndarray, float, float, int, str]:
+    """Minimize a smooth convex ``objective`` with L-BFGS (two-loop recursion,
+    ``memory`` pairs) and Armijo backtracking (Nocedal & Wright, Numerical
+    Optimization, 2nd ed., Algorithms 7.4 and 3.1). Returns ``(theta, value,
+    largest |gradient| entry, iterations, status)`` with ``status`` one of
+    ``"converged"``, ``"max_iterations"`` and ``"stalled"`` (no step lowers
+    the objective)."""
+    value, grad = objective(theta)
+    steps: list[np.ndarray] = []
+    changes: list[np.ndarray] = []
+    for iteration in range(max_iterations + 1):
+        largest = float(np.abs(grad).max())
+        if not math.isfinite(value) or not math.isfinite(largest):
+            return theta, value, largest, iteration, "stalled"
+        if largest <= gradient_tolerance:
+            return theta, value, largest, iteration, "converged"
+        if iteration == max_iterations:
+            return theta, value, largest, iteration, "max_iterations"
+        direction = grad.copy()
+        coefficients = []
+        for step, change in zip(reversed(steps), reversed(changes), strict=True):
+            rho = 1.0 / float(change @ step)
+            coefficient = rho * float(step @ direction)
+            coefficients.append((rho, coefficient))
+            direction -= coefficient * change
+        if steps:
+            direction *= float(steps[-1] @ changes[-1]) / float(changes[-1] @ changes[-1])
+        for (step, change), (rho, coefficient) in zip(
+            zip(steps, changes, strict=True), reversed(coefficients), strict=True
+        ):
+            direction += (coefficient - rho * float(change @ direction)) * step
+        direction = -direction
+        slope = float(grad @ direction)
+        if slope >= 0.0:  # not a descent direction: restart from steepest descent
+            steps.clear()
+            changes.clear()
+            direction, slope = -grad, -float(grad @ grad)
+        length = 1.0
+        while True:
+            candidate = theta + length * direction
+            new_value, new_grad = objective(candidate)
+            if math.isfinite(new_value) and new_value <= value + 1e-4 * length * slope:
+                break
+            length *= 0.5
+            if length < 1e-20:
+                return theta, value, largest, iteration, "stalled"
+        step, change = candidate - theta, new_grad - grad
+        if float(change @ step) > 1e-12:  # keep the pair only when the curvature is positive
+            steps.append(step)
+            changes.append(change)
+            if len(steps) > memory:
+                steps.pop(0)
+                changes.pop(0)
+        theta, value, grad = candidate, new_value, new_grad
+    raise AssertionError("unreachable")  # the loop returns at iteration == max_iterations
+
+
+def _parameters(value: Any, shape: tuple[int, ...], what: str) -> tuple[Any, ...]:
+    """Finite float parameters of exactly ``shape``, as (nested) tuples."""
+    with _malformed(what):
+        array = np.asarray(value, dtype=np.float64)
+    if array.shape != shape or not np.isfinite(array).all():
+        raise CalibrationError(f"{what} must be finite numbers of shape {shape}, got shape {array.shape}")
+    return tuple(array.tolist()) if array.ndim == 1 else tuple(tuple(row) for row in array.tolist())
+
+
+@dataclass(frozen=True, eq=False)
+class ScalingCalibrator(_BoundCalibrator, JsonArtifact):
+    """Fitted vector or matrix scaling bound to its label schema and model.
+
+    ``kind="vector"`` serves ``softmax(logits * weights + bias)`` (``2C``
+    parameters), ``kind="matrix"`` serves ``softmax(logits @ weights.T +
+    bias)`` (``C^2 + C``). Unlike a temperature, both can change the argmax:
+    :meth:`transform` reports it as ``calibrated_decoded``. Build one with
+    :func:`fit_vector_scaling` / :func:`fit_matrix_scaling`; reload one with
+    :meth:`load` / :meth:`from_state`. Labels, model id, split ids and the
+    fit record follow :class:`TemperatureCalibrator`.
+    """
+
+    _FITTED: ClassVar[str] = "a scaling"
+
+    kind: str
+    weights: tuple[Any, ...]
+    bias: tuple[float, ...]
+    labels: tuple[str, ...]
+    model_id: str
+    split_id: str
+    train_split_id: Optional[str] = None
+    test_split_id: Optional[str] = None
+    fit_config: Mapping[str, Any] = field(default_factory=dict)
+    fit_result: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.kind not in SCALING_KINDS:
+            raise CalibrationError(f"scaling kind must be one of {SCALING_KINDS}, got {self.kind!r}")
+        labels = _labels(self.labels)
+        if len(labels) < 2:
+            raise CalibrationError(f"a categorical calibrator needs at least 2 labels, got {list(labels)}")
+        object.__setattr__(self, "labels", labels)
+        c = len(labels)
+        shape = (c,) if self.kind == "vector" else (c, c)
+        object.__setattr__(self, "weights", _parameters(self.weights, shape, f"{self.kind} scaling weights"))
+        object.__setattr__(self, "bias", _parameters(self.bias, (c,), "scaling bias"))
+        object.__setattr__(self, "model_id", _id(self.model_id, "model_id"))
+        object.__setattr__(self, "split_id", _id(self.split_id, "split_id"))
+        object.__setattr__(self, "train_split_id", _optional_id(self.train_split_id, "train_split_id"))
+        object.__setattr__(self, "test_split_id", _optional_id(self.test_split_id, "test_split_id"))
+        _check_splits(self.split_id, self.train_split_id, self.test_split_id)
+        for name in ("fit_config", "fit_result"):
+            object.__setattr__(self, name, _frozen(getattr(self, name), name))
+        n_classes = self.fit_result.get("n_classes")
+        if n_classes is not None and n_classes != len(labels):
+            raise CalibrationError(f"fit_result n_classes {n_classes!r} contradicts the {len(labels)} labels")
+
+    @property
+    def split(self) -> dict[str, Any]:
+        """The split ids, and that their disjointness is unverified."""
+        return _split_record(self.split_id, self.train_split_id, self.test_split_id, note=True)
+
+    @property
+    def id(self) -> str:
+        """The calibrator id: :meth:`digest`."""
+        return self.digest()
+
+    def transform(
+        self,
+        logits: Any,
+        *,
+        model_id: str,
+        labels: Optional[Sequence[str]] = None,
+        override: Optional[str] = None,
+        sample_ids: Any = None,
+    ) -> CalibratedPrediction:
+        """Calibrate ``logits`` with the fitted map; identity checks, ``override``
+        and ``sample_ids`` as in :meth:`TemperatureCalibrator.transform`."""
+        array, resolved, ids, record = self._checked_logits(
+            logits, labels, model_id, override, copy=True, allow_empty=True, sample_ids=sample_ids
+        )
+        rows = np.arange(array.shape[0], dtype=np.int64) if ids is None else ids
+        scaled = _scaled(array.astype(np.float64), np.asarray(self.weights), np.asarray(self.bias))
+        return CalibratedPrediction(
+            logits=array,
+            probabilities=softmax_(_shifted(array), 1),
+            calibrated_probabilities=softmax_(_shifted(scaled), 1),
+            decoded=array.argmax(axis=1).astype(np.int64),
+            labels=resolved,
+            sample_ids=rows,
+            calibrator_id=self.id,
+            model_id=model_id,
+            temperature=None,
+            override=record,
+            calibration_split_id=self.split_id,
+            calibrated_decoded=scaled.argmax(axis=1).astype(np.int64),
+        )
+
+    def state(self) -> dict[str, Any]:
+        return {
+            "format": FORMAT,
+            "kind": f"{self.kind}_scaling",
+            "weights": [list(row) for row in self.weights] if self.kind == "matrix" else list(self.weights),
+            "bias": list(self.bias),
+            "labels": list(self.labels),
+            "model_id": self.model_id,
+            "split": _split_record(self.split_id, self.train_split_id, self.test_split_id),
+            "fit": {"config": _thaw_config(self.fit_config), "result": _thaw_config(self.fit_result)},
+        }
+
+    @staticmethod
+    def from_state(state: Mapping[str, Any]) -> ScalingCalibrator:
+        """Rebuild from :meth:`state`, rejecting anything malformed with :class:`CalibrationError`."""
+        if not isinstance(state, Mapping):
+            raise CalibrationError(f"a calibrator state is a mapping, got {type(state).__name__}")
+        if state.get("format") != FORMAT:
+            raise CalibrationError(f"unsupported calibration format {state.get('format')!r}; expected {FORMAT!r}")
+        kinds = {f"{kind}_scaling": kind for kind in SCALING_KINDS}
+        if state.get("kind") not in kinds:
+            raise CalibrationError(f"unsupported scaling calibrator kind {state.get('kind')!r}")
+        check_keys(
+            state,
+            required=("format", "kind", "weights", "bias", "labels", "model_id", "split", "fit"),
+            what="calibrator state",
+            error=CalibrationError,
+        )
+        split, fit = state["split"], state["fit"]
+        if not isinstance(split, Mapping) or not isinstance(fit, Mapping):
+            raise CalibrationError("the calibrator state's 'split' and 'fit' must be mappings")
+        check_keys(
+            split,
+            required=("calibration",),
+            optional=("train", "test", "disjointness"),
+            what="split",
+            error=CalibrationError,
+        )
+        check_keys(fit, required=("config", "result"), what="fit", error=CalibrationError)
+        if split.get("disjointness", "unverified") != "unverified":
+            raise CalibrationError(f"unsupported split disjointness {split.get('disjointness')!r}")
+        with _malformed("calibrator state"):
+            return ScalingCalibrator(
+                kind=kinds[state["kind"]],
+                weights=state["weights"],
+                bias=state["bias"],
+                labels=state["labels"],
+                model_id=state["model_id"],
+                split_id=split.get("calibration"),  # type: ignore[arg-type]
+                train_split_id=split.get("train"),
+                test_split_id=split.get("test"),
+                fit_config=fit["config"],
+                fit_result=fit["result"],
+            )
+
+    def digest(self) -> str:
+        """``sha256:<hex>`` of the canonical state."""
+        return self._digest
+
+    @staticmethod
+    def from_json(text: str) -> ScalingCalibrator:
+        return ScalingCalibrator.from_state(parse_json(text, "calibrator", CalibrationError, max_depth=MAX_JSON_DEPTH))
+
+    @staticmethod
+    def load(path: Union[str, os.PathLike[str]]) -> ScalingCalibrator:
+        return ScalingCalibrator.from_json(read_text(path, "calibrator", CalibrationError))
+
+
+@dataclass(frozen=True, eq=False)
+class ScalingFit:
+    """The outcome of :func:`fit_vector_scaling` / :func:`fit_matrix_scaling`:
+    ``status == "ok"`` with a ``calibrator``, or ``"failed"`` with
+    ``calibrator=None`` and a ``reason``; as :class:`CalibrationFit`."""
+
+    status: str
+    calibrator: Optional[ScalingCalibrator]
+    reason: Optional[str]
+    config: Mapping[str, Any]
+    split: Mapping[str, Any]
+
+    def __post_init__(self) -> None:
+        ok = self.status == "ok" and isinstance(self.calibrator, ScalingCalibrator) and self.reason is None
+        failed = self.status == "failed" and self.calibrator is None and isinstance(self.reason, str) and self.reason
+        if not (ok or failed):
+            raise CalibrationError(
+                "a ScalingFit is status='ok' with a calibrator and no reason, or status='failed' with a reason "
+                f"and no calibrator; got status={self.status!r}, calibrator={self.calibrator!r}, reason={self.reason!r}"
+            )
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "ok"
+
+    def require(self) -> ScalingCalibrator:
+        """The calibrator, or :class:`CalibrationFitError` with the reason."""
+        if self.calibrator is None:
+            raise CalibrationFitError(f"{self.config['method'].replace('_', ' ')} calibration failed: {self.reason}")
+        return self.calibrator
+
+
+def _fit_scaling(
+    kind: str,
+    logits: Any,
+    targets: Any,
+    *,
+    model_id: str,
+    split_id: str,
+    labels: Optional[Sequence[str]],
+    train_split_id: Optional[str],
+    test_split_id: str,
+    l2: float,
+    gradient_tolerance: float,
+    max_iterations: int,
+) -> ScalingFit:
+    if test_split_id is None:
+        raise CalibrationError(
+            f"fit_{kind}_scaling needs test_split_id: the held-out test split, which must differ from split_id"
+        )
+    calibration_split = _id(split_id, "split_id")
+    train = _optional_id(train_split_id, "train_split_id")
+    test = _optional_id(test_split_id, "test_split_id")
+    _check_splits(calibration_split, train, test)
+    model = _id(model_id, "model_id")
+    penalty = _checked(require_finite_real, l2, "l2", minimum=0.0)
+    config = {
+        "method": f"{kind}_scaling",
+        "objective": "nll",
+        "dtype": "float64",
+        "optimizer": "lbfgs",
+        "l2": penalty,
+        "gradient_tolerance": _positive_float(gradient_tolerance, "gradient_tolerance"),
+        "max_iterations": _count(max_iterations, "max_iterations", 1),
+    }
+    raw, resolved, _ = _labelled(logits, labels)
+    z = _read_logits(raw, resolved, copy=False).astype(np.float64)  # a float64 copy: the fit never touches the input
+    y = _targets(targets, z.shape[0], z.shape[1])
+    split = _frozen(_split_record(calibration_split, train, test, note=True), "split")
+
+    def failed(reason: str) -> ScalingFit:
+        return ScalingFit("failed", None, reason, _frozen(config, "fit config"), split)
+
+    n_samples, n_classes = z.shape
+    unpenalized = _scaling_objective(z, y, kind, 0.0)
+    start = _identity_parameters(kind, n_classes)
+    nll_before = unpenalized(start)[0]
+    if not math.isfinite(nll_before):
+        return failed("the calibration NLL is not finite at the identity map (extreme masked logits)")
+    theta, _, largest, iterations, status = _lbfgs(
+        _scaling_objective(z, y, kind, penalty),
+        start,
+        gradient_tolerance=config["gradient_tolerance"],
+        max_iterations=config["max_iterations"],
+    )
+    if status != "converged":
+        return failed(
+            f"the {kind} scaling fit did not converge ({status} after {iterations} iterations; largest gradient "
+            f"entry {largest:.3g} > gradient_tolerance {config['gradient_tolerance']:g})"
+        )
+    weights, bias = _unpack(theta, kind, n_classes)
+    if penalty == 0.0 and bool((_scaled(z, weights, bias).argmax(axis=1) == y).all()):
+        return failed(
+            f"the calibration split is separable under {kind} scaling (the fitted map classifies every row "
+            "correctly), so its NLL has no finite minimum; pass l2 > 0 or use more calibration rows"
+        )
+    nll_after = unpenalized(theta)[0]
+    calibrator = ScalingCalibrator(
+        kind=kind,
+        weights=weights.tolist(),
+        bias=bias.tolist(),
+        labels=resolved,
+        model_id=model,
+        split_id=calibration_split,
+        train_split_id=train,
+        test_split_id=test,
+        fit_config=config,
+        fit_result={
+            "n_samples": int(n_samples),
+            "n_classes": int(n_classes),
+            "iterations": iterations,
+            "nll_before": nll_before,
+            "nll_after": nll_after,
+        },
+    )
+    return ScalingFit("ok", calibrator, None, calibrator.fit_config, split)
+
+
+def fit_vector_scaling(
+    logits: Any,
+    targets: Any,
+    *,
+    model_id: str,
+    split_id: str,
+    test_split_id: str,
+    labels: Optional[Sequence[str]] = None,
+    train_split_id: Optional[str] = None,
+    l2: float = 0.0,
+    gradient_tolerance: float = 1e-5,
+    max_iterations: int = 1000,
+) -> ScalingFit:
+    """Fit vector scaling, ``softmax(logits * w + b)``, on the calibration split ``split_id``.
+
+    Minimizes the split's mean NLL plus ``l2 * (|w - 1|^2 + |b|^2)`` in
+    float64 with L-BFGS from the identity map, until the largest gradient
+    entry is at most ``gradient_tolerance``. Inputs, labels, split ids and
+    refusals follow :func:`fit_temperature`. Returns a failed
+    :class:`ScalingFit` when the fit does not converge, or when ``l2 == 0``
+    and the fitted map classifies every calibration row correctly (a
+    separable split has no finite optimum).
+    """
+    return _fit_scaling(
+        "vector",
+        logits,
+        targets,
+        model_id=model_id,
+        split_id=split_id,
+        labels=labels,
+        train_split_id=train_split_id,
+        test_split_id=test_split_id,
+        l2=l2,
+        gradient_tolerance=gradient_tolerance,
+        max_iterations=max_iterations,
+    )
+
+
+def fit_matrix_scaling(
+    logits: Any,
+    targets: Any,
+    *,
+    model_id: str,
+    split_id: str,
+    test_split_id: str,
+    labels: Optional[Sequence[str]] = None,
+    train_split_id: Optional[str] = None,
+    l2: float = 0.0,
+    gradient_tolerance: float = 1e-5,
+    max_iterations: int = 1000,
+) -> ScalingFit:
+    """Fit matrix scaling, ``softmax(logits @ W.T + b)``, on the calibration split ``split_id``.
+
+    As :func:`fit_vector_scaling` with a full ``(C, C)`` matrix, penalized by
+    ``l2 * (|W - I|^2 + |b|^2)``. Its ``C^2 + C`` parameters overfit small
+    splits; pass ``l2 > 0`` there.
+    """
+    return _fit_scaling(
+        "matrix",
+        logits,
+        targets,
+        model_id=model_id,
+        split_id=split_id,
+        labels=labels,
+        train_split_id=train_split_id,
+        test_split_id=test_split_id,
+        l2=l2,
+        gradient_tolerance=gradient_tolerance,
+        max_iterations=max_iterations,
+    )
 
 
 # --- reports -------------------------------------------------------------------------------------

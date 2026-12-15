@@ -127,3 +127,33 @@ def test_a_registered_factory_whose_topology_changed_is_refused_before_any_weigh
         assert loads == []
     finally:
         unregister_model_factory("tests.hub_reshaped", 1)
+
+
+def test_the_preflight_prefixes_the_strict_load_refusal_and_chains_the_original(tmp_path):
+    _tiny_model().save_pretrained(str(tmp_path))
+    config_path = tmp_path / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["net_params"]["hidden_dims"] = "[9]"
+    config_path.write_text(json.dumps(config, sort_keys=True, indent=2), encoding="utf-8")
+    _resign(tmp_path)
+    with pytest.raises(RuntimeError) as caught:
+        NNModel.from_pretrained(str(tmp_path))
+    assert str(caught.value).startswith("refused before the network was built: ")
+    assert type(caught.value.__cause__) is RuntimeError
+    assert not str(caught.value.__cause__).startswith("refused before")
+
+
+def test_the_no_recipe_refusal_is_not_prefixed(tmp_path):
+    from nnx.transforms import TransformRecipe, lora
+
+    model = _tiny_model()
+    linear = next(name for name, module in model.net.named_modules() if type(module) is torch.nn.Linear)
+    TransformRecipe([lora(linear, r=2, alpha=4.0)]).materialize(model)
+    model.save_pretrained(str(tmp_path))
+    config_path = tmp_path / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config_path.write_text(json.dumps({key: value for key, value in config.items() if key != "transforms"}))
+    _resign(tmp_path)
+    with pytest.raises(ValueError, match="record no transformation recipe") as caught:
+        NNModel.from_pretrained(str(tmp_path))
+    assert str(caught.value).startswith("the weights come from a transformed topology")

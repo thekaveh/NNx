@@ -21,12 +21,11 @@ from torch import nn
 
 from .._optional import require
 from ..utils import _capture_training_modes, _restore_training_modes
+from ._common import module_of
 
 if TYPE_CHECKING:
     import plotly.graph_objects as go
 
-
-if TYPE_CHECKING:
     from ..nn.nn_model import NNModel
 
 # Keep the supported-method list defined once so `attribute()`'s
@@ -150,12 +149,7 @@ def attribute(
     if method not in SUPPORTED_METHODS:
         raise ValueError(f"unknown method '{method}'; choose from {list(SUPPORTED_METHODS)}")
 
-    # Local import to avoid a circular import at package init time
-    # (NNModel pulls in nnx.viz indirectly through some training paths).
-    from ..nn.nn_model import NNModel
-
-    if isinstance(model, NNModel):
-        model = model.net
+    model = module_of(model)
 
     training_modes = _capture_training_modes(model)
     model.eval()

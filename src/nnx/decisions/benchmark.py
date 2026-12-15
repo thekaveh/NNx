@@ -33,8 +33,12 @@ metrics — replayed from saved records, with no provider and no network.
 - :class:`BenchmarkReport` — JSON, CSV and text exports that agree on
   units, eligible and failure counts and unavailable states;
   :func:`compare_reports` refuses reports of another split or metric
-  identity. :class:`Resources` declares how cost was measured — or leaves
-  it ``None``.
+  identity, of another sample set (when both record one) and, unless
+  ``same_records=False``, of other model revisions or prompt identities.
+  A report saved before ``report_version`` 2 (NNx 0.5.0 or earlier) is
+  compared on its split and metric identity only, with a ``UserWarning``.
+  :class:`Resources` declares how cost was measured — or leaves it
+  ``None``.
 
 Metrics are defined per row over each question's own options, so samples
 with different label spaces share one report: NLL, Brier and macro-F1 are
@@ -49,42 +53,165 @@ probability 0), where the named ``nll`` metric floors probabilities at
 
 from __future__ import annotations
 
-import csv
 import hashlib
-import io
 import json
 import math
 import numbers
-import os
 import time
 import warnings
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
-from typing import Any, Optional, Union
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Optional
 
 import numpy as np
 import torch
 
-from .._artifacts import check_keys, read_jsonl, write_jsonl
 from .._confusion import ConfusionCounts
-from .._frozen import FrozenMapping
-from .._json_depth import MAX_JSON_DEPTH, too_deep
 from .._probability import brier_terms, nll_terms
-from .._validation import checked, require_count, required_text
-from .providers import _synchronous
+from ..abstention import AbstentionPolicy, AbstentionSchemaError
+from ..calibration import _bins as calibration_bins
+from ..calibration import expected_calibration_error
+from ._bench_records import (
+    Record as Record,
+)
+from ._bench_records import (
+    _check_depth as _check_depth,
+)
+from ._bench_records import (
+    _finite_probability as _finite_probability,
+)
+from ._bench_records import (
+    _frozen as _frozen,
+)
+from ._bench_records import (
+    _FrozenDict as _FrozenDict,
+)
+from ._bench_records import (
+    _FrozenList as _FrozenList,
+)
+from ._bench_records import (
+    _plain as _plain,
+)
+from ._bench_records import (
+    _real as _real,
+)
+from ._bench_records import (
+    _snapshot as _snapshot,
+)
+from ._bench_records import (
+    read_records as read_records,
+)
+from ._bench_records import (
+    write_records as write_records,
+)
+from ._bench_report import (
+    BenchmarkReport as BenchmarkReport,
+)
+from ._bench_report import (
+    Coverage as Coverage,
+)
+from ._bench_report import (
+    Interval as Interval,
+)
+from ._bench_report import (
+    MetricValue as MetricValue,
+)
+from ._bench_report import (
+    Resources as Resources,
+)
+from ._bench_report import (
+    SliceReport as SliceReport,
+)
+from ._bench_report import (
+    _csv_number as _csv_number,
+)
+from ._bench_report import (
+    _json_number as _json_number,
+)
+from ._bench_report import (
+    _report_state as _report_state,
+)
+from ._bench_report import (
+    compare_reports as compare_reports,
+)
+from ._bench_samples import (
+    FORMAT as FORMAT,
+)
+from ._bench_samples import (
+    METRICS as METRICS,
+)
+from ._bench_samples import (
+    RECORD_FORMAT as RECORD_FORMAT,
+)
+from ._bench_samples import (
+    REPORT_VERSION as REPORT_VERSION,
+)
+from ._bench_samples import (
+    STATUSES as STATUSES,
+)
+from ._bench_samples import (
+    UNITS as UNITS,
+)
+from ._bench_samples import (
+    BenchmarkError as BenchmarkError,
+)
+from ._bench_samples import (
+    Question as Question,
+)
+from ._bench_samples import (
+    Sample as Sample,
+)
+from ._bench_samples import (
+    _count as _count,
+)
+from ._bench_samples import (
+    _derived as _derived,
+)
+from ._bench_samples import (
+    _fingerprint as _fingerprint,
+)
+from ._bench_samples import (
+    _labels as _labels,
+)
+from ._bench_samples import (
+    _options as _options,
+)
+from ._bench_samples import (
+    _text as _text,
+)
+from ._bench_samples import (
+    _with_options as _with_options,
+)
+from ._bench_samples import (
+    add_context as add_context,
+)
+from ._bench_samples import (
+    add_distractors as add_distractors,
+)
+from ._bench_samples import (
+    add_none_of_the_above as add_none_of_the_above,
+)
+from ._bench_samples import (
+    permute_options as permute_options,
+)
+from ._bench_samples import (
+    redescribe as redescribe,
+)
+from ._bench_samples import (
+    rewrite_input as rewrite_input,
+)
+from .providers import _input_modality, _synchronous
 from .schema import (
-    PROBABILITY_TOLERANCE,
     Boolean,
-    Choice,
+    ChoiceResult,
     DecisionError,
     InvalidDecisionRequest,
     InvalidDecisionResponse,
-    Option,
-    Score,
     UnsupportedCapability,
     validate_response,
 )
+from .selective import decide
 
 __all__ = [
     "FORMAT",
@@ -114,464 +241,6 @@ __all__ = [
     "rewrite_input",
     "write_records",
 ]
-
-FORMAT = "nnx.decision-benchmark/1"
-RECORD_FORMAT = "nnx.decision-record/1"
-# 2: the sample set digests the samples' inputs, and the scored records' revisions and prompt identities are
-# recorded. A report without the key (NNx 0.5.0 and earlier) is version 1.
-REPORT_VERSION = 2
-STATUSES = ("answered", "unsupported", "failed")
-METRICS = ("accuracy", "macro_f1", "nll", "brier", "ece", "selective_coverage", "selective_risk")
-UNITS = {
-    "accuracy": "fraction of eligible rows",
-    "macro_f1": "mean per-label F1",
-    "nll": "nats per row",
-    "brier": "class-summed squared error per row (0-2)",
-    "ece": "fraction (count-weighted |accuracy - confidence|)",
-    "selective_coverage": "fraction of eligible rows accepted",
-    "selective_risk": "fraction of accepted rows incorrect",
-}
-Question = Union[Choice, Boolean, Score]
-
-
-class BenchmarkError(DecisionError, ValueError):
-    """A malformed sample, record, budget or report, or reports that cannot
-    be compared."""
-
-
-def _count(value: Any, field: str, **domain: Any) -> int:
-    """``value`` as an integral count (:func:`nnx._validation.require_count`),
-    refused as :class:`BenchmarkError`."""
-    return checked(require_count, value, field, owner="nnx.decisions.benchmark", error=BenchmarkError, **domain)
-
-
-def _text(value: Any, what: str, *, optional: bool = False) -> Optional[str]:
-    return required_text(value, what, error=BenchmarkError, optional=optional)
-
-
-def _labels(question: Question) -> tuple[str, ...]:
-    return ("true", "false") if isinstance(question, Boolean) else question.option_ids
-
-
-# --- samples and perturbations ------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Sample:
-    """One benchmark item.
-
-    Attributes:
-        id: the sample id — how records join (never row position).
-        question: the typed question; its digest is the schema identity.
-        input: what the provider reads for this sample (a text, a tensor
-            row, an array row).
-        label: the true option id (Choice / Score) or ``True`` / ``False``
-            (Boolean).
-        family: the task family.
-        heldout: whether the family is held out (reported apart from
-            in-family rows).
-        group: the grouping unit intervals resample (default: the id).
-        perturbation: what produced this sample from another (``None``:
-            an original).
-    """
-
-    id: str
-    question: Question
-    input: Any
-    label: Union[str, bool]
-    family: str = "default"
-    heldout: bool = False
-    group: Optional[str] = None
-    perturbation: Optional[str] = None
-
-    def __post_init__(self) -> None:
-        _text(self.id, "Sample.id")
-        if not isinstance(self.question, (Choice, Boolean, Score)):
-            raise BenchmarkError(f"Sample.question must be a Choice, Boolean or Score, got {self.question!r}")
-        if isinstance(self.question, Boolean):
-            if not isinstance(self.label, bool):
-                raise BenchmarkError(f"sample {self.id!r}: a Boolean's label is True or False, got {self.label!r}")
-        elif self.label not in self.question.option_ids:
-            raise BenchmarkError(
-                f"sample {self.id!r}: label {self.label!r} is not one of {list(self.question.option_ids)}"
-            )
-        _text(self.family, "Sample.family")
-        if not isinstance(self.heldout, bool):
-            raise BenchmarkError(f"Sample.heldout must be a bool, got {self.heldout!r}")
-        _text(self.group, "Sample.group", optional=True)
-        _text(self.perturbation, "Sample.perturbation", optional=True)
-
-    @property
-    def digest(self) -> str:
-        return self.question.digest()
-
-    @property
-    def unit(self) -> str:
-        """The grouping unit (``group``, else the id)."""
-        return self.group if self.group is not None else self.id
-
-    @property
-    def true_label(self) -> str:
-        if isinstance(self.label, bool):
-            return "true" if self.label else "false"
-        return self.label
-
-
-def _fingerprint(value: Any) -> str:
-    """A digest of an input that is the same in every process: text as
-    UTF-8, a numeric array or tensor as its dtype, shape and bytes, a tuple
-    (several inputs) part by part, other JSON-able values as canonical JSON.
-    Anything else — a text without a UTF-8 encoding (a lone surrogate)
-    included — has no stable digest: the caller must name the derived sample
-    (``id=``)."""
-    import numpy as np
-
-    if isinstance(value, str):
-        try:
-            encoded = value.encode("utf-8")
-        except UnicodeEncodeError as error:
-            raise BenchmarkError(
-                f"a text input with no UTF-8 encoding (the lone surrogate {value[error.start]!r} at index "
-                f"{error.start}) has no stable digest to derive a sample id from; pass id="
-            ) from error
-        return hashlib.sha256(encoded).hexdigest()
-    if isinstance(value, tuple):
-        parts = ",".join(_fingerprint(part) for part in value)
-        return hashlib.sha256(f"tuple:{parts}".encode()).hexdigest()
-    if hasattr(value, "detach") and hasattr(value, "dtype"):  # a tensor
-        tensor = value.detach().cpu().contiguous()
-        header = f"tensor:{tensor.dtype}:{tuple(tensor.shape)}:".encode()
-        raw = tensor.reshape(-1).view(_byte_dtype()).numpy().tobytes() if tensor.numel() else b""
-        return hashlib.sha256(header + raw).hexdigest()
-    if isinstance(value, np.ndarray) and value.dtype != object:
-        array = np.ascontiguousarray(value)
-        return hashlib.sha256(f"array:{array.dtype.str}:{array.shape}:".encode() + array.tobytes()).hexdigest()
-    if isinstance(value, np.ndarray):
-        value = value.tolist()
-    try:
-        text = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    except (TypeError, ValueError) as error:
-        raise BenchmarkError(
-            f"an input of type {type(value).__name__} has no stable digest to derive a sample id from; pass id="
-        ) from error
-    return hashlib.sha256(f"json:{text}".encode()).hexdigest()
-
-
-def _byte_dtype() -> Any:
-    import torch
-
-    return torch.uint8
-
-
-def _derived(sample: Sample, kind: str, id: Optional[str] = None, **changes: Any) -> Sample:
-    """A perturbed copy: a new id (by default the original's, the kind and a
-    digest of what changed, so two different perturbations of one kind never
-    collide), the perturbation recorded and the original's grouping unit kept
-    (so intervals resample them together)."""
-    if id is None:
-        question = changes.get("question", sample.question)
-        change = hashlib.sha256(
-            f"{question.digest()}|{_fingerprint(changes.get('input', sample.input))}|{changes.get('label', sample.label)}".encode()
-        ).hexdigest()[:8]
-        id = f"{sample.id}~{kind}~{change}"
-    return replace(sample, id=id, perturbation=kind, group=sample.unit, **changes)
-
-
-def _options(sample: Sample) -> tuple[Option, ...]:
-    if isinstance(sample.question, Boolean):
-        raise BenchmarkError(f"sample {sample.id!r}: a Boolean has no options to perturb")
-    return sample.question.options if isinstance(sample.question, Choice) else sample.question.levels
-
-
-def _with_options(sample: Sample, options: Sequence[Option]) -> Question:
-    if isinstance(sample.question, Score):
-        return Score(sample.question.prompt, tuple(options))
-    return Choice(sample.question.prompt, tuple(options))
-
-
-def permute_options(sample: Sample, order: Sequence[str], *, id: Optional[str] = None) -> Sample:
-    """The same options in another order (``order``: every option id once).
-    A Score's levels are ordered, so it is refused."""
-    if isinstance(sample.question, Score):
-        raise BenchmarkError("a Score's levels are ordered; permuting them changes the question")
-    by_id = {option.id: option for option in _options(sample)}
-    if sorted(order) != sorted(by_id):
-        raise BenchmarkError(f"order must name every option id once: {sorted(by_id)}")
-    return _derived(sample, "permutation", id, question=_with_options(sample, [by_id[i] for i in order]))
-
-
-def redescribe(sample: Sample, descriptions: Mapping[str, str], *, id: Optional[str] = None) -> Sample:
-    """New descriptions for some options (``id -> description``): the label
-    space is the same, the text the provider sees is not."""
-    options = [Option(o.id, descriptions.get(o.id, o.description)) for o in _options(sample)]
-    unknown = sorted(set(descriptions) - {o.id for o in options})
-    if unknown:
-        raise BenchmarkError(f"no options {unknown} to redescribe")
-    return _derived(sample, "new_descriptions", id, question=_with_options(sample, options))
-
-
-def add_distractors(
-    sample: Sample, distractors: Sequence[Union[Option, tuple[str, str]]], *, id: Optional[str] = None
-) -> Sample:
-    """Extra wrong options appended to a Choice."""
-    if not isinstance(sample.question, Choice):
-        raise BenchmarkError("distractors apply to a Choice")
-    extra = [o if isinstance(o, Option) else Option(*o) for o in distractors]
-    return _derived(sample, "distractors", id, question=_with_options(sample, [*_options(sample), *extra]))
-
-
-def add_none_of_the_above(
-    sample: Sample,
-    option: Union[Option, tuple[str, str]] = ("none", "None of the above"),
-    *,
-    remove_label: bool = True,
-    id: Optional[str] = None,
-) -> Sample:
-    """A none-of-the-above option; with ``remove_label`` the true option is
-    removed, so none-of-the-above becomes the answer."""
-    if not isinstance(sample.question, Choice):
-        raise BenchmarkError("none-of-the-above applies to a Choice")
-    none = option if isinstance(option, Option) else Option(*option)
-    kept = [o for o in _options(sample) if not (remove_label and o.id == sample.label)]
-    label = none.id if remove_label else sample.label
-    return _derived(sample, "none_of_the_above", id, question=_with_options(sample, [*kept, none]), label=label)
-
-
-def add_context(sample: Sample, context: str, *, kind: str = "long_context", id: Optional[str] = None) -> Sample:
-    """Irrelevant context appended to a text input; ``kind`` (a non-empty
-    string) names the perturbation."""
-    if not isinstance(sample.input, str):
-        raise BenchmarkError("context applies to a text input")
-    _text(kind, "kind")  # a None kind would record the variant as an original (perturbation=None)
-    return _derived(sample, kind, id, input=f"{sample.input}\n\n{_text(context, 'context')}")
-
-
-def rewrite_input(sample: Sample, text: str, *, kind: str, id: Optional[str] = None) -> Sample:
-    """The same question over a rewritten text input — a translation
-    (``kind="multilingual"``) or an adversarial rewrite
-    (``kind="adversarial"``)."""
-    if not isinstance(sample.input, str):
-        raise BenchmarkError("a rewrite applies to a text input")
-    _text(kind, "kind")
-    return _derived(sample, kind, id, input=_text(text, "text"))
-
-
-# --- records ------------------------------------------------------------------------------------
-
-
-def _real(value: Any) -> Optional[float]:
-    """``float(value)`` for a real number (never a bool), else ``None`` —
-    including an integer too large for a float."""
-    if isinstance(value, bool) or not isinstance(value, numbers.Real):
-        return None
-    try:
-        return float(value)
-    except (OverflowError, ValueError):
-        return None
-
-
-def _finite_probability(value: Any, what: str) -> float:
-    number = _real(value)
-    if number is None or not 0.0 <= number <= 1.0:
-        raise BenchmarkError(f"{what} must be a probability in [0, 1], got {value!r}")
-    return number
-
-
-class _FrozenList(tuple[Any, ...]):
-    """A JSON array frozen by :func:`_frozen`: a tuple, told apart from a
-    caller's tuple, which ``Record.execution`` still refuses (it would read
-    back as a list)."""
-
-    __slots__ = ()
-
-    def __reduce__(self) -> tuple[Any, ...]:
-        # Copied and pickled as its plain form, refrozen: level by level, a
-        # value as deep as the depth bound admits would overflow the stack.
-        return (_frozen, (_plain(self),))
-
-
-class _FrozenDict(FrozenMapping[Any]):
-    """A JSON object frozen by :func:`_frozen`: a :class:`FrozenMapping`
-    copied and pickled, like a :class:`_FrozenList`, as its plain form."""
-
-    __slots__ = ()
-
-    def __reduce__(self) -> tuple[Any, ...]:
-        return (_frozen, (_plain(self),))
-
-
-def _frozen(value: Any) -> Any:
-    """A read-only copy of a JSON-like value: mappings as order-free, hashable
-    snapshots and lists as tuples, at every depth."""
-    if isinstance(value, Mapping):
-        return _FrozenDict({key: _frozen(item) for key, item in value.items()})
-    if isinstance(value, (list, tuple)):
-        return _FrozenList([_frozen(item) for item in value])  # a generator would add a frame per level
-    return value
-
-
-def _check_depth(value: Any, what: str, holder: str) -> None:
-    """Refuse a value nested past what ``holder`` (a record line, a report
-    file: one level around the value) can hold, before the recursive copies,
-    which would overflow."""
-    limit = MAX_JSON_DEPTH - 1
-    if too_deep(value, limit):
-        raise BenchmarkError(f"{what} nests more than {limit} levels; {holder} holds at most {MAX_JSON_DEPTH}")
-
-
-def _plain(value: Any) -> Any:
-    """The plain JSON form (dicts and lists) of a value :func:`_frozen` made,
-    whole or in part; anything else as it is."""
-    if isinstance(value, (dict, FrozenMapping)):
-        return {key: _plain(item) for key, item in value.items()}
-    if isinstance(value, (list, _FrozenList)):
-        return [_plain(item) for item in value]
-    return value
-
-
-def _snapshot(value: Any, what: str, *, deep: bool = False) -> Any:
-    """A read-only copy of a mapping — of its values as they are (counts,
-    metrics, slices: immutable already) or, ``deep``, of a JSON-like value
-    at every depth (:func:`_frozen`, within the report file's depth bound);
-    anything else raises."""
-    if not isinstance(value, Mapping):
-        raise BenchmarkError(f"{what} must be a mapping, got {value!r}")
-    if not deep:
-        return FrozenMapping(value)
-    _check_depth(value, what, "a report file")
-    return _frozen(value)
-
-
-@dataclass(frozen=True)
-class Record:
-    """One provider output for one sample.
-
-    ``status`` is ``"answered"`` (with ``distribution`` for a Choice or
-    Score, ``p_true`` for a Boolean), ``"unsupported"`` (the provider
-    declared it cannot serve the request) or ``"failed"`` (the call raised);
-    the latter two carry a ``reason``. ``revision`` is the model revision,
-    ``prompt_identity`` how the provider rendered the question (a digest of
-    its settings), ``execution`` free JSON metadata (batch, timing, whether
-    the budget cut the batch short). ``execution`` is a read-only copy at
-    every depth, its lists as tuples (``state()`` gives the plain JSON), so
-    equal records hash equal."""
-
-    sample_id: str
-    question_digest: str
-    provider: str
-    status: str
-    distribution: Optional[tuple[tuple[str, float], ...]] = None
-    p_true: Optional[float] = None
-    reason: Optional[str] = None
-    revision: Optional[str] = None
-    prompt_identity: Optional[str] = None
-    execution: Mapping[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        _text(self.sample_id, "Record.sample_id")
-        _text(self.question_digest, "Record.question_digest")
-        _text(self.provider, "Record.provider")
-        if self.status not in STATUSES:
-            raise BenchmarkError(f"Record.status must be one of {STATUSES}, got {self.status!r}")
-        if self.status == "answered":
-            if (self.distribution is None) == (self.p_true is None):
-                raise BenchmarkError(f"record {self.sample_id!r}: an answer is a distribution or a p_true")
-            if self.reason is not None:
-                raise BenchmarkError(f"record {self.sample_id!r}: an answered record has no reason")
-        else:
-            _text(self.reason, f"record {self.sample_id!r}'s reason")
-            if self.distribution is not None or self.p_true is not None:
-                raise BenchmarkError(f"record {self.sample_id!r}: a {self.status} record has no answer")
-        if self.distribution is not None:
-            try:
-                pairs = tuple((k, _finite_probability(p, "a record probability")) for k, p in self.distribution)
-            except BenchmarkError:
-                raise
-            except (TypeError, ValueError) as error:
-                raise BenchmarkError(
-                    f"record {self.sample_id!r}: a distribution is (option id, probability) pairs, "
-                    f"got {self.distribution!r}"
-                ) from error
-            if not all(isinstance(k, str) and k for k, _ in pairs):
-                raise BenchmarkError(f"record {self.sample_id!r}: option ids are non-empty strings")
-            if len({k for k, _ in pairs}) != len(pairs) or len(pairs) < 2:
-                raise BenchmarkError(f"record {self.sample_id!r}: a distribution needs 2+ distinct option ids")
-            total = math.fsum(p for _, p in pairs)
-            if abs(total - 1.0) > PROBABILITY_TOLERANCE:
-                raise BenchmarkError(f"record {self.sample_id!r}: the distribution sums to {total!r}, not 1")
-            object.__setattr__(self, "distribution", pairs)
-        if self.p_true is not None:
-            object.__setattr__(self, "p_true", _finite_probability(self.p_true, "Record.p_true"))
-        for name in ("revision", "prompt_identity"):
-            _text(getattr(self, name), f"Record.{name}", optional=True)
-        if not isinstance(self.execution, Mapping):
-            raise BenchmarkError(f"Record.execution must be a mapping, got {self.execution!r}")
-        # Strict JSON with string keys, as write_records needs it (a NumPy
-        # scalar, a NaN or an int key would fail or change on the round trip).
-        if not all(isinstance(key, str) for key in self.execution):
-            raise BenchmarkError(f"Record.execution keys must be strings, got {list(self.execution)!r}")
-        _check_depth(self.execution, "Record.execution", "a record line")
-        execution = _plain(dict(self.execution))  # a record's own read-only execution (replace()) checks again
-        try:
-            round_trip = json.loads(json.dumps(execution, allow_nan=False))
-        except (TypeError, ValueError) as error:
-            raise BenchmarkError(f"Record.execution must be strict JSON: {error}") from error
-        if round_trip != execution:  # a nested int key or a tuple would change on the round trip
-            raise BenchmarkError(
-                "Record.execution must survive a JSON round trip unchanged (string keys, lists, plain numbers)"
-            )
-        # Read-only at every depth (#558): an edit can no longer skip this check, and the record hashes.
-        object.__setattr__(self, "execution", _frozen(execution))
-
-    def state(self) -> dict[str, Any]:
-        return {
-            "format": RECORD_FORMAT,
-            "sample_id": self.sample_id,
-            "question_digest": self.question_digest,
-            "provider": self.provider,
-            "status": self.status,
-            "distribution": None if self.distribution is None else [list(pair) for pair in self.distribution],
-            "p_true": self.p_true,
-            "reason": self.reason,
-            "revision": self.revision,
-            "prompt_identity": self.prompt_identity,
-            "execution": _plain(self.execution),
-        }
-
-    @staticmethod
-    def from_state(state: Mapping[str, Any]) -> Record:
-        if not isinstance(state, Mapping) or state.get("format") != RECORD_FORMAT:
-            raise BenchmarkError(f"not a {RECORD_FORMAT} record: {state!r}")
-        check_keys(
-            state,
-            required=("format", "sample_id", "question_digest", "provider", "status"),
-            optional=("distribution", "p_true", "reason", "revision", "prompt_identity", "execution"),
-            what="decision record",
-            error=BenchmarkError,
-        )
-        distribution = state.get("distribution")
-        return Record(
-            sample_id=state["sample_id"],
-            question_digest=state["question_digest"],
-            provider=state["provider"],
-            status=state["status"],
-            distribution=distribution,
-            p_true=state.get("p_true"),
-            reason=state.get("reason"),
-            revision=state.get("revision"),
-            prompt_identity=state.get("prompt_identity"),
-            execution={} if state.get("execution") is None else state["execution"],
-        )
-
-
-def write_records(path: Union[str, os.PathLike[str]], records: Iterable[Record]) -> None:
-    """One JSON object per line (strict JSON, sorted keys)."""
-    write_jsonl(path, (record.state() for record in records))  # an interrupted write never leaves half a file
-
-
-def read_records(path: Union[str, os.PathLike[str]]) -> list[Record]:
-    """The records of a JSONL file written by :func:`write_records`."""
-    return read_jsonl(path, "records", BenchmarkError, Record.from_state)
 
 
 # --- the live collector -----------------------------------------------------------------------------
@@ -615,8 +284,6 @@ def _batch_input(inputs: list[Any]) -> Any:
         return tuple(_batch_input(list(part)) for part in zip(*inputs, strict=True))
     if isinstance(first, torch.Tensor):
         return torch.stack(inputs)
-    import numpy as np
-
     if isinstance(first, np.ndarray):
         return np.stack(inputs)
     return list(inputs)
@@ -644,8 +311,14 @@ def _answer(sample: Sample, result: Any, provider_id: str) -> dict[str, Any]:
     if digest != sample.digest:
         raise InvalidDecisionResponse(f"the result answers question {digest!r}, not the sample's {sample.digest!r}")
     if isinstance(sample.question, Boolean):
-        checked: Any = validate_response(sample.question, getattr(result, "p_true", None), provider=provider_id)
-        return {"p_true": float(checked.p_true)}
+        p_true = getattr(result, "p_true", None)
+        given = getattr(result, "given_p_false", None)
+        response = p_true if given is None else {"true": p_true, "false": given}
+        checked: Any = validate_response(sample.question, response, provider=provider_id)
+        answer: dict[str, Any] = {"p_true": float(checked.p_true)}
+        if checked.given_p_false is not None:
+            answer["p_false"] = float(checked.given_p_false)
+        return answer
     pairs = getattr(result, "distribution", None)
     if pairs is None:
         raise InvalidDecisionResponse("the result carries no distribution")
@@ -780,14 +453,7 @@ def collect(
 def _modality(inputs: Any) -> Optional[str]:
     """``"text"`` for a list of strings, ``"tensor"`` for a tensor or an
     array (the first part of several inputs), else ``None``: unknown."""
-    import numpy as np
-
-    first = inputs[0] if isinstance(inputs, tuple) and inputs else inputs
-    if isinstance(first, list) and first and all(isinstance(item, str) for item in first):
-        return "text"
-    if isinstance(first, np.ndarray) or (hasattr(first, "detach") and hasattr(first, "dtype")):
-        return "tensor"
-    return None
+    return _input_modality(inputs)
 
 
 def _batch_cap(provider: Any, batch_size: int) -> int:
@@ -826,45 +492,6 @@ def _refusal(provider: Any, question: Question, inputs: Any, rows: int) -> Optio
 
 
 # --- metrics ------------------------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class MetricValue:
-    """A metric's ``value`` over ``denominator`` rows, or ``None`` with the
-    ``reason`` it is unavailable. ``note`` qualifies an available value
-    (rows it does not count, say).
-
-    Not :class:`nnx.link_tasks.MetricValue` (value and reason only) nor
-    :class:`nnx.paradigms.offline_distillation.Measure` (no name or note)."""
-
-    name: str
-    value: Optional[float]
-    denominator: int
-    reason: Optional[str] = None
-    note: Optional[str] = None
-
-    @property
-    def unit(self) -> str:
-        return UNITS[self.name]
-
-    def state(self) -> dict[str, Any]:
-        state = {
-            "value": _json_number(self.value),
-            "denominator": self.denominator,
-            "reason": self.reason,
-            "unit": self.unit,
-        }
-        if self.note is not None:  # emitted only when set: earlier reports keep their shape
-            state["note"] = self.note
-        return state
-
-
-def _json_number(value: Optional[float]) -> Any:
-    """A number for strict JSON (and the CSV): a non-finite value as the
-    string ``"Infinity"`` / ``"-Infinity"`` / ``"NaN"``."""
-    if value is None or math.isfinite(value):
-        return value
-    return "Infinity" if value > 0 else ("-Infinity" if value < 0 else "NaN")
 
 
 @dataclass(frozen=True)
@@ -925,10 +552,6 @@ def _brier(rows: Sequence[_Row]) -> float:
 def _bins(rows: Sequence[_Row], n_bins: int) -> tuple[Any, ...]:
     """The calibration module's own reliability bins over each row's top-1
     confidence and correctness (rows may have different option counts)."""
-    import numpy as np
-
-    from ..calibration import _bins as calibration_bins
-
     confidence = np.array([row.probabilities[row.top] for row in rows], dtype=np.float64).reshape(-1, 1)
     p = np.concatenate([confidence, 1.0 - confidence], axis=1)
     correct = np.array([0 if row.correct else 1 for row in rows], dtype=np.int64)
@@ -936,111 +559,6 @@ def _bins(rows: Sequence[_Row], n_bins: int) -> tuple[Any, ...]:
 
 
 _STATISTICS = {"accuracy": _accuracy, "macro_f1": _macro_f1, "brier": _brier}
-
-
-@dataclass(frozen=True)
-class Coverage:
-    """How the samples of a slice joined their records: ``eligible`` (one
-    answered record with the sample's digest), ``missing`` (no record),
-    ``duplicate`` (several), ``mismatched`` (a record for another question
-    digest), ``invalid`` (an answered record that does not fit its question:
-    options in another order or set, a Boolean answer for a Choice),
-    ``unsupported`` and ``failed`` (with their reasons). Records for no
-    sample are the report's ``extra`` count. ``reasons`` is read-only."""
-
-    samples: int
-    eligible: int
-    missing: int
-    duplicate: int
-    mismatched: int
-    invalid: int
-    unsupported: int
-    failed: int
-    reasons: Mapping[str, int] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "reasons", _snapshot(self.reasons, "Coverage.reasons"))
-
-    def state(self) -> dict[str, Any]:
-        return {
-            "samples": self.samples,
-            "eligible": self.eligible,
-            "missing": self.missing,
-            "duplicate": self.duplicate,
-            "mismatched": self.mismatched,
-            "invalid": self.invalid,
-            "unsupported": self.unsupported,
-            "failed": self.failed,
-            "reasons": dict(sorted(self.reasons.items())),
-        }
-
-
-@dataclass(frozen=True)
-class SliceReport:
-    """One slice: its coverage, every metric (a read-only mapping) and the
-    reliability bins."""
-
-    name: str
-    coverage: Coverage
-    metrics: Mapping[str, MetricValue]
-    bins: tuple[Any, ...]
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "metrics", _snapshot(self.metrics, "SliceReport.metrics"))
-
-    def state(self) -> dict[str, Any]:
-        return {
-            "coverage": self.coverage.state(),
-            "metrics": {name: self.metrics[name].state() for name in METRICS},
-            "bins": [b.state() for b in self.bins],
-        }
-
-
-@dataclass(frozen=True)
-class Resources:
-    """How cost was obtained — every field ``None`` unless declared.
-
-    ``source`` is ``"measured"`` (timed here; ``hardware`` is then required)
-    or ``"supplied"`` (reported by someone else); ``timing_boundary`` says
-    what the time covers (for example ``"provider.decide calls only"``)."""
-
-    warmup: Optional[int] = None
-    hardware: Optional[str] = None
-    timing_boundary: Optional[str] = None
-    concurrency: Optional[int] = None
-    batch_count: Optional[int] = None
-    seconds: Optional[float] = None
-    source: Optional[str] = None
-
-    def __post_init__(self) -> None:
-        if self.source not in (None, "measured", "supplied"):
-            raise BenchmarkError(f"Resources.source must be 'measured', 'supplied' or None, got {self.source!r}")
-        if self.source == "measured" and not self.hardware:
-            raise BenchmarkError("measured resources need the hardware they were measured on")
-        if self.seconds is not None:
-            if self.source is None:
-                raise BenchmarkError("a time needs its source: 'measured' or 'supplied'")
-            seconds = _real(self.seconds)
-            if seconds is None or not (math.isfinite(seconds) and seconds >= 0):
-                raise BenchmarkError(f"Resources.seconds must be a finite number >= 0, got {self.seconds!r}")
-            object.__setattr__(self, "seconds", seconds)  # a builtin float: the report stays JSON
-        for name in ("warmup", "concurrency", "batch_count"):
-            value = getattr(self, name)
-            if value is not None:
-                object.__setattr__(self, name, _count(value, f"Resources.{name}", minimum=0))
-        for name in ("hardware", "timing_boundary"):
-            _text(getattr(self, name), f"Resources.{name}", optional=True)
-
-    def state(self) -> dict[str, Any]:
-        return {
-            "warmup": self.warmup,
-            "hardware": self.hardware,
-            "timing_boundary": self.timing_boundary,
-            "concurrency": self.concurrency,
-            "batch_count": self.batch_count,
-            "seconds": self.seconds,
-            "source": self.source,
-        }
 
 
 # --- evaluation ------------------------------------------------------------------------------------------
@@ -1084,7 +602,8 @@ def _row(sample: Sample, record: Record) -> _Row:
     if isinstance(sample.question, Boolean):
         if record.p_true is None:
             raise BenchmarkError("the record answers a Boolean without p_true")
-        return _Row(sample, labels, (record.p_true, 1.0 - record.p_true))
+        p_false = 1.0 - record.p_true if record.p_false is None else record.p_false
+        return _Row(sample, labels, (record.p_true, p_false))
     if record.distribution is None or tuple(k for k, _ in record.distribution) != labels:
         raise BenchmarkError("the record's distribution does not follow its question's options")
     return _Row(sample, labels, tuple(p for _, p in record.distribution))
@@ -1101,8 +620,6 @@ def _metrics(
     metrics["nll"] = MetricValue("nll", _nll(rows, epsilon), n) if n else MetricValue("nll", None, 0, empty)
     bins = _bins(rows, n_bins)
     if n:
-        from ..calibration import expected_calibration_error
-
         metrics["ece"] = MetricValue("ece", expected_calibration_error(bins), n)
     else:
         metrics["ece"] = MetricValue("ece", None, 0, empty)
@@ -1117,9 +634,6 @@ def _selective(rows: Sequence[_Row], policy: Any, model_id: Optional[str]) -> di
             "selective_coverage": MetricValue("selective_coverage", None, len(rows), reason),
             "selective_risk": MetricValue("selective_risk", None, 0, reason),
         }
-    from ..abstention import AbstentionSchemaError, decide
-    from .schema import ChoiceResult
-
     if not rows:  # an empty slice (no held-out sample): not the policy's fault
         return {
             "selective_coverage": MetricValue("selective_coverage", None, 0, "no eligible rows"),
@@ -1270,8 +784,6 @@ def evaluate(
     _check_epsilon(epsilon)
     _count(n_bins, "n_bins", minimum=1, maximum=10_000)
     if policy is not None:
-        from ..abstention import AbstentionPolicy
-
         if not isinstance(policy, AbstentionPolicy):
             raise BenchmarkError(f"policy must be an nnx.abstention.AbstentionPolicy, got {type(policy).__name__}")
         if policy.tuning_split_id == split:
@@ -1280,6 +792,11 @@ def evaluate(
                 "the evaluation split must differ from the tuning split"
             )
         _text(model_id, "model_id")
+        if policy.kind == "set_size":
+            raise BenchmarkError(
+                "a set_size policy reads conformal prediction sets (nnx.conformal), which decision records do "
+                "not carry; evaluate a max_probability or margin policy"
+            )
     if resources is not None and not isinstance(resources, Resources):
         raise BenchmarkError(f"resources must be a Resources, got {type(resources).__name__}")
     joined, extra = _join(samples, records)
@@ -1359,36 +876,6 @@ def _sample_set(samples: Sequence[Sample]) -> Optional[str]:
 # --- intervals ------------------------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class Interval:
-    """A percentile bootstrap interval of one metric, resampling the
-    declared grouping units (``unit="group"``) with ``seed``. ``degenerate``
-    flags an interval that carries no spread information: fewer than two
-    units, every resample giving the same value, bounds that coincide
-    (``low == high``) while the resamples still vary, or a non-finite
-    bound."""
-
-    metric: str
-    estimate: Optional[float]
-    low: Optional[float]
-    high: Optional[float]
-    level: float
-    seed: int
-    resamples: int
-    units: int
-    degenerate: bool
-    unit: str = "group"
-    method: str = "percentile bootstrap, grouping units resampled with replacement"
-    reason: Optional[str] = None
-
-    def state(self) -> dict[str, Any]:
-        """Strict JSON: a non-finite bound is written as MetricValue writes it."""
-        state = {name: getattr(self, name) for name in self.__dataclass_fields__}
-        for name in ("estimate", "low", "high"):
-            state[name] = _json_number(state[name])
-        return state
-
-
 def bootstrap_interval(
     samples: Sequence[Sample],
     records: Sequence[Record],
@@ -1407,8 +894,6 @@ def bootstrap_interval(
     a drawn unit comes along — with ``numpy.random.default_rng(seed)``. The
     bounds are resampled values (no interpolation); a non-finite bound (an
     exact NLL of ``+inf``) flags the interval degenerate."""
-    import numpy as np
-
     if metric not in (*_STATISTICS, "nll"):
         raise BenchmarkError(f"bootstrap_interval() covers accuracy, macro_f1, nll and brier, not {metric!r}")
     _count(seed, "seed", minimum=0)
@@ -1464,223 +949,3 @@ def bootstrap_interval(
         reason=reason,
         **base,
     )
-
-
-# --- the report ----------------------------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class BenchmarkReport:
-    """A replayed benchmark: the split and metric identity, every slice's
-    coverage, metrics and bins, and the declared :class:`Resources`.
-    ``metric_identity`` (its ``metrics`` list a tuple) and ``slices`` are
-    read-only, so a report cannot drift from its exports and equal reports
-    hash equal; ``state()`` gives the plain JSON."""
-
-    split: str
-    provider: Optional[str]
-    metric_identity: Mapping[str, Any]
-    slices: Mapping[str, SliceReport]
-    resources: Resources = field(default_factory=Resources)
-    extra: int = 0  # records for no sample (benchmark-wide)
-    # a digest of the samples' ids, questions, inputs, labels and slicing; None when an input has no stable digest
-    sample_set: Optional[str] = None
-    revisions: tuple[str, ...] = ()  # the distinct model revisions of the records scored
-    prompt_identities: tuple[str, ...] = ()  # the distinct prompt identities of the records scored
-
-    def __post_init__(self) -> None:
-        identity = _snapshot(self.metric_identity, "BenchmarkReport.metric_identity", deep=True)
-        object.__setattr__(self, "metric_identity", identity)
-        object.__setattr__(self, "slices", _snapshot(self.slices, "BenchmarkReport.slices"))
-        for name in ("revisions", "prompt_identities"):
-            values = getattr(self, name)
-            if not isinstance(values, (tuple, list)) or any(not isinstance(v, str) or not v for v in values):
-                raise BenchmarkError(f"BenchmarkReport.{name} must be a sequence of non-empty strings, got {values!r}")
-            object.__setattr__(self, name, tuple(sorted(set(values))))
-
-    def state(self) -> dict[str, Any]:
-        state = {
-            "format": FORMAT,
-            "report_version": REPORT_VERSION,
-            "split": self.split,
-            "provider": self.provider,
-            "metric_identity": _plain(self.metric_identity),
-            "extra": self.extra,
-            "sample_set": self.sample_set,
-            "resources": self.resources.state(),
-            "slices": {name: report.state() for name, report in self.slices.items()},
-        }
-        # Omitted when empty (no record carried one), so reports without them keep their shape.
-        for name in ("revisions", "prompt_identities"):
-            if getattr(self, name):
-                state[name] = list(getattr(self, name))
-        return state
-
-    def to_json(self) -> str:
-        return json.dumps(self.state(), sort_keys=True, indent=2, allow_nan=False) + "\n"
-
-    def csv_rows(self) -> list[dict[str, Any]]:
-        """One row per slice and metric: value, unit, denominator, the
-        unavailable reason, an available value's note, every coverage count of the slice (samples,
-        eligible, failed, unsupported, missing, duplicate, mismatched,
-        invalid — they add up to the slice's samples) and the report's
-        ``extra`` records. A non-finite value is written as in the JSON."""
-        rows = []
-        for name, report in self.slices.items():
-            coverage = report.coverage
-            for metric in METRICS:
-                value = report.metrics[metric]
-                rows.append(
-                    {
-                        "slice": name,
-                        "metric": metric,
-                        "value": "" if value.value is None else _csv_number(value.value),
-                        "unit": value.unit,
-                        "denominator": value.denominator,
-                        "unavailable": value.reason or "",
-                        "note": value.note or "",
-                        "samples": coverage.samples,
-                        "eligible": coverage.eligible,
-                        "failed": coverage.failed,
-                        "unsupported": coverage.unsupported,
-                        "missing": coverage.missing,
-                        "duplicate": coverage.duplicate,
-                        "mismatched": coverage.mismatched,
-                        "invalid": coverage.invalid,
-                        "extra": self.extra,
-                    }
-                )
-        return rows
-
-    def to_csv(self) -> str:
-        buffer = io.StringIO()
-        fields = ["slice", "metric", "value", "unit", "denominator", "unavailable", "note", "samples", "eligible"]
-        fields += ["failed"]
-        fields += ["unsupported", "missing", "duplicate", "mismatched", "invalid", "extra"]
-        writer = csv.DictWriter(buffer, fieldnames=fields, lineterminator="\n")
-        writer.writeheader()
-        writer.writerows(self.csv_rows())
-        return buffer.getvalue()
-
-    def text(self) -> str:
-        lines = [f"{FORMAT} split={self.split} provider={self.provider or 'unknown'} extra_records={self.extra}"]
-        for name, report in self.slices.items():
-            c = report.coverage
-            lines.append(
-                f"[{name}] samples={c.samples} eligible={c.eligible} failed={c.failed} unsupported={c.unsupported}"
-                f" missing={c.missing} duplicate={c.duplicate} mismatched={c.mismatched} invalid={c.invalid}"
-            )
-            for reason, count in sorted(c.reasons.items()):
-                lines.append(f"    {count} x {reason}")
-            for metric in METRICS:
-                value = report.metrics[metric]
-                if value.value is None:
-                    lines.append(f"    {metric}: unavailable ({value.reason}; n={value.denominator}) [{value.unit}]")
-                else:
-                    note = f"; {value.note}" if value.note else ""
-                    lines.append(
-                        f"    {metric}: {_csv_number(value.value)} (n={value.denominator}{note}) [{value.unit}]"
-                    )
-        resources = {k: v for k, v in self.resources.state().items() if v is not None}
-        lines.append(f"resources: {resources or 'not measured'}")
-        return "\n".join(lines) + "\n"
-
-    def save(self, path: Union[str, os.PathLike[str]]) -> None:
-        """Write the JSON report atomically (serialized first: a report that
-        cannot be written never replaces an existing file)."""
-        from .._artifacts import atomic_write
-
-        atomic_write(path, self.to_json())
-
-    @staticmethod
-    def load_state(path: Union[str, os.PathLike[str]]) -> dict[str, Any]:
-        """A saved report's JSON state (for :func:`compare_reports`)."""
-
-        from .._artifacts import parse_json, read_text
-
-        try:
-            state = parse_json(read_text(path, "report", BenchmarkError), "report", BenchmarkError)
-        except BenchmarkError as error:
-            raise BenchmarkError(f"{os.fspath(path)}: {error}") from error
-        if not isinstance(state, Mapping) or state.get("format") != FORMAT:
-            raise BenchmarkError(f"{os.fspath(path)} is not a {FORMAT} report")
-        return dict(state)
-
-
-def _csv_number(value: float) -> str:
-    encoded = _json_number(value)
-    return encoded if isinstance(encoded, str) else repr(float(value))
-
-
-def _report_state(report: Any) -> dict[str, Any]:
-    state = report.state() if isinstance(report, BenchmarkReport) else report
-    if not isinstance(state, Mapping) or state.get("format") != FORMAT:
-        raise BenchmarkError(f"not a {FORMAT} report")
-    missing = sorted({"split", "metric_identity", "slices"} - set(state))
-    if missing or not isinstance(state["slices"], Mapping):
-        raise BenchmarkError(f"a {FORMAT} report needs split, metric_identity and slices; missing {missing}")
-    version = state.get("report_version", 1)
-    if isinstance(version, bool) or version not in (1, REPORT_VERSION):
-        raise BenchmarkError(f"a {FORMAT} report has report_version 1 (absent) or {REPORT_VERSION}, got {version!r}")
-    return {**state, "report_version": version}
-
-
-def compare_reports(
-    a: Union[BenchmarkReport, Mapping[str, Any]], b: Union[BenchmarkReport, Mapping[str, Any]]
-) -> dict[str, dict[str, Optional[float]]]:
-    """``b - a`` per slice and metric, for two reports of the same split and
-    metric identity, the same model revisions and prompt identities, and —
-    when both record it — the same sample set (a :class:`BenchmarkReport` or
-    a saved report's state); anything else raises :class:`BenchmarkError`. A
-    metric unavailable on either side has no delta.
-
-    A report saved before ``report_version`` 2 (NNx 0.5.0 or earlier) did not
-    digest sample inputs or record revisions and prompt identities: compared
-    with a newer report, only the split and metric identity are checked,
-    with a ``UserWarning``. Two such reports are checked as NNx 0.5.0
-    checked them."""
-    left, right = _report_state(a), _report_state(b)
-    if left["split"] != right["split"]:
-        raise BenchmarkError(f"the reports cover different splits: {left['split']!r} and {right['split']!r}")
-    if left["metric_identity"] != right["metric_identity"]:
-        raise BenchmarkError(
-            f"the reports use different metric identities: {left['metric_identity']} and {right['metric_identity']}"
-        )
-    if left["report_version"] != right["report_version"]:
-        # A report saved before report_version 2 (NNx 0.5.0) digested no sample inputs and recorded no revisions or
-        # prompt identities: neither is comparable with a newer report's, so only the checks above apply.
-        warnings.warn(
-            "compare_reports: one report was saved before NNx recorded sample inputs and revisions; "
-            "only its split and metric identity are compared",
-            UserWarning,
-            stacklevel=2,
-        )
-    else:
-        sets = (left.get("sample_set"), right.get("sample_set"))
-        if None not in sets and sets[0] != sets[1]:
-            raise BenchmarkError(
-                f"the reports scored different samples of split {left['split']!r}: {sets[0]} and {sets[1]}"
-            )
-        # A report without the key recorded no revision or prompt, which is the same as none.
-        for key, what in (("revisions", "model revisions"), ("prompt_identities", "prompt identities")):
-            recorded = (list(left.get(key) or []), list(right.get(key) or []))
-            if recorded[0] != recorded[1]:
-                raise BenchmarkError(f"the reports scored with different {what}: {recorded[0]} and {recorded[1]}")
-    deltas: dict[str, dict[str, Optional[float]]] = {}
-    for name in sorted(set(left["slices"]) & set(right["slices"])):
-        row = {}
-        for metric in METRICS:
-            try:
-                x = left["slices"][name]["metrics"][metric]["value"]
-                y = right["slices"][name]["metrics"][metric]["value"]
-            except (KeyError, TypeError) as error:
-                raise BenchmarkError(f"slice {name!r} has no {metric!r} value in one of the reports") from error
-            try:
-                finite = all(isinstance(v, (int, float)) and math.isfinite(v) for v in (x, y))
-            except OverflowError as error:  # an integer too large for a float in a saved report
-                raise BenchmarkError(
-                    f"slice {name!r}'s {metric!r} value in one of the reports is too large for a float"
-                ) from error
-            row[metric] = float(y) - float(x) if finite else None
-        deltas[name] = row
-    return deltas

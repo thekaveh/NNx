@@ -102,7 +102,7 @@ def test_under_warnings_as_errors_the_export_is_kept(tmp_path):
         warnings.filterwarnings("error", message=r"to_onnx\(\)", category=UserWarning)
         with pytest.raises(UserWarning, match="class_prior"):
             model.to_onnx(str(path), torch.randn(2, 4), dynamic_batch=False)
-    assert path.exists() and sorted(os.listdir(tmp_path)) == ["model.onnx"]
+    assert path.exists() and sorted(os.listdir(tmp_path)) in (["model.onnx"], ["model.onnx", "model.onnx.data"])
     assert model.net.training  # the training modes were given back before the warning
 
 
@@ -139,7 +139,8 @@ def test_a_torchscript_export_names_no_tensor(tmp_path, compile_with):
     path = tmp_path / "scripted.onnx"
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message=r"to_onnx\(\)", category=UserWarning)
-        model.to_onnx(str(path), example, dynamic_batch=False)
+        # torch.export cannot take a ScriptModule, so this selects the TorchScript exporter explicitly.
+        model.to_onnx(str(path), example, dynamic_batch=False, dynamo=False)
     assert path.exists()
 
 
@@ -160,3 +161,15 @@ def test_an_eager_net_around_a_scripted_submodule_still_names_its_own_unread_sta
             return self.head(self.inner(x))
 
     assert _unread_state_keys(_Wrapper().eval(), (torch.randn(2, 4),)) == ["unused"]
+
+
+def test_the_dropped_tensor_warning_is_given_on_every_export_at_the_callers_line(tmp_path):
+    """FEAT-084: one warning per export under the default filter, each at this file's line."""
+    model = _feed_forward()
+    model.net.register_buffer("class_prior", torch.tensor([0.25, 0.75]))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("default")
+        for _ in range(2):
+            model.to_onnx(str(tmp_path / "model.onnx"), torch.randn(2, 4), dynamic_batch=False)
+    dropped = [w for w in caught if "class_prior" in str(w.message)]
+    assert len(dropped) == 2 and all(w.filename == __file__ for w in dropped)

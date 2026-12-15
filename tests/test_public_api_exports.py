@@ -12,6 +12,7 @@ def test_core_public_exports_are_available_from_top_level():
         "ConvNN",
         "FeedFwdNN",
         "FeedFwdMoENN",
+        "StaticKVCache",
         "Losses",
         "NNModel",
         "NNModelParams",
@@ -42,6 +43,8 @@ def test_core_public_exports_are_available_from_top_level():
         "register_optimizer_factory",
         "registered_optimizer_factories",
         "sample_next_token",
+        "sample_next_tokens",
+        "SampleBatch",
         "set_seed",
         "unregister_optimizer_factory",
         "widen",
@@ -56,12 +59,15 @@ def test_specialized_public_facades_are_available_from_top_level():
         "abstention",
         "benchmarking",
         "bundles",
+        "capture",
         "calibration",
         "comparison",
         "compilation",
+        "conformal",
         "data_splits",
         "decisions",
         "distributed",
+        "ema",
         "diffusion",
         "embeddings",
         "export_conformance",
@@ -72,6 +78,7 @@ def test_specialized_public_facades_are_available_from_top_level():
         "interop",
         "link_tasks",
         "lm_tasks",
+        "loggers",
         "optimizers",
         "paradigms",
         "plans",
@@ -176,7 +183,7 @@ def test_history_api_is_public_and_complete():
 def test_transforms_api_is_public_and_complete():
     from nnx import transforms
 
-    expected = {"RecipeError", "TransformOp", "TransformRecipe", "check_optimizer", "lora", "low_rank"}
+    expected = {"RecipeError", "TransformOp", "TransformRecipe", "check_optimizer", "lora", "low_rank", "prune_mask"}
     assert set(transforms.__all__) == expected
     assert all(getattr(transforms, name, None) is not None for name in transforms.__all__)
     assert "transforms" in nnx.__all__
@@ -203,6 +210,12 @@ def test_calibration_api_is_public_and_complete():
         "CalibrationMismatchError",
         "DEFAULT_EPSILON",
         "FORMAT",
+        "fit_vector_scaling",
+        "fit_matrix_scaling",
+        "ScalingCalibrator",
+        "ScalingFit",
+        "adaptive_ece",
+        "SCALING_KINDS",
     }
     assert expected <= set(calibration.__all__)
     assert all(getattr(calibration, name, None) is not None for name in calibration.__all__)
@@ -230,10 +243,28 @@ def test_abstention_api_is_public_and_complete():
         "FORMAT",
         "POLICY_KINDS",
         "REASONS",
+        "BASES",
         "INPUT_FIELDS",
     }
     assert expected <= set(abstention.__all__)
     assert all(getattr(abstention, name, None) is not None for name in abstention.__all__)
+
+
+def test_conformal_api_is_public_and_complete():
+    from nnx import conformal
+
+    expected = {
+        "fit_conformal_sets",
+        "ConformalSets",
+        "PredictionSets",
+        "conformal_rank",
+        "ConformalError",
+        "ConformalMismatchError",
+        "FORMAT",
+        "SCORES",
+    }
+    assert set(conformal.__all__) == expected
+    assert all(getattr(conformal, name, None) is not None for name in conformal.__all__)
 
 
 def test_plans_api_is_public_and_complete():

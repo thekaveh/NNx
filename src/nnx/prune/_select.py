@@ -7,7 +7,7 @@ from typing import Optional
 
 from torch import nn
 
-from ..peft._targets import _registrations
+from .._module_paths import registrations as _registrations
 
 
 def _patterns(layer_patterns: tuple[str, ...], layer_pattern: Optional[str], helper: str) -> tuple[str, ...]:

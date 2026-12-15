@@ -1,0 +1,31 @@
+{
+  "about": "The run bundle beside this file, exported once by export_bundle from a ModelCheckpoint snapshot (an inference bundle with one calibrator). Rebuilt, its network maps inputs to logits within float32 rounding.",
+  "inputs": [
+    [
+      0.5,
+      -1.0,
+      2.0,
+      0.0
+    ],
+    [
+      1e-07,
+      0.30000000000000004,
+      -0.75,
+      3.0
+    ]
+  ],
+  "logits": [
+    [
+      0.48497068881988525,
+      0.4740631878376007,
+      -0.4979705810546875
+    ],
+    [
+      -0.20203116536140442,
+      -0.2197023183107376,
+      -0.23721535503864288
+    ]
+  ],
+  "calibrator_id": "sha256:269ef73858768239536e5fb66894353334d0489a2cd570b4018015636bf70d01",
+  "capability": "inference"
+}

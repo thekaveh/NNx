@@ -25,6 +25,7 @@ from nnx import (
     JEPAObjective,
     JEPAPredictor,
     Losses,
+    LossTerm,
     ModelCheckpoint,
     Nets,
     NNCheckpoint,
@@ -35,6 +36,9 @@ from nnx import (
     NNSchedulerParams,
     NNTrainParams,
     NoiseSchedulers,
+    ObjectiveContext,
+    ObjectiveResult,
+    StochasticObjective,
     ViTNN,
     build_target_encoder,
     diffusion_objective,
@@ -209,3 +213,83 @@ def test_a_diffusion_resume_with_another_schedule_is_rejected():
             objective=diffusion_objective(NoiseSchedulers.COSINE(T=40), seed=0),
         )
     assert all(torch.equal(fresh.net.state_dict()[k], v) for k, v in before.items())
+
+
+# ---------------------------------------------------------------- StochasticObjective (FEAT-188)
+
+
+class _Collocation(StochasticObjective):
+    """Fits net(x) = 2x on n points drawn from the objective's own generator each microbatch."""
+
+    component_id = "test.collocation"
+    spec_label = "collocation objective"
+    resume_hint = "resume with the same n"
+
+    def __init__(self, n: int = 8, *, seed=None) -> None:
+        super().__init__(seed=seed)
+        self.n = n
+
+    def spec(self):
+        return {"n": self.n}
+
+    def __call__(self, ctx: ObjectiveContext) -> ObjectiveResult:
+        ctx.model.net.train()
+        x = torch.rand(self.n, 1, generator=self.generator).to(ctx.device)
+        error = ctx.model.net(x) - 2.0 * x
+        return ObjectiveResult((LossTerm("fit", error.pow(2).sum(), self.n),))
+
+
+def _line(seed: int = 0) -> NNModel:
+    set_seed(seed)
+    return NNModel(module=torch.nn.Linear(1, 1), params=NNModelParams(loss=Losses.MEAN_SQUARED_ERROR))
+
+
+_TICKS = [torch.zeros(1)] * 3  # the objective draws its own inputs; three microbatches per epoch
+
+
+def test_a_stochastic_objective_continues_its_stream_across_a_stateful_resume():
+    uninterrupted, objective_a = _line(), _Collocation()
+    uninterrupted.train(_params(_TICKS, 2, seed=4), objective=objective_a)
+
+    first = _line().train(_params(_TICKS, 1, seed=4), objective=_Collocation())
+    resumed, objective_c = _line(seed=77), _Collocation()
+    second = resumed.train(_params(_TICKS, 1, seed=4, resume_from_run_id=first.id), objective=objective_c)
+
+    assert second.resume_status is not None and "test.collocation" in second.resume_status.restored_components
+    for key, value in uninterrupted.net.state_dict().items():
+        assert torch.equal(resumed.net.state_dict()[key], value), key
+    assert torch.equal(objective_c.generator.get_state(), objective_a.generator.get_state())
+
+
+def test_a_stochastic_objective_refuses_a_resume_with_another_spec():
+    first = _line().train(_params(_TICKS, 1, seed=4), objective=_Collocation(n=8))
+    with pytest.raises(ComponentRestoreError, match=r"the checkpoint's collocation objective \{'n': 8\} does not "):
+        _line().train(_params(_TICKS, 1, resume_from_run_id=first.id), objective=_Collocation(n=16))
+
+
+def test_a_stochastic_objective_needs_an_id_a_dict_spec_and_a_valid_seed():
+    class Nameless(StochasticObjective):
+        def spec(self):
+            return {}
+
+    class ListSpec(_Collocation):
+        def spec(self):
+            return [self.n]
+
+    class NoSpec(StochasticObjective):
+        component_id = "test.no_spec"
+
+    with pytest.raises(TypeError, match="Nameless must set the class attribute component_id"):
+        Nameless()
+    with pytest.raises(ValueError, match=r"_Collocation requires seed >= 0 and <= 18446744073709551615"):
+        _Collocation(seed=-1)
+    with pytest.raises(TypeError, match=r"ListSpec.spec\(\) must return a dict, got list"):
+        _line().train(_params(_TICKS, 1), objective=ListSpec())
+    with pytest.raises(NotImplementedError, match=r"NoSpec must define spec\(\) -> dict"):
+        NoSpec().check_run(_line(), optimizers={}, callbacks=[])
+
+
+def test_the_objective_context_names_the_models_device():
+    model = _line()
+    ctx = ObjectiveContext(model=model, batch=None, epoch_idx=0, batch_idx=0)
+    assert ctx.device == model.device == torch.device("cpu")

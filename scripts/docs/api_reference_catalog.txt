@@ -98,6 +98,12 @@ Generated from runtime signatures and source docstrings as portable Markdown so 
 
 @api nnx.components.ResumeStatus
 
+@api nnx.reference_models members=
+
+@api nnx.reference_models.freeze_reference
+
+@api nnx.reference_models.FrozenModel
+
 ### 2.8. Named metrics and monitors (`nnx.monitors`)
 
 @api nnx.monitors.MetricSpec
@@ -129,6 +135,8 @@ Generated from runtime signatures and source docstrings as portable Markdown so 
 @api nnx.objectives.ObjectiveResult
 
 @api nnx.objectives.Objective
+
+@api nnx.objectives.StochasticObjective
 
 @api nnx.objectives.SupervisedObjective
 
@@ -462,6 +470,16 @@ Through Optuna (extra `optuna`); see Concepts §29.
 
 @api nnx.calibration.CalibrationMismatchError
 
+@api nnx.calibration.fit_vector_scaling
+
+@api nnx.calibration.fit_matrix_scaling
+
+@api nnx.calibration.ScalingFit
+
+@api nnx.calibration.ScalingCalibrator
+
+@api nnx.calibration.adaptive_ece
+
 ### 2.21. Abstention and risk-coverage (`nnx.abstention`)
 
 @api nnx.abstention.AbstentionPolicy
@@ -563,6 +581,8 @@ Through Optuna (extra `optuna`); see Concepts §29.
 @api nnx.transforms.lora
 
 @api nnx.transforms.low_rank
+
+@api nnx.transforms.prune_mask
 
 @api nnx.transforms.check_optimizer
 
@@ -694,6 +714,32 @@ Through Optuna (extra `optuna`); see Concepts §29.
 
 @api nnx.link_tasks.LinkTaskError
 
+### 2.32. Split-conformal prediction sets (`nnx.conformal`)
+
+@api nnx.conformal.fit_conformal_sets
+
+@api nnx.conformal.ConformalSets
+
+@api nnx.conformal.PredictionSets
+
+@api nnx.conformal.conformal_rank
+
+@api nnx.conformal.ConformalError
+
+@api nnx.conformal.ConformalMismatchError
+
+### 2.33. Command line (`nnx.cli`)
+
+@api nnx.cli members=
+
+@api nnx.cli.main
+
+@api nnx.cli.load_config
+
+@api nnx.cli.build_plan
+
+@api nnx.cli.ConfigError
+
 ## 3. Params
 
 ### 3.1. Params classes
@@ -772,6 +818,8 @@ Through Optuna (extra `optuna`); see Concepts §29.
 
 @api nnx.nn.net.transformer_nn.TransformerNN
 
+@api nnx.nn.net.transformer_layers.StaticKVCache
+
 @api nnx.nn.net.vit_nn.ViTNN
 
 @api nnx.nn.net.vit_nn.ViTBlock
@@ -791,6 +839,8 @@ Through Optuna (extra `optuna`); see Concepts §29.
 @api nnx.nn.dataset.nn_tabular_dataset.NNTabularDataset
 
 @api nnx.nn.dataset.nn_preference_dataset.NNPreferenceDataset
+
+@api nnx.nn.dataset.nn_preference_dataset.NNUnpairedPreferenceDataset
 
 ## 6. Enums
 
@@ -826,6 +876,18 @@ Through Optuna (extra `optuna`); see Concepts §29.
 
 @api nnx.nn.callbacks.WandbCallback
 
+@api nnx.nn.callbacks.Logger
+
+@api nnx.loggers.CSVLogger
+
+@api nnx.loggers.MLflowLogger
+
+@api nnx.ema.EMACallback
+
+@api nnx.ema.EMATeacher
+
+@api nnx.ema.MomentumSchedule
+
 ## 8. Fine-tuning (`nnx.finetune`)
 
 ### 8.1. Freezing and transfer learning
@@ -857,6 +919,10 @@ LoRA + DoRA + IA3 + Prefix-Tuning + Prompt-Tuning + Adapters. The `apply_*_to` h
 @api nnx.peft.lora.save_lora_weights
 
 @api nnx.peft.lora.load_lora_weights
+
+@api nnx.peft.lora.merge_lora
+@api nnx.peft.lora.unmerge_lora
+@api nnx.peft.lora.disable_adapters
 
 ### 9.2. DoRA
 
@@ -902,6 +968,14 @@ LoRA + DoRA + IA3 + Prefix-Tuning + Prompt-Tuning + Adapters. The `apply_*_to` h
 
 @api nnx.prune.semi_structured.semi_structured_24
 
+@api nnx.prune.masked.MaskedLinear
+
+@api nnx.prune.masked.keep_masks
+
+@api nnx.prune.masked.bake_masks
+
+@api nnx.prune.methods.prune
+
 ## 11. Model surgery (`nnx.surgery`)
 
 ### 11.1. Surgery primitives
@@ -930,6 +1004,14 @@ PTQ INT8 weight-only + QAT 8da4w via [`torchao`](https://github.com/pytorch/ao) 
 
 @api nnx.quantize.qat.QATLifecycleCallback
 
+### 12.2. Calibration capture (`nnx.capture`)
+
+Inputs and their streaming statistics for every matched `nn.Linear`, over calibration batches: the data GPTQ, SparseGPT and Wanda start from.
+
+@api nnx.capture.capture
+
+@api nnx.capture.InputStats
+
 ## 13. Diffusion (`nnx.diffusion`)
 
 ### 13.1. Schedules and samplers
@@ -950,7 +1032,17 @@ PTQ INT8 weight-only + QAT 8da4w via [`torchao`](https://github.com/pytorch/ao) 
 
 @api nnx.diffusion.objective.DiffusionObjective
 
+@api nnx.diffusion.flow members=
+
+@api nnx.diffusion.flow.flow_matching_objective
+
+@api nnx.diffusion.flow.FlowMatchingObjective
+
+@api nnx.diffusion.flow.TimeSampler
+
 @api nnx.diffusion.sampling.sample
+
+@api nnx.diffusion.sampling.ode_sample
 
 ## 14. Training paradigms (`nnx.paradigms`)
 
@@ -994,6 +1086,16 @@ Each factory returns a `TrainStepFn` for the `train_step_fn=` hook on `NNModel.t
 
 @api nnx.paradigms.contrastive.nt_xent_loss
 
+@api nnx.paradigms.siglip members=
+
+@api nnx.paradigms.siglip.sigmoid_contrastive_loss
+
+@api nnx.paradigms.siglip.siglip_objective
+
+@api nnx.paradigms.siglip.SigLIPObjective
+
+@api nnx.paradigms.siglip.LogitScaleBias
+
 ### 14.3. Augmentation
 
 @api nnx.paradigms.augmentation.mixup_train_step_factory
@@ -1028,11 +1130,61 @@ Walkthrough at [I-JEPA](jepa.md). The `ViTNN` encoder is documented in §4.
 
 @api nnx.paradigms.jepa.random_block_mask
 
+@api nnx.paradigms.lejepa members=
+
+@api nnx.paradigms.lejepa.lejepa_objective
+
+@api nnx.paradigms.lejepa.LeJEPAObjective
+
+@api nnx.paradigms.lejepa.SIGReg
+
 ### 14.6. DPO
 
 Walkthrough at [DPO](dpo.md).
 
 @api nnx.paradigms.dpo.dpo_train_step_factory
+
+@api nnx.paradigms.dpo.response_logprobs
+
+@api nnx.paradigms.dpo_objective members=
+
+@api nnx.paradigms.dpo_objective.dpo_objective
+
+@api nnx.paradigms.dpo_objective.DPOObjective
+
+@api nnx.paradigms.kto_objective members=
+
+@api nnx.paradigms.kto_objective.kto_objective
+
+@api nnx.paradigms.kto_objective.KTOObjective
+
+### 14.7. On-policy RL (GRPO family)
+
+Walkthrough at [Language modeling §8](lm.md#8-on-policy-rl-grpo-and-its-variants).
+
+@api nnx.paradigms.rl members=
+
+@api nnx.paradigms.rl.grpo_objective
+
+@api nnx.paradigms.rl.GRPOObjective
+
+@api nnx.paradigms.rl.group_advantages
+
+@api nnx.paradigms.rl.grpo_token_loss
+
+@api nnx.paradigms.rl.grpo_loss_term
+
+### 14.8. On-policy distillation
+
+Walkthrough at [Language modeling §9](lm.md#9-on-policy-distillation).
+
+@api nnx.paradigms.onpolicy_distillation members=
+
+@api nnx.paradigms.onpolicy_distillation.onpolicy_distill_objective
+
+@api nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective
+
+@api nnx.paradigms.onpolicy_distillation.generalized_jsd
 
 ## 15. Embeddings (`nnx.embeddings`)
 
@@ -1060,7 +1212,7 @@ End-to-end walkthrough at [Embeddings](embeddings.md). Opt-in via `pip install "
 
 Walkthrough and stock-runtime limitations at [Experimental GGUF export](gguf.md). Opt-in via `pip install "thekaveh-nnx[gguf-write]"`.
 
-@api nnx.interop.gguf members=SUPPORTED_QUANTIZATIONS
+@api nnx.interop.gguf members=SUPPORTED_QUANTIZATIONS,SUPPORTED_ARCHITECTURES
 
 @api nnx.interop.gguf.writer.write_gguf
 
@@ -1068,9 +1220,11 @@ Walkthrough and stock-runtime limitations at [Experimental GGUF export](gguf.md)
 
 @api nnx.interop.ollama.export_ollama_modelfile
 
+@api nnx.interop.hf_llama.write_hf_llama
+
 ### 16.2. ONNX export conformance (`nnx.export_conformance`)
 
-Executable profiles that separate structural validity from numerical parity: `FeedFwdNN` 4-8-2 FP32 under both exporters, run in ONNX Runtime on CPU, with every stage's outcome and the evidence recorded. Walkthrough, failure classes and exit codes at [Export conformance](export-conformance.md). Opt-in via `pip install "thekaveh-nnx[onnx-runtime,onnx-dynamo]"`; `python scripts/check_export_conformance.py --output conformance.json` runs both profiles.
+Executable profiles that separate structural validity from numerical parity: a 4-8-2 `FeedFwdNN` and small `TransformerNN` and `ConvNN` configurations, FP32, under both exporters, run in ONNX Runtime on CPU, with every stage's outcome and the evidence recorded. Walkthrough, failure classes and exit codes at [Export conformance](export-conformance.md). Opt-in via `pip install "thekaveh-nnx[onnx-runtime,onnx-dynamo]"`; `python scripts/check_export_conformance.py --output conformance.json` runs every profile.
 
 @api nnx.export_conformance members=
 
@@ -1096,11 +1250,21 @@ Executable profiles that separate structural validity from numerical parity: `Fe
 
 @api nnx.export_conformance.ConformanceError
 
+### 16.3. Hugging Face datasets with a recorded identity (`from_hf_dataset`)
+
+Builds an `NNTabularDataset` from one split of a Hub dataset and records its repository, commit, config, split and a SHA-256 digest of the columns read, for `ExperimentManifest(data=...)`. Opt-in via `pip install "thekaveh-nnx[datasets]"`.
+
+@api nnx.interop.hf_datasets.from_hf_dataset
+
+@api nnx.interop.hf_datasets.HFDataset
+
+@api nnx.interop.hf_datasets.HFDatasetIdentity
+
 ## 17. HuggingFace Hub + safetensors
 
 Opt-in via `pip install "thekaveh-nnx[hub]"`. Two integration surfaces:
 
-- **safetensors checkpoints** — `NNCheckpoint.to_file(..., format="safetensors")` writes the safetensors format alongside the default pickle path, and `NNCheckpoint.from_file(path)` reads either (detected from the file; see §3 `NNCheckpoint`). Loadable by outside-Python tools (ComfyUI, vLLM, AutoGPTQ).
+- **safetensors checkpoints** — `NNCheckpoint.to_file(..., format="safetensors")` writes the safetensors format alongside the default pickle path, and `NNCheckpoint.from_file(path)` reads either (detected from the file; see §3 `NNCheckpoint`). Any safetensors reader opens it, including outside Python; loading it as a model in vLLM or `transformers` is not supported today.
 - **Hub publish / load** — `NNModel` mixes in `huggingface_hub.PyTorchModelHubMixin`, so `save_pretrained(local_dir)`, `push_to_hub(repo_id)`, and `NNModel.from_pretrained(repo_id)` work directly on a trained model. The mixin methods are inherited and live on `NNModel` itself. The NNx keywords of `from_pretrained` (`precision=`, `exclude_submodules=`, `map_location=`, `strict=`) are documented in [Hub](hub.md).
 
 Walkthrough at [HuggingFace Hub](hub.md).
@@ -1112,6 +1276,8 @@ Walkthrough at [HuggingFace Hub](hub.md).
 `LogitsProcessor` chain for autoregressive sampling. Used by `GenerativeNNModel.generate()` (§2.2). Pure-torch — no optional deps.
 
 @api nnx.generation.LogitsProcessor
+
+@api nnx.generation.TokenHistory
 
 @api nnx.generation.logits_chain members=
 
@@ -1146,6 +1312,10 @@ Walkthrough at [HuggingFace Hub](hub.md).
 @api nnx.generation.apply_chain
 
 @api nnx.generation.sample_next_token
+
+@api nnx.generation.sample_next_tokens
+
+@api nnx.generation.SampleBatch
 
 ## 19. Visualization
 

@@ -91,6 +91,17 @@ def test_prompt_tuner_save_load_round_trip(tmp_path):
     assert torch.equal(tuner_a.soft_prompt.detach(), tuner_b.soft_prompt.detach())
 
 
+def test_load_prompt_weights_refuses_a_wrong_shape_before_loading(tmp_path):
+    set_seed(0)
+    path = tmp_path / "prompt.pt"
+    save_prompt_weights(PromptTuner(_tiny_transformer(), n_prompt_tokens=8), path)
+    tuner = PromptTuner(_tiny_transformer(), n_prompt_tokens=4)
+    before = tuner.soft_prompt.detach().clone()
+    with pytest.raises(RuntimeError, match=r"load_prompt_weights: size mismatch, nothing was loaded: soft_prompt"):
+        load_prompt_weights(tuner, path)
+    assert torch.equal(tuner.soft_prompt, before)
+
+
 def test_prompt_tuner_validates_n_prompt_tokens():
     """n_prompt_tokens <= 0 must raise — a zero-token soft prompt is
     a no-op."""

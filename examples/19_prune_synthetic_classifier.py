@@ -6,22 +6,21 @@ Pipeline:
      (no real MNIST download; keeps the example CPU-runnable + offline).
   2. Train for five epochs.
   3. Snapshot the FP32 val accuracy.
-  4. Apply `nnx.prune.magnitude_prune(net, sparsity=0.5)`. With
-     `bake=True` (default), the state_dict keys stay identical to the
-     pre-prune network — the checkpoint loads back into stock code
-     under `strict=True`.
+  4. Apply `nnx.prune.magnitude_prune(model, sparsity=0.5, keep_mask=True)`.
+     The zeros are baked into each weight, and each pruned Linear becomes
+     a `MaskedLinear` whose fixed mask keeps them, recorded on the model
+     so `NNModel.train` accepts it and checkpoints rebuild it.
   5. Compare:
      - Sparsity (% of weight entries set to zero).
      - Validation accuracy before vs. after.
-  6. Briefly fine-tune, then RE-prune to 50% and report the accuracy
-     of the network that actually ships sparse. With `bake=True` the
-     mask is dropped, so plain fine-tuning regrows the zeroed weights —
-     an iterative prune→tune schedule would use `bake=False` masks.
+  6. Briefly fine-tune: the masks keep the network 50% sparse, so the
+     fine-tuned accuracy is the accuracy that ships. `bake_masks` then
+     folds the masks back into plain Linears for export.
 
 Magnitude pruning sets the smallest-magnitude weight entries to zero
 based on their L1 norm. At 50% sparsity this small classifier loses a
-few points of accuracy; the tune→re-prune step recovers part of the drop
-while keeping the final network genuinely 50% sparse.
+few points of accuracy; the fine-tune recovers part of the drop while
+the network stays 50% sparse.
 
 Run:
     pip install thekaveh-nnx
@@ -47,7 +46,7 @@ from nnx import (
     Optims,
     set_seed,
 )
-from nnx.prune import magnitude_prune
+from nnx.prune import bake_masks, magnitude_prune
 
 
 def _make_data(n_samples: int = 1024, n_features: int = 16) -> tuple[DataLoader, DataLoader]:
@@ -118,7 +117,7 @@ def main() -> None:
     print(f"FP32 val accuracy: {fp32_acc:.3f}; sparsity: {_sparsity(model.net):.1%}")
 
     print("─── Phase 2: magnitude prune at 50% sparsity ───")
-    n_pruned = magnitude_prune(model.net, sparsity=0.5)
+    n_pruned = magnitude_prune(model, sparsity=0.5, keep_mask=True)
     print(f"Layers pruned: {n_pruned}")
     print(f"Sparsity after prune: {_sparsity(model.net):.1%}")
 
@@ -155,21 +154,10 @@ def main() -> None:
     final_run = model.train(params=finetune_params)
     final_val_idps = [idp for idp in final_run.idps if idp.val_edp is not None]
     print(f"Fine-tuned val accuracy: {1.0 - final_val_idps[-1].val_edp.error:.3f}")
-    # With bake=True the mask is gone, so fine-tuning regrows the
-    # zeroed weights (sparsity drifts back toward dense). Re-prune to
-    # the target sparsity and report the accuracy that actually ships
-    # — an iterative prune→tune→prune schedule would use bake=False.
-    print(f"Sparsity after fine-tune (regrown): {_sparsity(model.net):.1%}")
-    magnitude_prune(model.net, sparsity=0.5)
-    model.net.eval()
-    correct, total = 0, 0
-    with torch.no_grad():
-        for X, y in val_loader:
-            preds = model.net(X).argmax(dim=1)
-            correct += (preds == y).sum().item()
-            total += y.numel()
-    print(f"Re-pruned val accuracy: {correct / total:.3f}")
-    print(f"Final sparsity: {_sparsity(model.net):.1%}")
+    # The masks kept the pruned entries at zero through the fine-tune.
+    print(f"Sparsity after fine-tune (masks kept): {_sparsity(model.net):.1%}")
+    # Fold the masks into plain Linears for an exporter that reads them.
+    print(f"Layers baked: {bake_masks(model)}; final sparsity: {_sparsity(model.net):.1%}")
 
 
 if __name__ == "__main__":

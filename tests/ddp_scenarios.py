@@ -16,7 +16,9 @@ from __future__ import annotations
 import atexit
 import faulthandler
 import gc
+import io
 import os
+import pickle
 import sys
 import traceback
 import weakref
@@ -503,6 +505,55 @@ def collective_fit(task: bool, accumulate: int) -> tuple[NNModel, NNTrainParams]
     return m, params(loader, accumulate=accumulate, n_epochs=1, data_id=f"collectives-{task}-{accumulate}")
 
 
+class GatheredTensors:
+    """Records, for each ``all_gather_object`` the default training step makes
+    (entered like ``CountedCollectives``), whether the object it gathers holds
+    a ``torch.Tensor`` as pickled (FEAT-206)."""
+
+    def __enter__(self) -> GatheredTensors:
+        self.holds: list[bool] = []
+        self._original = torch.distributed.all_gather_object
+        torch.distributed.all_gather_object = self._counted
+        return self
+
+    def _counted(self, object_list, obj, *args, **kwargs):
+        frame = sys._getframe(1)
+        while frame is not None and frame.f_code.co_name != "default_train_step":
+            frame = frame.f_back
+        if frame is not None:
+            self.holds.append(_holds_tensor(obj))
+        return self._original(object_list, obj, *args, **kwargs)
+
+    def __exit__(self, *exc) -> None:
+        torch.distributed.all_gather_object = self._original
+
+
+def _holds_tensor(value: object) -> bool:
+    """Whether pickling ``value``, as ``all_gather_object`` does, meets a torch.Tensor."""
+    found = False
+
+    class Probe(pickle.Pickler):
+        def persistent_id(self, obj):
+            nonlocal found
+            found = found or isinstance(obj, torch.Tensor)
+            return None  # pickled as usual; only looked at
+
+    Probe(io.BytesIO()).dump(value)
+    return found
+
+
+def _no_counts(model, adapter, ctx) -> bool:
+    """``_counted_records`` refusing every step: the outputs gather (FEAT-206)."""
+    return False
+
+
+def _step_records(run) -> dict[str, list]:
+    """Each training step's record fields, in step order (FEAT-206)."""
+    edps = [idp.train_edp for idp in run.idps]
+    fields = ("loss", "accuracy", "f1", "recall", "precision", "error")
+    return {field: [getattr(edp, field) for edp in edps] for field in fields}
+
+
 def verdict_rows(nan: tuple[int, ...] = (), unscorable: tuple[int, ...] = ()) -> torch.utils.data.Dataset:
     """Four regression rows with class-valued targets: unshuffled batches of
     2 give rank 0 rows 0 and 2, rank 1 rows 1 and 3. ``nan`` rows hold NaN
@@ -544,6 +595,66 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
         out["state"] = {k: v.clone() for k, v in m.net.state_dict().items()}
         out["validation_ids"] = validation.ids()
         out["last_keys"] = sorted(NNCheckpoint.load(run.id, Checkpoints.LAST).net_state)
+    elif name in ("update_hooks", "update_hooks_raises"):
+        # FEAT-153: every rank hears each committed update, in order; with the
+        # raising variant, rank 0's error in the hook reaches every rank.
+        seen: list[tuple[int, int]] = []
+
+        class Counting(Callback):
+            distributed = "all"  # rank behaviour under DDP (FEAT-030)
+
+            def on_optimizer_update(self, ctx, event) -> None:
+                seen.append((event.update_idx, event.microbatches))
+
+        class RefusesOnRankZero(Callback):
+            distributed = "all"  # rank behaviour under DDP (FEAT-030)
+
+            def on_optimizer_update(self, ctx, event) -> None:
+                if rank == 0 and event.update_idx == 2:
+                    raise RuntimeError("rank 0 refuses update 2")  # recorded for the test
+
+        callbacks = [Counting()] + ([RefusesOnRankZero()] if name == "update_hooks_raises" else [])
+        m = model()
+        try:
+            run = m.train(
+                params=params(nnx_dist.train_loader(train_set(), batch_size=2, seed=3)),
+                distributed=nnx_dist.DDP(),
+                callbacks=callbacks,
+            )
+            out.update(summary(run))
+        except RuntimeError as error:  # recorded for the test
+            out["error"] = str(error)
+        out["updates"] = seen
+    elif name in ("batch_end", "batch_end_raises"):
+        # FEAT-154: every rank hears each batch's record, identical on every rank; with the
+        # raising variant, the writer's error in the hook reaches every rank.
+        batches: list[tuple[int, int, float]] = []
+
+        class Recording(Callback):
+            distributed = "all"  # rank behaviour under DDP (FEAT-030)
+
+            def on_batch_end(self, ctx, batch_idx, record) -> None:
+                batches.append((ctx.epoch, batch_idx, record.loss))
+
+        class RefusesAtBatchTwo(Callback):
+            distributed = "writer"  # rank behaviour under DDP (FEAT-030)
+
+            def on_batch_end(self, ctx, batch_idx, record) -> None:
+                if batch_idx == 2:
+                    raise RuntimeError("writer refuses batch 2")  # recorded for the test
+
+        callbacks = [Recording()] + ([RefusesAtBatchTwo()] if name == "batch_end_raises" else [])
+        m = model()
+        try:
+            run = m.train(
+                params=params(nnx_dist.train_loader(train_set(), batch_size=2, seed=3)),
+                distributed=nnx_dist.DDP(),
+                callbacks=callbacks,
+            )
+            out.update(summary(run))
+        except RuntimeError as error:  # recorded for the test
+            out["error"] = str(error)
+        out["batches"] = batches
     elif name == "local_equivalent":
         # world 1 under torchrun vs. the local path on the same partition
         m = model()
@@ -564,7 +675,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
                 distributed=nnx_dist.DDP(),
             )
             out["error"] = None
-        except BaseException as error:  # noqa: BLE001 - recorded for the test
+        except BaseException as error:  # recorded for the test
             out["error"] = type(error).__name__
             out["message"] = str(error)
         # #478: the failed fit's DDP wrapper is dropped on every rank, even the
@@ -607,7 +718,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
             case: dict = {"error": None}
             try:
                 fit(kwargs.pop("salt"), **kwargs)
-            except BaseException as error:  # noqa: BLE001 - recorded for the test
+            except BaseException as error:  # recorded for the test
                 case["error"] = f"{type(error).__name__}: {error}"
                 case["live_ddp"] = _live_ddp()
                 case["net_forward_locals"] = _net_forward_locals(error)
@@ -635,7 +746,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
                 distributed=nnx_dist.DDP(),
             )
             out["error"] = None
-        except BaseException as error:  # noqa: BLE001 - recorded for the test
+        except BaseException as error:  # recorded for the test
             out["error"] = type(error).__name__
             out["message"] = str(error)
     elif name == "unscorable_validation":
@@ -714,7 +825,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
                     **options.get("train_kwargs", {}),
                 )
                 out["errors"][label] = None
-            except BaseException as error:  # noqa: BLE001
+            except BaseException as error:
                 out["errors"][label] = f"{type(error).__name__}: {error}"
         out["runs_after_preflight"] = (
             sorted(n for n in os.listdir("runs") if not n.startswith(".")) if os.path.isdir("runs") else []
@@ -736,7 +847,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
             try:
                 nnx_dist.shutdown(timeout_seconds=3)
                 out["error"] = None
-            except BaseException as error:  # noqa: BLE001 - recorded for the test
+            except BaseException as error:  # recorded for the test
                 out["error"] = f"{type(error).__name__}: {error}"
             out["seconds"] = time.monotonic() - start
             out["initialized_after"] = torch.distributed.is_initialized()
@@ -756,7 +867,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
             try:
                 nnx_dist.shutdown(timeout_seconds=3)
                 out["error"] = None
-            except BaseException as error:  # noqa: BLE001 - recorded for the test
+            except BaseException as error:  # recorded for the test
                 out["error"] = f"{type(error).__name__}: {error}"
             out["seconds"] = time.monotonic() - start
             out["initialized_after"] = torch.distributed.is_initialized()
@@ -774,7 +885,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
         try:
             model().train(params=params(nnx_dist.train_loader(data, batch_size=2, seed=3)), distributed=nnx_dist.DDP())
             out["error"] = None
-        except BaseException as error:  # noqa: BLE001 - recorded for the test
+        except BaseException as error:  # recorded for the test
             out["error"] = f"{type(error).__name__}: {error}"
         out["teardown_done"] = True  # the group is left for process exit
 
@@ -816,7 +927,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
         try:
             out["fit_run"] = plan.fit().run.id
             out["errors"]["fit"] = None
-        except BaseException as error:  # noqa: BLE001
+        except BaseException as error:
             out["errors"]["fit"] = f"{type(error).__name__}: {error}"
         try:
             result = search(
@@ -830,7 +941,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
             )
             out["search_states"] = [outcome.state for outcome in result.outcomes]
             out["errors"]["search"] = None
-        except BaseException as error:  # noqa: BLE001
+        except BaseException as error:
             out["errors"]["search"] = f"{type(error).__name__}: {error}"
         try:
             from nnx import NNParamGroupSpec, Optims
@@ -847,7 +958,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
             )
             out["trainer_run"] = Trainer(model()).train(trainer_params, objective=supervised_objective()).id
             out["errors"]["trainer"] = None
-        except BaseException as error:  # noqa: BLE001
+        except BaseException as error:
             out["errors"]["trainer"] = f"{type(error).__name__}: {error}"
         try:
             plain = model().train(
@@ -855,7 +966,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
             )
             out["plain_run"] = plain.id
             out["errors"]["plain"] = None
-        except BaseException as error:  # noqa: BLE001
+        except BaseException as error:
             out["errors"]["plain"] = f"{type(error).__name__}: {error}"
         out["factory_calls"] = len(built)
         out["study_written"] = os.path.exists("study.db")
@@ -878,7 +989,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
                 distributed=nnx_dist.DDP(),
             )
             out["error"] = None
-        except BaseException as error:  # noqa: BLE001
+        except BaseException as error:
             out["error"] = type(error).__name__
             out["message"] = str(error)
     elif name == "sum_masked_windows":
@@ -918,7 +1029,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
                 distributed=nnx_dist.DDP(),
             )
             out["error"] = None
-        except BaseException as error:  # noqa: BLE001
+        except BaseException as error:
             out["error"] = f"{type(error).__name__}: {error}"
         out["seconds"] = time.monotonic() - started
     elif name == "writer_hooks_fail":
@@ -941,7 +1052,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
                     provenance=ExperimentManifest(config={"case": hook}) if hook == "attempt" else None,
                     distributed=nnx_dist.DDP(),
                 )
-            except BaseException as error:  # noqa: BLE001 - recorded for the test
+            except BaseException as error:  # recorded for the test
                 case["error"] = f"{type(error).__name__}: {error}"
             finally:
                 undo()
@@ -963,7 +1074,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
             )
             out.update(summary(run))
             out["error"] = None
-        except BaseException as error:  # noqa: BLE001 - recorded for the test
+        except BaseException as error:  # recorded for the test
             out["error"] = f"{type(error).__name__}: {error}"
         out["seconds"] = time.monotonic() - started
         out["shutdown"] = _leave_together()
@@ -976,7 +1087,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
         try:
             model().train(params=params(loader), distributed=nnx_dist.DDP())
             out["error"] = None
-        except BaseException as error:  # noqa: BLE001
+        except BaseException as error:
             out["error"] = type(error).__name__
             out["message"] = str(error)
     elif name == "largest_seed":
@@ -985,7 +1096,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
         try:
             nnx_dist.train_loader(train_set(), batch_size=2, seed=2**64)
             out["too_large"] = None
-        except Exception as error:  # noqa: BLE001 - recorded for the test
+        except Exception as error:  # recorded for the test
             out["too_large"] = f"{type(error).__name__}: {error}"
         out["runs_after_refusal"] = (
             sorted(n for n in os.listdir("runs") if not n.startswith(".")) if os.path.isdir("runs") else []
@@ -1190,7 +1301,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
                     ),
                     distributed=nnx_dist.DDP(),
                 )
-            except BaseException as error:  # noqa: BLE001
+            except BaseException as error:
                 out["error"] = f"{type(error).__name__}: {error}"
                 out["unchanged"] = all(torch.equal(before[k], v) for k, v in m.net.state_dict().items())
                 out["rng_unchanged"] = torch.equal(rng_before, torch.get_rng_state())
@@ -1268,7 +1379,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
                 distributed=nnx_dist.DDP(),
             )
             out["error"] = None
-        except BaseException as error:  # noqa: BLE001
+        except BaseException as error:
             out["error"] = f"{type(error).__name__}: {error}"
         out["seconds"] = time.monotonic() - started
         out["unchanged"] = all(torch.equal(before[k], v) for k, v in m.net.state_dict().items())
@@ -1309,6 +1420,27 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
                 "scales": scales,
                 "state": {k: v.clone() for k, v in m.net.state_dict().items()},
             }
+    elif name == "counted_records":
+        # FEAT-206: the counted records gather against the outputs gather it
+        # replaces (forced by a _counted_records that refuses every step): each
+        # run's per-step records, and whether each gathered object holds a tensor.
+        import nnx.nn.nn_model as nn_model_module
+
+        out["cases"] = {}
+        shipped = nn_model_module._counted_records
+        for label, (task, accumulate) in COLLECTIVE_FITS.items():
+            case: dict = {}
+            for variant in ("counted", "forced"):
+                m, fit_params = collective_fit(task, accumulate)
+                fit_params = replace(fit_params, data_id=f"counted-records-{variant}-{label}")
+                nn_model_module._counted_records = shipped if variant == "counted" else _no_counts
+                try:
+                    with GatheredTensors() as gathered:
+                        run = m.train(params=fit_params, distributed=nnx_dist.DDP())
+                finally:
+                    nn_model_module._counted_records = shipped
+                case[variant] = {"records": _step_records(run), "holds_tensor": gathered.holds}
+            out["cases"][label] = case
     elif name == "verdict_order":
         # #576: the step agreements on a non-finite loss and an unscorable
         # target, each rank's error type and message.
@@ -1333,7 +1465,7 @@ def scenario(name: str, rank: int, world_size: int) -> dict:
                     distributed=nnx_dist.DDP(),
                 )
                 out["cases"][label] = None
-            except BaseException as error:  # noqa: BLE001 - recorded for the test
+            except BaseException as error:  # recorded for the test
                 out["cases"][label] = (type(error).__name__, str(error))
     elif name == "parked":
         # #478: rank 1 parks while rank 0 waits at a barrier, so the scenario

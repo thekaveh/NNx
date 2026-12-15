@@ -1,0 +1,215 @@
+"""FEAT-185: frozen reference models, frozen apart from the policy and
+checkpointed once per run."""
+
+from __future__ import annotations
+
+import copy
+import glob
+import os
+import warnings
+from dataclasses import replace
+
+import pytest
+import torch
+from torch.utils.data import DataLoader, TensorDataset
+
+import nnx
+from nnx import ComponentRegistry, ComponentRestoreError, FrozenModel, NNModel, freeze_reference
+from nnx.nn.enum.activations import Activations
+from nnx.nn.enum.devices import Devices
+from nnx.nn.enum.losses import Losses
+from nnx.nn.enum.nets import Nets
+from nnx.nn.enum.optims import Optims
+from nnx.nn.params.nn_model_params import NNModelParams
+from nnx.nn.params.nn_optim_params import NNOptimParams
+from nnx.nn.params.nn_params import NNParams
+from nnx.nn.params.nn_train_params import NNTrainParams
+
+
+def _model(seed: int = 0) -> NNModel:
+    torch.manual_seed(seed)
+    return NNModel(
+        net_params=NNParams(input_dim=4, output_dim=2, hidden_dims=[8], dropout_prob=0.0, activation=Activations.RELU),
+        params=NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
+    )
+
+
+def _params(n_epochs: int, **changes) -> NNTrainParams:
+    torch.manual_seed(0)
+    loader = DataLoader(TensorDataset(torch.randn(16, 4), torch.randint(0, 2, (16,))), batch_size=8)
+    params = NNTrainParams(
+        n_epochs=n_epochs,
+        train_loader=loader,
+        val_loader=None,
+        optim=NNOptimParams(name=Optims.ADAM, max_lr=1e-2, momentum=(0.9, 0.999), weight_decay=0.0),
+        overwrite_existing=True,
+    )
+    return replace(params, **changes)
+
+
+def _sidecar_components(run_id: str) -> list[dict]:
+    """The component state of every training-state sidecar the run wrote."""
+    found = []
+    for path in glob.glob(os.path.join("runs", run_id, "**", "*.opt.*"), recursive=True):
+        payload = torch.load(path, map_location="cpu", weights_only=True)
+        if isinstance(payload, dict) and isinstance(payload.get("components"), dict):
+            found.append(payload["components"])
+    return found
+
+
+def test_freeze_reference_freezes_and_refuses_a_shared_reference():
+    policy, reference = _model(), _model(1)
+    assert freeze_reference(reference, policy=policy) is reference
+    assert not any(p.requires_grad for p in reference.net.parameters()) and not reference.net.training
+    assert all(p.requires_grad for p in policy.net.parameters())
+
+    module = torch.nn.Linear(2, 2)
+    assert freeze_reference(module) is module and not module.weight.requires_grad
+
+    shared = _model(2)
+    with pytest.raises(
+        ValueError, match=r"the reference model must not be part of model\.net \(it is model\.net itself\)"
+    ):
+        freeze_reference(shared, policy=shared)
+    assert all(p.requires_grad for p in shared.net.parameters())
+    with pytest.raises(TypeError, match="freeze_reference needs model to be an NNModel or a torch.nn.Module, got str"):
+        freeze_reference("ref")  # type: ignore[type-var]
+
+
+def test_frozen_model_refuses_bad_arguments():
+    with pytest.raises(ValueError, match="FrozenModel save must be 'once', 'every' or 'never', got 'always'"):
+        FrozenModel(_model(), save="always")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="slug"):
+        FrozenModel(_model(), name="dpo reference")
+    with pytest.raises(TypeError, match="FrozenModel needs model to be an NNModel or a torch.nn.Module, got NoneType"):
+        FrozenModel(None)  # type: ignore[arg-type]
+
+
+def test_save_once_writes_the_weights_once_and_each_sidecar_only_their_digest(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    reference = freeze_reference(_model(1))
+    frozen = FrozenModel(reference)
+    run = _model().train(params=_params(3), components=[frozen])
+
+    files = glob.glob(os.path.join("runs", run.id, "components", "*.pt"))
+    assert files == [os.path.join("runs", run.id, "components", "reference.pt")]
+    saved = torch.load(files[0], weights_only=True)
+    assert saved["digest"] == frozen.digest()
+    for key, value in reference.net.state_dict().items():
+        assert torch.equal(saved["state_dict"][key], value), key
+    sidecars = _sidecar_components(run.id)
+    assert len(sidecars) >= 3
+    for components in sidecars:
+        assert components["reference"]["state"] == {"digest": frozen.digest(), "save": "once", "run_id": run.id}
+
+
+def test_save_every_keeps_the_weights_in_every_sidecar_and_never_keeps_none(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    every = _model().train(params=_params(2), components=[FrozenModel(_model(1), save="every")])
+    assert all("state_dict" in c["reference"]["state"] for c in _sidecar_components(every.id))
+    never = _model().train(params=_params(2), components=[FrozenModel(_model(1), save="never")])
+    assert all(set(c["reference"]["state"]) == {"digest", "save"} for c in _sidecar_components(never.id))
+    assert not os.path.exists(os.path.join("runs", every.id, "components"))
+    assert not os.path.exists(os.path.join("runs", never.id, "components"))
+
+
+@pytest.mark.parametrize("save", ["once", "every"])
+def test_a_resume_restores_a_changed_reference_from_its_saved_copy(save, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    reference = _model(1)
+    first = _model().train(params=_params(1), components=[FrozenModel(reference, save=save)])
+
+    drifted = _model(7)  # different weights: the resume puts the saved ones back
+    resumed = FrozenModel(drifted, save=save)
+    _model().train(params=_params(2, resume_from_run_id=first.id), components=[resumed])
+    for key, value in reference.net.state_dict().items():
+        assert torch.equal(drifted.net.state_dict()[key], value), key
+    assert resumed.digest() == FrozenModel(reference).digest()
+
+
+def test_a_changed_reference_with_no_saved_copy_is_refused_before_anything_is_restored(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    first = _model().train(params=_params(1), components=[FrozenModel(_model(1), save="never")])
+    with pytest.raises(ComponentRestoreError, match="the reference weights differ from the ones the checkpoint"):
+        _model().train(
+            params=_params(2, resume_from_run_id=first.id), components=[FrozenModel(_model(7), save="never")]
+        )
+    # The same weights resume.
+    _model().train(params=_params(2, resume_from_run_id=first.id), components=[FrozenModel(_model(1), save="never")])
+
+
+def test_a_saved_weights_file_that_is_gone_or_altered_is_reported(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    first = _model().train(params=_params(1), components=[FrozenModel(_model(1))])
+    path = os.path.join("runs", first.id, "components", "reference.pt")
+    payload = torch.load(path, weights_only=True)
+    payload["state_dict"] = {k: v + 1 for k, v in payload["state_dict"].items()}
+    torch.save(payload, path)
+    with pytest.raises(
+        ComponentRestoreError, match=r"its saved weights cannot be read back: .*reference\.pt holds weights"
+    ):
+        _model().train(params=_params(2, resume_from_run_id=first.id), components=[FrozenModel(_model(7))])
+    os.remove(path)
+    with pytest.raises(ComponentRestoreError, match="its saved weights cannot be read back"):
+        _model().train(params=_params(2, resume_from_run_id=first.id), components=[FrozenModel(_model(7))])
+
+
+def test_an_object_registers_its_nested_components():
+    class Owner:  # an objective-like object that is not a component itself
+        def __init__(self, reference):
+            self.reference = FrozenModel(reference, name="owner.reference")
+            self.__nnx_components__ = (self.reference,)
+
+    owner = Owner(_model(1))
+    assert ComponentRegistry.discover(owner).names == ("owner.reference",)
+    assert ComponentRegistry.discover(None, explicit=[owner.reference]).names == ("owner.reference",)
+    assert ComponentRegistry.discover([owner, owner]).names == ("owner.reference",)
+    assert nnx.components.NESTED_COMPONENTS == "__nnx_components__"
+
+
+def test_frozen_model_is_exported():
+    assert nnx.FrozenModel is nnx.reference_models.FrozenModel
+    assert nnx.freeze_reference is nnx.reference_models.freeze_reference
+    assert {"reference_models", "FrozenModel", "freeze_reference"} <= set(nnx.__all__)
+    assert copy.deepcopy(FrozenModel(_model())).name == "reference"
+
+
+def test_an_overwritten_run_gets_its_weights_file_again(tmp_path, monkeypatch):
+    """overwrite_existing removes runs/<id>/; the same FrozenModel writes its file again."""
+    monkeypatch.chdir(tmp_path)
+    frozen = FrozenModel(_model(1))
+    first = _model().train(params=_params(1), components=[frozen])
+    second = _model().train(params=_params(1), components=[frozen])
+    assert first.id == second.id
+    assert os.path.isfile(os.path.join("runs", second.id, "components", "reference.pt"))
+
+
+def test_a_failed_restore_gives_the_reference_its_own_weights_back(tmp_path, monkeypatch):
+    """A component restored after the reference fails to load: the restore
+    rolls back, and the reference gets its pre-call weights back."""
+
+    class Failing:
+        def component_spec(self):
+            return nnx.ComponentSpec("test.failing", version=1)
+
+        def component_state(self):
+            return {"ok": True}
+
+        def load_component_state(self, state, *, version):
+            if self.fail:
+                raise RuntimeError("load failed")
+
+    monkeypatch.chdir(tmp_path)
+    failing = Failing()
+    failing.fail = False
+    first = _model().train(params=_params(1), components=[FrozenModel(_model(1)), failing])
+
+    drifted = _model(7)
+    before = {k: v.clone() for k, v in drifted.net.state_dict().items()}
+    failing.fail = True
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with pytest.raises(RuntimeError, match="load failed"):
+            _model().train(params=_params(2, resume_from_run_id=first.id), components=[FrozenModel(drifted), failing])
+    for key, value in drifted.net.state_dict().items():
+        assert torch.equal(value, before[key]), key

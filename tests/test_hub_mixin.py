@@ -22,6 +22,7 @@ import torch
 pytest.importorskip("huggingface_hub")
 pytest.importorskip("safetensors")
 
+import nnx._atomic_io as atomic_io
 from nnx import (  # noqa: E402
     Activations,
     Devices,
@@ -836,7 +837,6 @@ def test_an_existing_model_card_is_kept(tmp_path):
 def test_hub_weights_are_flushed_before_they_are_renamed_into_place(tmp_path, monkeypatch):
     """The weights partial file is fsynced before its rename, so a power loss cannot leave
     an unflushed weights file under the final name."""
-    import nnx.nn.params.nn_run as nn_run
 
     events: list[object] = []
     real_replace = os.replace
@@ -848,11 +848,15 @@ def test_hub_weights_are_flushed_before_they_are_renamed_into_place(tmp_path, mo
         events.append(("replace", os.path.basename(os.fspath(src))))
         real_replace(src, dst)
 
-    monkeypatch.setattr(nn_run, "_full_fsync", recording_flush, raising=False)
+    monkeypatch.setattr(atomic_io, "full_fsync", recording_flush)
     monkeypatch.setattr(os, "replace", recording_replace)
     _tiny_model().save_pretrained(str(tmp_path))
 
-    weights_renamed = events.index(("replace", "model.safetensors.partial"))
+    weights_renamed = next(
+        index
+        for index, event in enumerate(events)
+        if isinstance(event, tuple) and event[1].startswith(".model.safetensors.") and event[1].endswith(".partial")
+    )
     assert "fsync" in events[:weights_renamed]
 
 
@@ -908,3 +912,31 @@ def test_the_hub_refusal_checks_read_the_state_dict_once(monkeypatch):
     model._refuse_unloadable_hub_artifact("save_pretrained refused before writing anything")
     # One snapshot for the checks, and one inside the topology comparison (_topology_problems).
     assert len(calls) == 2
+
+
+def test_hub_round_trip_keeps_a_bidirectional_transformer(tmp_path):
+    from nnx import NNTransformerParams
+
+    params = NNTransformerParams(
+        input_dim=64,
+        output_dim=64,
+        dropout_prob=0.0,
+        vocab_size=64,
+        n_layers=1,
+        n_heads=2,
+        d_model=16,
+        max_seq_len=16,
+        causal=False,
+    )
+    model = NNModel(
+        net_params=params,
+        params=NNModelParams(net=Nets.TRANSFORMER, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
+    )
+    model.save_pretrained(str(tmp_path))
+    restored = NNModel.from_pretrained(str(tmp_path))
+    assert restored.net_params.causal is False
+    tokens = torch.tensor([[1, 2, 3, 4, 5]])
+    model.net.eval()
+    restored.net.eval()
+    with torch.no_grad():
+        torch.testing.assert_close(restored.net(tokens), model.net(tokens))

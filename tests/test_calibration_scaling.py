@@ -1,0 +1,186 @@
+"""Vector and matrix scaling and adaptive ECE (FEAT-204)."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from nnx.abstention import AbstentionPolicy, select_threshold
+from nnx.calibration import (
+    CalibratedPrediction,
+    CalibrationError,
+    CalibrationFitError,
+    CalibrationMismatchError,
+    ScalingCalibrator,
+    TemperatureCalibrator,
+    adaptive_ece,
+    fit_matrix_scaling,
+    fit_temperature,
+    fit_vector_scaling,
+)
+
+LABELS = ("a", "b", "c", "d", "e", "f")
+SPLITS = {"split_id": "calib", "test_split_id": "test"}
+
+
+def _data(n: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """Under-confident logits with a class bias: the truth is softmax(t); the model reports 0.6 t + bias."""
+    rng = np.random.default_rng(seed)
+    t = rng.normal(scale=2.0, size=(n, len(LABELS)))
+    p = np.exp(t - t.max(axis=1, keepdims=True))
+    p /= p.sum(axis=1, keepdims=True)
+    y = (p.cumsum(axis=1) > rng.random((n, 1))).argmax(axis=1)
+    bias = np.linspace(-1.5, 1.5, len(LABELS))
+    return 0.6 * t + bias, y
+
+
+def _fit(kind, z, y, **kwargs):
+    fit = fit_vector_scaling if kind == "vector" else fit_matrix_scaling
+    return fit(z, y, labels=LABELS, model_id="m", **SPLITS, **kwargs)
+
+
+@pytest.mark.parametrize("kind", ["vector", "matrix"])
+def test_scaling_converges_and_nests_the_simpler_maps(kind):
+    z, y = _data(2000, seed=0)
+    calibrator = _fit(kind, z, y).require()
+    result = calibrator.fit_result
+    assert result["nll_after"] < result["nll_before"]
+    temperature = fit_temperature(z, y, labels=LABELS, model_id="m", **SPLITS).require()
+    # Vector scaling contains every temperature (w = 1/T, b = 0); matrix scaling contains every vector map.
+    assert result["nll_after"] <= temperature.fit_result["nll_after"] + 1e-9
+    if kind == "matrix":
+        vector = _fit("vector", z, y).require()
+        assert result["nll_after"] <= vector.fit_result["nll_after"] + 1e-9
+    assert np.asarray(calibrator.weights).shape == ((6,) if kind == "vector" else (6, 6))
+
+
+@pytest.mark.parametrize("kind", ["vector", "matrix"])
+def test_transform_reports_the_calibrated_argmax(kind):
+    z, y = _data(2000, seed=1)
+    calibrator = _fit(kind, z[:1000], y[:1000]).require()
+    view = calibrator.transform(z[1000:], model_id="m", labels=LABELS, sample_ids=np.arange(1000, 2000))
+    assert isinstance(view, CalibratedPrediction) and view.temperature is None
+    assert np.array_equal(view.decoded, z[1000:].argmax(axis=1))
+    assert np.array_equal(view.calibrated_decoded, view.calibrated_probabilities.argmax(axis=1))
+    assert (view.calibrated_decoded != view.decoded).any()  # the class bias moves some predictions
+    np.testing.assert_allclose(view.calibrated_probabilities.sum(axis=1), 1.0, rtol=0, atol=1e-12)
+    assert adaptive_ece(view.calibrated_probabilities, y[1000:]) < adaptive_ece(view.probabilities, y[1000:])
+
+
+def test_a_temperature_view_keeps_calibrated_decoded_unset():
+    z, y = _data(500, seed=2)
+    view = (
+        fit_temperature(z, y, labels=LABELS, model_id="m", **SPLITS).require().transform(z, model_id="m", labels=LABELS)
+    )
+    assert view.calibrated_decoded is None and isinstance(view.temperature, float)
+
+
+@pytest.mark.parametrize("kind", ["vector", "matrix"])
+def test_the_calibrator_round_trips_exactly(kind, tmp_path):
+    z, y = _data(800, seed=3)
+    calibrator = _fit(kind, z, y, train_split_id="train").require()
+    state = calibrator.state()
+    assert state["format"] == "nnx.calibration/1" and state["kind"] == f"{kind}_scaling"
+    assert state["split"] == {"calibration": "calib", "train": "train", "test": "test", "disjointness": "unverified"}
+    assert state["fit"]["config"]["method"] == f"{kind}_scaling"
+    path = tmp_path / "scaling.json"
+    calibrator.save(path)
+    loaded = ScalingCalibrator.load(path)
+    assert loaded == calibrator and loaded.id == calibrator.id
+    before = calibrator.transform(z, model_id="m", labels=LABELS).calibrated_probabilities
+    after = loaded.transform(z, model_id="m", labels=LABELS).calibrated_probabilities
+    assert np.array_equal(before, after)
+    with pytest.raises(CalibrationError, match="unsupported calibrator kind 'vector_scaling'|'matrix_scaling'"):
+        TemperatureCalibrator.from_state(state)
+    temperature_state = fit_temperature(z, y, labels=LABELS, model_id="m", **SPLITS).require().state()
+    with pytest.raises(CalibrationError, match="unsupported scaling calibrator kind 'temperature'"):
+        ScalingCalibrator.from_state(temperature_state)
+
+
+def test_a_separable_split_fails_without_l2_and_fits_with_it():
+    rng = np.random.default_rng(4)
+    y = rng.integers(0, len(LABELS), size=300)
+    z = rng.normal(size=(300, len(LABELS)))
+    z[np.arange(300), y] += 6.0  # every row's top logit is its target
+    failed = _fit("vector", z, y)
+    assert not failed.ok and "separable" in failed.reason
+    with pytest.raises(
+        CalibrationFitError, match="vector scaling calibration failed: the calibration split is separable"
+    ):
+        failed.require()
+    assert _fit("vector", z, y, l2=1e-2).ok
+
+
+def test_a_fit_that_does_not_converge_fails():
+    z, y = _data(500, seed=5)
+    fit = _fit("matrix", z, y, max_iterations=1)
+    assert not fit.ok and "did not converge" in fit.reason
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"test_split_id": None}, "fit_vector_scaling needs test_split_id"),
+        ({"split_id": "test"}, "split_id"),
+        ({"l2": -1.0}, "l2"),
+        ({"gradient_tolerance": 0.0}, "gradient_tolerance"),
+        ({"max_iterations": 0}, "max_iterations"),
+    ],
+)
+def test_fit_refusals(kwargs, match):
+    z, y = _data(50, seed=6)
+    options = {"labels": LABELS, "model_id": "m", **SPLITS, **kwargs}
+    with pytest.raises(CalibrationError, match=match):
+        fit_vector_scaling(z, y, **options)
+
+
+def test_construction_refuses_malformed_parameters():
+    base = {"labels": ("a", "b"), "model_id": "m", "split_id": "c"}
+    with pytest.raises(CalibrationError, match="scaling kind must be one of"):
+        ScalingCalibrator(kind="diagonal", weights=(1.0, 1.0), bias=(0.0, 0.0), **base)
+    with pytest.raises(CalibrationError, match=r"matrix scaling weights must be finite numbers of shape \(2, 2\)"):
+        ScalingCalibrator(kind="matrix", weights=(1.0, 1.0), bias=(0.0, 0.0), **base)
+    with pytest.raises(CalibrationError, match="scaling bias"):
+        ScalingCalibrator(kind="vector", weights=(1.0, 1.0), bias=(0.0, float("nan")), **base)
+
+
+def test_transform_refuses_another_model_or_class_count():
+    z, y = _data(400, seed=7)
+    calibrator = _fit("vector", z, y).require()
+    with pytest.raises(CalibrationMismatchError, match="model id 'other' differs"):
+        calibrator.transform(z, model_id="other", labels=LABELS)
+    with pytest.raises(CalibrationMismatchError, match="a scaling fitted for one class count"):
+        calibrator.transform(z[:, :5], model_id="m", labels=LABELS[:5])
+
+
+def test_abstention_reads_the_calibrated_argmax_of_a_scaled_view():
+    z, y = _data(2000, seed=8)
+    calibrator = _fit("vector", z[:600], y[:600]).require()
+    tune = calibrator.transform(z[600:1300], model_id="m", labels=LABELS, sample_ids=np.arange(600, 1300))
+    selection = select_threshold(
+        tune,
+        y[600:1300],
+        kind="max_probability",
+        risk_ceiling=0.3,
+        split_id="val",
+        test_split_id="test",
+        input_field="calibrated_probabilities",
+    )
+    policy = selection.require()
+    test = calibrator.transform(z[1300:], model_id="m", labels=LABELS, sample_ids=np.arange(1300, 2000))
+    result = policy.apply(test)
+    assert np.array_equal(result.prediction, test.calibrated_decoded)
+    raw = AbstentionPolicy(kind="max_probability", threshold=0.0, labels=LABELS, model_id="m", tuning_split_id="val")
+    assert np.array_equal(raw.apply(test, input_field="probabilities").prediction, test.decoded)
+
+
+def test_adaptive_ece_uses_equal_mass_bins():
+    p = np.array([[0.9, 0.1], [0.8, 0.2], [0.6, 0.4], [0.3, 0.7]])
+    y = np.array([0, 1, 0, 1])
+    # Sorted by confidence: 0.6 (right), 0.7 (right) | 0.8 (wrong), 0.9 (right).
+    expected = (2 * abs(1.0 - 0.65) + 2 * abs(0.5 - 0.85)) / 4
+    assert adaptive_ece(p, y, n_bins=2) == pytest.approx(expected, rel=0, abs=1e-15)
+    assert adaptive_ece(p, y, n_bins=4) == pytest.approx((0.4 + 0.3 + 0.8 + 0.1) / 4, rel=0, abs=1e-15)
+    assert adaptive_ece(np.zeros((0, 2)), np.zeros(0, dtype=np.int64)) is None
+    with pytest.raises(CalibrationError, match="n_bins"):
+        adaptive_ece(p, y, n_bins=0)

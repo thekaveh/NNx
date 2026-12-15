@@ -184,7 +184,9 @@ def test_build_param_groups_strict_raises_when_nothing_matches():
     misconfiguration is caught at construction, not silently during
     the first .step()."""
     net = _net()
-    with pytest.raises(ValueError, match="strict mode"):
+    with pytest.raises(
+        ValueError, match=r"NNParamGroupSpec\(name_pattern='nonexistent\.\*'\) matches no parameter of the module"
+    ):
         build_param_groups(
             net,
             [NNParamGroupSpec(name_pattern="nonexistent.*", lr=1e-5)],
@@ -440,3 +442,30 @@ def test_numpy_param_group_values_train_save_and_keep_the_plain_run_id(numpy_gro
     assert [d for d in os.listdir("runs") if not d.startswith(".") and d != "best"] == [run.id]
     assert run.id == NNRun(net=net, model=model_params, train=NNTrainParams(n_epochs=3, optim=optim(plain_group))).id
     assert NNRun.load(run.id).id == run.id
+
+
+def test_a_pattern_that_matches_no_parameter_names_the_nearest_ones():
+    for strict in (False, True):
+        with pytest.raises(
+            ValueError, match=r"name_pattern='0\.wieght'\) matches no parameter of the module"
+        ) as refused:
+            build_param_groups(
+                _net(),
+                [NNParamGroupSpec(name_pattern="0.wieght")],
+                default_lr=1e-2,
+                default_weight_decay=0.0,
+                strict=strict,
+            )
+        assert "the nearest parameter names are ['0.weight', '2.weight', '0.bias']" in str(refused.value)
+
+
+def test_a_pattern_whose_parameters_are_all_frozen_is_allowed():
+    net = _net()
+    for name, param in net.named_parameters():
+        if name.startswith("0."):
+            param.requires_grad_(False)
+    spec = NNParamGroupSpec(name_pattern="0.*", lr=1e-5)
+    groups = build_param_groups(net, [spec], default_lr=1e-2, default_weight_decay=0.0)
+    assert [group["lr"] for group in groups] == [1e-2]  # only the default group: the frozen spec made none
+    with pytest.raises(ValueError, match="strict mode"):  # the old refusal is still reachable
+        build_param_groups(net, [spec], default_lr=1e-2, default_weight_decay=0.0, strict=True)

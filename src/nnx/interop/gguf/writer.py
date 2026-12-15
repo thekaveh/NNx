@@ -1,24 +1,27 @@
 """GGUF writer for ``TransformerNN``.
 
 Single public entry point: :func:`write_gguf`. Writes a TransformerNN
-plus its tokenizer to a structurally readable ``.gguf`` tagged with the
-custom ``nnx_transformer`` architecture. Stock llama.cpp-derived
-runtimes do not implement that architecture.
+plus its tokenizer to a ``.gguf`` file tagged with NNx's own
+``nnx_transformer`` architecture (the default, which stock
+llama.cpp-derived runtimes do not implement) or with stock llama.cpp's
+``llama`` architecture (``architecture="llama"``).
 
 Quantization scope:
 
 * **F32 / F16 / BF16** — handled directly here via ``GGUFWriter``.
   The numpy array's dtype determines the on-disk storage; GGUFWriter
   records the matching ``GGMLQuantizationType`` in the tensor header.
-* **Q8_0 and below** (Q4_K_M, Q5_K_M, Q6_K, Q8_0, IQ4_XS, ...) require
+* **Q8_0 / Q4_0** — quantized here with ``gguf.quants.quantize``
+  (pure Python), following llama.cpp's per-tensor rules.
+* **K-quants and the rest** (Q4_K_M, Q5_K_M, Q6_K, IQ4_XS, ...) require
   the C++ ``llama-quantize`` binary because the k-quant codebook
   generation is not implemented in pure Python. We raise a clear
   ImportError pointing at an official llama.cpp source build and the
   two-step shell-out path.
 
 The writer is intentionally narrow: it knows how to emit one specific
-architecture (NNx's decoder-only TransformerNN) under one architecture
-tag (``"nnx_transformer"`` by default, overridable). Extending to
+architecture (NNx's decoder-only TransformerNN) under the
+``nnx_transformer`` or the ``llama`` tag. Extending to
 encoder-decoders or vision models would warrant a separate writer.
 """
 
@@ -27,14 +30,17 @@ from __future__ import annotations
 import json
 import os
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, cast
 
+import numpy as np
 import torch
 from torch import nn
 
+from ... import _atomic_io
 from ..._optional import require
+from ..._warnings import _warn_at_user_frame
 from .tensor_name_map import map_tensors
 
 if TYPE_CHECKING:
@@ -58,20 +64,28 @@ _QUANTIZATIONS: dict[str, tuple[torch.dtype, str]] = {
     "F16": (torch.float16, "MOSTLY_F16"),
     "BF16": (torch.bfloat16, "MOSTLY_BF16"),
 }
-SUPPORTED_QUANTIZATIONS: tuple[str, ...] = tuple(_QUANTIZATIONS)
+# Block quantizations gguf-py writes in pure Python (gguf.quants.quantize), each with its
+# gguf.LlamaFileType member. A block holds 32 consecutive values of a row.
+_BLOCK_QUANTIZATIONS: dict[str, str] = {"Q8_0": "MOSTLY_Q8_0", "Q4_0": "MOSTLY_Q4_0"}
+_BLOCK_SIZE = 32
+SUPPORTED_QUANTIZATIONS: tuple[str, ...] = (*_QUANTIZATIONS, *_BLOCK_QUANTIZATIONS)
+
+
+# ``general.architecture`` values write_gguf writes. ``llama`` is stock llama.cpp's LLM_ARCH_LLAMA, whose
+# LLAMA_ROPE_TYPE_NORM rotates consecutive channel pairs, the layout TransformerNN computes, so the
+# tensors are written unchanged under either label.
+SUPPORTED_ARCHITECTURES: tuple[str, ...] = ("nnx_transformer", "llama")
 
 # Quantizations that exist in the GGUF format but require the C++
 # ``llama-quantize`` post-pass. We list them so the error message can
 # tell the user which one they asked for and point at the install.
 _NEEDS_LLAMA_QUANTIZE: frozenset[str] = frozenset(
     {
-        "Q8_0",
         "Q6_K",
         "Q5_K_M",
         "Q5_K_S",
         "Q4_K_M",
         "Q4_K_S",
-        "Q4_0",
         "Q4_1",
         "Q3_K_M",
         "Q3_K_S",
@@ -111,7 +125,7 @@ def _validate_quantization(quantization: str) -> None:
     if quantization in _NEEDS_LLAMA_QUANTIZE:
         raise ImportError(
             f"Quantization {quantization!r} requires the C++ `llama-quantize` binary "
-            "(NNx's GGUF writer is pure-Python and only supports F32 / F16 / BF16 "
+            "(NNx's GGUF writer is pure-Python and only supports F32 / F16 / BF16 / Q8_0 / Q4_0 "
             "directly). The canonical path is:\n"
             "  1. Build or install the official llama.cpp `llama-quantize` executable\n"
             "  2. Write F16 first with `nnx.interop.gguf.write_gguf(..., quantization='F16')`\n"
@@ -123,7 +137,7 @@ def _validate_quantization(quantization: str) -> None:
         )
     raise ValueError(
         f"Unknown quantization {quantization!r}. Supported pure-Python: "
-        f"{SUPPORTED_QUANTIZATIONS}. Sub-F16 quantizations require the C++ "
+        f"{SUPPORTED_QUANTIZATIONS}. The other llama.cpp quantizations require the C++ "
         f"llama-quantize binary (see error message for `Q4_K_M` for the recipe)."
     )
 
@@ -148,15 +162,24 @@ def write_gguf(
             ``.get_vocab_size()``). Tokens + merges are emitted under
             the GGUF tokenizer keys.
         out_path: Destination ``.gguf`` path.
-        architecture: ``general.architecture`` metadata value. Defaults
-            to ``"nnx_transformer"``. Stock llama.cpp/Ollama do not
-            implement this architecture; the artifact is intended for
-            GGUF inspection or a reader that explicitly supports NNx.
-            Do not relabel it ``"llama"``: NNx uses interleaved RoPE,
-            which is not LLaMA's split-half layout.
-        quantization: One of ``"F32"``, ``"F16"``, ``"BF16"``. Sub-F16
-            quantizations require the C++ ``llama-quantize`` binary —
-            see the ``ImportError`` message for the shell-out recipe.
+        architecture: ``general.architecture`` metadata value, one of
+            :data:`SUPPORTED_ARCHITECTURES`. ``"nnx_transformer"`` (the
+            default) is NNx's own label: stock llama.cpp, Ollama and LM
+            Studio do not implement it. ``"llama"`` is llama.cpp's
+            ``LLM_ARCH_LLAMA``, whose ``LLAMA_ROPE_TYPE_NORM`` rotates
+            consecutive channel pairs as ``TransformerNN`` does, so the
+            same tensors run there; the file also carries
+            ``llama.vocab_size`` and a token list padded to it with
+            ``[PAD<id>]`` entries. llama.cpp's text tokenization of NNx's
+            whitespace BPE vocabulary is not NNx's: feed token ids.
+        quantization: One of ``"F32"``, ``"F16"``, ``"BF16"``, ``"Q8_0"``,
+            ``"Q4_0"``. Under Q8_0 / Q4_0, norms stay F32; a matrix whose
+            rows are not a multiple of 32 values is written as F16 and named
+            in a ``UserWarning``; a Q4_0 file writes its head
+            (``output.weight``, or the tied ``token_embd.weight``) as Q8_0.
+            Other llama.cpp quantizations require the C++
+            ``llama-quantize`` binary — see the ``ImportError`` message for
+            the shell-out recipe.
         model_name: ``general.name`` metadata. Defaults to a
             ``"nnx_transformer_LxD"`` shape-derived name.
 
@@ -164,9 +187,13 @@ def write_gguf(
         The absolute path of the written file as a string.
 
     Raises:
+        ValueError: an architecture outside SUPPORTED_ARCHITECTURES, or (for ``"llama"``) a tokenizer with more
+            tokens than ``vocab_size``. Raised before anything is written.
         ImportError: when ``gguf`` is not installed, or when a
             quantization is requested that requires ``llama-quantize``.
         ValueError: when an unknown quantization label is passed.
+        TypeError: when the network was built with an NNTransformerParams option GGUF cannot express
+            (``causal=False``, ``qk_norm=True``).
         TypeError: when the network carries a PEFT adapter (LoRA / DoRA /
             IA3 / prefix tuning), or a projection (``w_qkv`` / ``w_o`` /
             ``w1``–``w3`` / ``lm_head``) is not a plain ``nn.Linear`` (a
@@ -205,6 +232,8 @@ def write_gguf(
     # The label first: a misspelled or sub-F16 quantization gets its own
     # message (ValueError / the llama-quantize guidance) even without gguf.
     _validate_quantization(quantization)
+    if architecture not in SUPPORTED_ARCHITECTURES:
+        raise ValueError(f"Unknown architecture {architecture!r}; write_gguf writes one of {SUPPORTED_ARCHITECTURES}.")
     gguf = _require_gguf()
 
     out_path = str(Path(out_path).expanduser().resolve())
@@ -229,6 +258,8 @@ def write_gguf(
     # so a reader rebuilding shapes from the metadata gets the stored ones.
     feed_forward_length = cast(nn.Linear, transformer_nn.get_submodule("blocks.0.ffn.w1")).out_features
     vocab = _tokenizer_vocab(tokenizer)
+    if architecture == "llama":
+        vocab = _padded_vocab(vocab, params.vocab_size)
 
     # Create the parent directory only now that the arguments are valid —
     # the writer needs it to exist, so a fresh cwd writing "out/model.gguf"
@@ -238,10 +269,8 @@ def write_gguf(
     # The file is written beside the destination and renamed onto it only once
     # complete and fsynced: a failed write leaves the previous file intact and
     # never a truncated model.gguf under the final name.
-    from nnx.nn.params.nn_run import _commit_partial, _discard_partial, _reserve_partial
-
-    partial = _reserve_partial(out_path)
-    try:
+    fallback: list[str] = []
+    with _atomic_io.partial_file(out_path) as partial:
         writer = gguf.GGUFWriter(partial, arch=architecture)
 
         # try/finally: GGUFWriter opens the file lazily inside
@@ -254,7 +283,8 @@ def write_gguf(
             # don't call ``add_architecture()`` again (it overwrites with the
             # same value and emits a duplicate-key warning).
             writer.add_name(model_name)
-            writer.add_file_type(int(getattr(gguf.LlamaFileType, _QUANTIZATIONS[quantization][1])))
+            file_type = _BLOCK_QUANTIZATIONS.get(quantization) or _QUANTIZATIONS[quantization][1]
+            writer.add_file_type(int(getattr(gguf.LlamaFileType, file_type)))
 
             # ---------- architecture metadata (llama.cpp keys) ----------
             # These are the keys llama.cpp reads when reconstructing a model;
@@ -265,12 +295,15 @@ def write_gguf(
             writer.add_embedding_length(params.d_model)
             writer.add_feed_forward_length(feed_forward_length)
             writer.add_head_count(n_heads)
-            writer.add_head_count_kv(n_heads)  # NNx is MHA (not GQA) — kv heads == q heads
+            writer.add_head_count_kv(params.kv_heads)  # n_kv_heads under GQA, else n_heads
             writer.add_layer_norm_rms_eps(1e-6)  # matches RMSNorm default in transformer_layers.py
             writer.add_rope_freq_base(params.rope_base)
             # The RoPE dimension count is the per-head dim (rotary is applied
             # per head). llama.cpp expects this exact number.
             writer.add_rope_dimension_count(head_dim)
+            if architecture == "llama":
+                # llama.cpp sizes token_embd / output from this key (else from the token list).
+                writer.add_vocab_size(params.vocab_size)
 
             # ---------- tokenizer ----------
             # ``model_name`` here is the *tokenizer* model name ("llama", "gpt2",
@@ -281,21 +314,24 @@ def write_gguf(
             _add_tokenizer_vocab(writer, vocab)
 
             # ---------- tensors ----------
-            target_dtype = _QUANTIZATIONS[quantization][0]
-            for name, arr in tensors.items():
-                # The map returns numpy arrays already in F32. Cast via torch
-                # so we get a single code path for F16 / BF16 / F32 (numpy
-                # doesn't have a native bfloat16 dtype; torch + ml_dtypes is
-                # how the upstream gguf package handles it).
-                t = torch.from_numpy(arr).to(target_dtype)
-                if target_dtype == torch.bfloat16:
-                    # GGUFWriter accepts bfloat16 via numpy when the user
-                    # passes raw_dtype=BF16; we route through that contract
-                    # because numpy proper has no bfloat16 scalar.
-                    np_arr = t.view(torch.uint16).numpy()
-                    writer.add_tensor(name, np_arr, raw_dtype=gguf.GGMLQuantizationType.BF16)
-                else:
-                    writer.add_tensor(name, t.numpy())
+            if quantization in _BLOCK_QUANTIZATIONS:
+                fallback = _add_block_quantized_tensors(writer, gguf, tensors, quantization, params.tie_embeddings)
+            else:
+                target_dtype = _QUANTIZATIONS[quantization][0]
+                for name, arr in tensors.items():
+                    # The map returns numpy arrays already in F32. Cast via torch
+                    # so we get a single code path for F16 / BF16 / F32 (numpy
+                    # doesn't have a native bfloat16 dtype; torch + ml_dtypes is
+                    # how the upstream gguf package handles it).
+                    t = torch.from_numpy(arr).to(target_dtype)
+                    if target_dtype == torch.bfloat16:
+                        # GGUFWriter accepts bfloat16 via numpy when the user
+                        # passes raw_dtype=BF16; we route through that contract
+                        # because numpy proper has no bfloat16 scalar.
+                        np_arr = t.view(torch.uint16).numpy()
+                        writer.add_tensor(name, np_arr, raw_dtype=gguf.GGMLQuantizationType.BF16)
+                    else:
+                        writer.add_tensor(name, t.numpy())
 
             # ---------- flush ----------
             writer.write_header_to_file()
@@ -303,12 +339,47 @@ def write_gguf(
             writer.write_tensors_to_file()
         finally:
             writer.close()
-        _commit_partial(partial, out_path)
-    except BaseException:
-        _discard_partial(partial)
-        raise
 
+    if fallback:
+        _warn_at_user_frame(
+            f"write_gguf(quantization={quantization!r}) wrote {', '.join(fallback)} as F16: "
+            f"{'its rows are' if len(fallback) == 1 else 'their rows are'} not a multiple of the "
+            f"{_BLOCK_SIZE}-value {quantization} block. Choose d_model and ffn_mult so every "
+            f"weight row length is a multiple of {_BLOCK_SIZE} to quantize every matrix.",
+            UserWarning,
+        )
     return out_path
+
+
+def _block_tensor_type(name: str, arr: np.ndarray, quantization: str, tie_embeddings: bool) -> str:
+    """The type one tensor is written with under a block quantization (follows llama.cpp's rules)."""
+    if arr.ndim <= 1 or name.endswith("_norm.weight"):
+        return "F32"  # norms and other vectors stay F32, as llama.cpp's converter keeps them
+    if arr.shape[-1] % _BLOCK_SIZE:
+        return "F16"  # a row that is not whole blocks: llama.cpp's converter and llama-quantize fall back to F16
+    head = name == "output.weight" or (tie_embeddings and name == "token_embd.weight")
+    if quantization == "Q4_0" and head:
+        # llama-quantize writes the head as Q6_K (Q8_0 for rows not a multiple of 256); gguf-py has no Q6_K.
+        return "Q8_0"
+    return quantization
+
+
+def _add_block_quantized_tensors(
+    writer: Any, gguf: Any, tensors: dict[str, np.ndarray], quantization: str, tie_embeddings: bool
+) -> list[str]:
+    """Add every tensor of a Q8_0 / Q4_0 file; return the names of the matrices written as F16."""
+    fallback: list[str] = []
+    for name, arr in tensors.items():
+        kind = _block_tensor_type(name, arr, quantization, tie_embeddings)
+        if kind == "F32":
+            writer.add_tensor(name, arr)
+        elif kind == "F16":
+            fallback.append(name)
+            writer.add_tensor(name, arr.astype(np.float16))
+        else:
+            qtype = getattr(gguf.GGMLQuantizationType, kind)
+            writer.add_tensor(name, gguf.quants.quantize(arr, qtype), raw_dtype=qtype)
+    return fallback
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -388,6 +459,26 @@ def _add_tokenizer_vocab(writer, vocab: _Vocab) -> None:
 # Token-type codes — pulled from the GGUF spec.
 _NORMAL_TOKEN = 1
 _CONTROL_TOKEN = 3
+
+
+_UNUSED_TOKEN = 5
+
+
+def _padded_vocab(vocab: _Vocab, vocab_size: int) -> _Vocab:
+    """Pad the token list to the network's ``vocab_size`` with ``[PAD<id>]`` tokens of type UNUSED,
+    as llama.cpp's own converter does (``conversion/base.py`` ``get_vocab_base``)."""
+    n_tokens = len(vocab.tokens)
+    if n_tokens > vocab_size:
+        raise ValueError(
+            f"The tokenizer has {n_tokens} tokens but the network's vocab_size is {vocab_size}: "
+            "token ids past the embedding have no row. Export the tokenizer the network was trained with."
+        )
+    padding = range(n_tokens, vocab_size)
+    return replace(
+        vocab,
+        tokens=vocab.tokens + [f"[PAD{i}]" for i in padding],
+        token_types=vocab.token_types + [_UNUSED_TOKEN] * len(padding),
+    )
 
 
 def _collect_special_tokens(tk) -> list[str]:

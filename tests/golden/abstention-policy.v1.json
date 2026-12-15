@@ -1,0 +1,56 @@
+{
+  "about": "AbstentionPolicy cases: each policy's file, canonical JSON and id, the probabilities it reads (the first case's are the calibrator vector's calibrated probabilities) and, per row, the prediction, float64 score, acceptance and reason. The margin case holds 0.7 - 0.2 = 0.49999999999999994 (abstains at threshold 0.5) and 0.75 - 0.25 = 0.5 (accepted: at or above).",
+  "cases": [
+    {
+      "name": "calibrated max_probability",
+      "policy": {
+        "format": "nnx.abstention/1",
+        "artifact": "policy",
+        "kind": "max_probability",
+        "threshold": 0.9,
+        "labels": ["café", "日本", "plain"],
+        "model_id": "model-α",
+        "tuning_split_id": "tuning",
+        "input_field": "calibrated_probabilities",
+        "calibrator_id": "sha256:1ddb624f21bf8245f38a2574931a5bd0409f4bff1bb8c69bb3cd80a2ccd99de1"
+      },
+      "canonical_json": "{\"artifact\":\"policy\",\"calibrator_id\":\"sha256:1ddb624f21bf8245f38a2574931a5bd0409f4bff1bb8c69bb3cd80a2ccd99de1\",\"format\":\"nnx.abstention/1\",\"input_field\":\"calibrated_probabilities\",\"kind\":\"max_probability\",\"labels\":[\"café\",\"日本\",\"plain\"],\"model_id\":\"model-α\",\"threshold\":0.9,\"tuning_split_id\":\"tuning\"}",
+      "id": "sha256:921887fa3238567bd829e002d07e8897e3a3f46c2554fee0435f3254f618b570",
+      "probabilities": [
+        [0.9639017847652195, 0.03438622585711916, 0.001711989377661204],
+        [0.3333333333333333, 0.3333333333333333, 0.3333333333333333],
+        [1.6195206431942155e-06, 0.9999529826690454, 4.539781031156285e-05]
+      ],
+      "prediction": [0, 0, 1],
+      "score": [0.9639017847652195, 0.3333333333333333, 0.9999529826690454],
+      "accepted": [true, false, true],
+      "reasons": [null, "below_probability_threshold", null]
+    },
+    {
+      "name": "raw margin at a float64 boundary",
+      "policy": {
+        "format": "nnx.abstention/1",
+        "artifact": "policy",
+        "kind": "margin",
+        "threshold": 0.5,
+        "labels": ["café", "日本", "plain"],
+        "model_id": "model-α",
+        "tuning_split_id": "tuning",
+        "input_field": "probabilities",
+        "calibrator_id": null
+      },
+      "canonical_json": "{\"artifact\":\"policy\",\"calibrator_id\":null,\"format\":\"nnx.abstention/1\",\"input_field\":\"probabilities\",\"kind\":\"margin\",\"labels\":[\"café\",\"日本\",\"plain\"],\"model_id\":\"model-α\",\"threshold\":0.5,\"tuning_split_id\":\"tuning\"}",
+      "id": "sha256:ff3acdf787ff96b587b54961922bdc10477befe540faa8c0173ac3dd9ef664e8",
+      "probabilities": [
+        [0.7, 0.2, 0.1],
+        [0.5, 0.5, 0.0],
+        [0.1, 0.1, 0.8],
+        [0.75, 0.25, 0.0]
+      ],
+      "prediction": [0, 0, 2, 0],
+      "score": [0.49999999999999994, 0.0, 0.7000000000000001, 0.5],
+      "accepted": [false, false, true, true],
+      "reasons": ["small_margin", "small_margin", null, null]
+    }
+  ]
+}

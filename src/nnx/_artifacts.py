@@ -1,6 +1,7 @@
 """Frozen JSON artifacts: canonical bytes, equality, hashing, JSON text and
 atomic files, all derived from ``state()``. Internal; standard library only
-(the atomic writer is imported from ``nnx.nn.params.nn_run`` when saving).
+(atomic files go through ``nnx._atomic_io``; ``atomic_torch_save`` imports torch
+when it is called).
 
 Shared by the calibration and abstention artifacts, so their digests,
 equality and file handling cannot drift apart.
@@ -19,11 +20,11 @@ import hashlib
 import json
 import math
 import os
-import tempfile
 from collections.abc import Callable, Iterable, Mapping
 from functools import cached_property
 from typing import Any, Optional, TypeVar, Union, cast
 
+from . import _atomic_io
 from ._config import _canonical_json, _freeze_config, _FrozenConfig
 from ._json_depth import MAX_JSON_DEPTH, too_deep
 from ._validation import required_id
@@ -69,10 +70,10 @@ def override_record(value: Any, *, error: type[Exception], what: str = "an overr
     return frozen_json(value, "override", error, enclosing=1)  # a top-level key of every file that holds one
 
 
-def atomic_write(path: Union[str, os.PathLike[str]], text: str) -> None:
-    from .nn.params.nn_run import _atomic_write_text
-
-    _atomic_write_text(os.fspath(path), text)
+def atomic_write(path: Union[str, os.PathLike[str]], text: str, *, plain_mode: bool = False) -> None:
+    """:func:`nnx._atomic_io.atomic_write_text`, flushed with ``full_fsync`` and renamed into place: 0600, or
+    with ``plain_mode=True`` (a file the caller names) the mode a plain write gives under the umask."""
+    _atomic_io.atomic_write_text(path, text, plain_mode=plain_mode, full_flush=True)
 
 
 def read_text(path: Union[str, os.PathLike[str]], what: str, error: type[Exception]) -> str:
@@ -148,7 +149,7 @@ def write_jsonl(path: Union[str, os.PathLike[str]], states: Iterable[Mapping[str
     atomically: every line is serialized first, and an interrupted write
     never leaves half a file."""
     lines = [json.dumps(state, sort_keys=True, allow_nan=False) for state in states]
-    atomic_write(path, "".join(line + "\n" for line in lines))
+    atomic_write(path, "".join(line + "\n" for line in lines), plain_mode=True)
 
 
 def read_jsonl(
@@ -201,7 +202,7 @@ class JsonArtifact:
 
     def save(self, path: Union[str, os.PathLike[str]]) -> None:
         """Write :meth:`to_json` to ``path`` atomically."""
-        atomic_write(path, self.to_json())
+        atomic_write(path, self.to_json(), plain_mode=True)
 
 
 def file_digest(path: Union[str, os.PathLike[str]], chunk_size: int = 1 << 20) -> tuple[str, int]:
@@ -224,31 +225,16 @@ def file_sha256(path: str) -> str:
     return file_digest(path)[0]
 
 
-def _created_file_mode() -> int:
-    """The mode ``open(path, "w")`` creates a file with under the current umask."""
-    umask = os.umask(0)  # read once at import: os.umask is process-wide
-    os.umask(umask)
-    return 0o666 & ~umask
-
-
-_CREATED_FILE_MODE = _created_file_mode()
-
-
 def atomic_torch_save(obj: Any, path: Union[str, os.PathLike[str]]) -> None:
-    """``torch.save(obj, path)`` written to a temporary file beside ``path``, flushed to disk, then
-    renamed onto ``path``. A failure removes the temporary file and leaves ``path`` as it was, so a
-    reader never sees a truncated file under the final name."""
+    """``torch.save(obj, path)`` through a partial file beside ``path``, as
+    ``NNModel.export_state_dict`` writes. The partial is created under the
+    umask in force now (the mode a plain write gives), flushed to stable
+    storage (``F_FULLFSYNC`` on macOS; a filesystem that cannot flush is
+    tolerated, a real I/O error raises), given an existing ``path``'s
+    permission bits so a re-save never widens them, and renamed onto
+    ``path``. A failure removes the partial and leaves ``path`` as it was,
+    so a reader never sees a truncated file under the final name."""
     import torch  # lazy: this module is imported by modules that do not need torch
 
-    target = os.fspath(path)
-    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(target)}.", dir=os.path.dirname(os.path.abspath(target)))
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            torch.save(obj, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(tmp, _CREATED_FILE_MODE)  # what a plain write gives, not mkstemp's 0600
-        os.replace(tmp, target)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+    with _atomic_io.partial_file(path) as partial:
+        torch.save(obj, partial)

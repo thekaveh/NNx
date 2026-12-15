@@ -5,7 +5,7 @@ This document explains the design decisions behind NNx: the architecture and the
 - Tier-1 (§7–§11): `finetune`, `peft`, `diffusion`, `paradigms`, `trainer`.
 - Tier-2 (§12, §15–§16): `quantize`, `prune`, `surgery`, `embeddings`, `interop`, `viz`, `generation`.
 - The inference branch: `decisions` (§17).
-- Evaluation and experiment tooling (§18–§29). It covers calibration, abstention, experiment plans, streaming prediction and run bundles. It also covers multi-seed comparison, ranking, graph and link tasks, `Result` values, compilation and benchmarks, and budgeted search.
+- Evaluation and experiment tooling (§18–§31). It covers calibration, abstention, experiment plans, streaming prediction and run bundles. It also covers multi-seed comparison, ranking, graph and link tasks, `Result` values, compilation and benchmarks, and budgeted search, conformal prediction sets, and the published artifact schemas.
 
 Sections are ordered from most fundamental to most specialized. Read top-to-bottom on a first pass; jump by anchor for reference.
 
@@ -25,8 +25,8 @@ The diagram has eight layers, top-to-bottom:
 
     Note: the shared `finalize_step` helper lives under the **Specialization subpackages** layer (Layer 4, in `nnx._step_helpers`). Only paradigm, diffusion and embeddings step-fn factories invoke it — not the supervised loop, which has its own inline NaN+clip path.
 
-6. **Callback bus** (orange) — `on_train_begin / on_epoch_begin / on_epoch_end / on_train_end`, plus `on_optimizer_update` in objective runs (§5).
-7. **Callback listeners** (orange) — `EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoardCallback`, `WandbCallback`.
+6. **Callback bus** (orange) — `on_train_begin / on_epoch_begin / on_epoch_end / on_train_end`, plus `on_optimizer_update` once per committed update (§5).
+7. **Callback listeners** (orange) — `EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoardCallback`, `WandbCallback`, `EMACallback`, `Logger`, `CSVLogger`, `MLflowLogger`.
 8. **Persistence** (violet) — `NNRun` writes `run.yaml + idps.csv + metadata.yaml` and `NNCheckpoint` writes `*.pt + *.opt.pt` into `runs/<id>/`.
 
 ### 1.1. Threads and processes
@@ -62,8 +62,8 @@ New fields added to an existing params class **must omit themselves from `state(
 
 - `mixed_precision` / `precision` / `kind` / `trainer`: `tests/test_params_round_trip.py`.
 - `param_groups`: `tests/test_finetune_param_groups.py`.
-- `seed`: `tests/test_trainer_params.py` and `tests/test_pass2_v_series.py`.
-- `save_phase_checkpoints`: `tests/test_trainer_params.py` and `tests/test_pass2_ou_series.py`.
+- `seed`: `tests/test_trainer_params.py` and `tests/test_seed_reproducibility.py`.
+- `save_phase_checkpoints`: `tests/test_trainer_params.py` and `tests/test_predict_api_and_ux.py`.
 - `schedulers`: `tests/test_trainer_params.py`.
 
 ### 2.3. Finite numeric domains
@@ -101,9 +101,8 @@ Dataset `batch_sizes` tuples follow the same count rule, with `None` as the only
 
 Params dataclasses with **tagged-union shape** expose a `.builder()` classmethod as an alternative to the direct kwarg constructor. Tagged-union shape means a `kind` field whose value gates which other fields are meaningful. The Builder methods are named after the variants. Each writes exactly the fields its variant uses, so the user can't construct an invalid combination by accident.
 
-`NNSchedulerParams.builder()` has five variant methods:
-`reduce_on_plateau`, `step`, `cosine_annealing`, `one_cycle` and
-`linear_warmup_decay`. Each sets the variant's knobs and leaves the rest at
+`NNSchedulerParams.builder()` has seven variant methods:
+`reduce_on_plateau`, `step`, `cosine_annealing`, `one_cycle`, `linear_warmup_decay`, `wsd` and `constant`. Each sets the variant's knobs and leaves the rest at
 the dataclass defaults. Each also sets `kind`, except `reduce_on_plateau`,
 which leaves it `None` so legacy run ids stay unchanged. State() and
 from_state() round-trip unchanged, and the direct-kwarg ctor still works.
@@ -221,11 +220,15 @@ NoiseSchedulers.LINEAR(T=1000, beta_min=1e-4, beta_max=2e-2)  # → NoiseSchedul
 
 Adding a new option extends the enum and its `match` block. An `Optims` member also joins its optimizer family (`NNOptimParams`) and gains a builder method. A `Nets` member with its own params class also joins the params map and `NNParams.resolve_from_state`.
 
+**Warmup-stable-decay.** `NNSchedulerParams.builder().wsd(warmup_steps=W, total_steps=N, decay_fraction=f, decay_shape=..., ...)` warms up linearly over `W` steps (factor `(s + 1) / W`), holds the optimizer's LR, and decays over the last `D = int(f × N)` steps to 0 at step `N`: `1 − p` (`"linear"`), `(1 + cos πp) / 2` (`"cosine"`) or `1 − √p` (`"1-sqrt"`), with `p` the fraction of the decay done. The schedule follows Hägele et al. (2024, arXiv:2405.18392) and MiniCPM (arXiv:2404.06395). A decay with no step (`D < 1`) or a warm-up that runs into the decay (`W + D > N`) is refused. `constant()` keeps the optimizer's LR at every step.
+
 ### 3.1. Optimizers: AdamW, registered factories and the shared build hook
 
 **Adam vs AdamW decay.** `Optims.ADAM` / `ADAM_AMSGRAD` apply `weight_decay` as a *coupled* L2 term. The term is added to the gradient and then rescaled by Adam's adaptive denominator, so heavily-updated weights are barely decayed. `Optims.ADAMW` builds `torch.optim.AdamW`, which decays *decoupled*. Each step first scales every weight by `1 - lr * weight_decay` and then applies the Adam update.
 
 With `lr=0.1, weight_decay=0.2, betas=(0, 0)` and a zero gradient, a weight of `2.0` becomes `1.96` under AdamW but `1.9` under Adam. Per-group `NNParamGroupSpec` overrides apply to both exactly as for the other variants.
+
+**Fused kernels.** `Optims.ADAM`, `ADAM_AMSGRAD` and `ADAMW` pass `fused=True` to torch when every parameter is on a device type with fused optimizer kernels in the installed torch (CUDA and XPU; CPU from torch 2.4; MPS from torch 2.5) and has a float64, float32, float16 or bfloat16 dtype. Otherwise `fused` stays unset and torch uses its default (foreach on CUDA, a per-parameter loop on CPU). The fused kernel rounds differently, so weights can differ from an unfused build in the last bits; the run id does not change. `metadata.yaml` records the outcome under `fused_optimizers` (`{default: true}` for `NNModel.train`, one entry per named optimizer for the Trainer), and `NNRun.load(id).fused_optimizers` reads it back. A resumed run keeps the implementation its checkpoint was saved with, because `load_state_dict` restores each group's `fused` flag. SGD variants and registered factories are unchanged.
 
 **Registered optimizer factories.** An optimizer NNx does not ship joins a run through `nnx.optimizers` without borrowing a built-in name:
 
@@ -245,9 +248,11 @@ optim = NNOptimFactoryParams(
 The factory lifecycle:
 
 1. **Resolve** — `train()` looks the spec's `(id, version)` up in the process-local registry before any run directory exists. An unknown id or version fails up front; resolution never imports a module or evaluates a string.
-2. **Construct** — the factory is called **once** per optimizer with two arguments. The first is the *resolved* parameter groups, each carrying explicit `params`, `lr` and `weight_decay`. The second is the spec's read-only `config` (lists arrive as tuples, NumPy scalars as plain numbers).
+2. **Construct** — the factory is called **once** per optimizer with two arguments. The first is the *resolved* parameter groups, each carrying explicit `params`, `lr` and `weight_decay`, plus `param_names` (the dotted names of `params`, in order), `nnx_spec` (the `name_pattern` of the `NNParamGroupSpec` that produced the group, `None` for the default group) and the entries of that spec's `options` mapping. On torch 2.6 and later `param_names` is torch's own key: an optimizer built from these groups keeps it, and refuses a mix of groups with and without it. Keep the key on every group you build, or drop it from all of them. The second is the spec's read-only `config` (lists arrive as tuples, NumPy scalars as plain numbers).
 
     The groups are exactly what a built-in optimizer would receive: every parameter in one group when `param_groups` is `None`. Otherwise they are the `NNParamGroupSpec` buckets, with frozen parameters dropped and the Trainer's strict ownership applied.
+
+    `NNParamGroupSpec(options={...})` passes per-group settings to a factory: a JSON-like mapping copied into each group the spec produces. It is part of the run id and of the resume check, and a built-in `NNOptimParams` refuses it. For example, a factory that sends hidden weight matrices to Muon and everything else to AdamW reads `group["param_names"]`; one that routes by spec reads `group.get("use_muon")` from `NNParamGroupSpec(name_pattern="blocks.*.weight", options={"use_muon": True})`.
 
     The factory must return a `torch.optim.Optimizer` holding exactly those parameters. A missing, duplicated or foreign parameter, or any other return type, raises before the first epoch. Construction happens before the run is reserved, so keep factories side-effect-free constructors. A factory may be called for a run that is then refused, for example an existing run without `overwrite_existing`.
 
@@ -282,6 +287,8 @@ The returned `PredictionResult` carries the same raw `logits` as `predict()`, `p
 - the graph id for a graph classifier's rows (§25).
 
 It runs through the same inference path as `predict()`: the same inputs, graph seed-row slicing, `no_grad`, and non-destructive mode handling (§13.2). It never touches parameters or gradients. `class_indices` exists only for categorical results. So Bernoulli indicators cannot be fed to class-index consumers such as `VisUtils.confusion_matrix` by mistake. `prediction_from_logits(logits, spec)` exposes the same computation for logits obtained elsewhere.
+
+**Optimizers with train and eval modes.** An optimizer whose class defines both `train()` and `eval()` (Schedule-Free, for example) is switched by both training loops: `train()` before each epoch's batches, `eval()` right after them. Validation, `on_epoch_end`, the epoch's checkpoints and the model `train()` returns therefore use the optimizer's evaluation weights, and a stateful resume trains on from its training weights. Other optimizers are never called.
 
 ### 3.2. Arbitrary modules and registered model factories
 
@@ -356,11 +363,11 @@ A keyword-input model given a synthetic `input_size`, or a runtime checkpoint wi
 
 Built-in runs serialize exactly as before. `to_onnx` exports any tensor-output module whose forward takes positional tensors, from its `example_input`. It refuses a mapping example (a keyword-input module): wrap such a module in one with a positional forward.
 
-Task adapters (§6.3) check the loss up front and the output width on the first batch; `predict()` and `predict_proba()` check an in-memory input's whole output the same way. `GenerativeNNModel` stays built-in only. [`examples/custom_module.py`](https://github.com/thekaveh/NNx/blob/main/examples/custom_module.py) trains, reconstructs and prints a registered encoder and a wrapped keyword-input module. `examples/04_onnx_export.py::registered_module_variant` exports one.
+Task adapters (§6.3) check the loss up front and the output width on the first batch; `predict()` and `predict_proba()` check an in-memory input's whole output the same way. `GenerativeNNModel` also hosts a registered net that has `forward_with_cache(tokens, past_kvs=None)` and an integer `max_seq_len` ([LM guide §4.7](lm.md#47-decode-token-ids-and-registered-nets)); a runtime module stays `NNModel`-only. [`examples/custom_module.py`](https://github.com/thekaveh/NNx/blob/main/examples/custom_module.py) trains, reconstructs and prints a registered encoder and a wrapped keyword-input module. `examples/04_onnx_export.py::registered_module_variant` exports one.
 
 ## 4. What lands on disk
 
-Every `model.train(params)` creates a run directory under `runs/<id>/`. The `id` is the md5 of the pre-id `{model[, net], train[, trainer][, salt][, transforms]}` partial dict, where `transforms` is a recorded `nnx.transforms` recipe:
+Every `model.train(params)` creates a run directory under `runs/<id>/`. The `id` is the md5 of the pre-id `{model[, net], train[, trainer][, salt][, transforms][, objective]}` partial dict, where `transforms` is a recorded `nnx.transforms` recipe and `objective` is the identity of the `objective=` the run trains with:
 
 ```
 runs/<id>/
@@ -376,16 +383,16 @@ runs/<id>/
 │   ├── last.pt       # most recent committed epoch
 │   ├── last.pt.manifest.json        # its SHA-256 manifest (§14.3)
 │   ├── last.pt.opt.<generation>.pt  # immutable matching training state
-│   ├── last.pt.opt.pt    # compatibility copy of the current bundle
+│   ├── last.pt.opt.pt    # compatibility alias: a hard link to the current bundle
 │   ├── last.pt.lock      # serializes this checkpoint's writers
 │   └── best.pt       # lowest-error checkpoint so far
 ```
 
-Every checkpoint tag `<tag>.pt` (first, q1–q3, last, best) has its own `.manifest.json` and `.lock`. A checkpoint that carries training state also has `.opt.<generation>.pt` and `.opt.pt`.
+Every checkpoint tag `<tag>.pt` (first, q1–q3, last, best) has its own `.manifest.json` and `.lock`. A checkpoint that carries training state also has `.opt.<generation>.pt` and `.opt.pt`. The `.opt.pt` alias is a hard link to the current `.opt.<generation>.pt`, so the training state is written once. Where the filesystem refuses hard links (FAT, some network mounts), it is a second copy with the same bytes.
 
 The runs root holds shared locks too: `runs/.admission.lock`, `runs/.best.lock` and `runs/.leases/<id>.lock`. §4.1 describes their order.
 
-Both `NNModel.train()` and `Trainer.train()` finish with one line such as `Run saved to runs/5c741de80116c9858a7e2a56256cb917 (relative to the working directory)`. It is a *display path*, not artifact provenance. `runs/<id>` is relative to the working directory the run was saved from. No absolute prefix (home directory, worktree, temporary directory or container mount) is printed. So notebook output that captures the line is identical wherever it executes.
+Both `NNModel.train()` and `Trainer.train()` finish with one line such as `Run saved to runs/5c741de80116c9858a7e2a56256cb917 (relative to the working directory)`. It is a *display path*, not artifact provenance. `runs/<id>` is relative to the working directory the run was saved from. No absolute prefix (home directory, worktree, temporary directory or container mount) is printed. So notebook output that captures the line is identical wherever it executes. A run whose training parameters set `verbose=False` prints neither this line nor its run-details table nor the progress bar.
 
 Artifacts are still written under `<cwd>/runs/<id>/`. Use `os.path.abspath(f"runs/{run.id}")` when you need the absolute location. Separators are always `/`, so the line reads the same on every platform.
 
@@ -429,9 +436,9 @@ Every write inside `runs/<id>/` (`run.yaml`, `metadata.yaml`, `idps.csv`, every 
 
 The text writer creates its temp next to the resolved destination, also for a bare filename, so the rename never crosses filesystems. It owns the temp until the rename. A failure while opening, writing, flushing or closing it, or in the rename itself, releases the descriptor and unlinks that temp. The writer then re-raises the original exception; a cleanup error never masks it.
 
-The temp is flushed with `fsync` before the rename. A flush the filesystem does not support (`ENOTSUP`, `EINVAL`, ...) is tolerated. A real I/O error (`EIO`, a full disk) fails the write before the rename, so the destination keeps its previous content.
+The temp is flushed before the rename: a run file (`run.yaml`, `metadata.yaml`, `idps.csv`, the history marker and the journal's manifest) with `fsync`, because the directory flush before LAST takes it to stable storage (§14.3), and every other text artifact with `fcntl(F_FULLFSYNC)` on macOS and `fsync` elsewhere, because no later flush covers it. A flush the filesystem does not support (`ENOTSUP`, `EINVAL`, ...) is tolerated. A real I/O error (`EIO`, a full disk) fails the write before the rename, so the destination keeps its previous content.
 
-After a successful rename the temp name is never touched. The same writer, and so the same flush policy, also saves these other NNx text artifacts: split manifests, standardizers, calibration and abstention artifacts, provenance records, `export_history_csv` and the `runs/best` pointer.
+After a successful rename the temp name is never touched. The same writer also saves these other NNx text artifacts, flushed with `F_FULLFSYNC` on macOS: split manifests, standardizers, calibration and abstention artifacts, provenance records, `export_history_csv`, benchmark and comparison reports, the Hub `config.json`, manifest and `tokenizer.json`, and the Ollama `Modelfile`. The `runs/best` pointer file (`best/POINTER.txt`, where symlinks are unavailable) is flushed as a run file.
 
 This is per-file cleanup for ordinary exceptions, not a multi-file transaction. `run.yaml`, `metadata.yaml` and `idps.csv` are still written one after another. An interrupt during a run's first save, for example a Ctrl-C while the environment snapshot for `metadata.yaml` runs `git`, can leave `run.yaml` without `idps.csv`. Nothing is committed yet, so the run loads with an empty history, `NNRun.all()` lists it, and `iter_history` and `export_history_csv` read no records.
 
@@ -461,7 +468,7 @@ The versioned sidecar restores:
 - completed epoch, Python and NumPy state, PyTorch CPU/CUDA/MPS state;
 - loader/sampler generators matched by stable seed identity.
 
-The fixed `.opt.pt` compatibility copy and legacy optimizer-only sidecars remain readable. Exact continuation requires `num_workers=0`; worker-local RNG state is outside the recoverable boundary.
+The fixed `.opt.pt` compatibility alias and legacy optimizer-only sidecars remain readable. Exact continuation requires `num_workers=0`; worker-local RNG state is outside the recoverable boundary.
 
 Resume accepts every batch source ordinary training accepts. These are a `DataLoader`, a plain re-iterable list of `(X, Y)` batches, or the one-element full-batch list `NNGraphDataset(sampler="full")` produces. Worker capability is read safely (absent metadata means no worker RNG). The worker warning only fires for a real loader with `num_workers > 0`. A consumed one-shot iterator cannot be replayed: only the supplied re-iterable source is restored.
 
@@ -483,6 +490,19 @@ Pickle checkpoints forward any `torch.load`-compatible `map_location` value.
 Safetensors checkpoints accept a device string or `torch.device`. Callable or
 mapping forms are rejected, because safetensors exposes device placement rather
 than PyTorch's storage-remapping callback contract.
+
+**File permissions.** A file NNx saves to a path you name gets the mode a
+plain `open(path, "w")` gives under the current umask: Hub files
+(`config.json`, `nnx_hub_manifest.json`, `tokenizer.json`), ONNX, GGUF and
+state-dict exports, PEFT adapter files, `FeedFwdNN.to_file` and
+`TransformerNN.to_file` weights, the Ollama `Modelfile`, run bundles, calibration,
+abstention, comparison and benchmark artifacts, benchmark and teacher
+records, split manifests, standardizers, export-conformance reports and
+`export_history_csv` output. Files inside `runs/<id>/` (`run.yaml`,
+`metadata.yaml`, `idps.csv`, the history journal, provenance, checkpoints,
+`runs/best`) and `NNCheckpoint.to_file` output are created 0600, readable by
+your user only. Saving over an existing export keeps that file's mode; a run
+file is always rewritten 0600.
 
 ### 4.3. Config vs environment
 
@@ -540,8 +560,23 @@ run.provenance.fingerprint, run.provenance.attempt.attempt_id, run.provenance.at
 - **Identity references** are `declared`, `digest` or `unknown`. A `declared`
   reference is an id you supply (`data_id`, a dataset name), recorded but
   never reported as verified. A `digest` comes from the explicit `hash_file` /
-  `hash_bytes` calls, the only ones that read data. A `SplitManifest` passed
+  `hash_bytes` calls and `nnx.interop.from_hf_dataset`, the only ones that
+  read data. A `SplitManifest` passed
   under `splits` is recorded as its digest (§13.3).
+- **Hugging Face datasets.** `nnx.interop.from_hf_dataset(ds,
+  feature_cols=[...], target_col="label", repo_id="org/name",
+  revision="<commit sha>", split="train")` builds an `NNTabularDataset`
+  from an in-memory `datasets.Dataset` and returns it with an `identity`.
+  `identity.refs("train")` gives a `digest` of the columns read (their
+  names, dtypes and values) and a declared
+  `hf-datasets:<repo>@<sha>/<config>/<split>` source, for
+  `ExperimentManifest(data=...)`. The same rows reloaded keep the digest
+  and one changed value changes it; the Hub source is recorded, not
+  verified. A branch or tag as `revision`, a `DatasetDict`, a streaming
+  dataset and a non-numeric column are refused. `datasets`' own
+  fingerprint is not used: it names the object's processing history, and
+  the same rows reloaded from disk get a new one. Needs the `datasets`
+  extra.
 - **Attempts.** Every fit writes a fresh `attempt.json`. It records the
   fingerprint and `running` → `completed`, `failed` or `cancelled`
   (`KeyboardInterrupt`). It also records the last committed checkpoint (tag,
@@ -628,7 +663,9 @@ Out of scope: concurrent writers to one run, mid-epoch recovery (an epoch is the
 
 ## 5. Callbacks
 
-`Callback` has five hooks, each receiving a `_CallbackContext`: `on_train_begin / on_epoch_begin / on_epoch_end / on_train_end`, plus `on_optimizer_update` in objective runs (§6.5):
+`Callback` has six hooks, each receiving a `_CallbackContext`: `on_train_begin / on_epoch_begin / on_batch_end(ctx, batch_idx, record) / on_epoch_end / on_train_end`, plus `on_optimizer_update` once per committed optimizer update on every training path:
+
+`on_batch_end` fires after every training batch (each microbatch under gradient accumulation) on every training path, with the batch's record; it adds no device sync. Under DDP an `"all"` callback sees the global record on every rank, and an error from any rank's hook is agreed at that batch, as an update listener's is.
 
 ```python
 ctx.model         # NNModel
@@ -641,9 +678,10 @@ ctx.idp           # current NNIterationDataPoint
 ctx.idps          # running list of all idps so far (with a HistoryJournal: the last `retention` — §4.5)
 ctx.should_stop   # writable — set True to break out of training
 ctx.failed_before_update  # True in on_train_end if the fit failed before its first update: undo on_train_begin changes
+ctx.train_status  # "completed", "failed" or "cancelled" (KeyboardInterrupt) in on_train_end: how the fit ended
 ```
 
-Built-in callbacks: `EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoardCallback`, `WandbCallback`. Custom callbacks subclass `Callback` and override whichever hooks they need. Objective runs (§6.5) also call `on_optimizer_update(ctx, event)` once per committed optimizer update. Every optimizer's event of a commit fires before any `optimizer_update`-clock scheduler steps.
+Built-in callbacks: `EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoardCallback`, `WandbCallback`, `EMACallback`, `Logger`, `CSVLogger`, `MLflowLogger`. Custom callbacks subclass `Callback` and override whichever hooks they need. Every training path calls `on_optimizer_update(ctx, event)` once per committed optimizer update: the default step, a step function that calls `ctx.report_update()`, an objective run and a `Trainer` step function (per `ctx.report_update(name)`). Outside an objective run the event's `loss` is `None` and `losses` is empty. Every optimizer's event of a commit fires before any `optimizer_update`-clock scheduler steps.
 
 `EarlyStopping` monitors one of four keys: `val_edp.error`, `val_edp.loss`, `train_edp.error`, `train_edp.loss` (or the automatic default, see §6). `mode` only sets the improvement direction for that key; `"min"` (lower is better) is the natural reading of a loss or error. Accuracy / F1 string keys are not accepted; a declared `accuracy` metric is monitored through `MonitorSpec` (§6.4). For example: `EarlyStopping(monitor="val_edp.loss", mode="min", patience=5)`.
 
@@ -656,6 +694,10 @@ Built-in callbacks: `EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoar
 Its best value, patience counter and selected monitor are written into every checkpoint's training state. A stateful warm resume restores them after `on_train_begin` has reset the callback. So a run split at an epoch boundary stops at the same epoch as the uninterrupted run.
 
 The component is optional: resuming from a checkpoint without it keeps the fresh patience. A resumed callback configured with a different `monitor` or `mode` is reported before anything is restored. `ModelCheckpoint` files are weights-only and record `training_state_present: false`. Pass a file's `<tag>_e<epoch>` stem (e.g. `"custom_e3"`) as `resume_from_checkpoint` to warm-start from its weights. `resume_mode="stateful"` rejects such a file before anything is restored.
+
+`EMACallback(decay=0.999, *, every=1, eval_with_ema=True)` (`nnx.ema`) keeps an exponential moving average of `model.net`'s parameters: after every `every`-th committed optimizer update, `ema ← decay · ema + (1 − decay) · online`. With `eval_with_ema=True` it copies the average into `model.net` when training ends, so `evaluate`, `predict`, export and the final LAST checkpoint use it; validation during training, BEST and the LAST files written during training use the online weights. The average (and, in the final LAST, the online weights) is component `ema.weights` (§14.1): a stateful resume continues the average from the online weights, and a resume with another `decay` or `every` is refused. A run with several optimizers is refused. `EMATeacher(source, *, schedule=MomentumSchedule.cosine(0.996, 1.0), total_updates=K)` is the same average as a frozen, eval-mode teacher module for self-distillation objectives; `teacher.check(model.net, optimizers)` refuses a teacher inside or sharing the net, owned by an optimizer, or out of step with the net's parameter names, shapes, devices and dtypes.
+
+**Loggers.** `Logger` (a `Callback`) is the base of NNx's experiment loggers: `TensorBoardCallback`, `WandbCallback` and `CSVLogger(path)` (`nnx.loggers`). A logger implements `log_metrics(step, values)` and, if its backend stores them, `log_hparams(run_id, hparams, tags)` and `finalize(status)`. NNx calls `log_hparams` at `on_train_begin` with the run's flattened `NNRun.state()` (dotted keys) and the tags `nnx.run_id`, plus `nnx.provenance_fingerprint` and `nnx.attempt_id` when the fit records a provenance manifest; `log_metrics` at every `on_epoch_end` with the epoch index and the `train/…`, `val/…`, summary and `lr` scalars; and `finalize` at `on_train_end` with `"completed"`, `"failed"` or `"cancelled"`. `CSVLogger` writes one `step,name,value` row per scalar and runs on the writer rank under DDP. `MLflowLogger(experiment, run_name=None, tracking_uri=None)` (`mlflow` extra) creates one MLflow run per fit: the flattened `NNRun.state()` as params, the epoch scalars as metrics at `step=epoch_idx`, the NNx tags, and `FINISHED` / `FAILED` / `KILLED` at the end. MLflow 3 refuses a `file:` tracking URI unless `MLFLOW_ALLOW_FILE_STORE=true` is set; a tracking server (`http://…`) needs nothing.
 
 ## 6. Custom training paradigms
 
@@ -711,10 +753,10 @@ also calls each function in `ctx.update_listeners`; a callback appends one in
 training right after that batch. Set in `on_epoch_end`, it stops at that epoch
 boundary.
 
-This is an `NNModel.train` feature. `Trainer.train` refuses a callback that
-registers an update listener; use `on_optimizer_update` there. `Trainer.train`
-dispatches `on_optimizer_update` only in an objective run (§6.5). In a
-step-function run, `report_update` only advances the scheduler clocks.
+`Trainer.train` calls update listeners after each committed update too (each
+`ctx.report_update(name)`, or each optimizer's event in an objective run), and
+refuses `ctx.stop_at_update`: it has no update-boundary stop. Set
+`ctx.should_stop` in `on_epoch_end` there.
 
 On an epoch's last batch, the epoch completes and commits as usual. Inside an
 epoch, the epoch in progress is **discarded, never committed**. LAST, its
@@ -1240,12 +1282,18 @@ An objective may also define two hooks:
   gradients in the window is not stepped. The JEPA EMA
   target advances there, never per microbatch or after a skipped window.
 
+- `spec()` — the configuration that changes what the objective trains, as a JSON-like mapping, or `None` (the default). The run id records the objective's class name (a plain function's name), a non-default `nonfinite`, and this mapping, so runs that differ only in their objective get different ids. A run without an objective keeps its id. Built-in objectives define it: `KDObjective` records `alpha` and `temperature` (not the teacher's weights; pass `salt=` to tell two teachers apart), the diffusion and JEPA objectives their schedule, seed and function names, and the task objectives their task's `state()`. Your own objective without `spec()` is recorded by name only, so two of its configurations still share an id until it defines one.
+
 Both adapters are checkpointable components, so a stateful resume continues
 where an uninterrupted run would be:
 
 - `"diffusion.objective"`: the spec and the objective's own generator.
 - `"jepa.objective"`: the spec, the predictor's reference inside
   `model.net`, the EMA target and its update counter.
+
+**Objectives that draw their own random numbers.** Subclass `StochasticObjective` for an objective that draws noise, timesteps, collocation points or random projections. It owns a CPU `torch.Generator`, `self.generator`, seeded from `seed=` or, when `seed` is `None`, from one draw of the global RNG at first use. Each run restarts the stream, and a stateful resume restores it. A subclass sets the class attribute `component_id` (its checkpoint component name) and defines `spec() -> dict`, the settings a resume must match; `spec_label` and `resume_hint` word the refusal. Draw on the generator, then move the result to the model's device with `.to(ctx.device)`. `DiffusionObjective` is one.
+
+**Batch-coupled objectives.** The window rule above gives the full-batch update only when the loss is a sum of per-sample terms. A loss that scores each sample against the other samples of its microbatch is not: in-batch negatives (SigLIP), a batch statistic (SIGReg) or a minibatch coupling (OT flow matching) give a different gradient on two half-batches than on the whole batch. Such an objective sets `batch_coupled = True`, as a class attribute or on the instance when one of its options couples the batch, and `NNModel.train` and `Trainer.train` refuse an `accumulate_grad_batches` other than 1 for it, before any run is reserved. Raise the batch size instead. An objective's `check_accumulation(accumulate_grad_batches)` hook runs first and may refuse with its own message, as `RankingObjective`'s does. The supervised, distillation, diffusion, JEPA, causal-LM and link objectives are per-sample.
 
 Pass an objective itself, not a wrapper. A `lambda` or `functools.partial`
 around it hides its `check_run`, `after_update` and component state from the
@@ -1334,7 +1382,7 @@ Rules are evaluated in list order and the first match wins; rules never merge. T
 2. `encoder.*` (`lr_multiplier=0.01`);
 3. `*.bias` (`weight_decay=0.0`).
 
-This gives `encoder.bias` lr 1e-5 / wd 0, `encoder.weight` 1e-5 / 5e-4, `head.bias` 1e-3 / 0 and `head.weight` 1e-3 / 5e-4. Listing `encoder.*` before `*.bias` would leave every encoder bias with weight decay, because the bias rule is never reached for those parameters. In fine-tuning (non-strict) mode a pattern that matches nothing is silently empty, so check the names against `named_parameters()`.
+This gives `encoder.bias` lr 1e-5 / wd 0, `encoder.weight` 1e-5 / 5e-4, `head.bias` 1e-3 / 0 and `head.weight` 1e-3 / 5e-4. Listing `encoder.*` before `*.bias` would leave every encoder bias with weight decay, because the bias rule is never reached for those parameters. A pattern that matches no parameter name raises a `ValueError` naming it and the three nearest names from `named_parameters()`. A pattern whose parameters are all frozen is allowed and makes no group.
 
 `NNModel.export_state_dict(path)` saves the inverse: `self.net.state_dict()` only, with no `NNCheckpoint` wrapper. It is for users who want to share weights with non-nnx consumers.
 
@@ -1495,6 +1543,8 @@ A copy of those loaded params (`with_*_loader`, `dataclasses.replace`, a builder
 
 A checkpoint written by `NNModel.train` (one optimizer) resumes only through `NNModel.train`. A Trainer checkpoint resumes only through `Trainer.train`. The exception is `resume_mode="weights_only"`, which warm-starts from the weights alone.
 
+`Trainer.train(..., eval_step_fn=fn)` validates through `fn` exactly as `NNModel.train(eval_step_fn=fn)` does (§6): once per epoch, with the whole validation loader, under no-grad in eval mode, and each module's training mode is restored after. Without it, Trainer validates through the default evaluate path.
+
 ## 9. Diffusion (DDPM)
 
 Diffusion lives entirely on top of the `train_step_fn` hook (§6) — no Trainer, no NNModel changes, no new params dataclass. The pieces are under `nnx.diffusion`:
@@ -1562,6 +1612,21 @@ The train step, `diffusion_objective` and `sample` read the module's return valu
 
 See [`examples/08_diffusion_2d_mixture.py`](https://github.com/thekaveh/NNx/blob/main/examples/08_diffusion_2d_mixture.py) for an end-to-end run on a 2D mixture of four Gaussians. After training, samples cluster around all four modes (~25% each).
 
+### 9.5. Flow matching
+
+`flow_matching_objective(...)` trains a net to predict the velocity of a straight path from noise `x_0 ~ N(0, I)` to data `x_1`: `x_t = t · x_1 + (1 − t) · x_0`, with target `x_1 − x_0` (`t = 0` is noise, `t = 1` is data). The net is called `net(x_t, t)`, with float times `t` of shape `(B,)` in `[0, 1]`. Each microbatch returns one `"velocity_mse"` term, the squared-error sum over the element count, so uneven microbatches give the full-batch update.
+
+- `prediction="x"`: the net predicts the clean sample; the loss is taken on the velocity it implies, `(out − x_t) / (1 − t)`, with `1 − t` clamped to at least `t_eps` (0.05).
+- `time_sampler=TimeSampler.logit_normal(mean, std)` draws `t = sigmoid(mean + std · n)`, which weights the middle of the path. The default is `TimeSampler.uniform()`.
+- `coupling="ot"` re-pairs noise and data inside each microbatch by the assignment with the least total squared distance (the `flow-ot` extra installs SciPy for it). The pairing couples the batch, so `accumulate_grad_batches` other than 1 is refused.
+- `null_label=k` trains a class-conditional net `net(x_t, t, labels)` on `(x, labels)` batches, and `label_dropout=p` replaces each label by `k` with probability `p`, for classifier-free guidance.
+
+The noise, the times and the dropout draws come from the objective's own checkpointed generator (component `"flow_matching.objective"`), so a stateful resume continues the stream, and a resume with other settings is refused. `DiffusionMLP` embeds step-scale timesteps (`0 .. T-1`), so a flow net built on it scales `t` itself, for example by 1000.
+
+### 9.6. Flow sampling
+
+`ode_sample(model, shape, *, steps=50, solver="euler", generator=None)` samples a flow-matching model. It draws `x ~ N(0, I)` and integrates the net's velocity from `t = 0` to `t = 1` on `steps` equal steps. `solver="heun"` averages the slopes at both ends of each step (second order, two net calls) and takes an Euler last step, so the net is never called at `t = 1`. Pass `prediction="x"` (and the training `t_eps`) for a net trained to predict the clean sample. For a class-conditional net, `labels=` picks the class; `guidance_scale=w` with the training `null_label=` applies classifier-free guidance, `v_null + w · (v_label − v_null)`, at two net calls per evaluation. Like `sample`, it runs under `torch.no_grad()` in eval mode and restores the net's training modes; it is outside the precision policy (`nnx.diffusion.sampling` is in `NOT_COVERED`).
+
 ## 10. Training paradigms
 
 Most paradigms live in `nnx.paradigms` as `TrainStepFn` factories; `born_again_train` runs its generations itself, `nt_xent_loss` is a bare loss, and offline distillation (§10.1) is an objective. They cover Hinton-style knowledge distillation, FitNets-style feature distillation and SimCLR contrastive learning. They also cover Mixup and CutMix batch augmentation, sparse top-k Mixture-of-Experts, I-JEPA self-supervised pretraining, DPO preference fine-tuning, and Born-Again iterated self-distillation. Each factory plugs into `NNModel.train(train_step_fn=...)`:
@@ -1586,6 +1651,7 @@ from nnx import (
 - **Feature-KD** — extends `kd_train_step_factory` with an MSE term between named teacher/student intermediate activations; full signature in [API §14](api.md#14-training-paradigms-nnxparadigms).
 - **MoE** — `MoELinear` drop-in for `nn.Linear` + `moe_train_step_factory` (sums per-layer `last_aux_loss` into the main loss as a Switch-style load-balancing penalty); demo in `examples/14_moe_classifier.py`.
 - **I-JEPA** — masked-patch → latent-prediction against an EMA target encoder; full walkthrough in [`docs/jepa.md`](jepa.md).
+- **LeJEPA** — `lejepa_objective(lam=0.05, sigreg=SIGReg(n_points=17, t_max=5.0, n_directions=1024))` trains an encoder on `V ≥ 2` augmented views of each sample, `(B, V, ...)` batches, with an invariance term and SIGReg: the Epps–Pulley test of random 1-D projections of the batch against a Gaussian, which keeps the embeddings spread out without an EMA target, predictor or stop-gradient (arXiv 2511.08544). Both settings are required; the values shown are the paper's (Section 6.1). SIGReg is a statistic of the whole batch, so the objective refuses gradient accumulation. `SIGReg` is also a standalone module for other losses.
 - **DPO** — preference-pair fine-tuning against a frozen reference policy; see §15 and [`docs/dpo.md`](dpo.md).
 - **Born-Again** — `born_again_train(...)` iterates self-distillation across G generations; see [API §14](api.md#14-training-paradigms-nnxparadigms).
 
@@ -1656,6 +1722,8 @@ model.train(params=..., train_step_fn=step_fn)
 
 `nt_xent_loss(z1, z2, temperature=0.5)` is exposed as a standalone for users wanting to compose the loss into other pipelines. Pass `temperature` by keyword, as a positive number or as a one-element real tensor (a learnable temperature, with gradients flowing through it); a bool tensor is refused like a bool. The augmentation that produces `(view1, view2)` is the caller's responsibility — a paired-view `Dataset` is the common pattern.
 
+**SigLIP.** `sigmoid_contrastive_loss(z1, z2, logit_scale=..., logit_bias=...)` is SigLIP's pairwise sigmoid loss: every pair `(i, j)` of the batch is scored on its own, `exp(logit_scale) · cos(z1_i, z2_j) + logit_bias`, against `+1` for a true pair and `−1` otherwise, summed and divided by `B`. `siglip_objective(scale_bias)` trains it as an objective, so the engine's accumulation, mixed precision and clipping apply. The net is called `net(a, b)` on `(a, b)` batches and returns `(z_a, z_b)`. The learnable scale and bias are a `LogitScaleBias` module that you register under `model.net` (`net.add_module("siglip", scale_bias)`) so the optimizer trains them and checkpoints save them; a run refuses one that is not there or not trained. Every row is a negative for every other row, so the objective is batch-coupled and refuses `accumulate_grad_batches` other than 1: raise the batch size instead.
+
 ### 10.3. Mixup / CutMix
 
 Both interpolate within the batch and re-weight the loss. They're train_step factories (not `collate_fn`s) because mixing labels with arbitrary loss functions needs label-aware computation that doesn't fit the standard `(X, Y)` batch contract:
@@ -1724,7 +1792,7 @@ y = W·x  →  y = W·x + (α/r) · B(A(x))
 
 `A` is Kaiming-uniform initialized; `B` is **zero-initialized**, so the layer's output at step 0 is exactly `W·x`. Fine-tuning starts from the pretrained behavior and diverges only as `B` picks up gradient. The same initialization story as adapters' zero-init `up` projection.
 
-`apply_lora_to(module, *patterns, r, alpha, dropout)` walks a module and replaces every `nn.Linear` whose dotted name matches any glob with a `LoRALinear` wrapper. Returns the count. The match patterns are the same fnmatch globs as `freeze` from §7.
+`apply_lora_to(module, *patterns, r, alpha, dropout, use_rslora, init, freeze_others)` walks a module and replaces every `nn.Linear` whose dotted name matches any glob with a `LoRALinear` wrapper. Returns the count. The match patterns are the same fnmatch globs as `freeze` from §7.
 
 ```python
 from nnx import NNModel, apply_lora_to, save_lora_weights
@@ -1757,7 +1825,7 @@ Every wrapper is built before any slot is replaced, and each LoRA or DoRA wrappe
 
 Tied *tensors* between distinct modules are not aliases and are outside this check; `TransformerNN`'s tied embedding / output head is an example. But wrapping either module freezes the shared tensor for both. So wrapping the tied output head also stops the token embedding from training. The returned count is the number of new wrappers. To preview what a pattern selects, list every path with `named_modules(remove_duplicate=False)`.
 
-`save_lora_weights(module, path)` writes only the LoRA parameters, typically a small percentage of a full `state_dict` for the same model. That is single-digit % for production-scale nets with `r=4-8`, and closer to ~40% on the tiny demo net where `r/dim` is large. `load_lora_weights(module, source)` loads them back into an already-wrapped module via `load_state_dict(strict=False)`. So the frozen base's missing-from-the-checkpoint keys don't raise. Source can be a path or a state-dict dict.
+`save_lora_weights(module, path)` writes only the LoRA parameters, typically a small percentage of a full `state_dict` for the same model. That is single-digit % for production-scale nets with `r=4-8`, and closer to ~40% on the tiny demo net where `r/dim` is large. `load_lora_weights(module, source)` loads them back into an already-wrapped module via `load_state_dict(strict=False)`. So the frozen base's missing-from-the-checkpoint keys don't raise. Source can be a path or a state-dict dict. The file also records each wrapper's `r`, `alpha` and `scaling` (as the saved dict's `nnx_lora` attribute, so every key is still a tensor). `load_lora_weights` refuses with a `ValueError`, before copying anything, a source whose recorded `r` or `scaling` differs from a same-path layer of the module. A file saved before NNx recorded them still loads, with one `UserWarning` per call site.
 
 Every adapter-only save/load helper selects tensors by *registered ownership*, never by a substring of the qualified name. The helpers are:
 
@@ -1769,6 +1837,12 @@ Every adapter-only save/load helper selects tensors by *registered ownership*, n
 A layer merely named `lora_A_projection` or `scaling_projection` therefore never leaks its frozen `base.*` tensors into an adapter file. A full checkpoint handed to a loader cannot overwrite a frozen base tensor.
 
 The allowlist is built from the *destination*, and the loaded count reports only accepted adapter tensors. A wrong-shaped owned key still raises the native size-mismatch error. An adapter file is the trainable delta only, not a resumable model checkpoint. DoRA's `magnitude`, for instance, still needs the full `state_dict()`.
+
+**Merge, unmerge and disable.** `merge_lora(module)` adds each LoRA layer's `scaling · B @ A` into its base weight, so the layer runs as one `Linear`; it returns the number of layers it merged and skips layers already merged. `unmerge_lora(module)` subtracts the same product. Merge for inference; train, save and load only unmerged layers. A merged layer refuses `state_dict()` and `load_state_dict()`, so `save_lora_weights`, `load_lora_weights` and checkpointing raise until you unmerge. `merge_lora` refuses, before changing anything, a `DoRALinear` (its magnitude cannot be unmerged), a layer inside `disable_adapters`, and a base weight it cannot rewrite in place: a tied weight (`TransformerNN`'s output head shares `tok_embed.weight`, so select `"blocks.*"`, not `"*"`), a parametrized or pruned weight, or a quantized one.
+
+`with disable_adapters(module):` runs every LoRA and DoRA layer as its base layer, so the block computes the model as it was before the adapters were applied. Use it for a reference model in preference or RL training without keeping a second copy. Blocks nest, and every layer's flag comes back on exit, also after an exception.
+
+**Scaling, initialisation and what trains.** `apply_lora_to(..., use_rslora=True)` scales the residual by `α/√r` (rsLoRA, Kalajdzievski 2023) instead of `α/r`, so large ranks do not learn more slowly. `init="pissa"` (Meng et al. 2024) sets `lora_A` and `lora_B` from the base weight's top-`r` singular directions and leaves the rest in the base, so the output is unchanged up to rounding and training starts on the principal subspace; it refuses tied, parametrized, pruned, quantized and meta-device weights and `r` larger than the layer. A PiSSA layer's base weight changed, so `save_lora_weights` refuses it: save the full `state_dict()`. By default only each wrapped layer's base is frozen, so norms, embeddings and unwrapped layers keep training. `freeze_others=True` freezes everything except `lora_A`, `lora_B` and DoRA's `magnitude`, as Hugging Face PEFT does.
 
 After wrapping, parameter names gain a `.base.` segment: `layers.0.weight` becomes `layers.0.base.weight`. Code that did `model.net.layers[0].weight` should switch to `model.net.layers[0].base.weight` or use `model.net.layers[0].base` for the wrapped Linear.
 
@@ -1852,6 +1926,8 @@ shuffle order.
 
 `strict=True` opts into `torch.use_deterministic_algorithms(True)`. It is slower and may raise on ops without a deterministic CUDA kernel. But it produces bit-for-bit identical training across runs on the same hardware.
 
+**What `seed` does to cuDNN.** With a `seed`, `train()` also sets cuDNN's process-wide flags, and they stay set after it returns. `determinism` on `NNTrainParams` and `NNTrainerParams` chooses how. `"strict"` (the default) sets `torch.backends.cudnn.deterministic = True` and `benchmark = False`, so convolutions repeat bit for bit on the same hardware. `"fast"` sets `deterministic = False` and `benchmark = True`: cuDNN times its kernels for each input shape and keeps the fastest, which speeds up convolutional nets with fixed input shapes but can change the last bits between runs. `"seeded"` seeds the RNG streams and leaves both flags as the process set them. Without a `seed`, `train()` leaves the flags alone whatever `determinism` says. `metadata.yaml` records the mode of a seeded run (`NNRun.load(id).determinism`); the run id does not include it. `determinism="strict"` is not `set_seed(strict=True)`: only the latter turns on `torch.use_deterministic_algorithms`.
+
 ### 13.1. LR finder
 
 Before a long training run, run `nnx.lr_finder` to pick a defensible `max_lr` for a one-cycle scheduler. The sweep is non-destructive. Model state, every submodule's train/eval mode, loader generators, and Python/NumPy/PyTorch RNG streams are restored on exit. So the real run starts as though the sweep never happened.
@@ -1886,6 +1962,7 @@ The sweep stops early when the loss diverges. That happens when the smoothed los
 - `nnx.embeddings.embed_texts`
 - `nnx.viz.activation_map`, `nnx.viz.netron_export`, `nnx.viz.attribute`, `nnx.viz.summary(batch=...)`
 - `NNModel.to_onnx`
+- `NNModel.to_pt2`
 
 Each restores every module's original mode rather than flattening a mixed-mode tree to the root flag. Restoration runs inside `try/finally`, so the contract holds even when the body raises mid-call.
 
@@ -2123,6 +2200,22 @@ Each component's state is written into the same sidecar generation as the checkp
 
 Built-in components include `EarlyStopping` (`early_stopping`, optional), the step returned by `jepa_train_step_factory` (`jepa.target_encoder`, required) and the update engine's counters (`nnx.update_engine`). `nnx.components` documents the component protocol. State must be `torch.load(weights_only=True)`-safe: tensors, numbers, strings, booleans, `None` and containers of those.
 
+**Frozen reference models.** Preference and RL objectives score the policy against a frozen **reference model**. `nnx.freeze_reference(model, policy=policy)` freezes one: every parameter gets `requires_grad=False` and the net goes to eval mode. With `policy=`, it first refuses a reference that is, lies inside or shares a parameter with the policy's net. `nnx.FrozenModel(model, name="reference", save="once")` makes the reference a component:
+
+- `save="once"` (the default) writes the weights once per run, to `runs/<run_id>/components/<name>.pt`. Each sidecar stores only their SHA-256 digest and the run id. On a stateful resume, a reference whose weights differ from the saved digest gets the saved weights back from that file. A file that is missing or holds other weights is reported before anything is restored.
+- `save="every"` stores the weights in every sidecar, as the JEPA target encoder does.
+- `save="never"` stores only the digest, so a resume refuses a reference whose weights differ.
+
+```python
+import copy
+from nnx import FrozenModel, freeze_reference
+
+reference = freeze_reference(copy.deepcopy(policy), policy=policy)
+policy.train(params=..., components=[FrozenModel(reference)])
+```
+
+An object that is not a component itself, such as an objective, lists the components it owns in a `__nnx_components__` tuple (`nnx.components.NESTED_COMPONENTS`). `train` registers them right after the object.
+
 Sidecars written before component state existed still load. The model, optimizer, scheduler, scaler, epoch and RNG resume as before, and every component starts fresh with a warning.
 
 ### 14.2. Resume modes and status
@@ -2253,12 +2346,17 @@ there.
 The same policy covers the run's other files and run bundles: an
 unsupported flush is tolerated, and a real I/O error raises.
 
-- **Run files.** `run.yaml`, `metadata.yaml`, `idps.csv` and the history
-  journal's manifest are flushed with `os.fsync` before their rename (§4.2).
-  The same text writer saves these other NNx text artifacts: split manifests,
-  standardizers, calibration and abstention artifacts, provenance,
-  `export_history_csv` and the `runs/best` pointer, so a real I/O error
-  fails those saves too.
+- **Run files.** `run.yaml`, `metadata.yaml`, `idps.csv`, the history
+  marker and the history journal's manifest are flushed with `os.fsync`
+  before their rename (§4.2); on macOS the directory flushes below, which
+  use `F_FULLFSYNC`, take them to stable storage before LAST. The same text
+  writer saves the other NNx text artifacts with `F_FULLFSYNC` on macOS
+  (`os.fsync` elsewhere), because no later flush covers them: split
+  manifests, standardizers, calibration and abstention artifacts,
+  provenance, `export_history_csv`, benchmark and comparison reports, the
+  Hub `config.json`, manifest and `tokenizer.json`, and the Ollama
+  `Modelfile`. The `runs/best` pointer file is flushed as a run file. A
+  real I/O error fails each of these saves.
 
     The run directories are flushed like a resume point's: `runs/<id>/` after
   an eager epoch's history and when the first checkpoint creates
@@ -2379,7 +2477,7 @@ the forward pass. It declares:
 - the alignment: `"shift_inputs"` shifts token ids once; `"pre_shifted"`
   takes aligned `(inputs, targets)`;
 - the vocabulary, the ignore id and an optional padding id;
-- objective-only label smoothing and a version. A loss mask, when used, comes with each batch.
+- objective-only label smoothing, an optional z-loss weight, and a version. A loss mask, when used, comes with each batch.
 
 ```text
 batch ──split()──► inputs, targets, loss_mask ──valid()──► one set of valid positions
@@ -2427,7 +2525,7 @@ Four Tier-2 subpackages are large enough to warrant a dedicated section but smal
 **`nnx.quantize`** provides PTQ INT8 weight-only (`quantize_int8(model)`) and QAT 8da4w (`qat_train_step_factory` + `QATLifecycleCallback`), both built on `torchao`. Opt-in via `pip install "thekaveh-nnx[quantize]"`.
 
 - The PTQ path is one call, with no calibration data and no retraining. It returns an instance of the same class it was given, with only `net` replaced by the quantized deep copy. A `GenerativeNNModel` keeps its tokenizer and `generate`; user subclasses keep their overrides and attributes.
-- The QAT path is a paradigm-style `TrainStepFn` factory that fake-quants during training and converts on commit.
+- The QAT path is a paradigm-style `TrainStepFn` factory that fake-quants during training and converts on commit. It runs torchao's `QATConfig` around `Int8DynamicActivationIntxWeightConfig(weight_dtype=torch.int4, weight_granularity=PerGroup(groupsize))` and needs torchao 0.17 or later. Each converted layer is a torchao `Int8DynActInt4WeightLinear` holding plain tensors, so a converted model saves to safetensors and the Hub.
 - `QATLifecycleCallback` refuses, before `prepare`, a net where it would swap a Linear that its parent reads instead of calling. A DoRA layer's base (use LoRA there) and `nn.MultiheadAttention.out_proj` are never called, so training would skip their fake quantization.
 
     A torch `TransformerEncoderLayer` that can take the eval fast path (`batch_first`, a relu or gelu activation, an even head count) calls `linear1` / `linear2` in training, but that fast path reads their weights, so the converted net's eval forward would fail.
@@ -2439,11 +2537,17 @@ Four Tier-2 subpackages are large enough to warrant a dedicated section but smal
 
 **`nnx.prune`** provides `magnitude_prune` (mask-based unstructured, checkpoint-safe) and `semi_structured_24` (2:4 semi-structured via `torchao` for Ampere+ inference). The `bake=True` default keeps `state_dict` keys identical to the un-pruned net, so pruned checkpoints load into stock code under `strict=True`. See [API §10](api.md#10-pruning-nnxprune). `examples/19_prune_synthetic_classifier.py` ships an end-to-end magnitude-prune-and-fine-tune demo on synthetic classification data.
 
+To fine-tune a pruned model and keep it sparse, prune the `NNModel` with `magnitude_prune(model, sparsity, ..., keep_mask=True)`, or call `nnx.prune.keep_masks(model, ...)` after any prune. Each pruned `nn.Linear` becomes a `MaskedLinear`: its forward uses `weight * mask` with a fixed boolean `mask` buffer, so the pruned entries get no gradient and stay zero. The swap is recorded as the `prune_mask` operation of an `nnx.transforms` recipe ([Surgery §8](surgery.md#8-recorded-recipes-surgery-that-checkpoints-can-rebuild)), so `NNModel.train` accepts the model and every checkpoint and Hub save rebuilds the masks. A second `magnitude_prune(..., keep_mask=True)` narrows the recorded masks (iterative pruning). `nnx.prune.bake_masks(model)` folds the masks into plain Linears and drops the operations; run it before GGUF export.
+
+`nnx.prune.prune(model, sparsity, targets, method="wanda", data=calib)` prunes with calibration data. Each weight scores `|W[i, j]| · ‖X[:, j]‖₂` (Wanda, arXiv:2306.11695), and each output row loses its `int(in_features · sparsity)` lowest scores. `method="magnitude"` scores `|W|` alone, still within each row, while `magnitude_prune` compares across the layer. `n_m=(2, 4)` keeps the two highest scores of every four inputs, which `semi_structured_24` can then convert on CUDA. By default (`sequential=True`) the Linears are pruned one at a time in registration order, each calibrated on the already-pruned layers before it, at one pass over `data` per Linear. `data` is a tensor, a list of batches or a `DataLoader`, read as `nnx.capture.capture` reads it. Pass `keep_mask=True` (with the `NNModel`) to keep the zeros through fine-tuning.
+
 With `bake=False` the masks stay. `NNModel.train` (default step or objective) and `Trainer.train(objective=...)` refuse a built-in or registered net that still carries them, or a `weight_norm` / `spectral_norm` parametrization, because its checkpoints could not be reloaded. A custom `train_step_fn` / `trainer_step_fn` owns its topology and is not checked; a recipe model is checked in both loops ([Surgery §8](surgery.md#8-recorded-recipes-surgery-that-checkpoints-can-rebuild)). Remove masks with `torch.nn.utils.prune.remove` and parametrizations with `torch.nn.utils.parametrize.remove_parametrizations` (`remove_weight_norm` / `remove_spectral_norm` for the legacy hooks). Alternatively, train the net as `NNModel(module=...)`.
 
 The check also finds a mask or legacy norm below a PEFT wrapper (`layers.0.base.weight` under `apply_lora_to` or `apply_ia3_to`), in either order. `magnitude_prune(bake=False)` refuses the `base` of a `DoRALinear` and leaves the net unmodified, as it refuses `MultiheadAttention.out_proj`: DoRA reads the weight directly, so the mask could not apply. Prune a DoRA base with `bake=True`, or adapt the layer with LoRA.
 
 In either bake mode, `magnitude_prune` refuses every matched Linear whose `weight` is parametrized (a `torch.nn.utils.parametrize` parametrization or a legacy `weight_norm` / `spectral_norm` hook), lists them in one error and prunes nothing: remove the parametrization or exclude the layer with `layer_pattern`. GGUF export (`write_gguf`, `export_ollama_modelfile`) refuses an unbaked mask or a legacy norm on any module, because it reads the stored weight ([Experimental GGUF export §3](gguf.md#3-write-and-inspect-a-gguf)).
+
+**`nnx.capture`** records what enters named Linears over calibration data, for methods that need it (GPTQ, SparseGPT, Wanda). `nnx.capture.capture(model, data, targets=("blocks.*",), stats=("inputs", "input_sq_sum", "hessian"), max_batches=None)` hooks every `nn.Linear` whose dotted path matches a glob in `targets` (the selection `magnitude_prune` uses). It runs `data` (one tensor batch, or a `DataLoader`) through the net in eval mode under `no_grad`, reading each batch as `predict` does. It returns `{path: InputStats}` with `n_rows` and the requested statistics: `inputs` (every input row, float32 on the CPU), `input_sq_sum` (per-channel `Σ x²`) and `hessian` (`2XᵀX / n_rows`). The last two stay on the layer's device. Only `inputs` grows with the data. Hooks are removed and training modes restored even when the call raises. A non-finite input, a Linear the forward never calls, and a glob that matches nothing are refused. For a block-sequential method, call it once per block (`targets="blocks.0.*"`, then `"blocks.1.*"`, …) after modifying the earlier blocks.
 
 **`nnx.surgery`** provides `widen` / `deepen`, `drop_layer`, `low_rank_factorize` (SVD truncation, exact at max rank), and `expand_embedding`. Full walkthrough with before/after parameter-count tables in [`docs/surgery.md`](surgery.md).
 
@@ -2510,7 +2614,8 @@ The job is neither `LogitsChainBuilder` (a mutable builder of decoding processor
 A classifier's softmax probabilities are often over- or under-confident.
 `nnx.calibration` fits a **scalar temperature** `T > 0` on a calibration
 split and serves `softmax(logits / T)`. The argmax never changes, only the
-confidence. It is a fitted artifact bound to one model and label order.
+confidence. Vector and matrix scaling fit more parameters and can change it.
+It is a fitted artifact bound to one model and label order.
 
 It is not the generation temperature of `GenerativeNNModel.generate` /
 `TemperatureScaling` ([`docs/lm.md` §4](lm.md#4-when-to-use-what)). You
@@ -2548,6 +2653,19 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
   the search does not converge, `fit_temperature` returns a failed
   `CalibrationFit` with the reason. It never returns a NaN or boundary
   temperature; `fit.require()` raises `CalibrationFitError`.
+- **Vector and matrix scaling.** `fit_vector_scaling` fits
+  `softmax(logits * w + b)` (`2C` parameters) and `fit_matrix_scaling`
+  `softmax(logits @ W.T + b)` (`C^2 + C`), by L-BFGS in float64 from the
+  identity map, with the splits, labels and refusals of
+  `fit_temperature`. Both return a `ScalingFit`; `require()` gives a
+  `ScalingCalibrator`. `l2=` penalizes `|W - I|^2 + |b|^2`. With `l2=0`, a
+  split the fitted map classifies perfectly has no finite optimum and the
+  fit fails. Matrix scaling overfits small splits: pass `l2 > 0` there.
+  Unlike a temperature, both maps can change the argmax: `transform` sets
+  `calibrated_decoded` (and `temperature=None`), and `nnx.abstention`
+  reads the calibrated argmax for the `"calibrated_probabilities"` view. A
+  scaling calibrator has no `report()`; score its
+  `calibrated_probabilities` with the metrics below.
 - **Identity binding.** A `TemperatureCalibrator` stores the temperature,
   the ordered `labels`, the `model_id`, the fit config and result, and the
   split ids. `transform` and `report` compare the declared labels and model id
@@ -2569,13 +2687,14 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
   these separate fields:
     - the raw `logits` and raw `probabilities` (float64 softmax, identical
       to a temperature-1 calibrator);
-    - `calibrated_probabilities` and `decoded` (the raw argmax);
+    - `calibrated_probabilities`, `decoded` (the raw argmax) and, for vector and
+      matrix scaling, `calibrated_decoded` (the calibrated argmax);
     - the ordered `labels`, the `sample_ids` and the `calibrator_id` (the
       calibrator's digest).
 
     The model, `predict()` and the run are never touched.
 
-- **Metrics.** The module provides four metrics:
+- **Metrics.** The module provides five metrics:
     - `negative_log_likelihood`: mean `-log p[target]`. The default floor
       `epsilon=1e-12` matches the named `nll` metric of §6.4. `epsilon=None`
       is exact, so a zero true-class probability gives `+inf`.
@@ -2585,6 +2704,10 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
       last closed at 1. A value on an inner edge goes in the upper bin. Empty
       bins are kept with count 0 and no means.
     - `expected_calibration_error`.
+    - `adaptive_ece(probabilities, targets, n_bins=15)`: the ECE over
+      equal-mass bins. Rows are sorted by confidence and split into
+      `n_bins` groups whose sizes differ by at most one, so no bin is
+      nearly empty when confidences cluster near 1.
 - **Reports.** `calibrator.report(logits, targets, split_id="test", ...)`
   puts held-out NLL, Brier, ECE and bins before and after calibration side by
   side. `outcome` is `"improved"` only when neither NLL nor Brier got worse
@@ -2597,10 +2720,13 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
   temperature reloads float64-exact, so probabilities are identical after a
   reload. Loading rejects a non-positive or non-finite temperature,
   duplicate labels, a missing model id and a calibration split equal to the
-  train or test split.
-- **Scope.** Categorical temperature scaling only. Conformal guarantees,
-  vector / matrix scaling, provider-confidence calibration and online
-  adaptation are out of scope.
+  train or test split. Vector and matrix calibrators are
+  `"vector_scaling"` / `"matrix_scaling"` states of the same format; each
+  class loads only its own kinds.
+- **Scope.** Categorical temperature, vector and matrix scaling.
+  Provider-confidence calibration, class-wise ECE and online adaptation
+  are out of scope. For a coverage guarantee, fit conformal prediction
+  sets on a calibrated view (§30).
 - **Dependencies.** The module's own imports are NumPy, the standard library
   and NumPy-only internal helpers. It imports none of its consumers
   (predictions, monitors, provenance, decisions). The NLL / Brier terms and
@@ -2627,6 +2753,21 @@ test probabilities ──► policy.apply(...) ──► AbstentionResult (accep
   is the top probability, or the gap between the top two (a tied top two
   gives 0). A row is accepted when its score is **at or above** the
   threshold, so 1.0 still accepts a score of exactly 1.
+
+- **Set-size policies.** `AbstentionPolicy.from_conformal(sets,
+  max_set_size=1)` builds a `kind="set_size"` policy from a `ConformalSets`
+  artifact (§30). It reads that artifact's `PredictionSets`
+  (`sets.predict(...)`), not probabilities: a row is accepted when its set
+  holds at least one and at most `threshold` labels, so the default accepts
+  singletons only. The prediction is the most probable label of the set,
+  the score is the set size, and the reason is `"conformal_set_size"`. With
+  `max_set_size=1` an accepted row is wrong only when the true label is
+  outside its set, so `P(accepted and wrong) <= alpha`. The policy records
+  the artifact's id as `conformal_id`; sets from another artifact raise
+  `AbstentionSchemaError`. `scores`, `risk_coverage_curve` and
+  `select_threshold` have no set-size score and refuse the kind. Typed
+  decisions carry no conformal sets, so `decide`, `decide_result`,
+  `DecisionJob` and the benchmark refuse a set-size policy before any call.
 - **Float scores.** Scores are float64, so a margin of `0.7 - 0.2` is
   `0.49999999999999994`, and a hand-picked threshold of 0.5 abstains on it.
   Thresholds from `select_threshold` are actual scores.
@@ -2708,11 +2849,23 @@ test probabilities ──► policy.apply(...) ──► AbstentionResult (accep
   `candidates=` for any other set. The selection records the labels, model
   id, field and calibrator it was tuned on, even when nothing is feasible.
 - **Choosing a threshold.** The selection picks the highest coverage whose
-  risk is at or below the ceiling, or returns `"no_feasible_policy"`. The
-  ceiling is **empirical**: it held on the validation split, which does not
+  risk is at or below the ceiling, or returns `"no_feasible_policy"`. With
+  the default `basis="empirical"` the ceiling is **empirical**: it held on
+  the validation split, which does not
   guarantee it anywhere else. Split ids are declared, not verified. Tune on
   rows used neither for training nor for fitting the calibrator (§18), or
   the risk is optimistic.
+- **Conformal risk control.** `select_threshold(...,
+  basis="conformal_risk_control")` reads `risk_ceiling` as a bound on the
+  joint risk `P(accepted and wrong)` of a new row, not on the selective
+  risk. It picks the highest coverage whose `(incorrect + 1) / (total + 1)`
+  on the tuning split is at or below the ceiling (Angelopoulos et al.,
+  "Conformal Risk Control", 2022). When the tuning rows and new rows are
+  exchangeable, the chosen policy's joint risk is at most the ceiling on
+  average over tuning draws; one draw can exceed it. A ceiling below
+  `1 / (total + 1)` has no feasible policy. The selection records `basis`;
+  the policy it holds is an ordinary policy. Conformal prediction sets
+  (§30) give the matching guarantee for label sets.
 - **Risk-coverage curve.** `risk_coverage_curve` lists the candidates in
   ascending order. It reads bare probabilities, or a prediction's own
   `decoded` classes as `select_threshold` does (a `CalibratedPrediction`
@@ -3076,9 +3229,10 @@ export_bundle(run_id, dir) ──► inspect_bundle(dir) ──► validate_bund
 - **Format v1.** Tensors are stored in the safetensors format, which NNx
   writes and reads itself. It needs no optional dependency, and any
   safetensors reader opens the payloads. Everything else is strict JSON with
-  typed encodings: `$tuple`, integer-keyed `$intdict` (optimizer state),
-  non-finite `$float` (a plateau scheduler's `inf`) and `$tensor`
-  references.
+  typed encodings: string-keyed `$dict` (every mapping), `$tuple`,
+  integer-keyed `$intdict` (optimizer state), non-finite `$float` (a plateau
+  scheduler's `inf`) and `$tensor` references. `schemas/` publishes both
+  JSON files' schemas (§31).
 - **Refused at export.** Export refuses the following, with no pickle
   fallback:
     - module extra state that is not a tensor;
@@ -3593,7 +3747,10 @@ LinkTask(split).loader(name, x, batch_size)  ─►  Data(x, edge_index = traini
   their loss. The BCE therefore comes from the logits (the NLL from their
   log-softmax), and AUROC / AP rank the logits themselves.
 - **Scoring outside the evaluator.** `link_metrics(probabilities, targets)` scores bare probabilities;
-  `from_logits=True` scores logits as the evaluator does.
+  `from_logits=True` scores logits as the evaluator does. Bare probabilities
+  are floored at `1e-300` before the logarithm (a zero true-class probability
+  costs about 690.8), not at the named `nll` metric's `1e-12`; logits need no
+  floor.
 - **Recipe.** `link_predictor_spec(...)` is rebuilt on reload. Its encoder
   is GCN / GraphSAGE / GAT with no activation after its last layer. A
   `"dot"` decoder's logits can therefore be negative; an `"mlp"` decoder is
@@ -3659,8 +3816,7 @@ and [`examples/result_boundaries.py`](https://github.com/thekaveh/NNx/blob/main/
 through `torch.compile`, and the fit's validation too. It is opt-in,
 deliberately narrow and **guarantees no speedup**:
 
-- **Scope.** Compilation requires built-in non-graph nets, the default train
-  step (no `train_step_fn` or `objective`) and full precision (FP32). It also
+- **Scope.** Compilation requires built-in non-graph nets, the default train step or an objective (no `train_step_fn`), and FP32 or BF16 (FP16 is refused). An objective must call the net through `ctx.forward(...)`; an objective that calls `model.net` directly trains eager, and the fit warns after its first epoch. It also
   requires no topology-changing callback: `QATLifecycleCallback`, or anything
   else that declares `checkpoint_transforms`. Anything else is refused before
   a run is reserved. DDP, quantization and the KV-cache generation path are
@@ -3884,3 +4040,101 @@ process group of more than one rank (`torchrun`), `search()` raises
 `RuntimeError` before loading or creating a study. No rank therefore runs a
 study of its own. Samplers keep their own limits. See
 [`examples/search_offline.py`](https://github.com/thekaveh/NNx/blob/main/examples/search_offline.py).
+
+## 30. Conformal prediction sets (`nnx.conformal`)
+
+A calibrated probability says how confident the model is. It does not
+promise how often the true label is among the labels you keep.
+Split-conformal prediction does: `nnx.conformal` fits a threshold on a
+held-out split and returns, for every new row, the **set** of labels whose
+score is within it. When the calibration rows and the new rows are
+exchangeable (drawn the same way, in any order), a set holds the true
+label with probability at least `1 - alpha`, on average over rows and
+calibration draws.
+
+```text
+conformal-split probabilities + targets ──► fit_conformal_sets(score=..., alpha=..., split_id=..., test_split_id=...)
+                                             └──► ConformalSets (nnx.conformal/1: qhat, rank, split ids)
+new probabilities ──► sets.predict(..., labels=..., model_id=...) ──► PredictionSets (sets, sizes, coverage(targets))
+```
+
+- **Scores.** `"lac"` scores a label `1 - p` (Sadinle, Lei & Wasserman
+  2019): the smallest sets on average. `"aps"` scores it by the probability
+  of the labels ranked above it plus a uniform share of its own (Romano,
+  Sesia & Candès 2020): sets grow on hard rows and shrink on easy ones, and
+  can be empty. APS draws its uniform number from `(seed, sample id)`, so a
+  row gets the same set in any batch; pass stable `sample_ids=`.
+- **The threshold.** `qhat` is the `k`-th smallest calibration score, with
+  `k = ceil((n + 1)(1 - alpha))` computed exactly. The expected coverage is
+  `k / (n + 1)` (`ConformalSets.expected_coverage`), between `1 - alpha`
+  and `1 - alpha + 1 / (n + 1)`. A split with `k > n` cannot reach the
+  level and is refused: `alpha=0.1` needs at least 9 rows.
+- **Marginal, not conditional.** The guarantee is an average over rows and
+  calibration draws. One class, or one unlucky calibration split, can be
+  covered less often.
+- **Split separation.** Fit on a split used neither for training nor for
+  the final test, and not on the split a temperature calibrator was fitted
+  on (§18). `test_split_id` is required, `split_id` must differ from it and
+  from `train_split_id`, and a `CalibratedPrediction` whose
+  `calibration_split_id` equals `split_id` is refused. Split ids are
+  declared, not verified (`"disjointness": "unverified"`).
+- **Inputs.** As for abstention (§19): a `CalibratedPrediction` with
+  `input_field=`, a categorical `PredictionResult` (scored in float64 from
+  its logits) or bare `(N, C)` probabilities with `labels=` and
+  `model_id=`. `predict` raises `ConformalMismatchError` for input whose
+  labels, model id, field or calibrator differ from the artifact's.
+- **Serialization.** `ConformalSets` is primitive JSON (`nnx.conformal/1`,
+  `to_json` / `save` / `load`). Its `id` is the SHA-256 of its canonical
+  state, and every `PredictionSets` carries it as `conformal_id`. Loading
+  refuses a `rank` that contradicts `n_calibration` and `alpha`.
+- **Scope.** Classification sets with LAC and APS. Regularized APS,
+  per-class (Mondrian) thresholds, conformalized quantile regression and
+  verified split disjointness are out of scope.
+- **Dependencies.** NumPy and the standard library only: importing
+  `nnx.conformal` imports no torch.
+
+## 31. Artifact schemas and golden vectors
+
+Five NNx files are plain JSON that a program in any language can read. The
+repository's `schemas/` directory holds one JSON Schema (Draft 2020-12) per
+file, and `tests/golden/` holds vectors that a reader in another language must
+reproduce.
+
+| Schema (`schemas/`) | File | Format | Written by |
+| --- | --- | --- | --- |
+| `run-bundle-manifest.v1.schema.json` | `<bundle>/bundle.json` | `nnx.run-bundle`, version 1 | `export_bundle` (§22) |
+| `run-bundle-state.v1.schema.json` | `<bundle>/g-<generation>/state.json` | `nnx.run-bundle`, version 1 | `export_bundle` (§22) |
+| `calibration-temperature.v1.schema.json` | a calibrator file; `calibrator-<n>.json` in a bundle | `nnx.calibration/1`, kind `temperature` | `TemperatureCalibrator.save` (§18) |
+| `abstention-policy.v1.schema.json` | a policy file | `nnx.abstention/1`, artifact `policy` | `AbstentionPolicy.save` (§19) |
+| `decision-record.v1.schema.json` | one line of a records file | `nnx.decision-record/1` | `write_records` (§17) |
+
+- **What a schema checks.** Keys, types, constants, ranges, and the rules
+  between fields of one object (a calibrated policy names its calibrator; an
+  answered record has a distribution or a `p_true`, never both). Each schema's
+  `description` lists what the NNx reader checks beyond it, such as payload
+  digests, split ids that must differ and a distribution that sums to 1. A
+  file that passes its schema can still be refused by NNx.
+- **Ids.** A calibrator's or policy's id is `sha256:` and the SHA-256 of its
+  canonical JSON: keys sorted, separators `,` and `:`, non-ASCII characters
+  as UTF-8, and numbers as Python writes them (`100.0` keeps its `.0`, and
+  `1e-07` its two-digit exponent). The saved file is indented and escapes
+  non-ASCII characters, so hash the canonical form, never the file's bytes.
+- **Golden vectors.** Probabilities agree to `1e-12` relative and logits to
+  float32 rounding; ids, predictions, scores and decisions are exact.
+    - `calibration-temperature.v1.json`: a calibrator, its canonical JSON and
+      id, and the calibrated probabilities of three logit rows.
+    - `abstention-policy.v1.json`: two policies, their ids, and each row's
+      prediction, score, acceptance and reason. The margin policy holds
+      `0.7 - 0.2 = 0.49999999999999994`, which abstains at threshold 0.5.
+    - `decision-record.v1.jsonl`: four records, one per status and answer
+      shape. `write_records` reproduces the file byte for byte.
+    - `run-bundle.v1/` and `run-bundle.v1.json`: an inference bundle with one
+      calibrator, and the logits its network computes for two inputs.
+- **Versions.** A schema's file name carries its format version. A change
+  that an existing reader refuses, or that changes an existing file's id, is
+  a new format version with a new schema file and new vectors. The vectors of
+  a published version never change. `tests/test_artifact_schemas.py`
+  validates every writer's output, reproduces the vectors, and checks that
+  each schema names the code's format constants.
+- **Not covered.** Calibration reports, coverage reports, threshold
+  selections, benchmark reports and the other NNx JSON files have no schema.

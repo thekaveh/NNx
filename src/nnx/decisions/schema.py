@@ -142,6 +142,8 @@ class Question:
         _encodable(self.prompt, f"{type(self).__name__}'s prompt")
 
     def state(self) -> dict[str, Any]:
+        """The question as plain JSON data — its ``kind``, ``prompt`` and options in order — which :meth:`digest` hashes
+        and :func:`question_from_state` rebuilds."""
         raise NotImplementedError  # pragma: no cover - abstract
 
     def digest(self) -> str:
@@ -164,6 +166,7 @@ class Question:
 
     @property
     def option_ids(self) -> tuple[str, ...]:
+        """The option ids in the question's order (none for a :class:`Boolean`)."""
         return ()
 
 
@@ -181,9 +184,11 @@ class Choice(Question):
 
     @property
     def option_ids(self) -> tuple[str, ...]:
+        """Each option's ``id``, in the question's order."""
         return tuple(option.id for option in self.options)
 
     def state(self) -> dict[str, Any]:
+        """``{"kind": "choice", "prompt": ..., "options": [[id, description], ...]}``, the options in order."""
         return {
             "kind": self.kind,
             "prompt": self.prompt,
@@ -205,6 +210,7 @@ class Boolean(Question):
         self._check_prompt()
 
     def state(self) -> dict[str, Any]:
+        """``{"kind": "boolean", "prompt": ...}``."""
         return {"kind": self.kind, "prompt": self.prompt}
 
     def model_view(self) -> dict[str, Any]:
@@ -227,9 +233,11 @@ class Score(Question):
 
     @property
     def option_ids(self) -> tuple[str, ...]:
+        """Each level's ``id``, lowest level first."""
         return tuple(level.id for level in self.levels)
 
     def state(self) -> dict[str, Any]:
+        """``{"kind": "score", "prompt": ..., "levels": [[id, description], ...]}``, lowest level first."""
         return {
             "kind": self.kind,
             "prompt": self.prompt,
@@ -340,6 +348,7 @@ class ChoiceResult:
         object.__setattr__(self, "distribution", _check_distribution(self.distribution, owner="ChoiceResult"))
 
     def probabilities(self) -> dict[str, float]:
+        """``{option id: probability}``, in the question's option order."""
         return dict(self.distribution)
 
     @property
@@ -351,15 +360,17 @@ class ChoiceResult:
 @dataclass(frozen=True)
 class BooleanResult:
     """A validated answer to a :class:`Boolean`: one ``p_true`` in
-    ``[0, 1]``."""
+    ``[0, 1]``. ``p_false`` is the provider's own false probability when it
+    gave one (``given_p_false``, checked against ``p_true`` within
+    :data:`PROBABILITY_TOLERANCE`), else ``1 - p_true``."""
 
     question_digest: str
     p_true: float
     provider: Optional[str] = None
     raw: Any = field(default=None, compare=False, repr=False)
-    # The provider's own p_false when it gave one: kept as given, and checked against p_true within
-    # PROBABILITY_TOLERANCE. Left None, p_false is 1 - p_true.
-    given_p_false: Optional[float] = field(default=None, compare=False)
+    # The provider's own p_false when it gave one: kept as given, checked against p_true within
+    # PROBABILITY_TOLERANCE, and part of equality. Left None, p_false is 1 - p_true.
+    given_p_false: Optional[float] = None
     kind: ClassVar[str] = "boolean"
 
     def __post_init__(self) -> None:
@@ -374,6 +385,7 @@ class BooleanResult:
 
     @property
     def p_false(self) -> float:
+        """The false probability: ``given_p_false`` when the provider gave one, else ``1 - p_true``."""
         return self.given_p_false if self.given_p_false is not None else 1.0 - self.p_true
 
 
@@ -401,10 +413,13 @@ class ScoreResult:
         object.__setattr__(self, "vendor_score", _check_vendor_score(self.vendor_score))
 
     def probabilities(self) -> dict[str, float]:
+        """``{level id: probability}``, lowest level first."""
         return dict(self.distribution)
 
     @property
     def expected_index(self) -> float:
+        """``sum(i * p_i)`` over the zero-based levels: an ordinal position between levels, not an interval-scale
+        score."""
         return math.fsum(index * p for index, (_, p) in enumerate(self.distribution))
 
 
@@ -448,7 +463,9 @@ def validate_response(
     distribution not summing to 1 within :data:`PROBABILITY_TOLERANCE`
     raise :class:`InvalidDecisionResponse` — a malformed distribution is
     never renormalized. For a :class:`Boolean`, ``response`` is ``p_true``
-    or ``{"true": p, "false": 1 - p}``. ``raw`` (the provider's own output)
+    or ``{"true": p, "false": q}`` with ``p + q`` within
+    :data:`PROBABILITY_TOLERANCE` of 1 (``q`` is kept as ``p_false``).
+    ``raw`` (the provider's own output)
     and ``vendor_score`` (a :class:`Score` provider's own number) are kept
     apart from the normalized fields; a ``vendor_score`` for another kind
     of question raises :class:`InvalidDecisionResponse`.

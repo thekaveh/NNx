@@ -16,7 +16,7 @@ llama.cpp expects a very specific set of tensor names, e.g.::
     output.weight               # LM head; omitted when embeddings are tied
 
 NNx's ``TransformerNN`` exposes these as a fused QKV projection
-(``blocks.{i}.attn.w_qkv.weight`` of shape ``(3 * d_model, d_model)``)
+(``blocks.{i}.attn.w_qkv.weight`` of shape ``(d_model + 2 * n_kv_heads * head_dim, d_model)``, ``(3 * d_model, d_model)`` without grouped-query attention)
 and a SwiGLU triple ``w1`` (gate), ``w3`` (up), ``w2`` (down). The
 splitter below unpacks the fused QKV into three tensors so llama.cpp's
 expected naming holds without changing the NNx forward path.
@@ -52,6 +52,29 @@ def _weight(module) -> torch.Tensor:
     w = module.weight
     assert isinstance(w, torch.Tensor)
     return w
+
+
+# NNTransformerParams options GGUF has no key or tensor for, each with the one
+# value an export accepts (its default). Any other value is refused (FEAT-168).
+_UNEXPORTABLE_OPTIONS: dict[str, object] = {"causal": True, "qk_norm": False, "attn_gate": "none", "norm": "rms"}
+
+
+def _refuse_unexportable_options(net: torch.nn.Module) -> None:
+    """GGUF describes the default decoder only: refuse a net built with an
+    NNTransformerParams option no GGUF key or tensor carries, which a GGUF
+    reader would silently rebuild as a different model."""
+    params = getattr(net, "params", None)
+    off = [
+        f"{name}={getattr(params, name, default)!r}"
+        for name, default in _UNEXPORTABLE_OPTIONS.items()
+        if getattr(params, name, default) != default
+    ]
+    if off:
+        raise TypeError(
+            f"GGUF export has no key or tensor for NNTransformerParams({', '.join(off)}), so a GGUF reader "
+            "would rebuild a different model. Save the model with NNModel.save_pretrained instead: it keeps "
+            "every NNTransformerParams option."
+        )
 
 
 def _refuse_adapters(net: torch.nn.Module) -> None:
@@ -222,6 +245,7 @@ def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
             :func:`nnx.interop.gguf.write_gguf`), or a ``state_dict`` entry that no
             tensor of the map carries (it would be dropped; the error names every such key).
     """
+    _refuse_unexportable_options(net)
     _refuse_adapters(net)
     # A weight that a forward pre-hook recomputes is stale in storage.
     _refuse_reparameterized(net)
@@ -242,6 +266,8 @@ def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
     out["token_embd.weight"] = _to_numpy(weight(net.tok_embed))
 
     d_model = net.params.d_model
+    assert net.params.n_heads is not None  # validated by NNTransformerParams
+    kv_dim = net.params.kv_heads * (d_model // net.params.n_heads)  # K and V rows per block
 
     for i, raw_block in enumerate(net.blocks):
         block = cast(Any, raw_block)
@@ -249,14 +275,14 @@ def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
         out[f"blk.{i}.attn_norm.weight"] = _to_numpy(weight(block.norm1))
 
         # Split the fused QKV projection. Layout in NNx:
-        #   w_qkv.weight has shape (3 * d_model, d_model) and the
-        #   forward path does w_qkv(x).chunk(3, dim=-1) on the OUTPUT,
-        #   i.e. the leading dim is the concatenated [Q | K | V] block.
+        #   w_qkv.weight has shape (d_model + 2 * kv_dim, d_model) and the
+        #   forward path splits w_qkv(x) into [Q | K | V] on the OUTPUT
+        #   (kv_dim = n_kv_heads * head_dim; d_model without GQA).
         # That maps cleanly to a row-wise slice of the weight tensor.
-        w_qkv = weight(block.attn.w_qkv)  # (3*d, d)
+        w_qkv = weight(block.attn.w_qkv)  # (d + 2*kv_dim, d)
         out[f"blk.{i}.attn_q.weight"] = _to_numpy(w_qkv[0:d_model, :])
-        out[f"blk.{i}.attn_k.weight"] = _to_numpy(w_qkv[d_model : 2 * d_model, :])
-        out[f"blk.{i}.attn_v.weight"] = _to_numpy(w_qkv[2 * d_model : 3 * d_model, :])
+        out[f"blk.{i}.attn_k.weight"] = _to_numpy(w_qkv[d_model : d_model + kv_dim, :])
+        out[f"blk.{i}.attn_v.weight"] = _to_numpy(w_qkv[d_model + kv_dim : d_model + 2 * kv_dim, :])
 
         # Attention output projection.
         out[f"blk.{i}.attn_output.weight"] = _to_numpy(weight(block.attn.w_o))

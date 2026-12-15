@@ -175,8 +175,8 @@ def test_unknown_factories_and_bad_factories_fail_before_anything_is_built(encod
         NNModel(net_params=net, params=NNModelParams(net=encoder_spec))
     with pytest.raises(ValueError, match="NNModelParams.net is required"):
         NNModel(params=NNModelParams(loss=Losses.CROSS_ENTROPY))
-    with pytest.raises(TypeError, match="built-in Nets.TRANSFORMER"):
-        GenerativeNNModel(net_params=None, params=NNModelParams(net=encoder_spec))  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match=r"Encoder has no forward_with_cache\(tokens, past_kvs=None\) method"):
+        GenerativeNNModel(params=NNModelParams(net=encoder_spec))
 
 
 def test_a_task_checks_what_it_can_before_the_first_batch(encoder_spec):

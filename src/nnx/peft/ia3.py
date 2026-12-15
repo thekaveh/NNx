@@ -33,10 +33,9 @@ from typing import Any, Union
 import torch
 from torch import nn
 
-from .._artifacts import atomic_torch_save
 from ._mode import inherit_training_mode
 from ._ownership import owned_adapter_keys, select_owned
-from ._source import _refuse_shape_mismatch, _resolve_source_to_state_dict
+from ._source import _load_owned, _resolve_source_to_state_dict, _save_owned
 from ._targets import wrap_selected_linears
 
 
@@ -177,8 +176,7 @@ def save_ia3_weights(module: nn.Module, path: Union[str, Path]) -> str:
         The path written (so calls can be chained).
     """
     sd = _ia3_keys_only(module, module.state_dict())
-    atomic_torch_save(sd, str(path))
-    return str(path)
+    return _save_owned(sd, path)
 
 
 def load_ia3_weights(module: nn.Module, source: Union[str, Path, dict]) -> int:
@@ -202,9 +200,4 @@ def load_ia3_weights(module: nn.Module, source: Union[str, Path, dict]) -> int:
     # Allowlist from the DESTINATION's registered wrappers: a full or
     # colliding source can never write a frozen base tensor.
     sd = _ia3_keys_only(module, sd)
-    _refuse_shape_mismatch(module, sd, "load_ia3_weights")
-    result = module.load_state_dict(sd, strict=False)
-    # strict=False silently drops keys that don't exist on the module
-    # (e.g. loading into an un-adapted model) — subtract them so the
-    # return value is the number of tensors that actually landed.
-    return len(sd) - len(result.unexpected_keys)
+    return _load_owned(module, sd, "load_ia3_weights")

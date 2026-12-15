@@ -45,7 +45,15 @@ from nnx import (
 from nnx._step_helpers import softened_kl
 from nnx._update_engine import UpdateEngine, _term_scale
 from nnx.nn.nn_model import _objective_microbatch
-from nnx.objectives import LossTerm, ObjectiveResult, kd_objective, supervised_objective
+from nnx.objectives import (
+    KDObjective,
+    LossTerm,
+    Objective,
+    ObjectiveResult,
+    SupervisedObjective,
+    kd_objective,
+    supervised_objective,
+)
 from tests import _task_steps as tasks
 from tests._surgery import SURGERY_FORMS, unrecorded_surgery
 
@@ -684,22 +692,32 @@ def test_single_microbatch_windows_take_one_backward_pass_and_zero_weights_none(
 
 
 def test_each_term_is_read_from_the_device_once(monkeypatch):
+    """FEAT-151: the terms of a microbatch come off the device in one ``tolist``
+    transfer, and no term is read with ``float()``."""
     param = torch.nn.Parameter(torch.tensor(1.0))
     engine = _engine(param)
     result = ObjectiveResult((LossTerm("a", param * 2, 1), LossTerm("b", param * 3, reduction="sum")))
     reads = []
+    transfers = []
     to_float = torch.Tensor.__float__
+    to_list = torch.Tensor.tolist
 
     def counting_float(self):
         reads.append(1)
         return to_float(self)
 
+    def counting_tolist(self):
+        transfers.append(tuple(self.shape))
+        return to_list(self)
+
     monkeypatch.setattr(torch.Tensor, "__float__", counting_float)
+    monkeypatch.setattr(torch.Tensor, "tolist", counting_tolist)
     result.loss()
     [term.value for term in result.terms]
     engine.accumulate(result.terms)
     result.loss()
-    assert len(reads) == 2
+    assert len(reads) == 0
+    assert transfers == [(2,)]
 
 
 # --- term buffers in place (#576) ------------------------------------------------
@@ -1831,6 +1849,27 @@ def test_early_stopping_on_the_training_loss_trains_through_an_all_masked_tail(t
     assert len({i.epoch_idx for i in run.idps}) == 3
 
 
+@pytest.mark.parametrize("name", ["default", "supervised", "kd-alpha-0"])
+def test_an_all_masked_microbatch_leaves_its_classification_metrics_unset(tmp_path, monkeypatch, name):
+    """FEAT-142: a microbatch whose every target is ignored has nothing to
+    score, so its record leaves f1, recall, accuracy and precision unset
+    instead of a fabricated 0.0, and a logging callback writes only its loss."""
+    from nnx.nn.callbacks import _edp_metric_iter
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
+    if name == "default":
+        params = NNTrainParams(n_epochs=1, train_loader=_MASKED_TAIL, optim=_sgd(2), save_phase_checkpoints=False)
+        run = _linear().train(params=params)
+    else:
+        run = _train_via("model", _linear(), _MASKED_TAIL, objective=_task_free_objective(name), optim=_sgd(2))
+    valid, masked = (i.train_edp for i in run.idps)
+    assert valid.accuracy == 0.5
+    assert (masked.f1, masked.recall, masked.accuracy, masked.precision) == (None, None, None, None)
+    assert masked.loss == pytest.approx(valid.loss)  # the window's running loss, unchanged
+    assert dict(_edp_metric_iter(masked)) == {"loss": masked.loss}
+
+
 # --- #512: stock-forward elementwise loss subclasses -------------------------
 
 
@@ -2063,3 +2102,218 @@ def test_supervised_objective_with_a_declared_regression_task_trains(tmp_path, m
     monkeypatch.chdir(tmp_path)
     run = _fit(_task_free_mse(TaskSpec.regression(2)), _continuous_batches(), supervised_objective(), optim=_sgd(1))
     assert run.idps[-1].train_edp.kind == "regression"
+
+
+# --- FEAT-147: multi-tensor gradient scaling ---------------------------------------
+
+
+_BITS = {
+    torch.float64: torch.int64,
+    torch.float32: torch.int32,
+    torch.float16: torch.int16,
+    torch.bfloat16: torch.int16,
+}
+
+
+def _same_bits(actual: torch.Tensor, expected: torch.Tensor) -> bool:
+    if actual.is_sparse:
+        actual, expected = actual.coalesce().to_dense(), expected.coalesce().to_dense()
+    return torch.equal(actual.view(_BITS[actual.dtype]), expected.view(_BITS[expected.dtype]))
+
+
+def _one_mul_each(tensors, factor):
+    """The rescale before FEAT-147: one ``mul_`` per gradient, a factor of 1 included."""
+    for tensor in tensors:
+        tensor.mul_(factor)
+
+
+_CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=_CUDA)])
+@pytest.mark.parametrize("factor", [1 / 3, 0.1, 7.5, 1 / 2048])
+def test_scale_in_place_gives_the_products_of_one_mul_each(monkeypatch, factor, device):
+    """FEAT-147: float32 and float64 tensors go through one torch._foreach_mul_
+    per device and dtype, half, bfloat16 and sparse ones through mul_; every
+    result has the bits of tensor.mul_(factor), NaN, inf and -0.0 included."""
+    from nnx._update_engine import scale_in_place
+
+    generator = torch.Generator().manual_seed(147)
+    dtypes = (torch.float32, torch.float64, torch.float16, torch.bfloat16)
+    tensors = [torch.randn(n, generator=generator).to(device, dtype) for dtype in dtypes for n in (1, 33, 1025)]
+    tensors.append(torch.tensor([float("nan"), float("inf"), -0.0, 1e-45], device=device))
+    tensors.append(torch.sparse_coo_tensor([[0, 2]], [1.5, -2.0], (4,)).to(device))
+    expected = [tensor.clone().mul_(factor) for tensor in tensors]
+    calls = []
+    real = torch._foreach_mul_
+
+    def spy(group, scalar):
+        calls.append((group[0].dtype, len(group)))
+        return real(group, scalar)
+
+    monkeypatch.setattr(torch, "_foreach_mul_", spy)
+    scale_in_place(tensors, factor)
+    assert all(_same_bits(actual, wanted) for actual, wanted in zip(tensors, expected, strict=True))
+    assert sorted(calls, key=str) == [(torch.float32, 4), (torch.float64, 3)]
+
+
+def test_scale_in_place_by_exactly_one_runs_nothing(monkeypatch):
+    from nnx._update_engine import scale_in_place
+
+    monkeypatch.setattr(torch, "_foreach_mul_", lambda *args: pytest.fail("a factor of 1 launched a multiply"))
+    tensor = torch.tensor([1.5, float("nan"), -0.0])
+    before = tensor.clone()
+    scale_in_place([tensor], 1.0)
+    assert _same_bits(tensor, before)
+
+
+def _engine_window(scale) -> list[torch.Tensor]:
+    """Three microbatches of a normalized and a summed term (weights 1 and 0.5)
+    over three parameters, one of them frozen, then one SGD step."""
+    import nnx._update_engine as engine_module
+
+    torch.manual_seed(147)
+    params = [
+        torch.nn.Parameter(torch.randn(5, 4)),
+        torch.nn.Parameter(torch.randn(4)),
+        torch.nn.Parameter(torch.randn(3)),
+    ]
+    params[2].requires_grad_(False)
+    engine = UpdateEngine(optimizers={"default": torch.optim.SGD(params, lr=0.1)})
+    generator = torch.Generator().manual_seed(7)
+    real = engine_module.scale_in_place
+    engine_module.scale_in_place = scale
+    try:
+        for index in range(3):
+            x = torch.randn(6, 5, generator=generator)
+            hidden = x @ params[0] + params[1]
+            count = 6 - index  # unequal denominators
+            engine.accumulate(
+                [
+                    LossTerm("fit", (hidden[:count] ** 2).sum(), count),
+                    LossTerm("l1", hidden.abs().sum(), reduction="sum", weight=0.5),
+                ],
+                closes_window=index == 2,
+            )
+        engine.commit(epoch_idx=0, batch_idx=2)
+    finally:
+        engine_module.scale_in_place = real
+    return [param.detach().clone() for param in params]
+
+
+def test_an_accumulated_window_updates_bit_for_bit_as_with_one_mul_each():
+    """FEAT-147: the engine scales each term's buffers with one multi-tensor
+    multiply; the committed weights equal those of one mul_ per buffer."""
+    from nnx._update_engine import scale_in_place
+
+    for mine, theirs in zip(_engine_window(scale_in_place), _engine_window(_one_mul_each), strict=True):
+        assert _same_bits(mine, theirs)
+
+
+@pytest.mark.parametrize("accumulate", [1, 3])
+def test_the_default_step_updates_bit_for_bit_as_with_one_mul_each(tmp_path, monkeypatch, accumulate):
+    """FEAT-147: the default step's window rescale (1 / W with ignored targets,
+    a short last window) leaves the weights of one mul_ per gradient."""
+    import nnx.nn.nn_model as nn_model_module
+
+    def fit(scale, where):
+        monkeypatch.setattr(nn_model_module, "scale_in_place", scale)
+        monkeypatch.chdir(tmp_path)
+        generator = torch.Generator().manual_seed(147)
+        X = torch.randn(70, 6, generator=generator)
+        Y = torch.randint(0, 4, (70,), generator=generator)
+        Y[::5] = -100
+        set_seed(0)
+        model = NNModel(
+            net_params=NNParams(
+                input_dim=6, output_dim=4, hidden_dims=[8], dropout_prob=0.0, activation=Activations.RELU
+            ),
+            params=NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
+        )
+        optim = NNOptimParams.builder().sgd(max_lr=0.1).accumulate_grad(accumulate).build()
+        loader = torch.utils.data.DataLoader(torch.utils.data.TensorDataset(X, Y), batch_size=16)
+        model.train(params=NNTrainParams(n_epochs=2, seed=0, train_loader=loader, optim=optim), salt=where)
+        return [p.detach().clone() for p in model.net.parameters()]
+
+    from nnx._update_engine import scale_in_place
+
+    for mine, theirs in zip(fit(scale_in_place, "foreach"), fit(_one_mul_each, "one-mul-each"), strict=True):
+        assert _same_bits(mine, theirs)
+
+
+# --- FEAT-193: batch-coupled objectives refuse accumulation ------------------
+
+
+class _InBatchSpread(Objective):
+    """A toy batch-coupled loss: each row's output is scored against its microbatch's mean."""
+
+    batch_coupled = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.checked = 0
+
+    def check_run(self, model, *, optimizers, callbacks) -> None:
+        self.checked += 1
+
+    def __call__(self, ctx):
+        x, _ = ctx.batch
+        out = ctx.model.net(x.to(ctx.model.device))
+        centred = out - out.mean(0, keepdim=True)
+        return ObjectiveResult((LossTerm("spread", centred.pow(2).sum(), centred.numel()),))
+
+
+_COUPLED_REFUSAL = (
+    "_InBatchSpread is batch-coupled (batch_coupled=True): its loss scores each sample against the other samples "
+    "in its microbatch, so accumulate_grad_batches=2 would add 2 separate microbatch losses instead of taking one "
+    "loss over the whole batch. Set accumulate_grad_batches=1 and raise the batch size instead"
+)
+
+
+@pytest.mark.parametrize("via", ["model", "trainer"])
+def test_a_batch_coupled_objective_refuses_accumulation_before_any_run(via, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    objective = _InBatchSpread()
+    halves = [(X[:2], Y[:2]), (X[2:], Y[2:])]
+    with pytest.raises(ValueError) as caught:
+        _train_via(via, _linear(), halves, objective=objective, optim=_sgd(2))
+    assert str(caught.value) == _COUPLED_REFUSAL
+    assert objective.checked == 0  # refused before check_run
+    assert tasks.no_run_left(tmp_path)
+    run = _train_via(via, _linear(), [(X, Y)], objective=objective, optim=_sgd(1))
+    assert objective.checked == 1 and run.idps[-1].update_count == 1
+
+
+def test_batch_coupling_is_declared_by_the_class_or_the_instance(tmp_path, monkeypatch):
+    from nnx.diffusion import DiffusionObjective
+    from nnx.link_tasks import LinkObjective
+    from nnx.lm_tasks import CausalLMObjective
+    from nnx.paradigms import JEPAObjective, OfflineDistillationObjective
+    from nnx.ranking import RankingObjective
+
+    monkeypatch.chdir(tmp_path)
+    per_sample = (
+        Objective,
+        SupervisedObjective,
+        KDObjective,
+        DiffusionObjective,
+        JEPAObjective,
+        CausalLMObjective,
+        LinkObjective,
+        OfflineDistillationObjective,
+    )
+    assert [cls.batch_coupled for cls in per_sample] == [False] * len(per_sample)
+    assert RankingObjective.batch_coupled is True
+    halves = [(X[:2], Y[:2]), (X[2:], Y[2:])]
+    coupled = supervised_objective()
+    coupled.batch_coupled = True  # an instance whose option couples the batch
+    with pytest.raises(ValueError, match=r"^SupervisedObjective is batch-coupled \(batch_coupled=True\)"):
+        _fit(_linear(), halves, coupled, optim=_sgd(2))
+
+    def spread(ctx):
+        return _InBatchSpread()(ctx)
+
+    spread.batch_coupled = True  # a plain function declares it as an attribute
+    with pytest.raises(ValueError, match=r"^spread is batch-coupled"):
+        _fit(_linear(), halves, spread, optim=_sgd(2))
+    assert tasks.no_run_left(tmp_path)

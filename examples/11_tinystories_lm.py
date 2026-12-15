@@ -118,7 +118,7 @@ def _load_corpus(use_hf: bool, n_lines: int) -> list[str]:
 
         ds = load_dataset("roneneldan/TinyStories", split=f"train[:{n_lines}]")
         return [str(row["text"]) for row in ds]
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         print(f"[tinystories] HF download failed ({e}); falling back to inline corpus")
         return list(_FALLBACK_CORPUS)
 

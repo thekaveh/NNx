@@ -33,17 +33,21 @@ from . import (
     benchmarking,
     bundles,
     calibration,
+    capture,
     comparison,
     compilation,
     components,
+    conformal,
     data_splits,
     distributed,
+    ema,
     embeddings,
     graph_tasks,
     history,
     interop,
     link_tasks,
     lm_tasks,
+    loggers,
     models,
     monitors,
     objectives,
@@ -55,6 +59,7 @@ from . import (
     provenance,
     prune,
     ranking,
+    reference_models,
     result,
     search,
     streaming,
@@ -67,12 +72,17 @@ from .components import ComponentRegistry, ComponentRestoreError, ComponentSpec,
 from .diffusion import (
     DiffusionMLP,
     DiffusionObjective,
+    FlowMatchingObjective,
     NoiseSchedule,
     NoiseSchedulers,
+    TimeSampler,
     diffusion_objective,
     diffusion_train_step_factory,
+    flow_matching_objective,
+    ode_sample,
     sample,
 )
+from .ema import EMACallback, EMATeacher, MomentumSchedule
 
 # Lower-level NNModel.train compatible factory for the embeddings path,
 # promoted alongside the other 10 *_train_step_factory functions for
@@ -100,6 +110,7 @@ from .generation import (
     LogitsStageCodec,
     OrderedLogitsPipeline,
     RepetitionPenalty,
+    SampleBatch,
     TemperatureScaling,
     TopKFilter,
     TopPFilter,
@@ -107,8 +118,10 @@ from .generation import (
     register_logits_stage_codec,
     registered_logits_stage_codecs,
     sample_next_token,
+    sample_next_tokens,
     unregister_logits_stage_codec,
 )
+from .loggers import CSVLogger, MLflowLogger
 from .lr_finder import LRFinderResult, lr_finder
 from .models import (
     KeywordInputs,
@@ -132,13 +145,14 @@ from .monitors import (
 from .nn.callbacks import (
     Callback,
     EarlyStopping,
+    Logger,
     LRMonitor,
     ModelCheckpoint,
     TensorBoardCallback,
     WandbCallback,
 )
 from .nn.dataset.nn_dataset_base import NNDatasetBase
-from .nn.dataset.nn_preference_dataset import NNPreferenceDataset
+from .nn.dataset.nn_preference_dataset import NNPreferenceDataset, NNUnpairedPreferenceDataset
 from .nn.dataset.nn_tabular_dataset import NNTabularDataset
 from .nn.enum.activations import Activations
 from .nn.enum.checkpoints import Checkpoints
@@ -153,6 +167,7 @@ from .nn.net.conv_nn import ConvNN
 from .nn.net.feed_fwd_moe_nn import FeedFwdMoENN
 from .nn.net.feed_fwd_nn import FeedFwdNN
 from .nn.net.graph_nn_base import GraphNNBase
+from .nn.net.transformer_layers import StaticKVCache
 from .nn.net.transformer_nn import TransformerNN
 from .nn.net.vit_nn import ViTBlock, ViTNN
 from .nn.nn_model import (
@@ -191,6 +206,7 @@ from .objectives import (
     Objective,
     ObjectiveContext,
     ObjectiveResult,
+    StochasticObjective,
     SupervisedObjective,
     UpdateEvent,
     kd_objective,
@@ -205,21 +221,38 @@ from .optimizers import (
     unregister_optimizer_factory,
 )
 from .paradigms import (
+    DPO_LOSS_TYPES,
+    DPOObjective,
+    GRPOObjective,
     JEPAObjective,
     JEPAPredictor,
     JEPATrainStep,
+    KTOObjective,
+    LeJEPAObjective,
+    LogitScaleBias,
+    OnPolicyDistillObjective,
+    SigLIPObjective,
+    SIGReg,
     born_again_train,
     build_target_encoder,
     cutmix_train_step_factory,
+    dpo_objective,
     dpo_train_step_factory,
     feature_kd_train_step_factory,
+    grpo_objective,
     jepa_objective,
     jepa_train_step_factory,
     kd_train_step_factory,
+    kto_objective,
+    lejepa_objective,
     mixup_train_step_factory,
     moe_train_step_factory,
     nt_xent_loss,
+    onpolicy_distill_objective,
     random_block_mask,
+    response_logprobs,
+    siglip_objective,
+    sigmoid_contrastive_loss,
     simclr_train_step_factory,
     update_ema,
 )
@@ -233,19 +266,23 @@ from .peft import (
     apply_dora_to,
     apply_ia3_to,
     apply_lora_to,
+    disable_adapters,
     load_ia3_weights,
     load_lora_weights,
     load_prefix_weights,
     load_prompt_weights,
+    merge_lora,
     save_ia3_weights,
     save_lora_weights,
     save_prefix_weights,
     save_prompt_weights,
+    unmerge_lora,
 )
 from .plans import ExperimentPlan, FitResult
 from .precision import PrecisionPolicy, PrecisionUnsupportedError, ResolvedPrecision, precision_support
 from .prediction import PredictionResult, PredictionValidationError, ProbabilitySpec, prediction_from_logits
 from .quantize import QATLifecycleCallback, qat_train_step_factory, quantize_int8
+from .reference_models import FrozenModel, freeze_reference
 from .seeding import dataloader_worker_init_fn, env_snapshot, set_seed
 from .streaming import MetricSnapshot, PredictionBatch, PredictionStream, StreamingMetrics, streaming_eval_step
 from .surgery import (
@@ -323,6 +360,7 @@ __all__ = [
     "Objective",
     "ObjectiveContext",
     "ObjectiveResult",
+    "StochasticObjective",
     "LossTerm",
     "UpdateEvent",
     "SupervisedObjective",
@@ -341,6 +379,10 @@ __all__ = [
     "ComponentRestoreError",
     "StatefulComponent",
     "ResumeStatus",
+    # Frozen reference models saved once per run (FEAT-185)
+    "reference_models",
+    "FrozenModel",
+    "freeze_reference",
     # Execution precision (opt-in via NNModelParams(precision=...); FEAT-028)
     "precision",
     "PrecisionPolicy",
@@ -379,6 +421,10 @@ __all__ = [
     "ModelCheckpoint",
     "TensorBoardCallback",
     "WandbCallback",
+    "Logger",
+    "CSVLogger",
+    "MLflowLogger",
+    "EMACallback",
     # Params
     "NNParams",
     "NNConvParams",
@@ -415,6 +461,7 @@ __all__ = [
     # Decoder-only transformer / LM path
     "generation",
     "TransformerNN",
+    "StaticKVCache",
     "NNTransformerParams",
     "NNTransformerParamsBuilder",
     "NNTokenizerParams",
@@ -429,6 +476,8 @@ __all__ = [
     "RepetitionPenalty",
     "apply_chain",
     "sample_next_token",
+    "sample_next_tokens",
+    "SampleBatch",
     # Ordered logits pipelines (FEAT-037)
     "OrderedLogitsPipeline",
     "LogitsStage",
@@ -443,6 +492,7 @@ __all__ = [
     "NNTabularDataset",
     "NNDatasetBase",
     "NNPreferenceDataset",
+    "NNUnpairedPreferenceDataset",
     # Helpers
     "Utils",
     "VisUtils",
@@ -467,8 +517,12 @@ __all__ = [
     "preprocessing",
     # Fitted classifier calibration (FEAT-007)
     "calibration",
+    # Activation statistics over named Linears (FEAT-194)
+    "capture",
     # Abstention policies and risk-coverage evaluation (FEAT-008)
     "abstention",
+    # Split-conformal prediction sets (FEAT-201)
+    "conformal",
     # Portable, data-only run bundles (FEAT-015)
     "bundles",
     # Bounded training history with an append journal (FEAT-036)
@@ -494,6 +548,13 @@ __all__ = [
     "streaming_eval_step",
     # Causal language-model task with token-weighted evaluation (FEAT-034)
     "lm_tasks",
+    # Experiment loggers: the Logger base and CSVLogger (FEAT-161)
+    "loggers",
+    "loggers",
+    # Exponential moving averages of weights: EMA callback and teacher (FEAT-160)
+    "ema",
+    "EMATeacher",
+    "MomentumSchedule",
     # Query-grouped ranking and retrieval evaluation (FEAT-035)
     "ranking",
     # Arbitrary modules and registered model factories (FEAT-006)
@@ -528,6 +589,10 @@ __all__ = [
     "diffusion_train_step_factory",
     "diffusion_objective",
     "DiffusionObjective",
+    "flow_matching_objective",
+    "FlowMatchingObjective",
+    "TimeSampler",
+    "ode_sample",
     "sample",
     # Training paradigms
     "paradigms",
@@ -536,6 +601,10 @@ __all__ = [
     "born_again_train",
     "simclr_train_step_factory",
     "nt_xent_loss",
+    "sigmoid_contrastive_loss",
+    "siglip_objective",
+    "SigLIPObjective",
+    "LogitScaleBias",
     "mixup_train_step_factory",
     "cutmix_train_step_factory",
     # I-JEPA (joint embedding predictive architecture)
@@ -551,6 +620,21 @@ __all__ = [
     "NNViTParams",
     "ViTBlock",
     "dpo_train_step_factory",
+    # LeJEPA (multi-view invariance + SIGReg)
+    "lejepa_objective",
+    "LeJEPAObjective",
+    "SIGReg",
+    # On-policy RL (GRPO family) and on-policy distillation
+    "grpo_objective",
+    "GRPOObjective",
+    "onpolicy_distill_objective",
+    "OnPolicyDistillObjective",
+    "response_logprobs",
+    "DPOObjective",
+    "dpo_objective",
+    "DPO_LOSS_TYPES",
+    "KTOObjective",
+    "kto_objective",
     # Mixture-of-Experts
     "MoELinear",
     "moe_train_step_factory",
@@ -560,6 +644,9 @@ __all__ = [
     "apply_lora_to",
     "save_lora_weights",
     "load_lora_weights",
+    "merge_lora",
+    "unmerge_lora",
+    "disable_adapters",
     "DoRALinear",
     "apply_dora_to",
     "IA3Linear",

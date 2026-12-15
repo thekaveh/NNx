@@ -1027,7 +1027,8 @@ class ExperimentPlan:
     def _apply_seed(self, *, scoped: bool = False) -> None:
         seed = self._seed()
         if seed is not None:
-            _set_seed(seed, scoped=scoped)
+            determinism = self.train.determinism if isinstance(self.train, NNTrainParams) else "strict"
+            _set_seed(seed, scoped=scoped, determinism=determinism)
 
     def _build_model(self) -> NNModel:
 
@@ -1330,6 +1331,7 @@ def _update_budget_problem(scheduler: Any, train_step_fn: Any, loader: Any) -> O
         Schedulers.COSINE_ANNEALING: "T_max",
         Schedulers.ONE_CYCLE: "total_steps",
         Schedulers.LINEAR_WARMUP_DECAY: "total_steps",
+        Schedulers.WSD: "total_steps",
     }.get(scheduler.kind)
     if field is None or getattr(scheduler, field) is not None:
         return None

@@ -70,17 +70,37 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Optional, Union
 
 import numpy as np
 import torch
+from filelock import FileLock
 
+from . import _atomic_io
 from ._artifacts import parse_json
 from ._config import _freeze_config
+from ._json_depth import too_deep
 from ._validation import is_sha256_hex
 from .calibration import _FINGERPRINT_SEED, TemperatureCalibrator, _fingerprint_header, _state_fingerprint
 from .components import ComponentRegistry, ComponentRestoreError
-from .models import BatchAdapter, MissingModelFactoryError, ModelFactory, ModelSpec, RuntimeModule
+from .models import (
+    BatchAdapter,
+    MissingModelFactoryError,
+    ModelFactory,
+    ModelSpec,
+    RuntimeModule,
+    _supplied_factories,
+    resolve_model_factory,
+)
+from .nn.nn_model import _IN_MEMORY_RESUME, NNModel, _excluded_names, _resume_checkpoint_type
+from .nn.params.nn_checkpoint import (
+    _TRAINING_STATE_FORMAT_VERSION,
+    NNCheckpoint,
+    NNCheckpointTransform,
+    _idp_from_nested_state,
+)
+from .nn.params.nn_model_params import NNModelParams
+from .nn.params.nn_params import NNParams
+from .nn.params.nn_run import _addresses_best_pointer, _validate_recorded_run_id
+from .transforms import _replayable, _unportable_transform
 
 if TYPE_CHECKING:
-    from .nn.nn_model import NNModel
-    from .nn.params.nn_checkpoint import NNCheckpoint
     from .nn.params.nn_run import NNRun
     from .nn.params.nn_train_params import NNTrainParams
 
@@ -109,7 +129,7 @@ _TRAINING = "training.safetensors"
 _GENERATION = re.compile(r"[0-9a-f]{32}")
 _PAYLOAD = re.compile(r"(state\.json|model\.safetensors|training\.safetensors|calibrator-[0-9]+\.json)")
 _TEMPORARY = re.compile(r"\.bundle\.json\..+")  # a manifest an interrupted export never renamed into place
-_MAX_DEPTH = 64  # nesting deeper than any NNx state: refused before a recursive walk
+_MAX_DEPTH = 64  # JSON levels a bundle payload may nest (#551 kept 64); an encoded mapping or tuple takes two
 _CAPABILITIES = ("inference", "resume")
 _TAGS = ("$tensor", "$tuple", "$dict", "$intdict", "$float")
 _MAX_HEADER = 100 * 1024 * 1024  # a safetensors header larger than this is malformed
@@ -221,8 +241,6 @@ class ReconstructedBundle:
         before anything changes, and so does a ``Trainer`` run's bundle (named
         optimizers): this continues ``NNModel.train`` runs. ``resume_mode`` is
         always ``"stateful"`` here."""
-        from .nn.nn_model import _IN_MEMORY_RESUME
-
         if self._training_state is None:
             raise BundleCapabilityError(
                 f"the run bundle {self.info.path!r} is inference-only: it holds no training state (optimizer, "
@@ -241,7 +259,6 @@ class ReconstructedBundle:
                 "submodules; to continue training, resume the original run (resume_from_run_id) on a model with "
                 "them attached"
             )
-        from .transforms import _replayable
 
         # A recorded recipe (LoRA, low-rank) is replayed on the rebuilt
         # model, so its training state fits; a train-end conversion (QAT)
@@ -827,7 +844,6 @@ def _check_state(state: Any, manifest: Mapping[str, Any]) -> dict[str, Any]:
         )
     if (capability == "resume") != (_TRAINING in manifest["payloads"]):
         raise BundleIntegrityError(f"the manifest's {_TRAINING} payload contradicts the {capability!r} capability")
-    from .nn.params.nn_run import _validate_recorded_run_id
 
     try:
         # Recorded, not opened: the Windows alias rule waits for a read of runs/<id>, so the bundle stays portable.
@@ -850,7 +866,6 @@ def _check_state(state: Any, manifest: Mapping[str, Any]) -> dict[str, Any]:
         body = training.get("$dict") if isinstance(training, dict) else None
         if not isinstance(body, dict):
             raise BundleIntegrityError(f"{_STATE}: training_state must be a mapping")
-        from .nn.params.nn_checkpoint import _TRAINING_STATE_FORMAT_VERSION
 
         version = body.get("nnx_training_state_version")
         if type(version) is not int or not 0 <= version <= _TRAINING_STATE_FORMAT_VERSION:
@@ -904,10 +919,6 @@ def _component_entry(entry: Any) -> bool:
 
 def _checkpoint_parts(state: Mapping[str, Any]) -> dict[str, Any]:
     """The checkpoint section as NNx objects (no tensors, no factory)."""
-    from .nn.params.nn_checkpoint import NNCheckpointTransform, _idp_from_nested_state
-    from .nn.params.nn_model_params import NNModelParams
-    from .nn.params.nn_params import NNParams
-
     section = _decode(state["checkpoint"], None)
     try:
         model_params = NNModelParams.from_state(section["model_params"])
@@ -1117,8 +1128,6 @@ def _fingerprint_problems(
 
 def _write(path: str, chunks: Iterable[bytes]) -> dict[str, Any]:
     """Write ``chunks`` to a new file at ``path``; its manifest entry."""
-    from .nn.params.nn_checkpoint import _full_fsync
-
     digest = hashlib.sha256()
     size = 0
     with open(path, "xb") as handle:
@@ -1130,16 +1139,14 @@ def _write(path: str, chunks: Iterable[bytes]) -> dict[str, Any]:
         # The resume points' flush (#552): only one the filesystem does not
         # support is tolerated; a real I/O error (EIO, ...) fails the export
         # before bundle.json names the generation or anything is pruned.
-        _full_fsync(handle.fileno())
+        _atomic_io.full_fsync(handle.fileno())
     return {"sha256": digest.hexdigest(), "size": size}
 
 
 def _fsync_directory(path: str) -> None:
-    """:func:`nnx.nn.params.nn_checkpoint._fsync_directory`, kept as this
-    module's seam (tests intercept the export's directory flushes here)."""
-    from .nn.params.nn_checkpoint import _fsync_directory as fsync_directory
-
-    fsync_directory(path)
+    """:func:`nnx._atomic_io.fsync_directory`, kept as this module's seam
+    (tests intercept the export's directory flushes here)."""
+    _atomic_io.fsync_directory(path)
 
 
 def export_bundle(
@@ -1175,6 +1182,9 @@ def export_bundle(
     floating scalars are not refused: they are stored as the Python number they
     hold. A NumPy ``timedelta64`` is refused with a ``BundleError``, whatever its
     unit; store a duration as a plain number in a fixed unit instead.
+    A run whose ``state.json`` (or a calibrator record) would nest more than 64 JSON levels is refused with a
+    ``BundleError`` before anything is written: each mapping or tuple of a config or training state takes two levels
+    once encoded, so a model config nested more than 28 levels cannot be bundled, although a spec config may nest 256.
 
     A checkpoint whose resume point fails verification (torn, mixed or a
     digest mismatch) raises ``ResumePointError`` before anything is
@@ -1188,12 +1198,6 @@ def export_bundle(
     ``bundle.json`` is replaced, it still names the previous generation and
     the new one is removed; after, the generation it replaced stays.
     """
-    from filelock import FileLock
-
-    from .nn.nn_model import _resume_checkpoint_type
-    from .nn.params.nn_checkpoint import NNCheckpoint
-    from .nn.params.nn_run import _addresses_best_pointer
-    from .transforms import _unportable_transform
 
     if _addresses_best_pointer(run_id, root):  # a moving alias: a bundle records the run it came from
         raise BundleError('export a run by its own id, not the "best" pointer (NNRun.best_id() names it)')
@@ -1271,6 +1275,16 @@ def export_bundle(
         "training_state": encoded_training,
         "calibrators": [f"calibrator-{index}.json" for index in range(len(calibrators))],
     }
+    # Readers refuse a JSON payload nested past _MAX_DEPTH, and an encoded mapping or tuple takes two
+    # levels ({"$dict": {...}}): refused here, before anything is written, with the bound named.
+    payloads = {_STATE: state, **{f"calibrator-{i}.json": c.state() for i, c in enumerate(calibrators)}}
+    deep = [name for name, value in payloads.items() if too_deep(value, _MAX_DEPTH)]
+    if deep:
+        raise BundleError(
+            f"run {run_id!r} cannot be bundled: {', '.join(deep)} would nest more than {_MAX_DEPTH} JSON levels, "
+            "the run-bundle bound (each mapping or tuple in a config or training state takes two); keep this "
+            "run in its pickle checkpoints"
+        )
     json_payloads = {_STATE: _dumps(state)}
     for index, calibrator in enumerate(calibrators):
         json_payloads[f"calibrator-{index}.json"] = calibrator.to_json().encode("utf-8")
@@ -1444,9 +1458,6 @@ def reconstruct_bundle(
     any model is allocated. Calibrators with a fingerprint ``model_id`` are
     checked against the rebuilt weights.
     """
-    from .nn.nn_model import NNModel, _excluded_names
-    from .nn.params.nn_checkpoint import NNCheckpoint
-
     read = _read(path, full=True)
     parts = read.parts
     model_params = parts["model_params"]
@@ -1469,8 +1480,6 @@ def reconstruct_bundle(
             if (net.id, net.version) not in factories:
                 problems.append(f"model factory {net} is not among the supplied factories")
         else:
-            from .models import resolve_model_factory
-
             try:
                 resolve_model_factory(net)
             except MissingModelFactoryError as exc:
@@ -1499,7 +1508,6 @@ def reconstruct_bundle(
         training_state_id=None if training_state is None else read.info.generation,  # recorded as the parent's
         training_state_present=training_state is not None,
     )
-    from .models import _supplied_factories
 
     excluded = _excluded_names(exclude_submodules)
     with _supplied_factories(factories):

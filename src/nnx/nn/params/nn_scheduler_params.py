@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Optional
 
 from ..._validation import plain_real, plain_str, require_count, require_finite_real
-from ..enum.schedulers import Schedulers
+from ..enum.schedulers import WSD_DECAY_SHAPES, Schedulers, _wsd_problem
 
 if TYPE_CHECKING:
     from .nn_scheduler_params_builder import NNSchedulerParamsBuilder
@@ -35,6 +35,8 @@ class NNSchedulerParams:
     max_lr: Optional[float] = None  # ONE_CYCLE
     total_steps: Optional[int] = None  # ONE_CYCLE, LINEAR_WARMUP_DECAY
     warmup_steps: Optional[int] = None  # LINEAR_WARMUP_DECAY
+    decay_fraction: Optional[float] = None  # WSD: the share of total_steps spent decaying, in (0, 1]
+    decay_shape: Optional[str] = None  # WSD: "linear", "cosine" or "1-sqrt"
 
     # FEAT-014: what one scheduler step counts. "epoch" (the default) steps
     # once per completed epoch, as always; "optimizer_update" steps once per
@@ -77,8 +79,29 @@ class NNSchedulerParams:
                 exclusive_min=True,
                 domain_message=f"NNSchedulerParams requires max_lr > 0 when set, got {self.max_lr}",
             )
+        if self.decay_fraction is not None:
+            require_finite_real(
+                self.decay_fraction,
+                "decay_fraction",
+                owner="NNSchedulerParams",
+                minimum=0.0,
+                maximum=1.0,
+                exclusive_min=True,
+                domain_message=f"NNSchedulerParams requires 0 < decay_fraction <= 1 when set, got {self.decay_fraction}",
+            )
+        if self.decay_shape is not None:
+            if self.decay_shape not in WSD_DECAY_SHAPES:
+                raise ValueError(
+                    f"NNSchedulerParams decay_shape must be one of {sorted(WSD_DECAY_SHAPES)}, got {self.decay_shape!r}"
+                )
+            object.__setattr__(self, "decay_shape", plain_str(self.decay_shape))
+        if self.kind == Schedulers.WSD and (self.decay_fraction is None or self.decay_shape is None):
+            raise ValueError(
+                "NNSchedulerParams kind=wsd requires decay_fraction and decay_shape "
+                f"(builder: .wsd(...)); got decay_fraction={self.decay_fraction!r}, decay_shape={self.decay_shape!r}"
+            )
         # NumPy scalars become plain floats, so state() serializes (run.yaml).
-        for name in ("factor", "min_lr", "threshold", "max_lr"):
+        for name in ("factor", "min_lr", "threshold", "max_lr", "decay_fraction"):
             if getattr(self, name) is not None:
                 object.__setattr__(self, name, plain_real(getattr(self, name)))
         # Epoch counts: nonnegative integers, normalized to plain `int`
@@ -119,6 +142,13 @@ class NNSchedulerParams:
             raise ValueError(
                 f"NNSchedulerParams requires warmup_steps <= total_steps, got {self.warmup_steps} > {self.total_steps}"
             )
+        # A WSD schedule needs a decay step, and its warm-up may not run into
+        # the decay. A default total_steps / warm-up is checked at the build.
+        if self.kind == Schedulers.WSD and self.warmup_steps is not None and self.total_steps is not None:
+            assert self.decay_fraction is not None
+            problem = _wsd_problem(self.warmup_steps, self.total_steps, self.decay_fraction)
+            if problem is not None:
+                raise ValueError(f"NNSchedulerParams: {problem}")
 
     def __str__(self) -> str:
         if self.kind is None or self.kind == Schedulers.REDUCE_LR_ON_PLATEAU:
@@ -160,6 +190,11 @@ class NNSchedulerParams:
         # configuration keeps its state() and run id.
         if self.clock != "epoch":
             d["clock"] = self.clock
+        # FEAT-157: omitted when unset, like the other variant knobs.
+        if self.decay_fraction is not None:
+            d["decay_fraction"] = self.decay_fraction
+        if self.decay_shape is not None:
+            d["decay_shape"] = self.decay_shape
         return d
 
     @staticmethod
@@ -177,6 +212,8 @@ class NNSchedulerParams:
             max_lr=state.get("max_lr"),
             total_steps=state.get("total_steps"),
             warmup_steps=state.get("warmup_steps"),
+            decay_fraction=state.get("decay_fraction"),
+            decay_shape=state.get("decay_shape"),
             clock=state.get("clock", "epoch"),
         )
 

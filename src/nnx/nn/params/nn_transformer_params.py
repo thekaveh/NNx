@@ -19,11 +19,18 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, Optional
 
-from ..._validation import plain_real, require_count, require_finite_real, shown
+from ..._validation import plain_real, plain_str, require_count, require_finite_real, shown
 from ..enum.activations import Activations
+from ._pickling import pickle_with_trailing_defaults
 from .nn_params import NNParams, _is_probability, _per_layer_from_state
+
+# The attention output gates `NNTransformerParams.attn_gate` accepts.
+ATTN_GATES = ("none", "elementwise", "headwise")
+# The normalizations `NNTransformerParams.norm` accepts.
+NORMS = ("rms", "dyt")
+
 
 if TYPE_CHECKING:
     from .nn_transformer_params_builder import NNTransformerParamsBuilder
@@ -55,6 +62,32 @@ class NNTransformerParams(NNParams):
     # data scale, not dropout). Omitted from state() at default.
     attn_dropout: float = 0.0
     resid_dropout: float = 0.0
+    # Attention direction. True: each position attends to itself and earlier
+    # positions (a decoder). False: every position attends to every position
+    # (a bidirectional encoder, e.g. a masked-diffusion denoiser). New fields
+    # are appended after this one: positional pickles restore a missing
+    # trailing field with its default (pickle_with_trailing_defaults below).
+    causal: bool = True
+    # RMSNorm over each head's query and key before RoPE (QK-norm). Omitted
+    # from state() when False.
+    qk_norm: bool = False
+    # Sigmoid gate on the attention output before the output projection:
+    # "elementwise" (one gate per channel) or "headwise" (one per head).
+    # Omitted from state() when "none".
+    attn_gate: Literal["none", "elementwise", "headwise"] = "none"
+    # Key/value heads for grouped-query attention: each key/value head serves
+    # n_heads // n_kv_heads query heads, and the KV cache holds n_kv_heads
+    # heads. None (and a value equal to n_heads, normalized to None) is
+    # multi-head attention. Omitted from state() when None.
+    n_kv_heads: Optional[int] = None
+    # The block and output normalization: "rms" (RMSNorm) or "dyt" (Dynamic
+    # Tanh, weight * tanh(alpha * x) + bias). Omitted from state() when "rms".
+    norm: Literal["rms", "dyt"] = "rms"
+    # Recompute each block's activations during backward instead of keeping
+    # them (torch.utils.checkpoint), in training only. Same gradients, less
+    # activation memory, about one more block forward per step. Omitted from
+    # state() when False.
+    activation_checkpointing: bool = False
 
     def __post_init__(self):
         # Initialize the base-class _dims slot first. We call the
@@ -96,6 +129,31 @@ class NNTransformerParams(NNParams):
             object.__setattr__(self, name, plain_real(value))
         if not isinstance(self.tie_embeddings, bool):  # a truthy string would tie while run.yaml recorded it
             raise ValueError(f"NNTransformerParams.tie_embeddings must be a bool, got {self.tie_embeddings!r}")
+        if not isinstance(self.causal, bool):  # a truthy string would mask while run.yaml recorded it
+            raise ValueError(f"NNTransformerParams.causal must be a bool, got {self.causal!r}")
+        if not isinstance(self.qk_norm, bool):
+            raise ValueError(f"NNTransformerParams.qk_norm must be a bool, got {self.qk_norm!r}")
+        if not isinstance(self.attn_gate, str) or self.attn_gate not in ATTN_GATES:
+            raise ValueError(f"NNTransformerParams.attn_gate must be one of {ATTN_GATES}, got {self.attn_gate!r}")
+        object.__setattr__(self, "attn_gate", plain_str(self.attn_gate))
+        if self.n_kv_heads is not None:
+            n_kv_heads = require_count(
+                self.n_kv_heads, "n_kv_heads", owner="NNTransformerParams", minimum=0, exclusive_min=True
+            )
+            if self.n_heads % n_kv_heads != 0:
+                raise ValueError(
+                    f"NNTransformerParams requires n_kv_heads to divide n_heads, "
+                    f"got n_heads={self.n_heads}, n_kv_heads={n_kv_heads}"
+                )
+            # One spelling for multi-head attention keeps state() and the run id unique.
+            object.__setattr__(self, "n_kv_heads", None if n_kv_heads == self.n_heads else n_kv_heads)
+        if not isinstance(self.norm, str) or self.norm not in NORMS:
+            raise ValueError(f"NNTransformerParams.norm must be one of {NORMS}, got {self.norm!r}")
+        object.__setattr__(self, "norm", plain_str(self.norm))
+        if not isinstance(self.activation_checkpointing, bool):
+            raise ValueError(
+                f"NNTransformerParams.activation_checkpointing must be a bool, got {self.activation_checkpointing!r}"
+            )
         if self.d_model % self.n_heads != 0:
             raise ValueError(f"d_model={self.d_model} must be divisible by n_heads={self.n_heads}")
         # RoPE rotates pairs of head channels, so the head width must be
@@ -142,6 +200,18 @@ class NNTransformerParams(NNParams):
             d["attn_dropout"] = self.attn_dropout
         if self.resid_dropout != 0.0:
             d["resid_dropout"] = self.resid_dropout
+        if self.causal is not True:
+            d["causal"] = self.causal
+        if self.qk_norm is not False:
+            d["qk_norm"] = self.qk_norm
+        if self.attn_gate != "none":
+            d["attn_gate"] = self.attn_gate
+        if self.n_kv_heads is not None:
+            d["n_kv_heads"] = self.n_kv_heads
+        if self.norm != "rms":  # omitted at the default, so existing run ids do not change
+            d["norm"] = self.norm
+        if self.activation_checkpointing is not False:
+            d["activation_checkpointing"] = self.activation_checkpointing
         return d
 
     @staticmethod
@@ -190,7 +260,19 @@ class NNTransformerParams(NNParams):
             tie_embeddings=state.get("tie_embeddings", True),
             attn_dropout=state.get("attn_dropout", 0.0),
             resid_dropout=state.get("resid_dropout", 0.0),
+            causal=state.get("causal", True),
+            qk_norm=state.get("qk_norm", False),
+            attn_gate=state.get("attn_gate", "none"),
+            n_kv_heads=state.get("n_kv_heads"),
+            norm=state.get("norm", "rms"),
+            activation_checkpointing=state.get("activation_checkpointing", False),
         )
+
+    @property
+    def kv_heads(self) -> int:
+        """Key/value heads per block: `n_kv_heads`, or `n_heads` when None."""
+        assert self.n_heads is not None  # validated in __post_init__
+        return self.n_heads if self.n_kv_heads is None else self.n_kv_heads
 
     def __str__(self) -> str:
         return (
@@ -204,3 +286,8 @@ class NNTransformerParams(NNParams):
         from .nn_transformer_params_builder import NNTransformerParamsBuilder
 
         return NNTransformerParamsBuilder()
+
+
+# A whole-module pickle written before a trailing field existed restores that
+# field's default instead of leaving the slot unset (FEAT-168).
+pickle_with_trailing_defaults(NNTransformerParams)

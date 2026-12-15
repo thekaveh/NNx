@@ -32,13 +32,11 @@ from torch import nn
 
 from .._optional import require
 from ..utils import _capture_training_modes, _restore_training_modes
-from ._common import positive_count
+from ._common import module_of, positive_count
 
 if TYPE_CHECKING:
     import plotly.graph_objects as go
 
-
-if TYPE_CHECKING:
     from ..nn.nn_model import NNModel
 
 
@@ -94,11 +92,7 @@ def activation_map(
     # make_subplots(cols=) refuses a numpy.int64.
     max_channels = positive_count(max_channels, "max_channels", owner="activation_map")
     cols = positive_count(cols, "cols", owner="activation_map")
-    # Local import to avoid a circular import at package init time.
-    from ..nn.nn_model import NNModel
-
-    if isinstance(model, NNModel):
-        model = model.net
+    model = module_of(model)
 
     modules = dict(model.named_modules())
     if layer_name not in modules:

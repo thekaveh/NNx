@@ -82,7 +82,8 @@ order. These raise `InvalidDecisionResponse`:
 
 A malformed distribution is **never renormalized**: dividing by the sum would
 hide a provider bug. For a Boolean, `response` is `p_true` or
-`{"true": p, "false": 1 - p}`.
+`{"true": p, "false": q}` with `p + q` within `PROBABILITY_TOLERANCE` of 1
+(`q` is kept as `p_false`).
 
 **Scores are ordinal.** `ScoreResult.expected_index` is `sum(i * p_i)` over
 zero-based levels. It is a position between levels, useful for ranking. But
@@ -417,7 +418,8 @@ result.calls                                           # provider calls made
       when it has one, else `capabilities().check(...)` when NNx can tell
       the state's modality. A list of texts is text, and so is a tuple of
       several inputs whose first part is one; a tensor or array is a
-      tensor.
+      tensor. A tuple of texts, or any other sequence of texts that is not
+      a `list`, is the provider's to judge, as in `collect`.
 
       Any other state (images as dicts, say) is the provider's to
       judge, as in `collect` and `decide_result`. So is an empty list or
@@ -567,7 +569,7 @@ print(report.text())
 - **Replay format.** One `Record` per provider output, one JSON object per
   line (`nnx.decision-record/1`, strict JSON). Each record holds:
     - sample id, question digest, provider and status;
-    - the answer (`distribution` or `p_true`), or the `reason` there is none;
+    - the answer (`distribution`, or `p_true` plus `p_false` when the provider gave its own), or the `reason` there is none; a record holds `p_false` only then, and NNx 0.5.0 cannot read such a record;
     - model `revision`;
     - `prompt_identity` (by default a digest of the provider's `record()`);
     - `execution` metadata (batch, `batch_size`, `partial_batch`, seconds, attempt).
@@ -661,7 +663,8 @@ print(report.text())
     - the same metric identity (metric set, `epsilon`, `n_bins`, policy);
     - the same model revisions and prompt identities (the distinct values
       the scored records carry; a report that records none matches only one
-      that records none);
+      that records none), unless you pass `same_records=False` to compare
+      two models or two prompts on the same samples;
     - the same sample set (a digest of the samples' ids, questions, inputs,
       labels and slicing), when both reports record it.
 

@@ -10,8 +10,9 @@ refusal on every Python version, never a raw ``RecursionError``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any
+import json
+from collections.abc import Callable, Mapping
+from typing import Any, Union
 
 # The nesting bound of NNx's own JSON files — provenance manifests, the
 # calibration and abstention artifacts and the history journal — counted from
@@ -39,3 +40,19 @@ def too_deep(value: Any, limit: int) -> bool:
             children = item.values() if isinstance(item, Mapping) else item
             stack.extend((child, depth + 1) for child in children if not isinstance(child, _LEAVES))
     return False
+
+
+def loads_within(data: Union[str, bytes], deep: Callable[[], BaseException], max_depth: int = MAX_JSON_DEPTH) -> Any:
+    """``json.loads(data)``, lax as ``json`` is (``NaN``, ``Infinity``,
+    overflowing numbers and repeated keys load), refusing a value nested
+    past ``max_depth`` levels with the exception ``deep()`` returns, the same
+    on every Python version: the parser's own ``RecursionError`` (raised
+    ``from None``) and a deep value that parsed both raise it. Malformed text
+    raises ``json.JSONDecodeError`` as ``json.loads`` does."""
+    try:
+        value = json.loads(data)
+    except RecursionError:  # past the parser's own limit
+        raise deep() from None
+    if too_deep(value, max_depth):
+        raise deep()
+    return value

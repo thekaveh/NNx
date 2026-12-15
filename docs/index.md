@@ -44,6 +44,8 @@
 NNx is a lightweight PyTorch toolkit for repeatable training, evaluation and visualization. It provides frozen configuration objects, a supervised train, evaluate and predict loop, callbacks, metrics, and content-addressed checkpoints that support resume. Your models and per-step logic stay replaceable, so one loop serves standard, graph and transformer networks and other training methods. NNx is for researchers and engineers who want transparent PyTorch code without a larger training platform.
 <!-- executive-summary:end -->
 
+NNx is a PyTorch library. It is unrelated to Flax NNX (`flax.nnx`), Google's neural-network API for JAX, and to the `nnx` package on PyPI: install NNx with `pip install thekaveh-nnx`, not `pip install nnx`.
+
 ## 1. Why NNx
 
 NNx owns the code that repeats across training projects: the loop, checkpoint handling and metric reporting. You write the model and, when you need to, the per-step logic.
@@ -55,7 +57,7 @@ NNx owns the code that repeats across training projects: the loop, checkpoint ha
 - **Tasks** — classification, regression, multilabel, ranking, graph classification and link prediction.
 - **Training methods** — custom step functions and objectives, distillation, contrastive learning, Mixup and CutMix, Mixture of Experts, diffusion, I-JEPA and DPO.
 - **Fine-tuning and transforms** — layer freezing, LoRA, DoRA, IA3, prefix and prompt tuning, quantization, pruning and model surgery.
-- **Networks and export** — feed-forward, convolutional, graph, transformer and ViT networks; a small language-model path; ONNX, Hub, safetensors and experimental GGUF / Ollama-bundle export. The GGUF file uses NNx's own `nnx_transformer` architecture, which stock llama.cpp, Ollama and LM Studio cannot load: running it needs a runtime patched for NNx.
+- **Networks and export** — feed-forward, convolutional, graph, transformer and ViT networks; a small language-model path; ONNX, Hub, safetensors and experimental GGUF / Ollama-bundle export. The GGUF file uses NNx's own `nnx_transformer` architecture by default, which stock llama.cpp, Ollama and LM Studio cannot load; `write_gguf(..., architecture="llama")` writes llama.cpp's stock `llama` architecture instead.
 - **Evaluation and decisions** — reproducible splits, calibration, abstention, multi-seed comparison and typed decisions.
 
 The [Capability reference](capabilities.md) describes each item with its entry points. [Concepts](concepts.md) explains how the parts fit together.
@@ -82,7 +84,7 @@ The [Capability reference](capabilities.md) describes each item with its entry p
 - [HuggingFace Hub](hub.md) — safetensors + Hub publish/load.
 - [Experimental GGUF export](gguf.md) — container inspection, quantization notes, and runtime limits.
 - [Typed decisions](decisions.md) — provider-neutral `Choice` / `Boolean` / `Score` questions, decision jobs and the benchmark.
-- [Comparison vs Lightning / HF / fastai / Composer](comparison.md) — scope-explicit decision matrix for picking the right PyTorch training toolkit.
+- [Comparison vs Lightning / HF / fastai](comparison.md) — scope-explicit decision matrix for picking the right PyTorch training toolkit.
 - [Architecture](architecture.md) — package relationships plus exact callback and durable-commit ordering.
 - [External dependency contracts](external-contracts.md) — frozen integrations, release publication, and intentionally gated external checks.
 

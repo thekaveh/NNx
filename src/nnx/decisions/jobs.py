@@ -78,14 +78,19 @@ from __future__ import annotations
 
 import asyncio
 import numbers
+import pickle
 import sys
 import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Optional, Union, cast
 
+import numpy as np
+import torch
+
 from .._validation import checked, require_count
-from .providers import _synchronous
+from ..abstention import AbstentionPolicy, AbstentionSchemaError
+from .providers import _input_modality, _synchronous
 from .schema import (
     Boolean,
     BooleanResult,
@@ -99,7 +104,9 @@ from .schema import (
     Score,
     ScoreResult,
     UnsupportedCapability,
+    question_from_state,
 )
+from .selective import decide
 
 __all__ = [
     "DecisionJob",
@@ -155,8 +162,6 @@ class JobError(DecisionError):
 
 
 def _round_trips(value: Any) -> bool:
-    import pickle
-
     try:
         pickle.loads(pickle.dumps(value))
     except Exception:
@@ -343,6 +348,8 @@ class QuestionOutcome:
 
     @property
     def abstained(self) -> bool:
+        """Whether any row of the question abstained under its policy (always ``False`` without a policy or without
+        rows)."""
         return any(row.kind == "abstained" for row in self.rows)
 
 
@@ -424,15 +431,12 @@ class DecisionJob:
         if not isinstance(id, str) or not id.strip():
             raise InvalidJob(f"a question id must be a non-empty string, got {id!r}")
         if policy is not None:
-            from ..abstention import AbstentionPolicy
-
             if not isinstance(policy, AbstentionPolicy):
                 raise InvalidJob(f"policy must be an nnx.abstention.AbstentionPolicy, got {type(policy).__name__}")
             if not isinstance(model_id, str) or not model_id:
                 raise InvalidJob("an abstention policy needs the model_id it was tuned for")
             if isinstance(question, Boolean):
                 raise InvalidJob("an abstention policy applies to a Choice or Score, not a Boolean")
-            from ..abstention import AbstentionSchemaError
 
             try:  # the checks abstention.decide makes on each answer, made before any call
                 policy._check(tuple(question.option_ids), model_id, "probabilities", None)
@@ -527,13 +531,9 @@ class DecisionJob:
 
 
 def _from_state(state: Mapping[str, Any]) -> DecisionJob:
-    from .schema import question_from_state
-
     if "ask" in state:
         policy = None
         if state.get("policy") is not None:
-            from ..abstention import AbstentionPolicy
-
             policy = AbstentionPolicy.from_state(state["policy"])
         return DecisionJob.ask(
             question_from_state(state["question"]), id=state["ask"], policy=policy, model_id=state.get("model_id")
@@ -572,8 +572,8 @@ class _ProviderError(Exception):
 
 def _first(state: Any) -> Any:
     """The part of ``state`` holding its rows: the first part of a tuple of
-    several inputs (a tuple of texts is one batch of texts), else the state."""
-    return state[0] if isinstance(state, tuple) and state and not isinstance(state[0], str) else state
+    several inputs, else the state."""
+    return state[0] if isinstance(state, tuple) and state else state
 
 
 def _modality(state: Any) -> Optional[tuple[str, int]]:
@@ -581,23 +581,14 @@ def _modality(state: Any) -> Optional[tuple[str, int]]:
     against, read from the state's :func:`_first` part, or ``None`` when NNx
     cannot tell: a provider-specific input or an empty batch (no row to
     tell it by, as in ``collect``), the provider's to judge."""
-    import numpy as np
-    import torch
-
+    modality = _input_modality(state)
     first = _first(state)
-    if isinstance(first, (torch.Tensor, np.ndarray)) and getattr(first, "ndim", 0) >= 1:
-        return "tensor", len(first)
-    if (
-        isinstance(first, Sequence)
-        and not isinstance(first, str)
-        and len(first) > 0
-        and all(isinstance(x, str) for x in first)
-    ):
-        return "text", len(first)
-    return None
+    if modality is None or getattr(first, "ndim", 1) == 0:  # a 0-d value has no rows to count
+        return None
+    return modality, len(first)
 
 
-def _rows(state: Any) -> Optional[int]:
+def input_rows(state: Any) -> Optional[int]:
     """The input rows an answer to ``state`` holds one result for: the
     batch size of a modality NNx can tell, none for an empty batch (whatever
     it would hold), else ``None``: a provider-specific input's row count is
@@ -614,9 +605,6 @@ def _one_value(state: Any) -> Optional[str]:
     0-d tensor / array (alone or as the first part of a tuple of several
     inputs) — else ``None``. NNx can tell its modality but it has no rows,
     so a provider without ``check()`` is refused it, never left to judge it."""
-    import numpy as np
-    import torch
-
     if isinstance(state, str):  # each character would be read as a row
         return "a job's state is a batch of inputs (a list of texts), not one str"
     first = _first(state)
@@ -628,7 +616,7 @@ def _one_value(state: Any) -> Optional[str]:
     return None
 
 
-def _check_results(question: Any, results: Any, rows: Optional[int], label: str) -> tuple[DecisionResult, ...]:
+def check_results(question: Any, results: Any, rows: Optional[int], label: str) -> tuple[DecisionResult, ...]:
     """``results`` checked as ``question``'s answers: a sequence of decision
     results, one per input row (when ``rows`` is known), each carrying the
     question's digest, kind and options in order."""
@@ -662,6 +650,11 @@ class _Ready:
     ask: _Ask
     state: Any
     group: int  # the state's group: questions batch only within one state
+
+
+# Former private names, kept importable.
+_rows = input_rows
+_check_results = check_results
 
 
 class _Runner:
@@ -926,9 +919,9 @@ class _Runner:
         answers = list(answered)
         if len(answers) != len(chunk):
             raise InvalidDecisionResponse(f"the provider answered {len(answers)} of {len(chunk)} questions in one call")
-        rows = _rows(chunk[0].state)
+        rows = input_rows(chunk[0].state)
         return [
-            _check_results(item.ask.question, results, rows, f"question {item.ask.id!r}")
+            check_results(item.ask.question, results, rows, f"question {item.ask.id!r}")
             for item, results in zip(chunk, answers, strict=True)
         ]
 
@@ -969,8 +962,6 @@ class _Runner:
                 rows = tuple(RowOutcome("answered", result) for result in results)
                 self.answers[ask.id] = results
             else:
-                from ..abstention import decide
-
                 decisions = tuple(decide(result, ask.policy, model_id=cast(str, ask.model_id)) for result in results)
                 rows = tuple(
                     RowOutcome("answered" if d.outcome.status == "accepted" else "abstained", d.result, d)

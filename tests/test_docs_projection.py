@@ -167,6 +167,24 @@ def test_install_guidance_separates_the_release_from_the_current_source():
     assert {"README.md", "PYPI_README.md"} <= bumped
 
 
+def test_entry_pages_say_nnx_is_not_flax_nnx():
+    """Search results and coding assistants read "NNX" as Google's Flax NNX,
+    and the PyPI name `nnx` is another package, so every entry page says
+    which NNx this is and how to install it."""
+    for path in ("README.md", "PYPI_README.md", "docs/index.md", "docs/quickstart.md"):
+        text = (build_docs.ROOT / path).read_text(encoding="utf-8")
+        assert "unrelated to Flax NNX (`flax.nnx`)" in text, path
+        assert "`pip install nnx`" in text, path
+
+    def note(text: str, heading: str) -> str:
+        start = text.index("<!-- executive-summary:end -->") + len("<!-- executive-summary:end -->")
+        return text[start : text.index(heading)].strip()
+
+    readme = (build_docs.ROOT / "README.md").read_text(encoding="utf-8")
+    home = (build_docs.ROOT / "docs" / "index.md").read_text(encoding="utf-8")
+    assert note(readme, "\n## 1. Overview") == note(home, "\n## 1. Why NNx")
+
+
 def test_onnx_export_prerequisites_agree_across_surfaces():
     """#472 NN-05: the legacy exporter needs the onnx package (NNx raises an
     ImportError naming thekaveh-nnx[onnx] without it, #570); dynamo also

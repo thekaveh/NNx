@@ -240,6 +240,8 @@ class DoRALinear(LoRALinear):
         self.magnitude = nn.Parameter(init_mag.clone())
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.disabled:  # inside disable_adapters: the base layer alone
+            return self.base(x)
         if type(self.base).forward is not nn.Linear.forward:  # replaced later (QAT prepare, say)
             raise TypeError(
                 f"DoRA's base is now a {type(self.base).__name__} with its own forward (QAT prepare, say), "
