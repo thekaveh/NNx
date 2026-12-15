@@ -2713,7 +2713,9 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
     - `adaptive_ece(probabilities, targets, n_bins=15)`: the ECE over
       equal-mass bins. Rows are sorted by confidence and split into
       `n_bins` groups whose sizes differ by at most one, so no bin is
-      nearly empty when confidences cluster near 1.
+      nearly empty when confidences cluster near 1. Rows of equal confidence
+      always share a bin: a cut inside a run of ties moves to the end of the
+      run, so the value does not depend on row order.
 - **Reports.** `calibrator.report(logits, targets, split_id="test", ...)`
   puts held-out NLL, Brier, ECE and bins before and after calibration side by
   side. `outcome` is `"improved"` only when neither NLL nor Brier got worse

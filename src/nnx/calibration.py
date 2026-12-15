@@ -399,13 +399,16 @@ def expected_calibration_error(bins: Iterable[ReliabilityBin]) -> Optional[float
 def adaptive_ece(probabilities: Any, targets: Any, *, n_bins: int = 15) -> Optional[float]:
     """Expected calibration error over ``n_bins`` equal-mass confidence bins (adaptive ECE).
 
-    The rows are sorted by top-1 confidence (stable, so ties keep row order)
-    and split into ``n_bins`` consecutive groups whose sizes differ by at most
-    one (``numpy.array_split``); the result is the row-weighted mean of
-    ``|accuracy - confidence|`` over the groups. The prediction is the first
-    class of maximal probability, as in :func:`reliability_bins`. ``None``
-    when there are no rows; with fewer rows than bins, each row is its own
-    group.
+    The rows are sorted by top-1 confidence and cut into ``n_bins``
+    consecutive groups whose sizes differ by at most one (the sizes
+    ``numpy.array_split`` gives). A cut that falls inside a run of equal
+    confidences moves to the end of that run, so rows of equal confidence
+    always share a group, a group can come out larger or empty, and the
+    result does not depend on row order. The result is the row-weighted mean
+    of ``|accuracy - confidence|`` over the non-empty groups. The prediction
+    is the first class of maximal probability, as in
+    :func:`reliability_bins`. ``None`` when there are no rows; with fewer
+    rows than bins, each distinct confidence is its own group.
     """
     bins = _n_bins(n_bins)
     p = _probabilities(probabilities, allow_empty=True)
@@ -416,14 +419,16 @@ def adaptive_ece(probabilities: Any, targets: Any, *, n_bins: int = 15) -> Optio
     confidence = p[np.arange(p.shape[0]), top]
     correct = (top == y).astype(np.float64)
     order = np.argsort(confidence, kind="stable")
+    ranked = confidence[order]
+    # numpy.array_split's cut positions, each moved to the end of the tie run it falls in (FIX-190)
+    sizes = np.full(bins, p.shape[0] // bins)
+    sizes[: p.shape[0] % bins] += 1
+    cuts = np.searchsorted(ranked, ranked[np.cumsum(sizes)[:-1] - 1], side="right")
     total = 0.0
-    for members in np.array_split(order, bins):
+    for members in np.split(order, cuts):
         if members.size:
             total += members.size * abs(float(correct[members].mean()) - float(confidence[members].mean()))
     return total / p.shape[0]
-
-
-# --- float64 softmax -----------------------------------------------------------------------------
 
 
 def _shifted(logits: np.ndarray) -> np.ndarray:
