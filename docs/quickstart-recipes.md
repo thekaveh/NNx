@@ -796,6 +796,10 @@ nnx export RUN_ID --format onnx --out model.onnx --example-shape 1,8
 nnx export RUN_ID --format safetensors --out model.safetensors --checkpoint last
 ```
 
+`nnx export --format onnx` traces an all-zero example of `--example-shape`:
+int64 token ids for a `transformer` run, float32 features for every other
+net.
+
 Values are written the way `state()` writes them: a sequence is a quoted
 Python literal (`hidden_dims: '[16]'`, `--set net.hidden_dims=[32,16]`), and
 a float needs a decimal point (`3.0e-4`; YAML reads `3e-4` as text). A

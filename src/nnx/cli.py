@@ -33,6 +33,7 @@ import torch
 import yaml
 
 from .nn.enum.checkpoints import Checkpoints
+from .nn.net.transformer_nn import TransformerNN
 from .nn.nn_model import NNModel
 from .nn.params.nn_checkpoint import NNCheckpoint
 from .nn.params.nn_model_params import NNModelParams
@@ -144,6 +145,14 @@ def _fit(args: argparse.Namespace) -> int:
     return 0
 
 
+def _onnx_example(model: NNModel, shape: tuple[int, ...]) -> torch.Tensor:
+    """The all-zero example ``nnx export --format onnx`` traces, of shape
+    ``shape``: int64 token ids for a ``TransformerNN``, which embeds them, and
+    float features in the default dtype for every other net (FIX-176)."""
+    dtype = torch.long if isinstance(model.net, TransformerNN) else torch.get_default_dtype()
+    return torch.zeros(shape, dtype=dtype)
+
+
 def _export(args: argparse.Namespace) -> int:
     checkpoint = NNCheckpoint.load(args.run_id, Checkpoints(args.checkpoint), root=args.root)
     if checkpoint is None:
@@ -158,7 +167,8 @@ def _export(args: argparse.Namespace) -> int:
         except ValueError as error:
             raise ConfigError(f"--example-shape {args.example_shape!r}: expected integers such as 1,8") from error
         try:
-            NNModel.from_checkpoint(checkpoint).to_onnx(args.out, torch.zeros(shape))
+            model = NNModel.from_checkpoint(checkpoint)
+            model.to_onnx(args.out, _onnx_example(model, shape))
         except (ImportError, NotImplementedError, ValueError) as error:
             raise ConfigError(str(error)) from error
     print(args.out)
@@ -188,7 +198,10 @@ def _parser() -> argparse.ArgumentParser:
     export.add_argument("--format", choices=("onnx", "safetensors"), required=True)
     export.add_argument("--out", required=True, help="output file")
     export.add_argument("--checkpoint", default="best", choices=[c.value for c in Checkpoints])
-    export.add_argument("--example-shape", help="input shape for ONNX tracing, for example 1,8")
+    export.add_argument(
+        "--example-shape",
+        help="input shape for ONNX tracing, for example 1,8 (int64 token ids for a transformer run, float32 otherwise)",
+    )
     export.add_argument("--root", help="directory that holds runs/ (default: the working directory)")
     return parser
 
