@@ -4073,7 +4073,7 @@ new probabilities ──► sets.predict(..., labels=..., model_id=...) ──�
   of the labels ranked above it plus a uniform share of its own (Romano,
   Sesia & Candès 2020): sets grow on hard rows and shrink on easy ones, and
   can be empty. APS draws its uniform number from `(seed, sample id)`, so a
-  row gets the same set in any batch; pass stable `sample_ids=`.
+  row gets the same set in any batch; pass stable `sample_ids=`. `seed` is an integer in `[0, 2**64)`; any other value raises `ConformalError`.
 - **The threshold.** `qhat` is the `k`-th smallest calibration score, with
   `k = ceil((n + 1)(1 - alpha))` computed exactly. The expected coverage is
   `k / (n + 1)` (`ConformalSets.expected_coverage`), between `1 - alpha`
