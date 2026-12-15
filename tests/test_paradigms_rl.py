@@ -276,6 +276,31 @@ def test_num_iterations_reuses_each_rollout(tmp_path, monkeypatch):
         )
 
 
+def test_batch_scaled_rewards_refuse_gradient_accumulation(tmp_path, monkeypatch):
+    """FIX-201: "batch" divides by the std of the whole microbatch's rewards, so two half-batches
+    scale differently from one full batch; the engine must refuse accumulation."""
+    monkeypatch.chdir(tmp_path)
+    rewards = torch.tensor([0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0])
+    halves = torch.cat([group_advantages(rewards[:4], 4, "batch"), group_advantages(rewards[4:], 4, "batch")])
+    assert not torch.allclose(group_advantages(rewards, 4, "batch"), halves, atol=1e-2)
+    for scale in ("group", "none"):
+        assert grpo_objective(_reward, scale_rewards=scale).batch_coupled is False
+        torch.testing.assert_close(
+            group_advantages(rewards, 4, scale),
+            torch.cat([group_advantages(rewards[:4], 4, scale), group_advantages(rewards[4:], 4, scale)]),
+        )
+    objective = grpo_objective(_reward, num_generations=4, max_new_tokens=2, scale_rewards="batch")
+    assert objective.batch_coupled is True
+    with pytest.raises(ValueError, match=r"^GRPOObjective is batch-coupled \(batch_coupled=True\)"):
+        _train(_policy(), objective, _batches(n=2), accumulate=2, salt="batch-acc")
+    assert objective.rollouts == 0 and not (tmp_path / "runs").exists()  # refused before any run is reserved
+    run = _train(_policy(), objective, _batches(n=2), salt="batch-one")
+    assert objective.rollouts == 2 and run.idps[-1].update_count == 2
+    grouped = grpo_objective(_reward, num_generations=4, max_new_tokens=2, scale_rewards="group")
+    run = _train(_policy(), grouped, _batches(n=2), accumulate=2, salt="group-acc")
+    assert grouped.rollouts == 2 and run.idps[-1].update_count == 1
+
+
 def test_mask_truncated_completions_drops_unfinished_rows(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     objective = grpo_objective(
