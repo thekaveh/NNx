@@ -121,6 +121,8 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 - **`export_to_safetensors` refuses a nested tensor by key.** A nested tensor with the default (strided) layout passed the dense-tensor check and then failed inside torch with "Internal error: NestedTensorImpl doesn't support sizes. Please file an issue.", naming no key. It is now refused with the `TypeError` that names sparse, quantized and meta tensors, as `<key> (nested)`; nothing is written, as before.
 
+- **`write_hf_llama` flushes its files and keeps the mode of the files it replaces.** It renamed its files into place without flushing them, so a power loss could leave zero-length files under the final names; a re-export widened files the user had made private to the umask's mode; and a fresh `model.safetensors` was 0600 beside 0644 JSON files. Each file is now flushed before it is renamed and the directory after the last one, a re-export keeps an existing file's permission bits, and a new file gets the mode a plain write gives, as the other exports do.
+
 ### Added
 
 - **The `nnx` command.** `nnx validate`, `nnx fit` and `nnx resume` run an `ExperimentPlan` read from a YAML file (a run's `run.yaml` plus a `data` section naming loader factories), with `--set key=value` overrides; `nnx export` writes a run's checkpoint as ONNX or safetensors. A command fit gets the same run id as the equivalent Python plan.

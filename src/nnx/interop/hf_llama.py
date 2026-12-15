@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -22,6 +23,7 @@ from typing import TYPE_CHECKING, Any, cast
 import torch
 from torch import nn
 
+from nnx import _atomic_io
 from nnx._optional import require
 from nnx.interop.gguf.tensor_name_map import map_tensors
 
@@ -83,6 +85,12 @@ def write_hf_llama(
 ) -> str:
     """Write a TransformerNN + tokenizer as a Hugging Face ``LlamaForCausalLM`` directory.
 
+    The files are written into a hidden ``.nnx-hf-llama-*`` directory beside
+    ``out_dir`` and move in only once all are written, ``config.json`` last;
+    each is flushed to stable storage before its rename, and ``out_dir``
+    after the last one. A failure while writing leaves the previous export
+    intact; one while moving files in can leave files of both exports.
+
     Args:
         transformer_nn: the network. Its query/key rows are reordered for
             Hugging Face's rotate-half RoPE; every other weight is copied.
@@ -91,6 +99,7 @@ def write_hf_llama(
             ``<unk>`` and ``<pad>`` become the special tokens when present.
         out_dir: the checkpoint directory. Existing files of the same names
             are replaced; other files are kept.
+
         dtype: ``"float32"``, ``"float16"`` or ``"bfloat16"`` weights.
 
     Returns:
@@ -205,7 +214,12 @@ def write_hf_llama(
     target_dir.parent.mkdir(parents=True, exist_ok=True)
     staging = tempfile.mkdtemp(prefix=".nnx-hf-llama-", dir=str(target_dir.parent))
     try:
-        safetensors_torch.save_file(state, os.path.join(staging, "model.safetensors"), metadata={"format": "pt"})
+        weights = os.path.join(staging, "model.safetensors")
+        with open(weights, "xb"):  # created as a plain write creates a file: the umask in force now applies
+            pass
+        plain_mode = stat.S_IMODE(os.stat(weights).st_mode)
+        safetensors_torch.save_file(state, weights, metadata={"format": "pt"})
+        os.chmod(weights, plain_mode)  # safetensors renames its own 0600 temporary file over it
         Path(staging, "tokenizer.json").write_text(tk.to_str(pretty=True), encoding="utf-8")
         for name, payload in (
             ("tokenizer_config.json", tokenizer_config),
@@ -215,7 +229,9 @@ def write_hf_llama(
             Path(staging, name).write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         target_dir.mkdir(parents=True, exist_ok=True)
         for name in sorted(os.listdir(staging), key=lambda produced: _MOVE_ORDER.get(produced, 0)):
-            os.replace(os.path.join(staging, name), target_dir / name)
+            # Flushed, given the permission bits of the file it replaces, then renamed (FIX-183).
+            _atomic_io.commit_partial(os.path.join(staging, name), str(target_dir / name))
+        _atomic_io.fsync_directory(str(target_dir))
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     return str(target_dir)
