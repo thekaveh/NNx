@@ -13737,7 +13737,8 @@ Args:
         ``(k, v)`` tuple or ``None``. ``None`` means "no
         history for this layer" (i.e., first call). A :class:`StaticKVCache`
         instead is written in place and returned as ``new_kvs``; it needs the
-        stock attention (no PrefixTuner) and room for ``length + seq`` positions.
+        stock attention (no PrefixTuner), room for ``length + seq`` positions,
+        and ``torch.no_grad()`` whenever a parameter of the net requires grad.
     attention_mask: optional ``(batch, cached_len + seq)`` bool
         tensor over every cached and new position: True at real
         tokens, False at padding. Rows are left-padded (no False
@@ -13823,6 +13824,14 @@ are allocated on the first call (from the first keys' batch size, head
 count, head size, dtype and device) and never grow. ``reset()`` empties
 the cache and keeps the buffers. The tuple cache, by contrast, builds a
 new ``(k, v)`` with ``torch.cat`` in every layer at every step.
+
+A later call must match the buffers' layer count, batch size, key/value
+head count, head size, dtype and device; a mismatch is refused before
+any write. A call overwrites buffers that an earlier call's backward
+pass reads, so the cache is for inference only: ``forward_with_cache``
+refuses it while grad is enabled and the net has a parameter that
+requires grad. Call it under ``torch.no_grad()``, or use the tuple cache
+to backpropagate through cached calls.
 ```
 
 ##### `nnx.nn.net.transformer_layers.StaticKVCache.reset`

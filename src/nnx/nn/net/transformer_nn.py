@@ -165,7 +165,8 @@ class TransformerNN(nn.Module):
                 ``(k, v)`` tuple or ``None``. ``None`` means "no
                 history for this layer" (i.e., first call). A :class:`StaticKVCache`
                 instead is written in place and returned as ``new_kvs``; it needs the
-                stock attention (no PrefixTuner) and room for ``length + seq`` positions.
+                stock attention (no PrefixTuner), room for ``length + seq`` positions,
+                and ``torch.no_grad()`` whenever a parameter of the net requires grad.
             attention_mask: optional ``(batch, cached_len + seq)`` bool
                 tensor over every cached and new position: True at real
                 tokens, False at padding. Rows are left-padded (no False
@@ -314,12 +315,23 @@ class TransformerNN(nn.Module):
                 "a StaticKVCache needs TransformerNN's own attention forward; a block's attention forward is "
                 "replaced on the instance (PrefixTuner) or overridden by a subclass"
             )
+        if torch.is_grad_enabled() and any(parameter.requires_grad for parameter in self.parameters()):
+            raise ValueError(
+                "a StaticKVCache is written in place and does not support autograd: a later call overwrites the "
+                "keys and values an earlier call's backward pass needs. Call forward_with_cache under "
+                "torch.no_grad() (generate, generate_ids and sample do), or use the tuple cache (past_kvs=None, "
+                "then the returned list) to backpropagate through cached calls"
+            )
         if cache.keys:
             if len(cache.keys) != len(self.blocks):
                 raise ValueError(
                     f"the StaticKVCache holds {len(cache.keys)} layers but the model has {len(self.blocks)}"
                 )
+            if self.params.n_heads is None:  # Constructor validation makes this unreachable.
+                raise RuntimeError("Transformer cache validation requires n_heads")
             held = cache.keys[0]
+            expected_heads = self.params.kv_heads
+            expected_head_dim = self.params.d_model // self.params.n_heads
             expected_dtype = (
                 torch.get_autocast_dtype(tokens.device.type)
                 if torch.is_autocast_enabled(tokens.device.type)
@@ -327,6 +339,14 @@ class TransformerNN(nn.Module):
             )
             if held.size(0) != b:
                 raise ValueError(f"the StaticKVCache holds batch size {held.size(0)}, got {b}")
+            if held.size(1) != expected_heads:
+                raise ValueError(
+                    f"the StaticKVCache holds {held.size(1)} key/value heads, but the model has {expected_heads}"
+                )
+            if held.size(3) != expected_head_dim:
+                raise ValueError(
+                    f"the StaticKVCache holds head size {held.size(3)}, but the model's is {expected_head_dim}"
+                )
             if held.dtype != expected_dtype:
                 raise ValueError(f"the StaticKVCache holds dtype {held.dtype}, but this call computes {expected_dtype}")
             if held.device != tokens.device:
