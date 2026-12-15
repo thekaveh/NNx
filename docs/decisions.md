@@ -422,7 +422,7 @@ result.calls                                           # provider calls made
       a `list`, is the provider's to judge, as in `collect`.
 
       Any other state (images as dicts, say) is the provider's to
-      judge, as in `collect` and `decide_result`. So is an empty list or
+      judge, as in `collect` and `decide_result`. So is a tensor-like object (one with `detach` and `dtype`) that has no `len()`, whose rows NNx cannot count. So is an empty list or
       tuple, which has no row to tell its modality by (a continuation that
       re-asks the rows that match and finds none, say); it is answered with
       no results. A one-value state (one `str`, or a 0-d tensor or array, alone or as a
