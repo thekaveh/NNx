@@ -22008,6 +22008,11 @@ Export `model` to an ONNX file at `path` (optionally open Netron).
 **Details**
 
 ```text
+The export is written into a hidden directory beside `path` and moved
+onto it only once complete, flushed first, so a failed export leaves an
+existing file at `path` unchanged. Replacing a file keeps its
+permission bits.
+
 Args:
     model: An `NNModel` (unwrapped to `.net`) or any `torch.nn.Module`.
     path: Output filename, e.g. ``"model.onnx"``.
