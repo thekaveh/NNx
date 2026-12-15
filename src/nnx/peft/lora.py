@@ -190,12 +190,21 @@ class LoRALinear(nn.Module):
     disabled: bool = False
     use_rslora: bool = False
     init: str = "default"  # "pissa" once apply_lora_to(init="pissa") moved the base's top directions into A and B
+    # A PiSSA layer's initial lora_A / lora_B: non-persistent buffers, registered by apply_lora_to (FIX-178).
+    pissa_A: torch.Tensor
+    pissa_B: torch.Tensor
     # True only inside _merged_state_as_base: a merged layer's state is then its base layer's (FIX-175).
     _state_as_base: bool = False
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if self.merged or self.disabled:
-            # Merged: the base weight already holds (α/r)·B·A. Disabled: the base alone.
+        if self.merged:
+            # The base weight already holds (α/r)·B·A.
+            return self.base(x)
+        if self.disabled:
+            # The base alone. PiSSA moved the weight's principal part into the initial
+            # factors, so a PiSSA layer adds that part back (FIX-178).
+            if self.init == "pissa":
+                return self.base(x) + (x @ self.pissa_A.t() @ self.pissa_B.t()) * self.scaling
             return self.base(x)
         # Base forward stays unchanged — frozen W·x + b. The LoRA path
         # adds (α/r) · B(A(dropout(x))).
@@ -298,7 +307,10 @@ def apply_lora_to(
             and ``lora_B`` take the base weight's top-``r`` singular
             directions and the base keeps the rest, so the output is
             unchanged up to rounding. A PiSSA layer cannot be saved
-            adapter-only (:func:`save_lora_weights` refuses it).
+            adapter-only (:func:`save_lora_weights` refuses it). It keeps
+            its initial factors in the buffers ``pissa_A`` / ``pissa_B``,
+            which ``state_dict()`` leaves out, so :func:`disable_adapters`
+            can add the principal part back.
         freeze_others: ``True`` sets ``requires_grad=False`` on every
             parameter of ``module`` except each LoRA layer's ``lora_A`` /
             ``lora_B`` and each DoRA layer's ``magnitude``, whether
@@ -355,6 +367,9 @@ def apply_lora_to(
                     lora_A, lora_B = factors[id(layer.base)]
                     layer.lora_A.copy_(lora_A)
                     layer.lora_B.copy_(lora_B)
+                    # Kept out of state_dict(): disable_adapters adds their product back (FIX-178).
+                    layer.register_buffer("pissa_A", layer.lora_A.detach().clone(), persistent=False)
+                    layer.register_buffer("pissa_B", layer.lora_B.detach().clone(), persistent=False)
                     weight = layer.base.weight
                     delta = _lora_delta(layer)  # from the stored A and B, so the init output is the base's
                     weight.copy_((weight.to(delta.dtype) - delta).to(weight.dtype))
@@ -707,10 +722,17 @@ def disable_adapters(module: nn.Module) -> Iterator[int]:
 
     Inside the block each :class:`LoRALinear` (and
     :class:`~nnx.peft.DoRALinear`) returns ``base(x)``, so the output
-    equals the model before the adapters were applied. On exit, normal
-    or by an exception, every layer gets back the flag it had, so the
-    blocks nest. No weight or ``requires_grad`` flag changes. IA3,
-    prefix and prompt tuners are not affected.
+    equals the model before the adapters were applied. A layer wrapped
+    with ``apply_lora_to(init="pissa")`` returns
+    ``base(x) + scaling · pissa_B(pissa_A(x))`` instead: its buffers
+    ``pissa_A`` / ``pissa_B`` hold the initial factors, whose product
+    PiSSA moved out of the base weight, so the layer computes its
+    pre-PiSSA output up to float rounding however far ``lora_A`` /
+    ``lora_B`` have trained. On exit, normal or by an exception, every
+    layer gets back the flag it had, so the blocks nest. No weight or
+    ``requires_grad`` flag changes, so a graph built before the block
+    still backpropagates. IA3, prefix and prompt tuners are not
+    affected.
 
     Raises:
         RuntimeError: a layer is merged (its base weight holds the

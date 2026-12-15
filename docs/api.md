@@ -15809,7 +15809,10 @@ Args:
         and ``lora_B`` take the base weight's top-``r`` singular
         directions and the base keeps the rest, so the output is
         unchanged up to rounding. A PiSSA layer cannot be saved
-        adapter-only (:func:`save_lora_weights` refuses it).
+        adapter-only (:func:`save_lora_weights` refuses it). It keeps
+        its initial factors in the buffers ``pissa_A`` / ``pissa_B``,
+        which ``state_dict()`` leaves out, so :func:`disable_adapters`
+        can add the principal part back.
     freeze_others: ``True`` sets ``requires_grad=False`` on every
         parameter of ``module`` except each LoRA layer's ``lora_A`` /
         ``lora_B`` and each DoRA layer's ``magnitude``, whether
@@ -15995,10 +15998,17 @@ Run every LoRA and DoRA layer in ``module`` as its base layer inside a ``with`` 
 ```text
 Inside the block each :class:`LoRALinear` (and
 :class:`~nnx.peft.DoRALinear`) returns ``base(x)``, so the output
-equals the model before the adapters were applied. On exit, normal
-or by an exception, every layer gets back the flag it had, so the
-blocks nest. No weight or ``requires_grad`` flag changes. IA3,
-prefix and prompt tuners are not affected.
+equals the model before the adapters were applied. A layer wrapped
+with ``apply_lora_to(init="pissa")`` returns
+``base(x) + scaling · pissa_B(pissa_A(x))`` instead: its buffers
+``pissa_A`` / ``pissa_B`` hold the initial factors, whose product
+PiSSA moved out of the base weight, so the layer computes its
+pre-PiSSA output up to float rounding however far ``lora_A`` /
+``lora_B`` have trained. On exit, normal or by an exception, every
+layer gets back the flag it had, so the blocks nest. No weight or
+``requires_grad`` flag changes, so a graph built before the block
+still backpropagates. IA3, prefix and prompt tuners are not
+affected.
 
 Raises:
     RuntimeError: a layer is merged (its base weight holds the
