@@ -130,7 +130,7 @@ def test_mlflow_logger_logs_refused_keys_under_their_new_names(uri):
     ):
         logger.log_metrics(0, {"val/top@1": 0.5, "train/loss": 1.0})
     with warnings.catch_warnings():
-        warnings.simplefilter("error")  # each rename is reported once
+        warnings.simplefilter("error", UserWarning)  # each rename is reported once; MLflow's own warnings are not ours
         logger.log_metrics(1, {"val/top@1": 0.25, "train/loss": 0.5})
     logger.finalize("completed")
     client = mlflow.MlflowClient(tracking_uri=uri)
