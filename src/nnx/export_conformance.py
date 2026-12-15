@@ -45,7 +45,7 @@ architectures, quantized exports, Netron files, GGUF / Ollama artifacts —
 stays structural or container-only: a checker pass or a parser round trip
 never promotes a target to executed parity.
 Run every profile with ``python scripts/check_export_conformance.py
---output conformance.json`` (needs ``thekaveh-nnx[onnx-runtime,onnx-dynamo]``).
+--output conformance.json`` (needs ``thekaveh-nnx[onnx-runtime,onnx]``).
 Nothing here imports ``onnx`` or ``onnxruntime`` until a profile runs.
 """
 
@@ -1070,7 +1070,7 @@ def run_profile(
             "failed",
             "missing-dependency",
             f"not importable: {'; '.join(missing)} — install thekaveh-nnx[onnx-runtime"
-            + (",onnx-dynamo]" if profile.exporter == "dynamo" else "]"),
+            + (",onnx]" if profile.exporter == "dynamo" else "]"),
         )
         return _finish(record)
     record["stages"]["dependencies"] = _stage("passed", detail={name: _version(name) for name in profile.requires})
