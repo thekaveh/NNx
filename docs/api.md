@@ -15222,7 +15222,18 @@ than 6000 characters, MLflow's limit, is cut to 6000); its tags are
 ``nnx.run_id`` and, with a provenance manifest,
 ``nnx.provenance_fingerprint`` and ``nnx.attempt_id``. Each epoch logs
 every scalar at ``step=epoch_idx``. ``on_train_end`` ends the run as
-``FINISHED``, ``FAILED`` or ``KILLED`` (a ``KeyboardInterrupt``).
+``FINISHED``, ``FAILED`` or ``KILLED`` (a ``KeyboardInterrupt``); a
+failure while ``on_train_begin`` logs the params ends it ``FAILED`` there.
+
+A param key or metric name MLflow refuses (a Trainer optimizer named
+``main(1)``, a metric named ``top@1``) is logged under a new name: each
+character other than a letter, digit, ``_``, ``-``, ``.``, space or ``/``
+becomes ``_``, so ``trainer.optims.main(1).max_lr`` is logged as
+``trainer.optims.main_1_.max_lr``; an empty ``/``-separated part, or a
+part's leading ``.``, becomes ``_``; a name longer than 250 characters is
+cut to 250. A ``UserWarning`` names each renamed key once. A key MLflow
+accepts keeps its name, and a renamed key whose new name another key
+holds is not logged (the warning says so).
 
 Raises:
     ImportError: ``mlflow`` is not installed; the message names the
