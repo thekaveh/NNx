@@ -218,3 +218,30 @@ def test_adaptive_ece_uses_equal_mass_bins():
     assert adaptive_ece(np.zeros((0, 2)), np.zeros(0, dtype=np.int64)) is None
     with pytest.raises(CalibrationError, match="n_bins"):
         adaptive_ece(p, y, n_bins=0)
+
+
+def test_adaptive_ece_keeps_tied_confidences_in_one_bin():
+    """FIX-190: a cut that falls inside a run of equal confidences moves to the end of the run, so the same rows
+    give the same value in any order."""
+    p = np.array([[0.7, 0.3]] * 4)
+    # All four rows tie: one bin, accuracy 0.5 at confidence 0.7, whatever the row order.
+    assert adaptive_ece(p, np.array([0, 0, 1, 1]), n_bins=2) == pytest.approx(0.2, rel=0, abs=1e-15)
+    assert adaptive_ece(p, np.array([0, 1, 0, 1]), n_bins=2) == pytest.approx(0.2, rel=0, abs=1e-15)
+    # Sorted: 0.6, 0.8, 0.8, 0.8, 0.9. Three bins cut after rows 2 and 4; the first cut falls inside the 0.8 run
+    # and moves to its end, so the bins are {0.6, 0.8, 0.8, 0.8} (2 of 4 right) and {0.9} (right).
+    q = np.array([[0.8, 0.2], [0.6, 0.4], [0.8, 0.2], [0.9, 0.1], [0.8, 0.2]])
+    y = np.array([0, 0, 1, 0, 1])
+    expected = (4 * abs(0.5 - 0.75) + 1 * abs(1.0 - 0.9)) / 5
+    assert adaptive_ece(q, y, n_bins=3) == pytest.approx(expected, rel=0, abs=1e-15)
+
+
+def test_adaptive_ece_does_not_depend_on_row_order():
+    rng = np.random.default_rng(0)
+    confidence = rng.choice([0.5, 0.6, 0.7, 0.8, 0.9, 1.0], size=300)
+    p = np.stack([confidence, 1.0 - confidence], axis=1)
+    y = rng.integers(0, 2, size=300)
+    values = set()
+    for seed in range(20):
+        order = np.random.default_rng(seed).permutation(300)
+        values.add(adaptive_ece(p[order], y[order], n_bins=15))
+    assert len(values) == 1

@@ -7503,13 +7503,16 @@ Expected calibration error over ``n_bins`` equal-mass confidence bins (adaptive 
 **Details**
 
 ```text
-The rows are sorted by top-1 confidence (stable, so ties keep row order)
-and split into ``n_bins`` consecutive groups whose sizes differ by at most
-one (``numpy.array_split``); the result is the row-weighted mean of
-``|accuracy - confidence|`` over the groups. The prediction is the first
-class of maximal probability, as in :func:`reliability_bins`. ``None``
-when there are no rows; with fewer rows than bins, each row is its own
-group.
+The rows are sorted by top-1 confidence and cut into ``n_bins``
+consecutive groups whose sizes differ by at most one (the sizes
+``numpy.array_split`` gives). A cut that falls inside a run of equal
+confidences moves to the end of that run, so rows of equal confidence
+always share a group, a group can come out larger or empty, and the
+result does not depend on row order. The result is the row-weighted mean
+of ``|accuracy - confidence|`` over the non-empty groups. The prediction
+is the first class of maximal probability, as in
+:func:`reliability_bins`. ``None`` when there are no rows; with fewer
+rows than bins, each distinct confidence is its own group.
 ```
 
 
