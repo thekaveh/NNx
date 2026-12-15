@@ -1450,6 +1450,17 @@ def _fit_scaling(
         return ScalingFit("failed", None, reason, _frozen(config, "fit config"), split)
 
     n_samples, n_classes = z.shape
+    missing = np.flatnonzero(np.bincount(y, minlength=n_classes) == 0)
+    if missing.size:
+        # Such a class's parameters would be fitted from no data: the NLL only lowers its probability (FIX-180).
+        names = ", ".join(repr(resolved[index]) for index in missing[:10])
+        if missing.size > 10:
+            names += f", … and {missing.size - 10} more"
+        return failed(
+            f"the calibration split has no row of class(es) {names}, so {kind} scaling would fit their parameters "
+            "from no data and push their probability toward 0; add calibration rows of every class, or fit one "
+            "temperature with fit_temperature"
+        )
     unpenalized = _scaling_objective(z, y, kind, 0.0)
     start = _identity_parameters(kind, n_classes)
     nll_before = unpenalized(start)[0]
@@ -1513,9 +1524,11 @@ def fit_vector_scaling(
     float64 with L-BFGS from the identity map, until the largest gradient
     entry is at most ``gradient_tolerance``. Inputs, labels, split ids and
     refusals follow :func:`fit_temperature`. Returns a failed
-    :class:`ScalingFit` when the fit does not converge, or when ``l2 == 0``
-    and the fitted map classifies every calibration row correctly (a
-    separable split has no finite optimum).
+    :class:`ScalingFit` when a class has no calibration row (at any ``l2``:
+    its parameters would be fitted from no data, which only lowers its
+    probability; the reason names the classes), when the fit does not
+    converge, or when ``l2 == 0`` and the fitted map classifies every
+    calibration row correctly (a separable split has no finite optimum).
     """
     return _fit_scaling(
         "vector",
