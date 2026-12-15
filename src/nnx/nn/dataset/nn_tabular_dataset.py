@@ -87,8 +87,9 @@ _DEFAULT_TEST_PROPORTION = 0.15
 class NNTabularDataset(NNDatasetBase):
     """Wrap a pandas DataFrame as train/val/test DataLoaders.
 
-    `feature_cols` columns are stacked into the input tensor; `target_col`
-    is the target column. By default, targets are coerced to int64 (long)
+    `feature_cols` columns are stacked into the input tensor (boolean
+    columns as 0 and 1, also next to numeric ones); `target_col` is the
+    target column. By default, targets are coerced to int64 (long)
     and validated as contiguous integer classes 0..K-1 (classification);
     the loaders yield 1-D class-index targets `(batch,)` (the
     `CrossEntropyLoss` convention). Set `target_dtype` to a floating-point
@@ -374,7 +375,14 @@ class NNTabularDataset(NNDatasetBase):
             check_frame(features, self.feature_cols)  # schema problems surface before the split
         # With standardization the raw features are never converted: X is
         # built from the training statistics after the split.
-        X = None if scaling else torch.tensor(np.ascontiguousarray(features.to_numpy()), dtype=self.feature_dtype)
+        X = None
+        if not scaling:
+            # FIX-194: a boolean column beside numeric ones makes the frame's array
+            # ``object``, which torch.tensor refuses; as 0/1 integers it stays numeric.
+            booleans = {column: np.uint8 for column, dtype in features.dtypes.items() if dtype.kind == "b"}
+            numeric = features.astype(booleans) if booleans else features
+            X = torch.tensor(np.ascontiguousarray(numeric.to_numpy()), dtype=self.feature_dtype)
+
         y = torch.tensor(
             target_values,
             dtype=self.target_dtype if self.target_dtype is not None else torch.long,

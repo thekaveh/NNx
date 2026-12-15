@@ -14144,8 +14144,9 @@ Wrap a pandas DataFrame as train/val/test DataLoaders.
 **Details**
 
 ```text
-`feature_cols` columns are stacked into the input tensor; `target_col`
-is the target column. By default, targets are coerced to int64 (long)
+`feature_cols` columns are stacked into the input tensor (boolean
+columns as 0 and 1, also next to numeric ones); `target_col` is the
+target column. By default, targets are coerced to int64 (long)
 and validated as contiguous integer classes 0..K-1 (classification);
 the loaders yield 1-D class-index targets `(batch,)` (the
 `CrossEntropyLoss` convention). Set `target_dtype` to a floating-point
