@@ -2810,6 +2810,25 @@ def _unread_state_keys(net: torch.nn.Module, example_input: tuple[torch.Tensor, 
     ]
 
 
+# The metadata entry to_pt2 writes into a .pt2 package (FIX-177): a JSON list with one {"dtype", "shape"} per input,
+# where a null size is the dynamic batch. NNModel.load_pt2 checks each call against it.
+_PT2_INPUTS_KEY = "nnx.inputs"
+
+
+def _pt2_input_record(example: tuple[torch.Tensor, ...], dynamic_batch: bool) -> str:
+    """The ``_PT2_INPUTS_KEY`` value for ``example``: each input's dtype
+    (``"float32"``) and shape, dimension 0 as ``null`` when ``dynamic_batch``."""
+    return json.dumps(
+        [
+            {
+                "dtype": str(tensor.dtype).removeprefix("torch."),
+                "shape": [None if dynamic_batch and dim == 0 else size for dim, size in enumerate(tensor.shape)],
+            }
+            for tensor in example
+        ]
+    )
+
+
 def _copies_async(value: Any, device: torch.device) -> bool:
     """Whether ``value``'s copy to ``device`` may run without blocking the
     host: a pinned CPU tensor going to an accelerator (FEAT-148). The copy
@@ -4652,6 +4671,7 @@ class NNModel(_HubMixinBase):
         """Compile the network ahead of time into a ``torch.export`` / AOTInductor ``.pt2`` package.
 
         The package runs without NNx or Python model code: load it with
+        :meth:`load_pt2` (which checks every call's inputs) or
         ``torch._inductor.aoti_load_package(path)`` in Python, or with
         ``torch::inductor::AOTIModelPackageLoader`` in C++, and call it with
         the same positional tensors as the network.
@@ -4676,8 +4696,12 @@ class NNModel(_HubMixinBase):
 
         Compiling needs a C++ compiler (AOTInductor builds a shared library)
         and takes tens of seconds even for a small network. The package
-        checks no input shapes beyond what the kernels need: a wrong
-        feature width fails inside a kernel, not with a shape message.
+        records each input's dtype and shape (``"nnx.inputs"`` in its
+        metadata), and :meth:`load_pt2` checks every call against them.
+        AOTInductor's own loaders read each input with the compiled shape
+        and layout and check neither unless the loading process sets
+        ``AOTI_RUNTIME_CHECK_INPUTS=1`` (torch>=2.7): a wrong feature width
+        or a transposed view can return wrong values without an error.
 
         Raises:
             RuntimeError: torch older than 2.6 (no
@@ -4705,7 +4729,8 @@ class NNModel(_HubMixinBase):
         target = os.fspath(path)
         if not target.endswith(".pt2"):
             raise ValueError(f"to_pt2() writes a .pt2 package; got path {target!r}")
-        example = example_inputs(example_input, net=self.net, device=self.device)
+        # Compiled for contiguous inputs, the layout load_pt2 passes (FIX-177).
+        example = tuple(t.contiguous() for t in example_inputs(example_input, net=self.net, device=self.device))
         dynamic_shapes = None
         if dynamic_batch:
             if any(tensor.dim() == 0 or tensor.shape[0] < 2 for tensor in example):
@@ -4727,8 +4752,10 @@ class NNModel(_HubMixinBase):
             finally:
                 _restore_training_modes(training_modes)
             staged = partial + ".pt2"  # AOTInductor writes the package itself, to a path ending in .pt2
+            # Each input's dtype and shape go into the package's metadata, for load_pt2 to check (FIX-177).
+            record = {"aot_inductor.metadata": {_PT2_INPUTS_KEY: _pt2_input_record(example, dynamic_batch)}}
             try:
-                compile_and_package(program, package_path=staged)
+                compile_and_package(program, package_path=staged, inductor_configs=record)
                 os.replace(staged, partial)
             except BaseException:
                 with contextlib.suppress(FileNotFoundError):
@@ -4739,6 +4766,65 @@ class NNModel(_HubMixinBase):
             _atomic_io.discard_partial(partial)
             raise
         return target
+
+    @staticmethod
+    def load_pt2(path: Union[str, os.PathLike[str]]) -> Callable[..., Any]:
+        """Load a ``.pt2`` package :meth:`to_pt2` wrote, as a callable that checks every call's inputs.
+
+        Each call must pass as many tensors as the network takes, each with
+        the dtype and shape of :meth:`to_pt2`'s example; dimension 0 takes
+        any size when the package was compiled with ``dynamic_batch=True``.
+        The callable passes each tensor in contiguous layout, which the
+        package was compiled for, and returns the package's output. A
+        package loaded with ``torch._inductor.aoti_load_package`` reads each
+        input with the compiled shape and layout and checks neither unless
+        the process sets ``AOTI_RUNTIME_CHECK_INPUTS=1`` (torch>=2.7).
+
+        Raises:
+            RuntimeError: torch older than 2.6 (no
+                ``torch._inductor.aoti_load_package``).
+            ValueError: the package has no input record (:meth:`to_pt2`
+                did not write it, or wrote it before the record existed).
+                The returned callable raises ``ValueError`` when a call's
+                input count, dtype or shape differs from the record.
+        """
+        import torch._inductor  # not loaded by `import torch` on every version
+
+        load_package = getattr(torch._inductor, "aoti_load_package", None)
+        if load_package is None:
+            raise RuntimeError(
+                f"load_pt2() requires torch>=2.6 (torch._inductor.aoti_load_package); this is torch {torch.__version__}"
+            )
+        target = os.fspath(path)
+        runner = load_package(target)
+        record = runner.get_metadata().get(_PT2_INPUTS_KEY)
+        if record is None:
+            raise ValueError(
+                f"{target} has no input record from NNModel.to_pt2, so load_pt2() cannot check its inputs; export it "
+                "again with to_pt2(), or load it with torch._inductor.aoti_load_package, which checks none"
+            )
+        expected = [(getattr(torch, entry["dtype"]), tuple(entry["shape"])) for entry in json.loads(record)]
+
+        def run(*inputs: torch.Tensor) -> Any:
+            if len(inputs) != len(expected):
+                raise ValueError(f"{target} takes {len(expected)} input tensor(s), got {len(inputs)}")
+            for index, (tensor, (dtype, shape)) in enumerate(zip(inputs, expected, strict=True)):
+                if not (
+                    isinstance(tensor, torch.Tensor)
+                    and tensor.dtype == dtype
+                    and tensor.dim() == len(shape)
+                    and all(size is None or got == size for got, size in zip(tensor.shape, shape, strict=True))
+                ):
+                    wanted = "(" + ", ".join("batch" if size is None else str(size) for size in shape) + ")"
+                    got = (
+                        f"{tensor.dtype} {tuple(tensor.shape)}"
+                        if isinstance(tensor, torch.Tensor)
+                        else type(tensor).__name__
+                    )
+                    raise ValueError(f"input {index} of {target} must be a {dtype} tensor of shape {wanted}; got {got}")
+            return runner(*(tensor.contiguous() for tensor in inputs))
+
+        return run
 
     @classmethod
     def from_checkpoint(
