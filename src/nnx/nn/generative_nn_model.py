@@ -39,6 +39,11 @@ from .params.nn_model_params import NNModelParams
 from .params.nn_params import NNParams
 from .params.nn_tokenizer_params import NNTokenizerParams
 
+_NEEDS_CAUSAL_NET = (
+    "GenerativeNNModel decodes left to right and needs a causal TransformerNN; "
+    "NNTransformerParams(causal=False) builds a bidirectional one. Wrap it in NNModel instead."
+)
+
 
 class GenerativeNNModel(NNModel):
     """Language model with an autoregressive ``generate()`` method.
@@ -66,12 +71,12 @@ class GenerativeNNModel(NNModel):
                 f"GenerativeNNModel hosts a built-in Nets.TRANSFORMER or a registered ModelSpec net, got {params.net}"
             )
         if getattr(net_params, "causal", True) is False:
-            raise ValueError(
-                "GenerativeNNModel decodes left to right and needs a causal TransformerNN; "
-                "NNTransformerParams(causal=False) builds a bidirectional one. Wrap it in NNModel instead."
-            )
+            raise ValueError(_NEEDS_CAUSAL_NET)
         super().__init__(net_params=net_params, params=params)
         if not self.params.builtin:
+            # A registered net has net_params=None: read the built net's own params (FIX-200).
+            if getattr(getattr(self.net, "params", None), "causal", True) is False:
+                raise ValueError(_NEEDS_CAUSAL_NET)
             _require_generative_net(self.net, owner=f"GenerativeNNModel({self.params.net})")
         self.tokenizer = tokenizer
 
