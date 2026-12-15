@@ -314,6 +314,32 @@ class StopAfterEpoch(Callback):
             ctx.should_stop = True
 
 
+def test_the_plan_identity_keeps_its_saved_form():
+    """FIX-189: a study stores _plan_identity's value and refuses to resume when it differs, so its form
+    (json.dumps's default separators, ASCII-escaped, default=str, bare hex) never changes. A resuming plan
+    with a non-ASCII data identity pins the escaping and the resume part the plain-plan pin above leaves out."""
+    import hashlib
+    import json
+
+    from nnx._config import _canonical_json
+    from nnx.search import _plan_identity
+
+    resuming = plan().with_data(identity="données").resuming("source", checkpoint="best", mode="weights_only")
+    assert _plan_identity(resuming) == "03210b216118b60ffee63d25eb7abe4c4016ed2199fc70631a907c2a4fa7ce0f"
+    parts = {
+        "net": NET.state(),
+        "model": MODEL.state(),
+        "train": resuming.train.state(),
+        "seed": resuming.seed,
+        "data": "données",
+        "resume": {"run_id": "source", "checkpoint": "best", "mode": "weights_only", "epochs": "additional"},
+    }
+    saved = json.dumps(parts, sort_keys=True, default=str)
+    assert "donn\\u00e9es" in saved and ", " in saved and ": " in saved
+    assert _plan_identity(resuming) == hashlib.sha256(saved.encode("utf-8")).hexdigest()
+    assert _plan_identity(resuming) != hashlib.sha256(_canonical_json(parts)).hexdigest()  # the form new artifacts use
+
+
 def epochs_search(base: ExperimentPlan, *, name: str, storage=None):
     return run(
         base,

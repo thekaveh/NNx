@@ -428,6 +428,9 @@ def _plan_identity(plan: Any) -> str:
     resume = plan._effective_resume()
     if resume is not None:
         parts["resume"] = resume
+    # Saved (a study's user attributes hold it, and search() refuses a stored study whose value differs):
+    # json.dumps's default separators, ASCII-escaped, default=str, bare hex. Never change the form; new
+    # artifacts use nnx._config._canonical_json and a "sha256:" prefix (see nnx._artifacts).
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
