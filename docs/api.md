@@ -11474,6 +11474,13 @@ defaults. ``data.train`` and ``data.val`` name zero-argument factories as
 ``module:attribute``, imported with the working directory on ``sys.path`` and
 called once per fit; the optional ``data.identity`` becomes the run's
 ``data_id``. A configuration names code to import: run only files you trust.
+
+``resume`` and ``export`` unpickle the run's checkpoint, which can run code
+too: use only run directories you trust.
+
+Exit status: 0 on success, 1 when ``validate`` finds problems, 2 when the
+input cannot be used (one ``nnx <command>: <reason>`` line on stderr). An
+error raised by a data factory or during training keeps its traceback.
 ```
 
 
@@ -11483,7 +11490,7 @@ called once per fit; the optional ``data.identity`` becomes the run's
 nnx.cli.main(argv: 'Optional[list[str]]' = None) -> 'int'
 ```
 
-Run the ``nnx`` command and return its exit status: 0 on success, 1 when ``validate`` finds problems, 2 when the input cannot be used.
+Run the ``nnx`` command and return its exit status: 0 on success, 1 when ``validate`` finds problems, 2 when the input cannot be used. The working directory is importable while the command runs, and ``sys.path`` is restored when it returns.
 
 
 #### `nnx.cli.load_config`
@@ -11492,7 +11499,7 @@ Run the ``nnx`` command and return its exit status: 0 on success, 1 when ``valid
 nnx.cli.load_config(path: 'str', overrides: 'Sequence[str]' = ()) -> 'dict[str, Any]'
 ```
 
-Read the YAML file ``path`` and apply ``key.path=value`` overrides.
+Read the YAML file ``path`` and apply ``key.path=value`` overrides. A file that cannot be read, is not UTF-8 or is not YAML, and an override value that is not YAML, raise `ConfigError`.
 
 
 #### `nnx.cli.build_plan`
