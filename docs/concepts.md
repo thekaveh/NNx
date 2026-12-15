@@ -2662,7 +2662,11 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
   `fit_temperature`. Both return a `ScalingFit`; `require()` gives a
   `ScalingCalibrator`. `l2=` penalizes `|W - I|^2 + |b|^2`. With `l2=0`, a
   split the fitted map classifies perfectly has no finite optimum and the
-  fit fails. Matrix scaling overfits small splits: pass `l2 > 0` there.
+  fit fails. A class with no row in the calibration split fails the fit at
+  any `l2`, and the reason names it: its parameters would be fitted from no
+  data, which only pushes its probability toward 0. Add rows of every
+  class, or fit a temperature. Matrix scaling overfits small splits: pass
+  `l2 > 0` there.
   Unlike a temperature, both maps can change the argmax: `transform` sets
   `calibrated_decoded` (and `temperature=None`), and `nnx.abstention`
   reads the calibrated argmax for the `"calibrated_probabilities"` view. A

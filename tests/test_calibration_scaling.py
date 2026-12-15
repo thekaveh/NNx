@@ -111,6 +111,40 @@ def test_a_separable_split_fails_without_l2_and_fits_with_it():
     assert _fit("vector", z, y, l2=1e-2).ok
 
 
+@pytest.mark.parametrize("l2", [0.0, 1e-3])
+@pytest.mark.parametrize("kind", ["vector", "matrix"])
+def test_a_class_with_no_calibration_row_fails_the_fit_and_is_named(kind, l2):
+    """FIX-180: a class absent from the calibration split would get parameters fitted from no data."""
+    z, y = _data(1000, seed=7)
+    keep = (y != 2) & (y != 5)  # classes "c" and "f" have no calibration row
+    fit = _fit(kind, z[keep], y[keep], l2=l2)
+    assert not fit.ok and fit.calibrator is None
+    assert fit.reason == (
+        f"the calibration split has no row of class(es) 'c', 'f', so {kind} scaling would fit their parameters "
+        "from no data and push their probability toward 0; add calibration rows of every class, or fit one "
+        "temperature with fit_temperature"
+    )
+    with pytest.raises(
+        CalibrationFitError, match=rf"{kind} scaling calibration failed: the calibration split has no row of class"
+    ):
+        fit.require()
+    assert fit_temperature(z[keep], y[keep], labels=LABELS, model_id="m", **SPLITS).ok  # one shared parameter
+    assert _fit(kind, z, y, l2=l2).ok  # every class present
+
+
+def test_more_than_ten_missing_classes_are_listed_up_to_ten():
+    labels = tuple(f"k{i}" for i in range(13))
+    rng = np.random.default_rng(8)
+    y = rng.integers(0, 2, size=200)  # only k0 and k1 have rows
+    z = rng.normal(size=(200, 13))
+    fit = fit_vector_scaling(z, y, labels=labels, model_id="m", **SPLITS)
+    assert not fit.ok
+    assert fit.reason.startswith(
+        "the calibration split has no row of class(es) 'k2', 'k3', 'k4', 'k5', 'k6', 'k7', 'k8', 'k9', 'k10', "
+        "'k11', … and 1 more, so vector scaling"
+    )
+
+
 def test_a_fit_that_does_not_converge_fails():
     z, y = _data(500, seed=5)
     fit = _fit("matrix", z, y, max_iterations=1)

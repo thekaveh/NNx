@@ -7299,9 +7299,11 @@ Minimizes the split's mean NLL plus ``l2 * (|w - 1|^2 + |b|^2)`` in
 float64 with L-BFGS from the identity map, until the largest gradient
 entry is at most ``gradient_tolerance``. Inputs, labels, split ids and
 refusals follow :func:`fit_temperature`. Returns a failed
-:class:`ScalingFit` when the fit does not converge, or when ``l2 == 0``
-and the fitted map classifies every calibration row correctly (a
-separable split has no finite optimum).
+:class:`ScalingFit` when a class has no calibration row (at any ``l2``:
+its parameters would be fitted from no data, which only lowers its
+probability; the reason names the classes), when the fit does not
+converge, or when ``l2 == 0`` and the fitted map classifies every
+calibration row correctly (a separable split has no finite optimum).
 ```
 
 
