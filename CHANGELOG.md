@@ -115,6 +115,8 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 - **`StaticKVCache` refuses a cache from another head layout, and use under autograd.** `TransformerNN.forward_with_cache` now refuses a non-empty `StaticKVCache` whose key/value head count or head size differs from the model's with a `ValueError`, before any buffer is written; before, the first layer's buffer was overwritten and attention failed with a raw shape `RuntimeError`. It also refuses a `StaticKVCache` while grad is enabled and the net has a parameter that requires grad: the cache is written in place, so a second call broke the first call's backward pass. Call it under `torch.no_grad()`, as `generate`, `generate_ids` and `sample` do, or use the tuple cache.
 
+- **`export_to_safetensors` refuses a nested tensor by key.** A nested tensor with the default (strided) layout passed the dense-tensor check and then failed inside torch with "Internal error: NestedTensorImpl doesn't support sizes. Please file an issue.", naming no key. It is now refused with the `TypeError` that names sparse, quantized and meta tensors, as `<key> (nested)`; nothing is written, as before.
+
 ### Added
 
 - **The `nnx` command.** `nnx validate`, `nnx fit` and `nnx resume` run an `ExperimentPlan` read from a YAML file (a run's `run.yaml` plus a `data` section naming loader factories), with `--set key=value` overrides; `nnx export` writes a run's checkpoint as ONNX or safetensors. A command fit gets the same run id as the equivalent Python plan.
