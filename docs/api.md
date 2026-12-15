@@ -319,6 +319,7 @@ Compile the network ahead of time into a ``torch.export`` / AOTInductor ``.pt2``
 
 ```text
 The package runs without NNx or Python model code: load it with
+:meth:`load_pt2` (which checks every call's inputs) or
 ``torch._inductor.aoti_load_package(path)`` in Python, or with
 ``torch::inductor::AOTIModelPackageLoader`` in C++, and call it with
 the same positional tensors as the network.
@@ -343,8 +344,12 @@ so a failed compile leaves an existing file untouched.
 
 Compiling needs a C++ compiler (AOTInductor builds a shared library)
 and takes tens of seconds even for a small network. The package
-checks no input shapes beyond what the kernels need: a wrong
-feature width fails inside a kernel, not with a shape message.
+records each input's dtype and shape (``"nnx.inputs"`` in its
+metadata), and :meth:`load_pt2` checks every call against them.
+AOTInductor's own loaders read each input with the compiled shape
+and layout and check neither unless the loading process sets
+``AOTI_RUNTIME_CHECK_INPUTS=1`` (torch>=2.7): a wrong feature width
+or a transposed view can return wrong values without an error.
 
 Raises:
     RuntimeError: torch older than 2.6 (no
@@ -353,6 +358,35 @@ Raises:
     ValueError: a ``path`` not ending in ``.pt2``, or
         ``dynamic_batch=True`` with an example batch smaller than 2.
     Nothing is written on any of these refusals.
+```
+
+##### `nnx.nn.nn_model.NNModel.load_pt2`
+
+```python
+nnx.nn.nn_model.NNModel.load_pt2(path: 'Union[str, os.PathLike[str]]') -> 'Callable[..., Any]'
+```
+
+Load a ``.pt2`` package `to_pt2` wrote, as a callable that checks every call's inputs.
+
+**Details**
+
+```text
+Each call must pass as many tensors as the network takes, each with
+the dtype and shape of :meth:`to_pt2`'s example; dimension 0 takes
+any size when the package was compiled with ``dynamic_batch=True``.
+The callable passes each tensor in contiguous layout, which the
+package was compiled for, and returns the package's output. A
+package loaded with ``torch._inductor.aoti_load_package`` reads each
+input with the compiled shape and layout and checks neither unless
+the process sets ``AOTI_RUNTIME_CHECK_INPUTS=1`` (torch>=2.7).
+
+Raises:
+    RuntimeError: torch older than 2.6 (no
+        ``torch._inductor.aoti_load_package``).
+    ValueError: the package has no input record (:meth:`to_pt2`
+        did not write it, or wrote it before the record existed).
+        The returned callable raises ``ValueError`` when a call's
+        input count, dtype or shape differs from the record.
 ```
 
 ##### `nnx.nn.nn_model.NNModel.from_checkpoint`

@@ -227,6 +227,10 @@ clipping.
   captures the network with `torch.export` and compiles it with AOTInductor
   into one `.pt2` package that Python (`torch._inductor.aoti_load_package`)
   and C++ (`torch::inductor::AOTIModelPackageLoader`) load without NNx.
+  `NNModel.load_pt2(path)` loads it as a callable that checks every call's
+  input dtypes and shapes against those recorded at export; AOTInductor's own
+  loaders check them only when the process sets `AOTI_RUNTIME_CHECK_INPUTS=1`
+  (torch ≥ 2.7).
   Compiling needs a C++ compiler. `tests/test_to_pt2.py` matches every logit
   of the three models of [Export conformance](export-conformance.md) §1 at
   batches 1, 2, 3 and 7.
