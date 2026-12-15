@@ -110,6 +110,8 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 - **`grpo_objective(scale_rewards="batch")` refuses gradient accumulation.** `"batch"` divides the advantages by the standard deviation of the rewards in the batch the objective receives, so with `accumulate_grad_batches` above 1 each microbatch was scaled by its own standard deviation and the update depended on the accumulation setting. The objective is now batch-coupled for that setting, and `NNModel.train` and `Trainer.train` refuse the accumulation before any run is reserved. `"group"` and `"none"` are unchanged.
 
+- **A registered bidirectional `TransformerNN` is refused for generation and causal-LM training.** `GenerativeNNModel` and `CausalLMTask` (`check_run` and `logits`) read `causal=False` only from `net_params`, which is `None` for a registered (`ModelSpec`) net, so a factory-built bidirectional `TransformerNN` decoded with `generate_ids(use_cache=False)` and trained as a causal LM. Both now also read the net's own `params`, and `CausalLMTask` also refuses a bidirectional `NNModel(module=...)` net.
+
 ### Added
 
 - **The `nnx` command.** `nnx validate`, `nnx fit` and `nnx resume` run an `ExperimentPlan` read from a YAML file (a run's `run.yaml` plus a `data` section naming loader factories), with `--set key=value` overrides; `nnx export` writes a run's checkpoint as ONNX or safetensors. A command fit gets the same run id as the equivalent Python plan.
