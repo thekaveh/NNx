@@ -409,6 +409,19 @@ def _is_layer_record(record: object) -> bool:
     )
 
 
+def _saved_scaling_rule(saved: dict, sub: LoRALinear) -> bool | None:
+    """The ``use_rslora`` the layer record ``saved`` was written with, when its
+    ``r`` and ``alpha`` equal ``sub``'s so that only the scaling rule can
+    differ (FIX-195); ``None`` when ``r`` or ``alpha`` differ, or when the
+    saved ``scaling`` matches neither rule."""
+    if saved["r"] != sub.r or not math.isclose(saved["alpha"], sub.alpha, rel_tol=1e-6):
+        return None
+    for use_rslora in (True, False):
+        if math.isclose(saved["scaling"], _lora_scaling(sub.r, sub.alpha, use_rslora), rel_tol=1e-6):
+            return use_rslora
+    return None
+
+
 def _refuse_lora_settings_mismatch(module: nn.Module, metadata: object, fn_name: str) -> None:
     """Raise ``ValueError`` before anything is copied when the source's
     recorded settings are malformed, newer than this NNx reads, or differ
@@ -428,6 +441,7 @@ def _refuse_lora_settings_mismatch(module: nn.Module, metadata: object, fn_name:
             f"version {_LORA_METADATA_VERSION}, nothing was loaded. Upgrade NNx to load it."
         )
     mismatched = []
+    rules: set[bool | None] = set()  # each mismatched layer's saved use_rslora, None where r or alpha differ (FIX-195)
     for path, sub in module.named_modules():
         saved = metadata["layers"].get(path)
         if not isinstance(sub, LoRALinear) or saved is None:
@@ -437,10 +451,17 @@ def _refuse_lora_settings_mismatch(module: nn.Module, metadata: object, fn_name:
                 f"{path or '<root>'}: saved r={saved['r']}, alpha={saved['alpha']}, scaling={saved['scaling']}; "
                 f"here r={sub.r}, alpha={sub.alpha}, scaling={sub.scaling}"
             )
+            rules.add(_saved_scaling_rule(saved, sub))
     if mismatched:
+        remedy = "Wrap the module with the saved r and alpha before loading."
+        if rules in ({True}, {False}):
+            remedy = (
+                "The saved r and alpha match; only the scaling rule differs: wrap the module with "
+                f"use_rslora={rules.pop()} before loading."
+            )
         raise ValueError(
             f"{fn_name}: the source was saved with other LoRA settings than this module's layers, nothing was "
-            f"loaded: {'; '.join(mismatched[:5])}. Wrap the module with the saved r and alpha before loading."
+            f"loaded: {'; '.join(mismatched[:5])}. {remedy}"
         )
 
 
