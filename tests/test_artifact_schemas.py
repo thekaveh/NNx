@@ -44,7 +44,18 @@ from nnx.bundles import (
     validate_bundle,
 )
 from nnx.calibration import FORMAT as CALIBRATION_FORMAT
-from nnx.calibration import CalibrationError, TemperatureCalibrator, fit_temperature, model_fingerprint
+from nnx.calibration import (
+    SCALING_KINDS,
+    CalibrationError,
+    ScalingCalibrator,
+    TemperatureCalibrator,
+    fit_matrix_scaling,
+    fit_temperature,
+    fit_vector_scaling,
+    model_fingerprint,
+)
+from nnx.conformal import FORMAT as CONFORMAL_FORMAT
+from nnx.conformal import SCORES, ConformalError, ConformalSets, _candidate_scores, _uniforms, fit_conformal_sets
 from nnx.decisions.benchmark import RECORD_FORMAT, STATUSES, BenchmarkError, Record, read_records, write_records
 from nnx.nn.callbacks import ModelCheckpoint
 from nnx.nn.params.nn_checkpoint import _TRAINING_STATE_FORMAT_VERSION
@@ -54,7 +65,15 @@ jsonschema = pytest.importorskip("jsonschema")
 
 SCHEMAS = repo_file("schemas")
 GOLDEN = Path(__file__).resolve().parent / "golden"
-NAMES = ("run-bundle-manifest", "run-bundle-state", "calibration-temperature", "abstention-policy", "decision-record")
+NAMES = (
+    "run-bundle-manifest",
+    "run-bundle-state",
+    "calibration-temperature",
+    "calibration-scaling",
+    "conformal-sets",
+    "abstention-policy",
+    "decision-record",
+)
 LABELS = ("café", "日本", "plain")
 _DROP = object()
 
@@ -95,6 +114,12 @@ def test_every_schema_is_draft_2020_12_and_names_the_codes_constants():
         assert _schema(name)["properties"]["format"] == {"const": BUNDLE_FORMAT}
         assert _schema(name)["properties"]["version"] == {"const": BUNDLE_VERSION}
     assert _schema("calibration-temperature")["properties"]["format"] == {"const": CALIBRATION_FORMAT}
+    scaling = _schema("calibration-scaling")["properties"]
+    assert scaling["format"] == {"const": CALIBRATION_FORMAT}
+    assert scaling["kind"] == {"enum": [f"{kind}_scaling" for kind in SCALING_KINDS]}
+    conformal = _schema("conformal-sets")["properties"]
+    assert conformal["format"] == {"const": CONFORMAL_FORMAT} and conformal["score"] == {"enum": list(SCORES)}
+    assert conformal["input_field"] == {"enum": list(INPUT_FIELDS)} and conformal["seed"]["maximum"] == 2**64 - 1
     policy = _schema("abstention-policy")["properties"]
     assert policy["format"] == {"const": ABSTENTION_FORMAT}
     assert policy["kind"] == {"enum": list(POLICY_KINDS)} and policy["input_field"] == {"enum": list(INPUT_FIELDS)}
@@ -160,6 +185,34 @@ def test_current_writers_output_validates_against_the_schemas(tmp_path):
             policy.save(tmp_path / "policy.json")
             _validator("abstention-policy").validate(json.loads((tmp_path / "policy.json").read_text(encoding="utf-8")))
 
+    for fit_scaling in (fit_vector_scaling, fit_matrix_scaling):
+        scaling = fit_scaling(
+            logits, targets, model_id="m", split_id="calibration", test_split_id="test", labels=LABELS
+        )
+        scaling.require().save(tmp_path / "scaling.json")
+        _validator("calibration-scaling").validate(json.loads((tmp_path / "scaling.json").read_text(encoding="utf-8")))
+
+    calibrated = calibrator.transform(logits, model_id=calibrator.model_id, labels=LABELS).calibrated_probabilities
+    for score, field, seed in (("lac", "probabilities", 0), ("aps", "calibrated_probabilities", 2**64 - 1)):
+        sets = fit_conformal_sets(
+            calibrated,
+            targets,
+            score=score,
+            alpha=0.1,
+            split_id="conformal",
+            test_split_id="test",
+            labels=LABELS,
+            model_id=calibrator.model_id,
+            sample_ids=np.arange(32),
+            input_field=field,
+            calibrator_id=calibrator.id if field == "calibrated_probabilities" else None,
+            seed=seed,
+        )
+        sets.save(tmp_path / "sets.json")
+        _validator("conformal-sets").validate(json.loads((tmp_path / "sets.json").read_text(encoding="utf-8")))
+        AbstentionPolicy.from_conformal(sets, max_set_size=2).save(tmp_path / "policy.json")
+        _validator("abstention-policy").validate(json.loads((tmp_path / "policy.json").read_text(encoding="utf-8")))
+
     records = read_records(GOLDEN / "decision-record.v1.jsonl")
     write_records(tmp_path / "records.jsonl", records)
     for line in (tmp_path / "records.jsonl").read_text(encoding="utf-8").splitlines():
@@ -197,6 +250,71 @@ def test_the_golden_calibrator_reproduces_its_id_and_probabilities():
     np.testing.assert_allclose(
         prediction.calibrated_probabilities, vector["calibrated_probabilities"], rtol=1e-12, atol=1e-15
     )
+
+
+def test_the_golden_scaling_calibrators_reproduce_their_ids_and_probabilities():
+    vector = _golden("calibration-scaling.v1.json")
+    assert [case["name"] for case in vector["cases"]] == ["vector", "matrix"]
+    for case in vector["cases"]:
+        _validator("calibration-scaling").validate(case["calibrator"])
+        calibrator = ScalingCalibrator.from_state(case["calibrator"])
+        assert calibrator.state() == case["calibrator"]
+        assert calibrator.canonical_bytes().decode("utf-8") == case["canonical_json"]
+        assert calibrator.id == case["id"] == _sha256_id(case["canonical_json"])
+        prediction = calibrator.transform(
+            np.array(vector["logits"]), model_id=case["calibrator"]["model_id"], labels=LABELS
+        )
+        np.testing.assert_allclose(
+            prediction.calibrated_probabilities, case["calibrated_probabilities"], rtol=1e-12, atol=1e-15
+        )
+        assert prediction.calibrated_decoded.tolist() == case["calibrated_decoded"]
+
+
+def test_the_golden_conformal_sets_reproduce_their_ids_draws_scores_and_sets():
+    vector = _golden("conformal-sets.v1.json")
+    rows, ids = np.array(vector["probabilities"]), np.array(vector["sample_ids"])
+    assert [case["name"] for case in vector["cases"]] == ["lac", "aps"]
+    assert vector["cases"][1]["sets"]["calibrator_id"] == _golden("calibration-temperature.v1.json")["id"]
+    for case in vector["cases"]:
+        _validator("conformal-sets").validate(case["sets"])
+        sets = ConformalSets.from_state(case["sets"])
+        assert sets.state() == case["sets"]
+        assert sets.canonical_bytes().decode("utf-8") == case["canonical_json"]
+        assert sets.id == case["id"] == _sha256_id(case["canonical_json"])
+        uniforms = _uniforms(sets.seed, ids)
+        if "uniforms" in case:  # only APS reads them
+            assert uniforms.tolist() == case["uniforms"]  # SplitMix64 is integer arithmetic: exact
+        scores = _candidate_scores(rows, sets.score, uniforms)
+        np.testing.assert_allclose(scores, case["scores"], rtol=1e-12, atol=1e-15)
+        predicted = sets.predict(
+            rows,
+            labels=LABELS,
+            model_id=sets.model_id,
+            sample_ids=ids,
+            input_field=sets.input_field,
+            calibrator_id=sets.calibrator_id,
+        )
+        assert predicted.sets.tolist() == case["prediction_sets"]  # rows 4 and 5 sit on qhat: in their sets
+        assert predicted.sizes.tolist() == case["sizes"]
+
+
+def test_the_golden_set_size_policy_reproduces_its_id_and_decisions():
+    vector = _golden("conformal-sets.v1.json")
+    case = vector["set_size_policy"]
+    lac = ConformalSets.from_state(vector["cases"][0]["sets"])
+    _validator("abstention-policy").validate(case["policy"])
+    policy = AbstentionPolicy.from_state(case["policy"])
+    assert policy.state() == case["policy"] == AbstentionPolicy.from_conformal(lac, max_set_size=1).state()
+    assert policy.canonical_bytes().decode("utf-8") == case["canonical_json"]
+    assert policy.id == case["id"] == _sha256_id(case["canonical_json"]) and policy.conformal_id == lac.id
+    sets = lac.predict(
+        np.array(vector["probabilities"]), labels=LABELS, model_id=lac.model_id, sample_ids=vector["sample_ids"]
+    )
+    result = policy.apply(sets)
+    assert result.prediction.tolist() == case["prediction"]
+    assert result.score.tolist() == case["score"]
+    assert result.accepted.tolist() == case["accepted"]  # an empty set (row 1) is never accepted
+    assert list(result.reasons) == case["reasons"]
 
 
 def test_the_golden_policies_reproduce_their_ids_and_decisions():
@@ -276,6 +394,10 @@ def _changed(state: Any, path: tuple[str, ...], value: Any) -> Any:
 def _base(name: str, tmp_path: Path) -> Any:
     if name == "calibration-temperature":
         return _golden("calibration-temperature.v1.json")["calibrator"]
+    if name == "calibration-scaling":
+        return _golden("calibration-scaling.v1.json")["cases"][1]["calibrator"]  # the matrix one
+    if name == "conformal-sets":
+        return _golden("conformal-sets.v1.json")["cases"][1]["sets"]  # APS on calibrated probabilities
     if name == "abstention-policy":
         return _golden("abstention-policy.v1.json")["cases"][0]["policy"]  # the calibrated one
     if name == "decision-record":
@@ -292,6 +414,10 @@ def _read(name: str, state: Any, tmp_path: Path) -> None:
     with its manifest entry updated, so only the change itself can be refused."""
     if name == "calibration-temperature":
         TemperatureCalibrator.from_state(state)
+    elif name == "calibration-scaling":
+        ScalingCalibrator.from_state(state)
+    elif name == "conformal-sets":
+        ConformalSets.from_state(state)
     elif name == "abstention-policy":
         AbstentionPolicy.from_state(state)
     elif name == "decision-record":
@@ -312,6 +438,8 @@ def _read(name: str, state: Any, tmp_path: Path) -> None:
 
 _ERRORS = {
     "calibration-temperature": CalibrationError,
+    "calibration-scaling": CalibrationError,
+    "conformal-sets": ConformalError,
     "abstention-policy": AbstentionError,
     "decision-record": BenchmarkError,
     "run-bundle-manifest": BundleIntegrityError,
@@ -327,6 +455,30 @@ REFUSED_BY_BOTH = [
     ("calibration-temperature", ("split", "disjointness"), "verified"),
     ("calibration-temperature", ("model_id",), _DROP),
     ("calibration-temperature", ("seed",), 0),
+    ("calibration-scaling", ("kind",), "temperature"),
+    ("calibration-scaling", ("kind",), "vector_scaling"),  # with a matrix of weights
+    ("calibration-scaling", ("format",), "nnx.calibration/2"),
+    ("calibration-scaling", ("weights", 0, 1), "0.5"),  # numbers, never numeric strings or Booleans
+    ("calibration-scaling", ("weights", 2, 2), True),
+    ("calibration-scaling", ("bias", 0), False),
+    ("calibration-scaling", ("bias",), [0.1]),
+    ("calibration-scaling", ("fit", "config"), _DROP),
+    ("calibration-scaling", ("temperature",), 1.0),
+    ("conformal-sets", ("format",), "nnx.conformal/2"),
+    ("conformal-sets", ("kind",), "regression_intervals"),
+    ("conformal-sets", ("score",), "raps"),
+    ("conformal-sets", ("alpha",), 1.0),
+    ("conformal-sets", ("qhat",), "0.5"),
+    ("conformal-sets", ("seed",), -1),
+    ("conformal-sets", ("seed",), 2**64),
+    ("conformal-sets", ("seed",), True),
+    ("conformal-sets", ("fit", "rank"), 0),
+    ("conformal-sets", ("fit", "n_calibration"), _DROP),
+    ("conformal-sets", ("calibrator_id",), None),
+    ("conformal-sets", ("input_field",), "probabilities"),  # raw probabilities name no calibrator
+    ("conformal-sets", ("split", "test"), None),
+    ("conformal-sets", ("split", "disjointness"), _DROP),
+    ("conformal-sets", ("sample_ids",), [1, 2]),
     ("abstention-policy", ("threshold",), 1.5),
     ("abstention-policy", ("kind",), "entropy"),
     ("abstention-policy", ("artifact",), "coverage_report"),
@@ -365,6 +517,15 @@ REFUSED_BY_THE_READER_ONLY = [
     ("calibration-temperature", ("split", "train"), "calibration"),
     ("calibration-temperature", ("fit", "result", "n_classes"), 4),
     ("calibration-temperature", ("temperature",), 200.0),
+    ("calibration-scaling", ("weights",), [[1.0, 0.0], [0.0, 1.0]]),
+    ("calibration-scaling", ("bias",), [0.1, 0.2]),
+    ("calibration-scaling", ("split", "test"), "calibration"),
+    ("calibration-scaling", ("fit", "result", "n_classes"), 4),
+    ("conformal-sets", ("fit", "rank"), 17),  # ceil((19 + 1)(1 - 0.1)) = 18
+    ("conformal-sets", ("fit", "rank"), 18.0),
+    ("conformal-sets", ("fit", "n_calibration"), 19.0),
+    ("conformal-sets", ("seed",), 5.0),
+    ("conformal-sets", ("split", "train"), "conformal"),
     ("decision-record", ("distribution",), [["café", 0.7], ["thé", 0.2]]),
     ("decision-record", ("distribution",), [["café", 0.5], ["café", 0.5]]),
     ("run-bundle-manifest", ("version",), 1.0),

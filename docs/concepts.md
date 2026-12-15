@@ -3235,10 +3235,12 @@ export_bundle(run_id, dir) ──► inspect_bundle(dir) ──► validate_bund
   or a `ModelCheckpoint` stem such as `"snap_e3"`. A checkpoint written by
   `train()` gives a `"resume"` bundle. A weights-only one (a
   `ModelCheckpoint` snapshot) gives an `"inference"` bundle.
-- **Calibrators** ship alongside. They must calibrate a categorical model
-  with their class count and the task's labels. A fingerprint `model_id`
+- **Calibrators** ship alongside. They must calibrate a categorical model with
+  their class count and the task's labels. A fingerprint `model_id`
   (`model_fingerprint`) must be the bundled weights'. Every validation checks
-  this again.
+  this again. Bundle format v1 carries `TemperatureCalibrator`s only: save a
+  scaling calibrator (§18) or conformal sets (§30) as its own file, which
+  `schemas/` also describes (§31).
 - **Format v1.** Tensors are stored in the safetensors format, which NNx
   writes and reads itself. It needs no optional dependency, and any
   safetensors reader opens the payloads. Everything else is strict JSON with
@@ -4108,7 +4110,7 @@ new probabilities ──► sets.predict(..., labels=..., model_id=...) ──�
 
 ## 31. Artifact schemas and golden vectors
 
-Five NNx files are plain JSON that a program in any language can read. The
+Seven NNx files are plain JSON that a program in any language can read. The
 repository's `schemas/` directory holds one JSON Schema (Draft 2020-12) per
 file, and `tests/golden/` holds vectors that a reader in another language must
 reproduce.
@@ -4118,6 +4120,8 @@ reproduce.
 | `run-bundle-manifest.v1.schema.json` | `<bundle>/bundle.json` | `nnx.run-bundle`, version 1 | `export_bundle` (§22) |
 | `run-bundle-state.v1.schema.json` | `<bundle>/g-<generation>/state.json` | `nnx.run-bundle`, version 1 | `export_bundle` (§22) |
 | `calibration-temperature.v1.schema.json` | a calibrator file; `calibrator-<n>.json` in a bundle | `nnx.calibration/1`, kind `temperature` | `TemperatureCalibrator.save` (§18) |
+| `calibration-scaling.v1.schema.json` | a calibrator file | `nnx.calibration/1`, kind `vector_scaling` or `matrix_scaling` | `ScalingCalibrator.save` (§18) |
+| `conformal-sets.v1.schema.json` | a conformal sets file | `nnx.conformal/1`, kind `classification_sets` | `ConformalSets.save` (§30) |
 | `abstention-policy.v1.schema.json` | a policy file | `nnx.abstention/1`, artifact `policy` | `AbstentionPolicy.save` (§19) |
 | `decision-record.v1.schema.json` | one line of a records file | `nnx.decision-record/1` | `write_records` (§17) |
 
@@ -4127,15 +4131,28 @@ reproduce.
   `description` lists what the NNx reader checks beyond it, such as payload
   digests, split ids that must differ and a distribution that sums to 1. A
   file that passes its schema can still be refused by NNx.
-- **Ids.** A calibrator's or policy's id is `sha256:` and the SHA-256 of its
-  canonical JSON: keys sorted, separators `,` and `:`, non-ASCII characters
-  as UTF-8, and numbers as Python writes them (`100.0` keeps its `.0`, and
-  `1e-07` its two-digit exponent). The saved file is indented and escapes
-  non-ASCII characters, so hash the canonical form, never the file's bytes.
-- **Golden vectors.** Probabilities agree to `1e-12` relative and logits to
-  float32 rounding; ids, predictions, scores and decisions are exact.
+- **Ids.** A calibrator's, conformal sets' or policy's id is `sha256:` and the
+  SHA-256 of its canonical JSON: keys sorted, separators `,` and `:`, non-ASCII
+  characters as UTF-8, and numbers as Python writes them (`100.0` keeps its
+  `.0`, and `1e-07` its two-digit exponent). The saved file is indented and
+  escapes non-ASCII characters, so hash the canonical form, never the file's
+  bytes.
+- **Golden vectors.** Probabilities and conformal scores agree to `1e-12`
+  relative and logits to float32 rounding; ids, APS draws, predictions, sets,
+  abstention scores and decisions are exact.
     - `calibration-temperature.v1.json`: a calibrator, its canonical JSON and
       id, and the calibrated probabilities of three logit rows.
+    - `calibration-scaling.v1.json`: a vector and a matrix scaling
+      calibrator, their canonical JSON and ids, and the calibrated
+      probabilities and argmax of four logit rows. The last row's calibrated
+      argmax differs from its raw one.
+    - `conformal-sets.v1.json`: LAC sets on raw probabilities (seed 0) and
+      APS sets on calibrated probabilities (seed `2**64 - 1`), their ids,
+      and for six rows each row's APS uniform draw, every label's score, the
+      sets and their sizes. Two rows hold a label scored exactly `qhat` (one
+      for LAC, one for APS), and sample id `-1` wraps to `2**64 - 1`. A
+      set_size policy from `AbstentionPolicy.from_conformal` adds its id and
+      decisions.
     - `abstention-policy.v1.json`: two policies, their ids, and each row's
       prediction, score, acceptance and reason. The margin policy holds
       `0.7 - 0.2 = 0.49999999999999994`, which abstains at threshold 0.5.
@@ -4149,5 +4166,6 @@ reproduce.
   a published version never change. `tests/test_artifact_schemas.py`
   validates every writer's output, reproduces the vectors, and checks that
   each schema names the code's format constants.
-- **Not covered.** Calibration reports, coverage reports, threshold
-  selections, benchmark reports and the other NNx JSON files have no schema.
+- **Not covered.** Calibration reports, coverage reports, threshold selections,
+  benchmark reports and the other NNx JSON files have no schema. A run bundle
+  carries temperature calibrators only (§22).

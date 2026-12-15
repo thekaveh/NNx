@@ -1,0 +1,123 @@
+{
+  "about": "ConformalSets cases, fitted by fit_conformal_sets on 19 calibration rows at alpha 0.1 (rank 18): LAC on raw probabilities with seed 0, and APS on calibrated probabilities with seed 2**64 - 1. For the shared rows and sample ids: each label's score (APS adds the row's uniform draw from (seed, sample id), SplitMix64, times the label's probability), the sets (score at most qhat) and their sizes. Row 0 ties two labels (APS ranks ties in label order), row 1 is uniform (an empty LAC set), sample id -1 wraps to 2**64 - 1, and rows 4 and 5 are the calibration rows whose true-label score is qhat for LAC and for APS (on the threshold: in the set). set_size_policy is AbstentionPolicy.from_conformal(lac, max_set_size=1) applied to the LAC sets: a row is accepted when its set holds one label.",
+  "probabilities": [
+    [0.4, 0.4, 0.2],
+    [0.3333333333333333, 0.3333333333333333, 0.3333333333333333],
+    [0.7, 0.2, 0.1],
+    [0.05, 0.9, 0.05],
+    [0.2379666335516499, 0.37697057565630415, 0.3850627907920459],
+    [1.7439613652583582e-08, 0.0013279576640457989, 0.9986720248963404]
+  ],
+  "sample_ids": [-1, 7, 123456789, 0, 118, 114],
+  "cases": [
+    {
+      "name": "lac",
+      "sets": {
+        "alpha": 0.1,
+        "calibrator_id": null,
+        "fit": {
+          "n_calibration": 19,
+          "rank": 18
+        },
+        "format": "nnx.conformal/1",
+        "input_field": "probabilities",
+        "kind": "classification_sets",
+        "labels": ["café", "日本", "plain"],
+        "model_id": "model-α",
+        "qhat": 0.6230294243436958,
+        "score": "lac",
+        "seed": 0,
+        "split": {
+          "calibration": "conformal",
+          "disjointness": "unverified",
+          "test": "test",
+          "train": null
+        }
+      },
+      "canonical_json": "{\"alpha\":0.1,\"calibrator_id\":null,\"fit\":{\"n_calibration\":19,\"rank\":18},\"format\":\"nnx.conformal/1\",\"input_field\":\"probabilities\",\"kind\":\"classification_sets\",\"labels\":[\"café\",\"日本\",\"plain\"],\"model_id\":\"model-α\",\"qhat\":0.6230294243436958,\"score\":\"lac\",\"seed\":0,\"split\":{\"calibration\":\"conformal\",\"disjointness\":\"unverified\",\"test\":\"test\",\"train\":null}}",
+      "id": "sha256:cd3ca055683a352d04b506791b0433703a347afdd9154ff4c50a477f3f755774",
+      "scores": [
+        [0.6, 0.6, 0.8],
+        [0.6666666666666667, 0.6666666666666667, 0.6666666666666667],
+        [0.30000000000000004, 0.8, 0.9],
+        [0.95, 0.09999999999999998, 0.95],
+        [0.7620333664483501, 0.6230294243436958, 0.6149372092079541],
+        [0.9999999825603864, 0.9986720423359542, 0.0013279751036595622]
+      ],
+      "prediction_sets": [
+        [true, true, false],
+        [false, false, false],
+        [true, false, false],
+        [false, true, false],
+        [false, true, true],
+        [false, false, true]
+      ],
+      "sizes": [2, 0, 1, 1, 2, 1]
+    },
+    {
+      "name": "aps",
+      "sets": {
+        "alpha": 0.1,
+        "calibrator_id": "sha256:1ddb624f21bf8245f38a2574931a5bd0409f4bff1bb8c69bb3cd80a2ccd99de1",
+        "fit": {
+          "n_calibration": 19,
+          "rank": 18
+        },
+        "format": "nnx.conformal/1",
+        "input_field": "calibrated_probabilities",
+        "kind": "classification_sets",
+        "labels": ["café", "日本", "plain"],
+        "model_id": "model-α",
+        "qhat": 0.9482307043799125,
+        "score": "aps",
+        "seed": 18446744073709551615,
+        "split": {
+          "calibration": "conformal",
+          "disjointness": "unverified",
+          "test": "test",
+          "train": null
+        }
+      },
+      "canonical_json": "{\"alpha\":0.1,\"calibrator_id\":\"sha256:1ddb624f21bf8245f38a2574931a5bd0409f4bff1bb8c69bb3cd80a2ccd99de1\",\"fit\":{\"n_calibration\":19,\"rank\":18},\"format\":\"nnx.conformal/1\",\"input_field\":\"calibrated_probabilities\",\"kind\":\"classification_sets\",\"labels\":[\"café\",\"日本\",\"plain\"],\"model_id\":\"model-α\",\"qhat\":0.9482307043799125,\"score\":\"aps\",\"seed\":18446744073709551615,\"split\":{\"calibration\":\"conformal\",\"disjointness\":\"unverified\",\"test\":\"test\",\"train\":null}}",
+      "id": "sha256:3796abc0248c546b301dbdd33b86c867d6fa739514799d8f4e9f3b28dcc49286",
+      "uniforms": [0.7063039534139496, 0.0729703985808493, 0.9457478421129507, 0.0, 0.09254760594323841, 0.9494916055932742],
+      "scores": [
+        [0.28252158136557987, 0.6825215813655798, 0.94126079068279],
+        [0.024323466193616434, 0.35765679952694973, 0.6909901328602832],
+        [0.6620234894790654, 0.8891495684225901, 0.994574784211295],
+        [0.9, 0.0, 0.95],
+        [0.7840566086779271, 0.4199505150800813, 0.035636639425625914],
+        [0.999999999119153, 0.9999329095509352, 0.9482307043799125]
+      ],
+      "prediction_sets": [
+        [true, true, true],
+        [true, true, true],
+        [true, true, false],
+        [true, true, false],
+        [true, true, true],
+        [false, false, true]
+      ],
+      "sizes": [3, 3, 2, 2, 3, 1]
+    }
+  ],
+  "set_size_policy": {
+    "policy": {
+      "artifact": "policy",
+      "calibrator_id": null,
+      "conformal_id": "sha256:cd3ca055683a352d04b506791b0433703a347afdd9154ff4c50a477f3f755774",
+      "format": "nnx.abstention/1",
+      "input_field": "probabilities",
+      "kind": "set_size",
+      "labels": ["café", "日本", "plain"],
+      "model_id": "model-α",
+      "threshold": 1.0,
+      "tuning_split_id": "conformal"
+    },
+    "canonical_json": "{\"artifact\":\"policy\",\"calibrator_id\":null,\"conformal_id\":\"sha256:cd3ca055683a352d04b506791b0433703a347afdd9154ff4c50a477f3f755774\",\"format\":\"nnx.abstention/1\",\"input_field\":\"probabilities\",\"kind\":\"set_size\",\"labels\":[\"café\",\"日本\",\"plain\"],\"model_id\":\"model-α\",\"threshold\":1.0,\"tuning_split_id\":\"conformal\"}",
+    "id": "sha256:ef7ae337837c80958a9b9cfd2fd94371265abc98b03cdcd60f2717517ad782b0",
+    "prediction": [0, 0, 0, 1, 2, 2],
+    "score": [2.0, 0.0, 1.0, 1.0, 2.0, 1.0],
+    "accepted": [false, false, true, true, false, true],
+    "reasons": ["conformal_set_size", "conformal_set_size", null, null, "conformal_set_size", null]
+  }
+}
