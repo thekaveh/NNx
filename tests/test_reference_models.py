@@ -24,6 +24,7 @@ from nnx.nn.params.nn_model_params import NNModelParams
 from nnx.nn.params.nn_optim_params import NNOptimParams
 from nnx.nn.params.nn_params import NNParams
 from nnx.nn.params.nn_train_params import NNTrainParams
+from nnx.reference_models import _state_digest
 
 
 def _model(seed: int = 0) -> NNModel:
@@ -213,3 +214,76 @@ def test_a_failed_restore_gives_the_reference_its_own_weights_back(tmp_path, mon
             _model().train(params=_params(2, resume_from_run_id=first.id), components=[FrozenModel(drifted), failing])
     for key, value in drifted.net.state_dict().items():
         assert torch.equal(value, before[key]), key
+
+
+# --- FIX-179: a FrozenModel reused across runs records each run's weights ---
+
+
+def _digest(model: NNModel) -> str:
+    return _state_digest(model.net.state_dict())
+
+
+def _two_rounds(save: str) -> tuple[FrozenModel, NNModel, NNModel, NNModel, NNModel]:
+    """Run A, then the reference takes the policy's weights (iterative DPO),
+    then run B with the same FrozenModel. Returns the FrozenModel, the
+    reference, a copy of its round-1 weights and the two runs."""
+    policy, reference = _model(), freeze_reference(_model(1))
+    frozen = FrozenModel(reference, save=save)  # type: ignore[arg-type]
+    round_1 = copy.deepcopy(reference)
+    run_a = policy.train(params=_params(1), components=[frozen], salt="a")
+    with torch.no_grad():
+        reference.net.load_state_dict(policy.net.state_dict())
+    run_b = policy.train(params=_params(1), components=[frozen], salt="b")
+    return frozen, reference, round_1, run_a, run_b
+
+
+@pytest.mark.parametrize("save", ["once", "every", "never"])
+def test_a_reused_frozen_model_records_the_weights_of_each_run(save, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    frozen, reference, round_1, run_a, run_b = _two_rounds(save)
+    assert _digest(reference) != _digest(round_1)
+    assert frozen.digest() == _digest(reference)
+    for run, expected in ((run_a, _digest(round_1)), (run_b, _digest(reference))):
+        sidecars = _sidecar_components(run.id)
+        assert sidecars and all(c["reference"]["state"]["digest"] == expected for c in sidecars)
+    if save == "once":
+        payload = torch.load(os.path.join("runs", run_b.id, "components", "reference.pt"), weights_only=True)
+        assert payload["digest"] == _state_digest(payload["state_dict"]) == _digest(reference)
+
+
+def test_a_resume_of_the_second_run_takes_its_reference_and_restores_it_over_the_first(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _, reference, round_1, _, run_b = _two_rounds("once")
+    same = copy.deepcopy(reference)
+    resumed = _model().train(params=_params(2, resume_from_run_id=run_b.id), components=[FrozenModel(same)], salt="b")
+    assert resumed.resume_status is not None and "reference" in resumed.resume_status.restored_components
+    assert _digest(same) == _digest(reference)
+    stale = copy.deepcopy(round_1)
+    _model().train(params=_params(2, resume_from_run_id=run_b.id), components=[FrozenModel(stale)], salt="b")
+    assert _digest(stale) == _digest(reference)  # run B's weights, put back from run B's file
+
+
+def test_a_reused_frozen_model_without_a_saved_copy_refuses_the_first_runs_reference(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _, reference, round_1, _, run_b = _two_rounds("never")
+    with pytest.raises(ComponentRestoreError, match="the reference weights differ from the ones the checkpoint"):
+        _model().train(
+            params=_params(2, resume_from_run_id=run_b.id),
+            components=[FrozenModel(copy.deepcopy(round_1), save="never")],
+            salt="b",
+        )
+    _model().train(
+        params=_params(2, resume_from_run_id=run_b.id),
+        components=[FrozenModel(copy.deepcopy(reference), save="never")],
+        salt="b",
+    )
+
+
+def test_a_frozen_model_reused_in_process_sees_weights_changed_after_its_last_run(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    frozen, reference, round_1, _, run_b = _two_rounds("once")
+    round_2 = _digest(reference)
+    with torch.no_grad():
+        reference.net.load_state_dict(round_1.net.state_dict())
+    _model().train(params=_params(2, resume_from_run_id=run_b.id), components=[frozen], salt="b")
+    assert _digest(reference) == round_2  # run B's weights, put back from run B's file

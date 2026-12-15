@@ -2426,8 +2426,12 @@ A frozen reference model as checkpointed component state, saved once per run.
 ```text
 Pass it in ``components=[...]`` (or expose it from an objective's
 ``__nnx_components__``). The digest of the reference's weights is
-computed the first time it is needed and then cached: the reference
-must not change during the run.
+cached until one of its tensors is written in place or replaced, so a
+``FrozenModel`` reused for another run after its weights changed (an
+iterative DPO round) records the new weights. The reference must not
+change during a run; it may change between runs. A write through
+``.data`` keeps the cache: change weights with ``load_state_dict`` or
+in-place ops under ``torch.no_grad()``.
 
 Args:
     model: the reference, an ``NNModel`` or a ``torch.nn.Module``.
@@ -2462,7 +2466,7 @@ No public description is currently available.
 nnx.reference_models.FrozenModel.digest(self) -> 'str'
 ```
 
-SHA-256 hex digest of the reference's weights (cached).
+SHA-256 hex digest of the reference's current weights (cached until a tensor changes).
 
 ##### `nnx.reference_models.FrozenModel.component_spec`
 

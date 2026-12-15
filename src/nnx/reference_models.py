@@ -95,13 +95,34 @@ def _state_digest(state_dict: Mapping[str, Any]) -> str:
     return digest.hexdigest()
 
 
+def _weights_key(state_dict: Mapping[str, Any]) -> Optional[tuple[Any, ...]]:
+    """What changes when a tensor of ``state_dict`` is written in place (its
+    ``_version``) or replaced (its storage and shape): the key the cached
+    digest is checked against (FIX-179). ``None`` when an entry has no
+    version or storage (an inference or wrapper tensor, a non-tensor extra
+    state), so the digest is recomputed on every use."""
+    key = []
+    for name, value in state_dict.items():
+        if not isinstance(value, torch.Tensor):
+            return None
+        try:
+            key.append((name, value._version, value.data_ptr(), value.shape))
+        except RuntimeError:
+            return None
+    return tuple(key)
+
+
 class FrozenModel:
     """A frozen reference model as checkpointed component state, saved once per run.
 
     Pass it in ``components=[...]`` (or expose it from an objective's
     ``__nnx_components__``). The digest of the reference's weights is
-    computed the first time it is needed and then cached: the reference
-    must not change during the run.
+    cached until one of its tensors is written in place or replaced, so a
+    ``FrozenModel`` reused for another run after its weights changed (an
+    iterative DPO round) records the new weights. The reference must not
+    change during a run; it may change between runs. A write through
+    ``.data`` keeps the cache: change weights with ``load_state_dict`` or
+    in-place ops under ``torch.no_grad()``.
 
     Args:
         model: the reference, an ``NNModel`` or a ``torch.nn.Module``.
@@ -136,6 +157,7 @@ class FrozenModel:
         self.save = save
         self._spec = ComponentSpec(name, version=1)
         self._digest: Optional[str] = None
+        self._digest_key: Optional[tuple[Any, ...]] = None  # _weights_key of the state self._digest hashes
         self._run_id: Optional[str] = None  # the run whose file holds the weights ("once")
         # (digest, CPU copy) of the weights the last load replaced: a rolled-back restore puts them back.
         self._replaced: Optional[tuple[str, dict[str, torch.Tensor]]] = None
@@ -145,9 +167,16 @@ class FrozenModel:
         return self._spec.name
 
     def digest(self) -> str:
-        """SHA-256 hex digest of the reference's weights (cached)."""
-        if self._digest is None:
-            self._digest = _state_digest(self._net.state_dict())
+        """SHA-256 hex digest of the reference's current weights (cached until a tensor changes)."""
+        return self._digest_of(self._net.state_dict())
+
+    def _digest_of(self, state_dict: Mapping[str, Any]) -> str:
+        """The digest of ``state_dict``, the reference's current state; reuses
+        the cached one while every tensor is unchanged (FIX-179)."""
+        key = _weights_key(state_dict)
+        if self._digest is None or key is None or key != self._digest_key:
+            self._digest = _state_digest(state_dict)
+            self._digest_key = key
         return self._digest
 
     # -- StatefulComponent ------------------------------------------------
@@ -211,11 +240,12 @@ class FrozenModel:
         if self._run_id == run_id and os.path.isfile(path):
             return
         os.makedirs(directory, exist_ok=True)
+        state_dict = self._net.state_dict()
         payload = {
             "nnx_frozen_model": _FILE_FORMAT,
             "name": self.name,
-            "digest": self.digest(),
-            "state_dict": self._net.state_dict(),
+            "digest": self._digest_of(state_dict),  # of the weights written, not of an earlier run's (FIX-179)
+            "state_dict": state_dict,
         }
         _atomic_torch_save(payload, path)
         self._run_id = run_id
