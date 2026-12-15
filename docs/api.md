@@ -15941,6 +15941,10 @@ A merged layer refuses ``state_dict()`` and ``load_state_dict()``
 (the adapter would count twice), and :func:`save_lora_weights` /
 :func:`load_lora_weights` with it. Unmerge first.
 
+``NNModel.to_onnx`` (under both exporters) and ``NNModel.to_pt2``
+export a merged net: the graph holds each merged weight and bias,
+and no ``lora_A`` / ``lora_B``.
+
 Every layer is checked before any weight changes. Raises:
     TypeError: a :class:`~nnx.peft.DoRALinear` layer is present.
     RuntimeError: a layer is inside :func:`disable_adapters`.
