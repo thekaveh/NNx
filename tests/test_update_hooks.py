@@ -192,3 +192,32 @@ def test_trainer_still_refuses_a_stop_at_an_update():
         Trainer(_model()).train(
             params=_two_optimizer_params(1), trainer_step_fn=_reporting_two_step, callbacks=[Stopping()]
         )
+
+
+class _Counting(Callback):
+    """An update listener that records ``ctx.committed_updates`` at each call (FIX-197)."""
+
+    def __init__(self) -> None:
+        self.seen: list[int] = []
+
+    def on_train_begin(self, ctx) -> None:
+        ctx.update_listeners.append(lambda ctx: self.seen.append(ctx.committed_updates))
+
+
+def test_trainer_listeners_see_committed_updates_count_each_reported_update():
+    counting = _Counting()
+    Trainer(_model()).train(params=_two_optimizer_params(2), trainer_step_fn=_reporting_two_step, callbacks=[counting])
+    assert counting.seen == list(range(1, 25))  # 8 of "a" and 4 of "b" per epoch, continuing into epoch 2
+
+
+def test_trainer_objective_listeners_see_one_committed_update_per_window():
+    counting = _Counting()
+    params = (
+        NNTrainerParams.builder()
+        .n_epochs(1)
+        .train_loader(_loader())
+        .optimizer("main", NNOptimParams.builder().sgd(max_lr=0.1).accumulate_grad(2).build())
+        .build()
+    )
+    Trainer(_model()).train(params=params, objective=supervised_objective(), callbacks=[counting])
+    assert counting.seen == [1, 2, 3, 4]  # 8 batches, accumulated in windows of 2
