@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import warnings
 
 import pytest
@@ -178,3 +179,13 @@ def test_mlflow_logger_ends_the_run_failed_when_logging_raises(uri, monkeypatch,
         _model().train(params=_params(2), objective=supervised_objective(), callbacks=[logger])
     assert logger.mlflow_run_id is not None
     assert mlflow.MlflowClient(tracking_uri=uri).get_run(logger.mlflow_run_id).info.status == "FAILED"
+
+
+def test_the_suite_opts_out_of_mlflow_telemetry():
+    """FIX-206: tests/conftest.py turns MLflow's usage telemetry off before this module imports MLflow.
+    MLflow's own test detection (``PYTEST_CURRENT_TEST``) misses an import at collection time, so
+    without the opt-out a local run fetches MLflow's telemetry config from its telemetry host."""
+    telemetry = pytest.importorskip("mlflow.telemetry.utils")
+    assert os.environ.get("MLFLOW_DISABLE_TELEMETRY", "").lower() in ("true", "1")  # a caller's own "1" is kept
+    assert "DO_NOT_TRACK" in os.environ
+    assert telemetry.is_telemetry_disabled() is True
