@@ -93,7 +93,9 @@ and a tied head that no longer reads the embedding's weight, with a
 They also refuse PEFT adapters, factorized projections and any `state_dict`
 entry that no GGUF tensor carries (an auxiliary head, a `logit_scale`, a bias);
 the `TypeError` names every such key. Remove the entry from the network before
-exporting. A refused export
+exporting. A kept prune mask (a `MaskedLinear` from `keep_mask=True` or
+`nnx.prune.keep_masks`) is refused with a `TypeError` that names the layers:
+call `nnx.prune.bake_masks(model)` on the `NNModel` first. A refused export
 writes no `.gguf`, `model.gguf` or Modelfile.
 
 They also refuse a `TransformerNN` built with an `NNTransformerParams`

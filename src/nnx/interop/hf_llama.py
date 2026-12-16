@@ -37,34 +37,6 @@ _TORCH_DTYPES = {"float32": torch.float32, "float16": torch.float16, "bfloat16":
 _RMS_NORM_EPS = 1e-6
 # The special tokens nnx's train_bpe registers, by Hugging Face role.
 _SPECIAL_TOKENS = {"bos_token": "<bos>", "eos_token": "<eos>", "unk_token": "<unk>", "pad_token": "<pad>"}
-# The NNTransformerParams state keys this exporter maps. TransformerNN ignores the NNParams base
-# fields, and resid_dropout acts only in training. A field added to NNTransformerParams later
-# appears in state() only when a config sets it away from its default, and is refused here
-# until this exporter maps it.
-_MAPPED_PARAMS = frozenset(
-    {
-        "input_dim",
-        "output_dim",
-        "dropout_prob",
-        "dropout_probs",
-        "hidden_dims",
-        "activation",
-        "activations",
-        "n_heads",
-        "n_kv_heads",
-        "n_layers",
-        "d_model",
-        "vocab_size",
-        "max_seq_len",
-        "ffn_mult",
-        "rope_base",
-        "tie_embeddings",
-        "attn_dropout",
-        "resid_dropout",
-        # Recomputation in training only: the weights and the forward are unchanged (FEAT-173).
-        "activation_checkpointing",
-    }
-)
 # config.json moves into place last: a directory without it is not a loadable checkpoint.
 _MOVE_ORDER = {"config.json": 1}
 
@@ -114,12 +86,14 @@ def write_hf_llama(
         Nothing is written on any refusal.
     """
     from nnx.nn.net.transformer_nn import TransformerNN
+    from nnx.nn.params.nn_transformer_params import _unsupported_options
 
     if not isinstance(transformer_nn, TransformerNN):
         raise TypeError(f"write_hf_llama exports a TransformerNN, got {type(transformer_nn).__name__}.")
     if dtype not in _TORCH_DTYPES:
         raise ValueError(f"write_hf_llama dtype must be one of {', '.join(SUPPORTED_DTYPES)}, got {dtype!r}.")
-    unmapped = sorted(set(transformer_nn.params.state()) - _MAPPED_PARAMS)
+    # The options a Llama checkpoint carries are listed in _OPTION_SUPPORT; any other is refused (FIX-204).
+    unmapped = sorted(_unsupported_options(transformer_nn.params, "hf_llama"))
     if unmapped:
         raise ValueError(
             f"write_hf_llama cannot express {', '.join(unmapped)} in a Hugging Face Llama checkpoint; "
