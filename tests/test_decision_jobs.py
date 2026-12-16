@@ -1304,3 +1304,50 @@ def test_no_limits_are_the_default_limits():
 def test_a_tuple_of_texts_is_the_providers_to_judge():
     for result in _both(Job.ask(TOPIC, id="k"), ImageProvider(), state=tuple(TEXTS)):
         assert result.outcomes["k"].kind == "answered" and len(result.value) == 2
+
+
+class _UnsizedTensorLike:
+    """A tensor-like handle with ``detach`` and ``dtype`` (what the shared modality rule reads as a tensor) and
+    no ``__len__``: a lazy or remote batch whose rows only its provider can count."""
+
+    dtype = "float32"
+
+    def detach(self):
+        return self
+
+
+class _SizedTensorLike(_UnsizedTensorLike):
+    def __len__(self):
+        return 3
+
+
+class _OneRowProvider:
+    """The protocol only (capabilities() + decide()), no check(): reads its own rows and answers one."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def capabilities(self) -> Capabilities:
+        return Capabilities(primitives={"choice"}, modalities={"lazy"}, dynamic_labels=True)
+
+    def decide(self, question, inputs):
+        self.calls += 1
+        return [validate_response(question, {"t-sport": 0.7, "t-econ": 0.3})]
+
+
+def test_an_unsized_tensor_like_state_is_the_providers_to_judge():
+    """FIX-188: a tensor-like state without a length has no rows NNx can count, so it is the provider's to
+    judge, as before DEC-025, instead of a TypeError blamed on the provider's check."""
+    from nnx.decisions import jobs
+    from nnx.result import Ok, decide_result
+
+    state = _UnsizedTensorLike()
+    assert jobs._modality(state) is None and jobs.input_rows(state) is None
+    assert jobs._modality((state, ["a hypothesis"])) is None
+    assert jobs._modality(_SizedTensorLike()) == ("tensor", 3)  # DEC-025: a sized one is still checked as a tensor
+    provider = _OneRowProvider()
+    for result in _both(Job.ask(TOPIC, id="k"), provider, state=state):
+        assert result.outcomes["k"].kind == "answered" and [r.top for r in result.value] == ["t-sport"]
+    answered = decide_result(provider, TOPIC, state)
+    assert isinstance(answered, Ok) and [r.top for r in answered.value] == ["t-sport"]
+    assert provider.calls == 3

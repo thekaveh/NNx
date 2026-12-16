@@ -246,13 +246,19 @@ Args:
     output_names: optional list of human-readable output port names.
     dynamic_batch: when True (default), marks dim 0 as dynamic so
         the exported model accepts any batch size at inference.
+        ``torch.export`` fixes a batch of 1 as a constant, so the
+        `torch.export`-based exporter traces a 1-row example as two
+        copies of that row.
     opset_version: ONNX opset to target. None (default) asks the
         TorchScript exporter for 17, which current runtimes broadly
         support, and the `torch.export`-based exporter for 18, the
         lowest opset it writes without converting the graph down.
     dynamo: None (default) follows `torch.onnx.export`'s own
         default: the `torch.export`-based exporter on torch>=2.9 and
-        the legacy TorchScript-based exporter on earlier torch.
+        the legacy TorchScript-based exporter on earlier torch. A
+        TorchScript net (``torch.jit.ScriptModule``) takes the
+        TorchScript-based exporter on every torch, because
+        ``torch.export`` cannot trace it.
         True selects the `torch.export`-based exporter (torch>=2.5;
         supports >2 GB models via external data, written to
         ``<path>.data`` beside the file); False selects the
@@ -313,6 +319,7 @@ Compile the network ahead of time into a ``torch.export`` / AOTInductor ``.pt2``
 
 ```text
 The package runs without NNx or Python model code: load it with
+:meth:`load_pt2` (which checks every call's inputs) or
 ``torch._inductor.aoti_load_package(path)`` in Python, or with
 ``torch::inductor::AOTIModelPackageLoader`` in C++, and call it with
 the same positional tensors as the network.
@@ -337,8 +344,12 @@ so a failed compile leaves an existing file untouched.
 
 Compiling needs a C++ compiler (AOTInductor builds a shared library)
 and takes tens of seconds even for a small network. The package
-checks no input shapes beyond what the kernels need: a wrong
-feature width fails inside a kernel, not with a shape message.
+records each input's dtype and shape (``"nnx.inputs"`` in its
+metadata), and :meth:`load_pt2` checks every call against them.
+AOTInductor's own loaders read each input with the compiled shape
+and layout and check neither unless the loading process sets
+``AOTI_RUNTIME_CHECK_INPUTS=1`` (torch>=2.7): a wrong feature width
+or a transposed view can return wrong values without an error.
 
 Raises:
     RuntimeError: torch older than 2.6 (no
@@ -347,6 +358,35 @@ Raises:
     ValueError: a ``path`` not ending in ``.pt2``, or
         ``dynamic_batch=True`` with an example batch smaller than 2.
     Nothing is written on any of these refusals.
+```
+
+##### `nnx.nn.nn_model.NNModel.load_pt2`
+
+```python
+nnx.nn.nn_model.NNModel.load_pt2(path: 'Union[str, os.PathLike[str]]') -> 'Callable[..., Any]'
+```
+
+Load a ``.pt2`` package `to_pt2` wrote, as a callable that checks every call's inputs.
+
+**Details**
+
+```text
+Each call must pass as many tensors as the network takes, each with
+the dtype and shape of :meth:`to_pt2`'s example; dimension 0 takes
+any size when the package was compiled with ``dynamic_batch=True``.
+The callable passes each tensor in contiguous layout, which the
+package was compiled for, and returns the package's output. A
+package loaded with ``torch._inductor.aoti_load_package`` reads each
+input with the compiled shape and layout and checks neither unless
+the process sets ``AOTI_RUNTIME_CHECK_INPUTS=1`` (torch>=2.7).
+
+Raises:
+    RuntimeError: torch older than 2.6 (no
+        ``torch._inductor.aoti_load_package``).
+    ValueError: the package has no input record (:meth:`to_pt2`
+        did not write it, or wrote it before the record existed).
+        The returned callable raises ``ValueError`` when a call's
+        input count, dtype or shape differs from the record.
 ```
 
 ##### `nnx.nn.nn_model.NNModel.from_checkpoint`
@@ -1196,7 +1236,7 @@ Public type alias.
 #### `nnx.trainer.params.NNTrainerParams`
 
 ```python
-class nnx.trainer.params.NNTrainerParams(*, n_epochs: 'int', optims: 'Mapping[str, Union[NNOptimParams, NNOptimFactoryParams]]', schedulers: 'Mapping[str, NNSchedulerParams]' = <factory>, seed: 'Optional[int]' = None, data_id: 'Optional[str]' = None, save_phase_checkpoints: 'bool' = True, auto_step_schedulers: 'bool' = True, overwrite_existing: 'bool' = False, determinism: 'str' = 'strict', verbose: 'bool' = True, train_loader: 'Optional[DataLoader]' = None, val_loader: 'Optional[DataLoader]' = None, extra_metrics: 'Optional[Mapping[str, Callable]]' = None, resume_from_run_id: 'Optional[str]' = None, resume_from_checkpoint: 'str' = 'last', parent_run_id: 'Optional[str]' = None, resume_mode: 'str' = 'auto', metrics: 'tuple[MetricSpec, ...]' = (), monitor: 'Optional[MonitorSpec]' = None) -> 'None'
+class nnx.trainer.params.NNTrainerParams(*, n_epochs: 'int', optims: 'Mapping[str, Union[NNOptimParams, NNOptimFactoryParams]]', schedulers: 'Mapping[str, NNSchedulerParams]' = <factory>, seed: 'Optional[int]' = None, data_id: 'Optional[str]' = None, save_phase_checkpoints: 'bool' = True, auto_step_schedulers: 'bool' = True, overwrite_existing: 'bool' = False, train_loader: 'Optional[DataLoader]' = None, val_loader: 'Optional[DataLoader]' = None, extra_metrics: 'Optional[Mapping[str, Callable]]' = None, resume_from_run_id: 'Optional[str]' = None, resume_from_checkpoint: 'str' = 'last', parent_run_id: 'Optional[str]' = None, resume_mode: 'str' = 'auto', metrics: 'tuple[MetricSpec, ...]' = (), monitor: 'Optional[MonitorSpec]' = None, determinism: 'str' = 'strict', verbose: 'bool' = True) -> 'None'
 ```
 
 Configuration for `Trainer.train()` — the multi-optimizer parallel to `NNModel.train()` / `NNTrainParams`.
@@ -2420,8 +2460,12 @@ A frozen reference model as checkpointed component state, saved once per run.
 ```text
 Pass it in ``components=[...]`` (or expose it from an objective's
 ``__nnx_components__``). The digest of the reference's weights is
-computed the first time it is needed and then cached: the reference
-must not change during the run.
+cached until one of its tensors is written in place or replaced, so a
+``FrozenModel`` reused for another run after its weights changed (an
+iterative DPO round) records the new weights. The reference must not
+change during a run; it may change between runs. A write through
+``.data`` keeps the cache: change weights with ``load_state_dict`` or
+in-place ops under ``torch.no_grad()``.
 
 Args:
     model: the reference, an ``NNModel`` or a ``torch.nn.Module``.
@@ -2456,7 +2500,7 @@ No public description is currently available.
 nnx.reference_models.FrozenModel.digest(self) -> 'str'
 ```
 
-SHA-256 hex digest of the reference's weights (cached).
+SHA-256 hex digest of the reference's current weights (cached until a tensor changes).
 
 ##### `nnx.reference_models.FrozenModel.component_spec`
 
@@ -4769,7 +4813,7 @@ The record as plain JSON (``nnx.decision-record/1``), as `write_records` writes 
 nnx.decisions.benchmark.Record.from_state(state: 'Mapping[str, Any]') -> 'Record'
 ```
 
-Rebuild a record from `state` (one line of a `read_records` file); a mapping that is not a ``nnx.decision-record/1`` record, or whose keys or fields do not validate, raises `BenchmarkError`.
+Rebuild a record from `state` (one line of a `read_records` file); a mapping that is not a ``nnx.decision-record/1`` record, or whose keys or fields do not validate, raises `BenchmarkError`. ``p_false`` is present only when the provider gave one, so ``"p_false": null`` is refused, as the published schema refuses it.
 
 
 #### `nnx.decisions.benchmark.write_records`
@@ -7289,9 +7333,11 @@ Minimizes the split's mean NLL plus ``l2 * (|w - 1|^2 + |b|^2)`` in
 float64 with L-BFGS from the identity map, until the largest gradient
 entry is at most ``gradient_tolerance``. Inputs, labels, split ids and
 refusals follow :func:`fit_temperature`. Returns a failed
-:class:`ScalingFit` when the fit does not converge, or when ``l2 == 0``
-and the fitted map classifies every calibration row correctly (a
-separable split has no finite optimum).
+:class:`ScalingFit` when a class has no calibration row (at any ``l2``:
+its parameters would be fitted from no data, which only lowers its
+probability; the reason names the classes), when the fit does not
+converge, or when ``l2 == 0`` and the fitted map classifies every
+calibration row correctly (a separable split has no finite optimum).
 ```
 
 
@@ -7457,13 +7503,16 @@ Expected calibration error over ``n_bins`` equal-mass confidence bins (adaptive 
 **Details**
 
 ```text
-The rows are sorted by top-1 confidence (stable, so ties keep row order)
-and split into ``n_bins`` consecutive groups whose sizes differ by at most
-one (``numpy.array_split``); the result is the row-weighted mean of
-``|accuracy - confidence|`` over the groups. The prediction is the first
-class of maximal probability, as in :func:`reliability_bins`. ``None``
-when there are no rows; with fewer rows than bins, each row is its own
-group.
+The rows are sorted by top-1 confidence and cut into ``n_bins``
+consecutive groups whose sizes differ by at most one (the sizes
+``numpy.array_split`` gives). A cut that falls inside a run of equal
+confidences moves to the end of that run, so rows of equal confidence
+always share a group, a group can come out larger or empty, and the
+result does not depend on row order. The result is the row-weighted mean
+of ``|accuracy - confidence|`` over the non-empty groups. The prediction
+is the first class of maximal probability, as in
+:func:`reliability_bins`. ``None`` when there are no rows; with fewer
+rows than bins, each distinct confidence is its own group.
 ```
 
 
@@ -11425,6 +11474,13 @@ defaults. ``data.train`` and ``data.val`` name zero-argument factories as
 ``module:attribute``, imported with the working directory on ``sys.path`` and
 called once per fit; the optional ``data.identity`` becomes the run's
 ``data_id``. A configuration names code to import: run only files you trust.
+
+``resume`` and ``export`` unpickle the run's checkpoint, which can run code
+too: use only run directories you trust.
+
+Exit status: 0 on success, 1 when ``validate`` finds problems, 2 when the
+input cannot be used (one ``nnx <command>: <reason>`` line on stderr). An
+error raised by a data factory or during training keeps its traceback.
 ```
 
 
@@ -11434,7 +11490,7 @@ called once per fit; the optional ``data.identity`` becomes the run's
 nnx.cli.main(argv: 'Optional[list[str]]' = None) -> 'int'
 ```
 
-Run the ``nnx`` command and return its exit status: 0 on success, 1 when ``validate`` finds problems, 2 when the input cannot be used.
+Run the ``nnx`` command and return its exit status: 0 on success, 1 when ``validate`` finds problems, 2 when the input cannot be used. The working directory is importable while the command runs, and ``sys.path`` is restored when it returns.
 
 
 #### `nnx.cli.load_config`
@@ -11443,7 +11499,7 @@ Run the ``nnx`` command and return its exit status: 0 on success, 1 when ``valid
 nnx.cli.load_config(path: 'str', overrides: 'Sequence[str]' = ()) -> 'dict[str, Any]'
 ```
 
-Read the YAML file ``path`` and apply ``key.path=value`` overrides.
+Read the YAML file ``path`` and apply ``key.path=value`` overrides. A file that cannot be read, is not UTF-8 or is not YAML, and an override value that is not YAML, raise `ConfigError`.
 
 
 #### `nnx.cli.build_plan`
@@ -11582,7 +11638,7 @@ No public description is currently available.
 #### `nnx.nn.params.nn_train_params.NNTrainParams`
 
 ```python
-class nnx.nn.params.nn_train_params.NNTrainParams(*, n_epochs: 'int', scheduler: 'NNSchedulerParams' = NNSchedulerParams(min_lr=1e-07, factor=0.95, patience=8, cooldown=2, threshold=0.001, kind=None, step_size=None, T_max=None, max_lr=None, total_steps=None, warmup_steps=None, decay_fraction=None, decay_shape=None, clock='epoch'), optim: 'Union[NNOptimParams, NNOptimFactoryParams]' = NNOptimParams(name=adam, max_lr=0.01, weight_decay=5e-05, momentum=(0.9, 0.999), grad_clip_norm=None, accumulate_grad_batches=1, param_groups=None, eps=1e-08), seed: 'Optional[int]' = None, data_id: 'Optional[str]' = None, save_phase_checkpoints: 'bool' = True, train_loader: 'Optional[Iterable[Any]]' = None, val_loader: 'Optional[Iterable[Any]]' = None, metrics: 'tuple[MetricSpec, ...]' = (), monitor: 'Optional[MonitorSpec]' = None, extra_metrics: 'Optional[Mapping[str, Callable]]' = None, resume_from_run_id: 'Optional[str]' = None, resume_from_checkpoint: 'Optional[str]' = 'last', parent_run_id: 'Optional[str]' = None, overwrite_existing: 'bool' = False, determinism: 'str' = 'strict', verbose: 'bool' = True, resume_mode: 'str' = 'auto', resume_epochs: 'str' = 'additional') -> 'None'
+class nnx.nn.params.nn_train_params.NNTrainParams(*, n_epochs: 'int', scheduler: 'NNSchedulerParams' = NNSchedulerParams(min_lr=1e-07, factor=0.95, patience=8, cooldown=2, threshold=0.001, kind=None, step_size=None, T_max=None, max_lr=None, total_steps=None, warmup_steps=None, clock='epoch', decay_fraction=None, decay_shape=None), optim: 'Union[NNOptimParams, NNOptimFactoryParams]' = NNOptimParams(name=adam, max_lr=0.01, weight_decay=5e-05, momentum=(0.9, 0.999), grad_clip_norm=None, accumulate_grad_batches=1, param_groups=None, eps=1e-08), seed: 'Optional[int]' = None, data_id: 'Optional[str]' = None, save_phase_checkpoints: 'bool' = True, train_loader: 'Optional[Iterable[Any]]' = None, val_loader: 'Optional[Iterable[Any]]' = None, metrics: 'tuple[MetricSpec, ...]' = (), monitor: 'Optional[MonitorSpec]' = None, extra_metrics: 'Optional[Mapping[str, Callable]]' = None, resume_from_run_id: 'Optional[str]' = None, resume_from_checkpoint: 'Optional[str]' = 'last', parent_run_id: 'Optional[str]' = None, overwrite_existing: 'bool' = False, resume_mode: 'str' = 'auto', resume_epochs: 'str' = 'additional', determinism: 'str' = 'strict', verbose: 'bool' = True) -> 'None'
 ```
 
 Training configuration.
@@ -11941,7 +11997,7 @@ No public description is currently available.
 #### `nnx.nn.params.nn_scheduler_params.NNSchedulerParams`
 
 ```python
-class nnx.nn.params.nn_scheduler_params.NNSchedulerParams(*, min_lr: 'float', factor: 'float', patience: 'int', cooldown: 'int', threshold: 'float', kind: 'Optional[Schedulers]' = None, step_size: 'Optional[int]' = None, T_max: 'Optional[int]' = None, max_lr: 'Optional[float]' = None, total_steps: 'Optional[int]' = None, warmup_steps: 'Optional[int]' = None, decay_fraction: 'Optional[float]' = None, decay_shape: 'Optional[str]' = None, clock: 'SchedulerClockUnit' = 'epoch') -> 'None'
+class nnx.nn.params.nn_scheduler_params.NNSchedulerParams(*, min_lr: 'float', factor: 'float', patience: 'int', cooldown: 'int', threshold: 'float', kind: 'Optional[Schedulers]' = None, step_size: 'Optional[int]' = None, T_max: 'Optional[int]' = None, max_lr: 'Optional[float]' = None, total_steps: 'Optional[int]' = None, warmup_steps: 'Optional[int]' = None, clock: 'SchedulerClockUnit' = 'epoch', decay_fraction: 'Optional[float]' = None, decay_shape: 'Optional[str]' = None) -> 'None'
 ```
 
 A learning-rate scheduler: its kind (``ReduceLROnPlateau`` when ``kind`` is ``None``), the plateau fields, the kind-specific horizons and the clock that one step counts (an epoch or an optimizer update).
@@ -12642,7 +12698,7 @@ Returns:
 #### `nnx.nn.params.nn_run.NNRun`
 
 ```python
-class nnx.nn.params.nn_run.NNRun(*, net: 'Optional[NNParams]', train: 'NNTrainParams', model: 'NNModelParams', trainer: 'Optional[NNTrainerParams]' = None, salt: 'Optional[str]' = None, transforms: 'tuple[NNCheckpointTransform, ...]' = (), objective: 'Optional[Mapping[str, Any]]' = None, idps: 'Optional[list[NNIterationDataPoint]]' = None, resume_status: 'Optional[ResumeStatus]' = None, provenance: 'Optional[ProvenanceRecord]' = None, history: 'Optional[str]' = None, precision: 'Optional[ResolvedPrecision]' = None, compile: 'Optional[CompileRecord]' = None, fused_optimizers: 'Optional[dict[str, bool]]' = None, determinism: 'Optional[str]' = None) -> 'None'
+class nnx.nn.params.nn_run.NNRun(*, net: 'Optional[NNParams]', train: 'NNTrainParams', model: 'NNModelParams', trainer: 'Optional[NNTrainerParams]' = None, salt: 'Optional[str]' = None, transforms: 'tuple[NNCheckpointTransform, ...]' = (), idps: 'Optional[list[NNIterationDataPoint]]' = None, resume_status: 'Optional[ResumeStatus]' = None, provenance: 'Optional[ProvenanceRecord]' = None, history: 'Optional[str]' = None, precision: 'Optional[ResolvedPrecision]' = None, compile: 'Optional[CompileRecord]' = None, fused_optimizers: 'Optional[dict[str, bool]]' = None, determinism: 'Optional[str]' = None, objective: 'Optional[Mapping[str, Any]]' = None) -> 'None'
 ```
 
 A training run: its network, training and model parameters, its id and its persisted history and checkpoints under ``runs/<id>/``. Load one with `NNRun.load`.
@@ -13688,7 +13744,8 @@ Args:
         ``(k, v)`` tuple or ``None``. ``None`` means "no
         history for this layer" (i.e., first call). A :class:`StaticKVCache`
         instead is written in place and returned as ``new_kvs``; it needs the
-        stock attention (no PrefixTuner) and room for ``length + seq`` positions.
+        stock attention (no PrefixTuner), room for ``length + seq`` positions,
+        and ``torch.no_grad()`` whenever a parameter of the net requires grad.
     attention_mask: optional ``(batch, cached_len + seq)`` bool
         tensor over every cached and new position: True at real
         tokens, False at padding. Rows are left-padded (no False
@@ -13774,6 +13831,14 @@ are allocated on the first call (from the first keys' batch size, head
 count, head size, dtype and device) and never grow. ``reset()`` empties
 the cache and keeps the buffers. The tuple cache, by contrast, builds a
 new ``(k, v)`` with ``torch.cat`` in every layer at every step.
+
+A later call must match the buffers' layer count, batch size, key/value
+head count, head size, dtype and device; a mismatch is refused before
+any write. A call overwrites buffers that an earlier call's backward
+pass reads, so the cache is for inference only: ``forward_with_cache``
+refuses it while grad is enabled and the net has a parameter that
+requires grad. Call it under ``torch.no_grad()``, or use the tuple cache
+to backpropagate through cached calls.
 ```
 
 ##### `nnx.nn.net.transformer_layers.StaticKVCache.reset`
@@ -14086,8 +14151,9 @@ Wrap a pandas DataFrame as train/val/test DataLoaders.
 **Details**
 
 ```text
-`feature_cols` columns are stacked into the input tensor; `target_col`
-is the target column. By default, targets are coerced to int64 (long)
+`feature_cols` columns are stacked into the input tensor (boolean
+columns as 0 and 1, also next to numeric ones); `target_col` is the
+target column. By default, targets are coerced to int64 (long)
 and validated as contiguous integer classes 0..K-1 (classification);
 the loaders yield 1-D class-index targets `(batch,)` (the
 `CrossEntropyLoss` convention). Set `target_dtype` to a floating-point
@@ -15164,7 +15230,18 @@ than 6000 characters, MLflow's limit, is cut to 6000); its tags are
 ``nnx.run_id`` and, with a provenance manifest,
 ``nnx.provenance_fingerprint`` and ``nnx.attempt_id``. Each epoch logs
 every scalar at ``step=epoch_idx``. ``on_train_end`` ends the run as
-``FINISHED``, ``FAILED`` or ``KILLED`` (a ``KeyboardInterrupt``).
+``FINISHED``, ``FAILED`` or ``KILLED`` (a ``KeyboardInterrupt``); a
+failure while ``on_train_begin`` logs the params ends it ``FAILED`` there.
+
+A param key or metric name MLflow refuses (a Trainer optimizer named
+``main(1)``, a metric named ``top@1``) is logged under a new name: each
+character other than a letter, digit, ``_``, ``-``, ``.``, space or ``/``
+becomes ``_``, so ``trainer.optims.main(1).max_lr`` is logged as
+``trainer.optims.main_1_.max_lr``; an empty ``/``-separated part, or a
+part's leading ``.``, becomes ``_``; a name longer than 250 characters is
+cut to 250. A ``UserWarning`` names each renamed key once. A key MLflow
+accepts keeps its name, and a renamed key whose new name another key
+holds is not logged (the warning says so).
 
 Raises:
     ImportError: ``mlflow`` is not installed; the message names the
@@ -15799,7 +15876,10 @@ Args:
         and ``lora_B`` take the base weight's top-``r`` singular
         directions and the base keeps the rest, so the output is
         unchanged up to rounding. A PiSSA layer cannot be saved
-        adapter-only (:func:`save_lora_weights` refuses it).
+        adapter-only (:func:`save_lora_weights` refuses it). It keeps
+        its initial factors in the buffers ``pissa_A`` / ``pissa_B``,
+        which ``state_dict()`` leaves out, so :func:`disable_adapters`
+        can add the principal part back.
     freeze_others: ``True`` sets ``requires_grad=False`` on every
         parameter of ``module`` except each LoRA layer's ``lora_A`` /
         ``lora_B`` and each DoRA layer's ``magnitude``, whether
@@ -15935,6 +16015,10 @@ A merged layer refuses ``state_dict()`` and ``load_state_dict()``
 (the adapter would count twice), and :func:`save_lora_weights` /
 :func:`load_lora_weights` with it. Unmerge first.
 
+``NNModel.to_onnx`` (under both exporters) and ``NNModel.to_pt2``
+export a merged net: the graph holds each merged weight and bias,
+and no ``lora_A`` / ``lora_B``.
+
 Every layer is checked before any weight changes. Raises:
     TypeError: a :class:`~nnx.peft.DoRALinear` layer is present.
     RuntimeError: a layer is inside :func:`disable_adapters`.
@@ -15981,10 +16065,17 @@ Run every LoRA and DoRA layer in ``module`` as its base layer inside a ``with`` 
 ```text
 Inside the block each :class:`LoRALinear` (and
 :class:`~nnx.peft.DoRALinear`) returns ``base(x)``, so the output
-equals the model before the adapters were applied. On exit, normal
-or by an exception, every layer gets back the flag it had, so the
-blocks nest. No weight or ``requires_grad`` flag changes. IA3,
-prefix and prompt tuners are not affected.
+equals the model before the adapters were applied. A layer wrapped
+with ``apply_lora_to(init="pissa")`` returns
+``base(x) + scaling · pissa_B(pissa_A(x))`` instead: its buffers
+``pissa_A`` / ``pissa_B`` hold the initial factors, whose product
+PiSSA moved out of the base weight, so the layer computes its
+pre-PiSSA output up to float rounding however far ``lora_A`` /
+``lora_B`` have trained. On exit, normal or by an exception, every
+layer gets back the flag it had, so the blocks nest. No weight or
+``requires_grad`` flag changes, so a graph built before the block
+still backpropagates. IA3, prefix and prompt tuners are not
+affected.
 
 Raises:
     RuntimeError: a layer is merged (its base weight holds the
@@ -16341,6 +16432,13 @@ Raises:
         silently hijack the patched forwards (they read the MHA's
         ``_nnx_prefix_tuner`` ref, which the second tuner overwrites,
         so the first tuner's parameters stop receiving gradients).
+    ValueError: if ``model`` was built with an NNTransformerParams
+        attention option the prefix-injecting forward does not
+        implement: ``causal=False``, ``qk_norm=True``,
+        ``attn_gate="elementwise"`` or ``"headwise"``, or ``n_kv_heads``
+        below ``n_heads`` (grouped-query attention). Use
+        :class:`~nnx.peft.PromptTuner` or :func:`~nnx.peft.apply_lora_to`
+        for such a net.
 ```
 
 ##### `nnx.peft.prefix.PrefixTuner.forward`
@@ -19705,6 +19803,14 @@ with ``Δ_w`` / ``Δ_l`` the chosen / rejected log-ratio and, for ORPO,
 ``rpo_alpha > 0`` adds ``rpo_alpha · (−log π(y_w|x)/n_w)`` per row (RPO).
 ```
 
+##### `nnx.paradigms.dpo_objective.DPO_LOSS_TYPES`
+
+```python
+nnx.paradigms.dpo_objective.DPO_LOSS_TYPES = ('sigmoid', 'hinge', 'ipo', 'robust', 'sigmoid_norm', 'simpo', 'orpo')
+```
+
+Exported value.
+
 
 #### `nnx.paradigms.dpo_objective.dpo_objective`
 
@@ -20395,8 +20501,8 @@ Returns:
 
 Raises:
     TypeError: if a state entry is not a tensor; if a tensor is
-        sparse, quantized or on the meta device (a safetensors file
-        holds dense tensors with their data only); or if a tensor's
+        sparse, quantized, nested or on the meta device (a safetensors
+        file holds dense tensors with their data only); or if a tensor's
         dtype has no safetensors code (a complex tensor, for example).
         The message names the keys. Nothing is written.
 ```
@@ -20421,8 +20527,9 @@ GGUF write path for NNx TransformerNN.
 ```text
 GGUF is a container format used by llama.cpp-derived tools. NNx writes
 ``TransformerNN`` under the custom ``nnx_transformer`` architecture for
-inspection, archival exchange, or runtimes explicitly patched for NNx.
-Stock llama.cpp, Ollama, and LM Studio do not implement that architecture.
+inspection, archival exchange, or runtimes explicitly patched for NNx
+(stock llama.cpp, Ollama, and LM Studio do not implement it), or under
+stock llama.cpp's ``llama`` architecture with ``architecture="llama"``.
 
 Public surface:
 
@@ -20434,6 +20541,8 @@ Public surface:
 * :data:`SUPPORTED_QUANTIZATIONS` — the tuple of quantization strings
   ``write_gguf`` writes natively: ``('F32', 'F16', 'BF16', 'Q8_0', 'Q4_0')``. Other llama.cpp
   types route through ``llama-quantize`` instead.
+* :data:`SUPPORTED_ARCHITECTURES` — ``('nnx_transformer', 'llama')``, the
+  ``general.architecture`` labels ``write_gguf`` writes.
 
 Optional dependency: install with ``pip install 'thekaveh-nnx[gguf-write]'``
 (adds ``gguf>=0.19.0``). The ``gguf`` package is the upstream
@@ -20489,10 +20598,12 @@ Args:
         ``[PAD<id>]`` entries. llama.cpp's text tokenization of NNx's
         whitespace BPE vocabulary is not NNx's: feed token ids.
     quantization: One of ``"F32"``, ``"F16"``, ``"BF16"``, ``"Q8_0"``,
-        ``"Q4_0"``. Under Q8_0 / Q4_0, norms stay F32; a matrix whose
-        rows are not a multiple of 32 values is written as F16 and named
-        in a ``UserWarning``; a Q4_0 file writes its head
-        (``output.weight``, or the tied ``token_embd.weight``) as Q8_0.
+        ``"Q4_0"``. Norms and other 1-D tensors are written as F32 in
+        every mode, as llama.cpp's converter writes them. Under Q8_0 /
+        Q4_0, a matrix whose rows are not a multiple of 32 values is
+        written as F16 and named in a ``UserWarning``, and a Q4_0 file
+        writes its head (``output.weight``, or the tied
+        ``token_embd.weight``) as Q8_0.
         Other llama.cpp quantizations require the C++
         ``llama-quantize`` binary — see the ``ImportError`` message for
         the shell-out recipe.
@@ -20505,11 +20616,17 @@ Returns:
 Raises:
     ValueError: an architecture outside SUPPORTED_ARCHITECTURES, or (for ``"llama"``) a tokenizer with more
         tokens than ``vocab_size``. Raised before anything is written.
+    ValueError: when the blocks' feed-forward widths differ (a hand-resized ``ffn``): GGUF stores one
+        ``feed_forward_length`` for every block. Raised before anything is written.
     ImportError: when ``gguf`` is not installed, or when a
         quantization is requested that requires ``llama-quantize``.
     ValueError: when an unknown quantization label is passed.
     TypeError: when the network was built with an NNTransformerParams option GGUF cannot express
-        (``causal=False``, ``qk_norm=True``).
+        (``causal=False``, ``qk_norm=True``, ``attn_gate="elementwise"`` or ``"headwise"``,
+        ``norm="dyt"``).
+    TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`, from
+        ``keep_mask=True`` or :func:`nnx.prune.keep_masks`). Call :func:`nnx.prune.bake_masks`
+        on the ``NNModel`` first.
     TypeError: when the network carries a PEFT adapter (LoRA / DoRA /
         IA3 / prefix tuning), or a projection (``w_qkv`` / ``w_o`` /
         ``w1``–``w3`` / ``lm_head``) is not a plain ``nn.Linear`` (a
@@ -20574,6 +20691,11 @@ Returns:
     models).
 
 Raises:
+    TypeError: when the network was built with an NNTransformerParams
+        option GGUF cannot express (``causal=False``, ``qk_norm=True``,
+        ``attn_gate="elementwise"`` or ``"headwise"``, ``norm="dyt"``).
+    TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`); call
+        :func:`nnx.prune.bake_masks` on the ``NNModel`` first.
     TypeError: when the network carries a PEFT adapter, a projection
         is not a plain ``nn.Linear``, or any module carries an unbaked
         prune mask or a legacy ``weight_norm`` / ``spectral_norm``
@@ -20660,6 +20782,12 @@ Write a TransformerNN + tokenizer as a Hugging Face ``LlamaForCausalLM`` directo
 **Details**
 
 ```text
+The files are written into a hidden ``.nnx-hf-llama-*`` directory beside
+``out_dir`` and move in only once all are written, ``config.json`` last;
+each is flushed to stable storage before its rename, and ``out_dir``
+after the last one. A failure while writing leaves the previous export
+intact; one while moving files in can leave files of both exports.
+
 Args:
     transformer_nn: the network. Its query/key rows are reordered for
         Hugging Face's rotate-half RoPE; every other weight is copied.
@@ -20668,6 +20796,7 @@ Args:
         ``<unk>`` and ``<pad>`` become the special tokens when present.
     out_dir: the checkpoint directory. Existing files of the same names
         are replaced; other files are kept.
+
     dtype: ``"float32"``, ``"float16"`` or ``"bfloat16"`` weights.
 
 Returns:
@@ -20743,7 +20872,7 @@ architectures, quantized exports, Netron files, GGUF / Ollama artifacts —
 stays structural or container-only: a checker pass or a parser round trip
 never promotes a target to executed parity.
 Run every profile with ``python scripts/check_export_conformance.py
---output conformance.json`` (needs ``thekaveh-nnx[onnx-runtime,onnx-dynamo]``).
+--output conformance.json`` (needs ``thekaveh-nnx[onnx-runtime,onnx]``).
 Nothing here imports ``onnx`` or ``onnxruntime`` until a profile runs.
 ```
 
@@ -21903,6 +22032,11 @@ Export `model` to an ONNX file at `path` (optionally open Netron).
 **Details**
 
 ```text
+The export is written into a hidden directory beside `path` and moved
+onto it only once complete, flushed first, so a failed export leaves an
+existing file at `path` unchanged. Replacing a file keeps its
+permission bits.
+
 Args:
     model: An `NNModel` (unwrapped to `.net`) or any `torch.nn.Module`.
     path: Output filename, e.g. ``"model.onnx"``.

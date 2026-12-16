@@ -177,8 +177,9 @@ jobs:
           enable-cache: false
           version: "0.13.13"
 
-      - name: Sync package from the frozen lock
-        run: uv sync --frozen --all-extras --python "3.12"
+      - name: Sync the core dependencies from the frozen lock
+        # The benchmark imports only torch and NNx's core, so no extra is installed (FIX-206).
+        run: uv sync --frozen --python "3.12"
 
       - name: Measure and gate the train-step overhead
         env:
@@ -452,5 +453,6 @@ jobs:
           python -m pytest tests \
             --ignore=tests/test_docs_projection.py \
             --ignore=tests/test_wiki_projection.py \
+            --ignore=tests/test_docs_code_facts.py \
             --deselect tests/test_nn_graph_dataset_full_batch.py::test_full_batch_cora_parity \
             -p no:cacheprovider -q

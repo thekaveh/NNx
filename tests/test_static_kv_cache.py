@@ -181,3 +181,80 @@ def test_static_cache_refusals():
         assert cache.length == 3  # every refusal is checked before the first write
         with pytest.raises(ValueError, match="the StaticKVCache holds 2 layers but the model has 3"):
             _net(n_layers=3).forward_with_cache(torch.tensor([[1]]), past_kvs=cache)
+
+
+# FIX-199: a reused cache must match the model's head layout, and the cache refuses autograd.
+
+_TOKENS = torch.randint(0, VOCAB, (2, 6), generator=torch.Generator().manual_seed(2))
+
+
+def _net_with(d_model: int = 32, **options) -> TransformerNN:
+    torch.manual_seed(0)
+    return TransformerNN(
+        NNTransformerParams(
+            input_dim=VOCAB,
+            output_dim=VOCAB,
+            vocab_size=VOCAB,
+            dropout_prob=0.0,
+            n_layers=2,
+            n_heads=4,
+            d_model=d_model,
+            ffn_mult=2,
+            max_seq_len=16,
+            **options,
+        )
+    ).eval()
+
+
+def _snapshot(cache: StaticKVCache) -> list[torch.Tensor]:
+    return [buffer.clone() for buffer in cache.keys + cache.values]
+
+
+def test_a_cache_with_another_head_count_is_refused_before_any_write():
+    cache = StaticKVCache(8)
+    with torch.no_grad():
+        _net_with(n_kv_heads=2).forward_with_cache(_TOKENS, past_kvs=cache)
+    cache.reset()
+    before = _snapshot(cache)
+    with (
+        torch.no_grad(),
+        pytest.raises(ValueError, match="the StaticKVCache holds 2 key/value heads, but the model has 1"),
+    ):
+        _net_with(n_kv_heads=1).forward_with_cache(_TOKENS, past_kvs=cache)
+    assert cache.length == 0
+    assert all(torch.equal(a, b) for a, b in zip(before, _snapshot(cache), strict=True))
+
+
+def test_a_cache_with_another_head_size_is_refused_before_any_write():
+    cache = StaticKVCache(8)
+    with torch.no_grad():
+        _net_with(d_model=32).forward_with_cache(_TOKENS, past_kvs=cache)  # head size 32 / 4 = 8
+    before = _snapshot(cache)
+    with torch.no_grad(), pytest.raises(ValueError, match="the StaticKVCache holds head size 8, but the model's is 4"):
+        _net_with(d_model=16).forward_with_cache(_TOKENS[:, :1], past_kvs=cache)  # head size 16 / 4 = 4
+    assert cache.length == 6
+    assert all(torch.equal(a, b) for a, b in zip(before, _snapshot(cache), strict=True))
+
+
+def test_a_static_cache_is_refused_while_the_net_records_gradients():
+    net = _net().train()
+    cache = StaticKVCache(8)
+    with pytest.raises(ValueError, match=r"a StaticKVCache is written in place .* torch\.no_grad\(\)"):
+        net.forward_with_cache(_TOKENS[:, :4], past_kvs=cache)
+    assert cache.length == 0 and cache.keys == []
+
+
+def test_a_static_cache_runs_with_grad_enabled_when_no_parameter_requires_grad():
+    net = _net().requires_grad_(False)
+    cache = StaticKVCache(8)
+    logits, _ = net.forward_with_cache(_TOKENS[:, :4], past_kvs=cache)
+    expected, _ = net.forward_with_cache(_TOKENS[:, :4])
+    assert torch.equal(logits, expected) and cache.length == 4
+
+
+def test_the_tuple_cache_still_backpropagates_through_cached_calls():
+    net = _net().train()
+    logits, past = net.forward_with_cache(_TOKENS[:, :4])
+    more, past = net.forward_with_cache(_TOKENS[:, 4:5], past_kvs=past)
+    (logits.sum() + more.sum()).backward()
+    assert net.tok_embed.weight.grad is not None

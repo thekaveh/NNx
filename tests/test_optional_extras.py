@@ -114,11 +114,12 @@ def test_require_names_the_extra_of_a_missing_package(monkeypatch):
         _optional.require("torchao.quantization", "quantize_int8")
 
 
-def test_require_onnxscript_names_the_onnx_dynamo_extra(monkeypatch):
+def test_require_onnxscript_names_the_onnx_extra(monkeypatch):
+    """FIX-174: the `onnx` extra installs `onnxscript` (`onnx-dynamo` is an alias), so the hint names `onnx`."""
     monkeypatch.setitem(sys.modules, "onnxscript", None)
     expected = (
         r"^to_onnx\(dynamo=True\) needs onnxscript: "
-        r'pip install "thekaveh-nnx\[onnx-dynamo\]" \(or pip install onnxscript\)$'
+        r'pip install "thekaveh-nnx\[onnx\]" \(or pip install onnxscript\)$'
     )
     with pytest.raises(ImportError, match=expected):
         _optional.require_onnxscript("to_onnx(dynamo=True)")

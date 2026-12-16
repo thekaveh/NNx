@@ -111,6 +111,40 @@ def test_a_separable_split_fails_without_l2_and_fits_with_it():
     assert _fit("vector", z, y, l2=1e-2).ok
 
 
+@pytest.mark.parametrize("l2", [0.0, 1e-3])
+@pytest.mark.parametrize("kind", ["vector", "matrix"])
+def test_a_class_with_no_calibration_row_fails_the_fit_and_is_named(kind, l2):
+    """FIX-180: a class absent from the calibration split would get parameters fitted from no data."""
+    z, y = _data(1000, seed=7)
+    keep = (y != 2) & (y != 5)  # classes "c" and "f" have no calibration row
+    fit = _fit(kind, z[keep], y[keep], l2=l2)
+    assert not fit.ok and fit.calibrator is None
+    assert fit.reason == (
+        f"the calibration split has no row of class(es) 'c', 'f', so {kind} scaling would fit their parameters "
+        "from no data and push their probability toward 0; add calibration rows of every class, or fit one "
+        "temperature with fit_temperature"
+    )
+    with pytest.raises(
+        CalibrationFitError, match=rf"{kind} scaling calibration failed: the calibration split has no row of class"
+    ):
+        fit.require()
+    assert fit_temperature(z[keep], y[keep], labels=LABELS, model_id="m", **SPLITS).ok  # one shared parameter
+    assert _fit(kind, z, y, l2=l2).ok  # every class present
+
+
+def test_more_than_ten_missing_classes_are_listed_up_to_ten():
+    labels = tuple(f"k{i}" for i in range(13))
+    rng = np.random.default_rng(8)
+    y = rng.integers(0, 2, size=200)  # only k0 and k1 have rows
+    z = rng.normal(size=(200, 13))
+    fit = fit_vector_scaling(z, y, labels=labels, model_id="m", **SPLITS)
+    assert not fit.ok
+    assert fit.reason.startswith(
+        "the calibration split has no row of class(es) 'k2', 'k3', 'k4', 'k5', 'k6', 'k7', 'k8', 'k9', 'k10', "
+        "'k11', … and 1 more, so vector scaling"
+    )
+
+
 def test_a_fit_that_does_not_converge_fails():
     z, y = _data(500, seed=5)
     fit = _fit("matrix", z, y, max_iterations=1)
@@ -184,3 +218,30 @@ def test_adaptive_ece_uses_equal_mass_bins():
     assert adaptive_ece(np.zeros((0, 2)), np.zeros(0, dtype=np.int64)) is None
     with pytest.raises(CalibrationError, match="n_bins"):
         adaptive_ece(p, y, n_bins=0)
+
+
+def test_adaptive_ece_keeps_tied_confidences_in_one_bin():
+    """FIX-190: a cut that falls inside a run of equal confidences moves to the end of the run, so the same rows
+    give the same value in any order."""
+    p = np.array([[0.7, 0.3]] * 4)
+    # All four rows tie: one bin, accuracy 0.5 at confidence 0.7, whatever the row order.
+    assert adaptive_ece(p, np.array([0, 0, 1, 1]), n_bins=2) == pytest.approx(0.2, rel=0, abs=1e-15)
+    assert adaptive_ece(p, np.array([0, 1, 0, 1]), n_bins=2) == pytest.approx(0.2, rel=0, abs=1e-15)
+    # Sorted: 0.6, 0.8, 0.8, 0.8, 0.9. Three bins cut after rows 2 and 4; the first cut falls inside the 0.8 run
+    # and moves to its end, so the bins are {0.6, 0.8, 0.8, 0.8} (2 of 4 right) and {0.9} (right).
+    q = np.array([[0.8, 0.2], [0.6, 0.4], [0.8, 0.2], [0.9, 0.1], [0.8, 0.2]])
+    y = np.array([0, 0, 1, 0, 1])
+    expected = (4 * abs(0.5 - 0.75) + 1 * abs(1.0 - 0.9)) / 5
+    assert adaptive_ece(q, y, n_bins=3) == pytest.approx(expected, rel=0, abs=1e-15)
+
+
+def test_adaptive_ece_does_not_depend_on_row_order():
+    rng = np.random.default_rng(0)
+    confidence = rng.choice([0.5, 0.6, 0.7, 0.8, 0.9, 1.0], size=300)
+    p = np.stack([confidence, 1.0 - confidence], axis=1)
+    y = rng.integers(0, 2, size=300)
+    values = set()
+    for seed in range(20):
+        order = np.random.default_rng(seed).permutation(300)
+        values.add(adaptive_ece(p[order], y[order], n_bins=15))
+    assert len(values) == 1

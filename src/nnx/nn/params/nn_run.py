@@ -46,6 +46,7 @@ from ..params.nn_model_params import NNModelParams
 from ..params.nn_optim_params import NNOptimParams
 from ..params.nn_params import NNParams
 from ..params.nn_train_params import NNTrainParams
+from ._pickling import pickle_with_trailing_defaults
 
 if TYPE_CHECKING:
     from ...optimizers import NNOptimFactoryParams
@@ -853,10 +854,6 @@ class NNRun:
     # keeps its run id byte-for-byte; a recipe run gets its own id.
     transforms: tuple[NNCheckpointTransform, ...] = field(default=())
 
-    # FIX-161: the objective's identity (nnx.objectives._objective_identity: name, a non-default nonfinite policy,
-    # spec()). Omitted from state() when None, so every run without an objective keeps its run id.
-    objective: Optional[Mapping[str, Any]] = field(default=None)
-
     _id: str = field(init=False, repr=False)
     _state: dict[str, object] = field(init=False, repr=False)
     idps: Optional[list[NNIterationDataPoint]] = field(repr=False, default=None)
@@ -890,6 +887,11 @@ class NNRun:
     # ``None`` without a seed and for runs written before it.
     # Runtime/provenance only — never part of state() or the run id.
     determinism: Optional[str] = field(repr=False, compare=False, default=None)
+
+    # FIX-161 (#1180): the objective's identity (nnx.objectives._objective_identity: name, a non-default nonfinite policy,
+    # spec()). Omitted from state() when None, so every run without an objective keeps its run id. Last, because
+    # pickles restore fields by position: a new field goes after it (FIX-181).
+    objective: Optional[Mapping[str, Any]] = field(default=None)
 
     def __str__(self):
         # Delegate to NNSchedulerParams.__str__ for the scheduler block —
@@ -1447,3 +1449,7 @@ class NNRun:
         if not os.path.isdir(runs_root):
             return []
         return [NNRun.load(id=entry, root=root) for entry in os.listdir(runs_root) if _is_run_entry(runs_root, entry)]
+
+
+# A pickle written before a trailing field existed restores it with its default (FIX-181).
+pickle_with_trailing_defaults(NNRun)

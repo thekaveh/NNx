@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from ..nn.generative_nn_model import GenerativeNNModel
     from ..nn.nn_model import NNModel
 
-__all__ = ["GRPOObjective", "grpo_objective"]
+__all__ = ["GRPOObjective", "grpo_loss_term", "grpo_objective", "grpo_token_loss", "group_advantages"]
 
 _LOSS_TYPES = ("grpo", "dapo", "dr_grpo", "cispo")
 _SCALE_REWARDS = ("group", "batch", "none")
@@ -235,6 +235,8 @@ class GRPOObjective(Objective):
         self.loss_type = loss_type
         self.importance_sampling_level = importance_sampling_level
         self.scale_rewards = scale_rewards
+        # "batch" divides by the std of the whole microbatch's rewards, so the engine refuses accumulation (FIX-201).
+        self.batch_coupled = scale_rewards == "batch"
         self.mask_truncated_completions = mask_truncated_completions
         self.rollouts = 0
         # The reference is a checkpointed component of its own, its weights stored once per run;

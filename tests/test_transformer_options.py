@@ -21,6 +21,7 @@ from nnx import (
     Devices,
     GenerativeNNModel,
     Losses,
+    ModelSpec,
     Nets,
     NNCheckpoint,
     NNModel,
@@ -30,6 +31,8 @@ from nnx import (
     NNTransformerParams,
     PrefixTuner,
     TransformerNN,
+    register_model_factory,
+    unregister_model_factory,
 )
 from nnx.nn.net.transformer_layers import (
     DYT_ALPHA_INIT,
@@ -545,3 +548,36 @@ def test_activation_checkpointing_keeps_fewer_tensors_for_backward():
         return sum(kept)
 
     assert saved_bytes(True) < 0.25 * saved_bytes(False)  # measured 137216 vs 1906176 bytes (0.072)
+
+
+@pytest.fixture
+def bidirectional_spec():
+    """FIX-200: a registered factory that returns a ``causal=False`` TransformerNN (``net_params`` is None)."""
+    register_model_factory("tests.bidirectional_lm", 1, lambda config: TransformerNN(_params(causal=False)))
+    try:
+        yield ModelSpec("tests.bidirectional_lm", 1)
+    finally:
+        unregister_model_factory("tests.bidirectional_lm", 1)
+
+
+def test_generative_nn_model_refuses_a_registered_bidirectional_net(bidirectional_spec):
+    with pytest.raises(ValueError, match="GenerativeNNModel decodes left to right"):
+        GenerativeNNModel(params=NNModelParams(net=bidirectional_spec, loss=Losses.CROSS_ENTROPY))
+
+
+def test_the_causal_lm_task_refuses_a_registered_or_hosted_bidirectional_net(bidirectional_spec):
+    from nnx.lm_tasks import CausalLMTask, LMTaskError
+
+    task = CausalLMTask(vocab_size=32)
+    inputs, targets = task.split(torch.tensor([[1, 2, 3, 4]]))[:2]
+    registered = NNModel(params=NNModelParams(net=bidirectional_spec, loss=Losses.CROSS_ENTROPY))
+    hosted = NNModel(module=TransformerNN(_params(causal=False)), params=NNModelParams(loss=Losses.CROSS_ENTROPY))
+    for model in (registered, hosted):
+        assert model.net_params is None
+        with pytest.raises(LMTaskError, match="needs a causal net"):
+            task.objective().check_run(model, optimizers={}, callbacks=[])
+        with pytest.raises(LMTaskError, match="needs a causal net"):
+            task.logits(model, inputs, targets)
+    causal = NNModel(module=TransformerNN(_params()), params=NNModelParams(loss=Losses.CROSS_ENTROPY))
+    task.objective().check_run(causal, optimizers={}, callbacks=[])
+    assert task.logits(causal, inputs, targets).shape == (1, 3, 32)

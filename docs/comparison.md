@@ -52,7 +52,7 @@ Each row: what NNx ships today, the credible competitor on that axis, and the sc
 | Aspect | NNx | Lightning |
 |---|---|---|
 | Loop abstraction | `NNModel.train(params, train_step_fn=...)` — functional injection hook | `LightningModule.training_step(self, batch, batch_idx)` — class method override |
-| Callback bus | `Callback.on_{train,epoch}_{begin,end}` and `on_optimizer_update` — 5 hooks | `Callback.on_*` — 35 hooks in Lightning 2.6.6 |
+| Callback bus | `Callback.on_{train,epoch}_{begin,end}`, `on_batch_end` and `on_optimizer_update` — 6 hooks | `Callback.on_*` — 35 hooks in Lightning 2.6.6 |
 | Auto-resume | Content-addressed: `resume_from_run_id=run.id` + `resume_from_checkpoint="last"` | `Trainer.fit(..., ckpt_path=path_or_last)` restores full training state |
 | Custom step | `train_step_fn=...` kwarg | Subclass override |
 
@@ -80,7 +80,7 @@ If you need multi-node, elastic or sharded training, NNx is the wrong tool today
 | QLoRA (4-bit base) | Not shipped | Yes |
 | AdaLoRA | Not shipped | Yes |
 | LoHA / LoKr / OFT / BOFT / VeRA | Not shipped | Yes |
-| `merge_lora` (bake adapter into base) | Not shipped | Yes |
+| `merge_lora` (bake adapter into base) | Yes (`nnx.peft.merge_lora`, undone by `unmerge_lora`; LoRA layers, not DoRA) | Yes |
 
 HF PEFT 0.22 defines 46 method types (its `PeftType` enum), including X-LoRA,
 FourierFT, VB-LoRA and HRA. The rows above compare NNx's methods with a
@@ -141,7 +141,7 @@ NNx keeps these surgery operations in one namespace and makes their results imme
 | Weights & Biases | Yes (basic) | Yes (rich) |
 | CSV | Yes (`CSVLogger`) | Yes |
 | MLflow | Yes (`MLflowLogger`, `mlflow` extra) | Yes |
-| Comet / Neptune / Aim | Not shipped | Yes |
+| Comet | Not shipped | Yes |
 | Neptune / Aim | Not shipped | No: Lightning 2.6.6's `NeptuneLogger` always raises `RuntimeError` (Neptune was sunset), and core Lightning has no Aim logger |
 | Custom Logger API | Yes (`Logger`: `log_hparams`, `log_metrics`, `finalize`) | Yes (Logger protocol) |
 
@@ -262,7 +262,7 @@ None of them is scheduled.
 | Mojo | Not now | Mojo's Python interoperability matures |
 | An optional Rust (PyO3) accelerator for NNx's Python code | Deferred | A profiled real workload shows one Python-bound NNx path above about 20% of wall time, measured after the per-step overhead work on the roadmap (metric recording, attention masks, fused optimizers, gradient rescaling, data loading) has shipped |
 | TypeScript, then Rust, readers for NNx artifacts (run bundles, calibrators, abstention policies) | Deferred | Users ask to consume NNx artifacts outside Python |
-| FP8 / MXFP8 training | Deferred | `compile=` works with bf16 training (today it is FP32-only), and a GPU benchmark shows a gain at the model sizes NNx targets |
+| FP8 / MXFP8 training | Deferred | A GPU benchmark shows a gain at the model sizes NNx targets (`compile=` already covers bf16 training) |
 
 ## 7. Primary comparison sources
 

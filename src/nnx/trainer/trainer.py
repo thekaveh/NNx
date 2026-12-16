@@ -294,7 +294,10 @@ def _refuse_update_stop(ctx: Any) -> None:
 
 
 def _call_update_listeners(ctx: Any) -> None:
-    """Tell ``ctx.update_listeners`` of one committed update (FEAT-153)."""
+    """Count one committed update on ``ctx.committed_updates`` and tell
+    ``ctx.update_listeners`` of it (FEAT-153 (#1201)), as NNModel.train's
+    ``_UpdateAnnouncer`` does (FIX-197). Each optimizer's update counts once."""
+    ctx.committed_updates += 1
     for listener in list(ctx.update_listeners):
         listener(ctx)
 
