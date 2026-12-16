@@ -148,7 +148,7 @@ policy.train(
 )
 ```
 
-**Prompt padding (`prompt_packing`).** Prompts are right-padded to a fixed length, and the model has no attention mask. With `prompt_packing=False`, each response is therefore scored after prompt pad tokens that generation never produces. `prompt_packing=True` places each response directly after its valid prompt tokens and puts all padding at the end, where causal attention cannot change the response scores. Packing is the default. It changes results for padded prompts compared with NNx 0.5.0; `prompt_packing=False` restores the previous layout. In this mode, a prompt with no valid token is refused.
+**Prompt padding (`prompt_packing`).** Prompts are right-padded to a fixed length, and the model has no attention mask. With `prompt_packing=False`, each response is therefore scored after prompt pad tokens that generation never produces. `prompt_packing=True` places each response directly after its valid prompt tokens and puts all padding at the end, where causal attention cannot change the response scores. Packing is the default. It changes results for padded prompts compared with NNx 0.5.0; `prompt_packing=False` restores the previous layout. With packing, a prompt with no valid token is refused; `prompt_packing=False` trains on such rows.
 
 ## 4. The `beta` knob
 

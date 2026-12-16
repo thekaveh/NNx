@@ -467,9 +467,11 @@ offline.
   `metrics["perplexity"]` — not `exp` of a smoothed or batch-averaged loss.
 - **Attention dropout and reduced precision** — with `attn_dropout=0` (or in
   eval mode), attention runs through `torch.nn.functional.scaled_dot_product_attention`.
-  A full forward and a prefill pass `is_causal=True` and no mask tensor, so
-  PyTorch may choose FlashAttention on CUDA; a one-token decode step passes no
-  mask, and only several new tokens over a cache pass an explicit mask. A
+  Without `attention_mask`, a full forward and a prefill pass `is_causal=True`
+  and no mask tensor, so PyTorch may choose FlashAttention on CUDA; a one-token
+  decode step passes no mask, and only several new tokens over a cache pass an
+  explicit mask. With `attention_mask` (**Left-padded batches** below), every
+  call passes the padded causal mask built from it. A
   nonzero `attn_dropout` in train mode takes the manual, seed-deterministic
   path.
 

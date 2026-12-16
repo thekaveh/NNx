@@ -237,6 +237,9 @@ def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
         models).
 
     Raises:
+        TypeError: when the network was built with an NNTransformerParams
+            option GGUF cannot express (``causal=False``, ``qk_norm=True``,
+            ``attn_gate="elementwise"`` or ``"headwise"``, ``norm="dyt"``).
         TypeError: when the network carries a PEFT adapter, a projection
             is not a plain ``nn.Linear``, or any module carries an unbaked
             prune mask or a legacy ``weight_norm`` / ``spectral_norm``

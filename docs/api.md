@@ -16432,6 +16432,13 @@ Raises:
         silently hijack the patched forwards (they read the MHA's
         ``_nnx_prefix_tuner`` ref, which the second tuner overwrites,
         so the first tuner's parameters stop receiving gradients).
+    ValueError: if ``model`` was built with an NNTransformerParams
+        attention option the prefix-injecting forward does not
+        implement: ``causal=False``, ``qk_norm=True``,
+        ``attn_gate="elementwise"`` or ``"headwise"``, or ``n_kv_heads``
+        below ``n_heads`` (grouped-query attention). Use
+        :class:`~nnx.peft.PromptTuner` or :func:`~nnx.peft.apply_lora_to`
+        for such a net.
 ```
 
 ##### `nnx.peft.prefix.PrefixTuner.forward`
@@ -20607,7 +20614,8 @@ Raises:
         quantization is requested that requires ``llama-quantize``.
     ValueError: when an unknown quantization label is passed.
     TypeError: when the network was built with an NNTransformerParams option GGUF cannot express
-        (``causal=False``, ``qk_norm=True``).
+        (``causal=False``, ``qk_norm=True``, ``attn_gate="elementwise"`` or ``"headwise"``,
+        ``norm="dyt"``).
     TypeError: when the network carries a PEFT adapter (LoRA / DoRA /
         IA3 / prefix tuning), or a projection (``w_qkv`` / ``w_o`` /
         ``w1``–``w3`` / ``lm_head``) is not a plain ``nn.Linear`` (a
@@ -20672,6 +20680,9 @@ Returns:
     models).
 
 Raises:
+    TypeError: when the network was built with an NNTransformerParams
+        option GGUF cannot express (``causal=False``, ``qk_norm=True``,
+        ``attn_gate="elementwise"`` or ``"headwise"``, ``norm="dyt"``).
     TypeError: when the network carries a PEFT adapter, a projection
         is not a plain ``nn.Linear``, or any module carries an unbaked
         prune mask or a legacy ``weight_norm`` / ``spectral_norm``
