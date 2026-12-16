@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
+import collections
+import functools
+import importlib
+import re
+import types
+
 import nnx
+from tests._repo_files import repo_file
 
 
 def test_core_public_exports_are_available_from_top_level():
@@ -326,3 +333,51 @@ def test_the_result_facade_exports_its_types_and_boundaries():
     assert set(nnx.result.__all__) == expected
     assert all(hasattr(nnx.result, name) for name in expected)
     assert not {"Ok", "Err", "Result"} & set(nnx.__all__)
+
+
+def test_nnx_all_and_every_exported_module_all_list_each_name_once():
+    """FIX-205: no ``__all__`` repeats a name (``"loggers"`` was listed twice in ``nnx.__all__``)."""
+    lists = {"nnx": nnx.__all__}
+    for name in nnx.__all__:
+        value = vars(nnx).get(name)  # a bound name only: no lazy import of a domain name
+        if isinstance(value, types.ModuleType) and hasattr(value, "__all__"):
+            lists[f"nnx.{name}"] = value.__all__
+    repeated = {
+        owner: sorted(name for name, count in collections.Counter(names).items() if count > 1)
+        for owner, names in lists.items()
+    }
+    assert {owner: names for owner, names in repeated.items() if names} == {}
+
+
+def _owning_module(path: str) -> tuple[types.ModuleType, list[str]]:
+    """The longest importable module prefix of a dotted catalog path, and the names after it."""
+    parts = path.split(".")
+    for cut in range(len(parts), 0, -1):
+        try:
+            return importlib.import_module(".".join(parts[:cut])), parts[cut:]
+        except ImportError:
+            continue
+    raise AssertionError(f"the catalog entry {path} names no importable module")
+
+
+def test_every_catalogued_name_is_in_its_module_all():
+    """FIX-205: a name the API reference documents as ``module.name``, or lists in ``members=``, is in that
+    module's ``__all__`` when the module defines one, so the documented and the declared surfaces agree."""
+    entry = re.compile(r"^@api\s+(\S+?)(?:\s+members=([A-Za-z0-9_,]*))?\s*$")  # scripts/docs/build_api_reference.py
+    missing = []
+    catalog = repo_file("scripts", "docs", "api_reference_catalog.txt")
+    for line in catalog.read_text(encoding="utf-8").splitlines():
+        match = entry.match(line)
+        if match is None:
+            continue
+        module, rest = _owning_module(match.group(1))
+        try:
+            functools.reduce(getattr, rest, module)
+        except (AttributeError, ImportError):
+            continue  # a module behind an extra that is not installed here; the all-extras lane checks it
+        exported = getattr(module, "__all__", None)
+        if exported is None:
+            continue
+        names = rest[:1] if rest else [name for name in (match.group(2) or "").split(",") if name]
+        missing += [f"{module.__name__}.{name}" for name in names if name not in exported]
+    assert missing == []
