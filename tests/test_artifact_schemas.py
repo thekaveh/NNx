@@ -501,6 +501,10 @@ REFUSED_BY_BOTH = [
     ("run-bundle-state", ("checkpoint", "$dict", "idp"), {"lr": 0.01}),
     ("run-bundle-state", ("checkpoint", "$dict", "transforms"), [{"$tensor": "t0"}]),
     ("run-bundle-state", ("calibrators",), ["calibrator.json"]),
+    ("run-bundle-state", ("source", "run_id"), "a" + chr(0) + "b"),  # NUL
+    ("run-bundle-state", ("source", "run_id"), "a/b"),
+    ("run-bundle-state", ("source", "run_id"), "a" + "\\" + "b"),  # one backslash
+    ("run-bundle-state", ("source", "run_id"), ".."),
 ]
 
 
@@ -530,6 +534,7 @@ REFUSED_BY_THE_READER_ONLY = [
     ("decision-record", ("distribution",), [["café", 0.5], ["café", 0.5]]),
     ("run-bundle-manifest", ("version",), 1.0),
     ("run-bundle-state", ("generation",), "0" * 32),
+    ("run-bundle-state", ("source", "run_id"), "a*b"),  # glob metacharacters are a reader-only rule
 ]
 
 
@@ -593,3 +598,20 @@ def test_a_given_p_false_is_read_by_both_and_its_sum_is_checked_by_the_reader_on
         assert _validator("decision-record").is_valid(state)
         with pytest.raises(BenchmarkError, match="not 1"):
             Record.from_state(state)
+
+
+# --- run ids (#1227) -------------------------------------------------------------------------------
+
+
+def test_the_state_schema_run_id_pattern_excludes_slash_backslash_and_nul():
+    pattern = _schema("run-bundle-state")["properties"]["source"]["properties"]["run_id"]["pattern"]
+    # The regex escapes a backslash, then names NUL as an escape: three backslashes, then "u0000".
+    assert pattern == "^[^/" + "\\" * 3 + "u0000]+$"
+    assert chr(0) not in pattern and "^@" not in pattern
+
+
+@pytest.mark.parametrize("run_id", ["exp@1", "a^b", "a@b^c", "0123abcd"])
+def test_a_run_id_the_reader_accepts_is_valid_under_the_state_schema(tmp_path, run_id):
+    state = _changed(_base("run-bundle-state", tmp_path), ("source", "run_id"), run_id)
+    _validator("run-bundle-state").validate(state)
+    _read("run-bundle-state", state, tmp_path)  # raises BundleIntegrityError on a refusal

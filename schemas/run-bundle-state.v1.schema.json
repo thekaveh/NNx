@@ -15,7 +15,7 @@
       "required": ["run_id", "checkpoint"],
       "additionalProperties": false,
       "properties": {
-        "run_id": {"type": "string", "pattern": "^[^/\\\\\\^@]+$", "not": {"enum": [".", ".."]}},
+        "run_id": {"type": "string", "pattern": "^[^/\\\\\\u0000]+$", "not": {"enum": [".", ".."]}},
         "checkpoint": {"type": "string", "minLength": 1}
       }
     },
