@@ -850,6 +850,27 @@ def test_prompt_packing_refuses_a_prompt_with_no_valid_token(tmp_path, monkeypat
     assert all(p.requires_grad for p in ref_model.net.parameters())
 
 
+def test_the_unpacked_layout_trains_on_a_prompt_with_no_valid_token(tmp_path, monkeypatch):
+    """docs/dpo.md says only packed prompts refuse an all-pad prompt. With
+    prompt_packing=False the same batch trains: the row keeps its pad-only prompt
+    columns and the policy weights change."""
+    monkeypatch.chdir(tmp_path)
+    set_seed(0)
+    tokenizer = _make_tokenizer(tmp_path)
+    ref_model = _make_model(tokenizer)
+    policy = _make_model(tokenizer)
+    prompts = torch.tensor([[5, 6], [1, 1]])
+    chosen = torch.tensor([[7, 8], [9, 1]])
+    rejected = torch.tensor([[9, 10], [11, 1]])
+    loader = DataLoader(TensorDataset(prompts, chosen, rejected), batch_size=2, shuffle=False)
+    before = {k: v.clone() for k, v in policy.net.state_dict().items()}
+    step_fn = dpo_train_step_factory(ref_model, beta=0.1, pad_token_id=1, prompt_packing=False)
+
+    _dpo_fit(policy, loader, step_fn)
+
+    assert any(not torch.equal(v, before[k]) for k, v in policy.net.state_dict().items())
+
+
 # ---------- a batch that is not (prompt, chosen, rejected) is refused before any forward (FIX-164) ----------
 
 

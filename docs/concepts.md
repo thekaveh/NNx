@@ -2221,7 +2221,7 @@ policy.train(params=..., components=[FrozenModel(reference)])
 
 One `FrozenModel`, or one objective that owns one, can serve several runs with the reference changed between them: iterative DPO sets the reference to the trained policy before each new round. Each run records the weights it trained against, because the cached digest is recomputed as soon as a tensor of the reference is written in place or replaced. Do not change the reference during a run. Change it with `load_state_dict` or an in-place operation, not through `.data`, which the cache does not see.
 
-An object that is not a component itself, such as an objective, lists the components it owns in a `__nnx_components__` tuple (`nnx.components.NESTED_COMPONENTS`). `train` registers them right after the object.
+An object that is not a component itself, such as an objective, lists the components it owns in a `__nnx_components__` tuple (`nnx.components.NESTED_COMPONENTS`). `train` registers them right after the object. `dpo_objective` (every loss type but the reference-free `simpo` and `orpo`), `kto_objective` and `grpo_objective` (with a `ref_model`) register their reference this way, as the components `dpo.reference`, `kto.reference` and `grpo.reference`; `onpolicy_distill_objective` registers its teacher as `onpolicy_distill.teacher`.
 
 Sidecars written before component state existed still load. The model, optimizer, scheduler, scaler, epoch and RNG resume as before, and every component starts fresh with a warning.
 

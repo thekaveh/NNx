@@ -105,6 +105,13 @@ class PrefixTuner(nn.Module):
             silently hijack the patched forwards (they read the MHA's
             ``_nnx_prefix_tuner`` ref, which the second tuner overwrites,
             so the first tuner's parameters stop receiving gradients).
+        ValueError: if ``model`` was built with an NNTransformerParams
+            attention option the prefix-injecting forward does not
+            implement: ``causal=False``, ``qk_norm=True``,
+            ``attn_gate="elementwise"`` or ``"headwise"``, or ``n_kv_heads``
+            below ``n_heads`` (grouped-query attention). Use
+            :class:`~nnx.peft.PromptTuner` or :func:`~nnx.peft.apply_lora_to`
+            for such a net.
     """
 
     model: TransformerNN

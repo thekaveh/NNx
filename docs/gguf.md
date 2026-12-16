@@ -176,9 +176,13 @@ llama.cpp/build/bin/llama-quantize \
 ```
 
 Quantization support for a custom architecture depends on the chosen
-llama.cpp revision or patch set. `write_gguf(..., quantization="Q4_K_M")` (or any label outside `SUPPORTED_QUANTIZATIONS`)
-raises an `ImportError` containing the two-step guidance instead of invoking an
-external binary implicitly.
+llama.cpp revision or patch set. `write_gguf` never invokes an external binary.
+`write_gguf(..., quantization="Q4_K_M")` raises an `ImportError` containing the
+two-step guidance, and so do `Q6_K`, `Q5_K_M`, `Q5_K_S`, `Q4_K_S`, `Q4_1`,
+`Q3_K_S`, `Q3_K_M`, `Q3_K_L`, `Q2_K`, `IQ4_XS`, `IQ4_NL`, `IQ3_XS`, `IQ3_M`,
+`IQ2_XS`, `IQ2_M` and `IQ1_S`. Any other label outside `SUPPORTED_QUANTIZATIONS`
+raises a `ValueError`, including `Q5_0`, `Q5_1` and lowercase spellings such as
+`"q8_0"`.
 
 ## 5. Architecture compatibility
 
