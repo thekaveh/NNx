@@ -279,6 +279,33 @@ def test_no_changelog_section_lists_one_entry_twice():
         assert not repeated, (section.splitlines()[0], repeated)
 
 
+def test_every_unreleased_entry_ends_its_last_sentence():
+    """An entry merged cut off mid-sentence still passes a grep for its title
+    (#933 ended "... shown on every call instead of once"). Every top-level
+    entry of ``[Unreleased]``, read to its last indented line outside fenced
+    code, ends with "." (or ":" before a list)."""
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    # Empty right after a release: the finalize step moves the notes under the version heading.
+    section = next((part for part in re.split(r"\n(?=## )", text) if part.startswith("## [Unreleased]")), "")
+    endings: list[str] = []
+    in_entry = in_fence = False
+    for line in section.splitlines():
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if line.startswith("- "):
+            endings.append(line.rstrip())
+            in_entry = True
+        elif in_entry and line.startswith("  ") and line.strip():
+            endings[-1] = line.rstrip()  # the entry continues on an indented line
+        else:
+            in_entry = False
+    unfinished = [ending[-60:] for ending in endings if not ending.endswith((".", ":"))]
+    assert not unfinished, unfinished
+
+
 def test_a_later_entry_keeps_its_blank_lines_and_fenced_code():
     synced = _SYNCED.replace(
         "- A develop-only fix.\n", "- A develop-only fix.\n\n  ```python\n  x = 1\n\n  y = 2\n  ```\n"
