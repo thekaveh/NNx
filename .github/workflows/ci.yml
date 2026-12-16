@@ -452,5 +452,6 @@ jobs:
           python -m pytest tests \
             --ignore=tests/test_docs_projection.py \
             --ignore=tests/test_wiki_projection.py \
+            --ignore=tests/test_docs_code_facts.py \
             --deselect tests/test_nn_graph_dataset_full_batch.py::test_full_batch_cora_parity \
             -p no:cacheprovider -q

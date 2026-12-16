@@ -26,7 +26,9 @@ first trained model, see the [README](../README.md#2-install) and the
 - **Objectives.** `LossTerm`s with explicit denominators run over one shared
   update engine, which gives accumulation, clipping and the precision policy to
   `NNModel` and `Trainer` alike. Built-in objectives: `supervised_objective`,
-  `kd_objective`, `diffusion_objective` and `jepa_objective`.
+  `kd_objective`, `diffusion_objective`, `flow_matching_objective`,
+  `siglip_objective`, `jepa_objective`, `lejepa_objective`, `dpo_objective`,
+  `kto_objective`, `grpo_objective` and `onpolicy_distill_objective`.
 - **Custom steps.** The `train_step_fn` hook replaces the per-batch supervised
   step with your own function. Use it for autoencoders, VAEs, recommendation
   or other methods without changing NNx internals.
@@ -50,8 +52,9 @@ first trained model, see the [README](../README.md#2-install) and the
   stores only the factory's id, version and config, so runs reload offline. See
   [Concepts §3.1](concepts.md#31-optimizers-adamw-registered-factories-and-the-shared-build-hook).
 - **Callbacks.** The `Callback` base class has `on_{train,epoch}_{begin,end}`
-  hooks, plus `on_optimizer_update`, which objective runs call once per
-  committed optimizer update. Built in: `EarlyStopping`, `LRMonitor`,
+  hooks, plus `on_batch_end` after every training batch and
+  `on_optimizer_update` once per committed optimizer update, on every training
+  path. Built in: `EarlyStopping`, `LRMonitor`,
   `ModelCheckpoint` (custom epoch tags), `TensorBoardCallback` (`tensorboard`
   extra) and `WandbCallback` (`wandb` extra), and `EMACallback` (weight averaging, `nnx.ema`, with the shared `EMATeacher`); `TensorBoardCallback` and `WandbCallback` are `Logger`s, the base of NNx's experiment loggers, with `CSVLogger` and `MLflowLogger` (`mlflow` extra). A legacy
   `Callable[[List[IDP]], None]` is still accepted.
@@ -61,8 +64,8 @@ first trained model, see the [README](../README.md#2-install) and the
   the run. See
   [Quickstart recipes §3.10](quickstart-recipes.md#310-data-parallel-training-on-one-machine).
 - **Opt-in compilation.** `model.train(params, compile=CompileSpec())` compiles
-  the built-in step's FP32 forward pass; checkpoints, export and later
-  inference stay eager. It records requested and effective state and never
+  the FP32 or BF16 forward pass of the built-in step or an objective (FP16 is
+  refused); checkpoints, export and later inference stay eager. It records requested and effective state and never
   guarantees a speedup. `nnx.benchmarking` separates first-call compile cost
   from warmed latency. It is not available with DDP or quantization. See
   [Concepts §28](concepts.md#28-opt-in-compilation-and-benchmarks-nnxcompilation-nnxbenchmarking).
@@ -155,8 +158,16 @@ first trained model, see the [README](../README.md#2-install) and the
   random projections against an isotropic Gaussian, as
   `lejepa_objective`, with no EMA target or predictor. `SIGReg` is also
   exported on its own.
-- **DPO.** Preference-pair fine-tuning against a frozen reference policy. See
-  [DPO](dpo.md).
+- **DPO and KTO.** Preference-pair fine-tuning against a frozen reference
+  policy. `dpo_objective` takes TRL's loss types (`sigmoid`, `hinge`, `ipo`,
+  `robust`, `sigmoid_norm`, `simpo` and `orpo`), and `kto_objective` trains on
+  unpaired desirable and undesirable completions. See [DPO](dpo.md).
+- **On-policy RL and distillation.** `grpo_objective` trains a
+  `GenerativeNNModel` with GRPO and its DAPO, Dr. GRPO, GSPO and CISPO
+  variants from sampled completions and a reward function, and
+  `onpolicy_distill_objective` distills a frozen teacher on the student's own
+  samples. See
+  [Language modeling §8](lm.md#8-on-policy-rl-grpo-and-its-variants).
 
 Paradigm and diffusion step factories share a NaN guard and gradient
 clipping.
@@ -170,7 +181,11 @@ clipping.
   prefix tuning, prompt tuning and adapter layers. Each `save_*_weights`
   function saves only the trainable delta (DoRA's `magnitude` needs the full
   `state_dict()`). LoRA starts from the pretrained
-  behavior because its second factor is zero-initialized.
+  behavior because its second factor is zero-initialized. `merge_lora` folds
+  LoRA layers into their base weights for inference and `unmerge_lora` takes
+  them out again; `disable_adapters` turns LoRA and DoRA layers off inside a
+  `with` block. `apply_lora_to` also takes rsLoRA scaling (`use_rslora=True`)
+  and PiSSA initialization (`init="pissa"`).
 - **Quantization** (`quantize` extra). `nnx.quantize.quantize_int8(model)`
   applies torchao INT8 weight-only post-training quantization without
   calibration data and returns the same model class. It leaves the float32
@@ -181,14 +196,21 @@ clipping.
   `qat_train_step_factory` with `QATLifecycleCallback`.
 - **Pruning.** `nnx.prune.magnitude_prune` applies unstructured masks,
   baked into checkpoint-safe weights by default; `semi_structured_24` applies 2:4 sparsity through
-  torchao.
+  torchao. `nnx.prune.prune(model, sparsity, targets, method="wanda", data=...)`
+  scores each weight by its magnitude times its input channel's activation
+  norm over calibration batches (Wanda), and `n_m=(2, 4)` makes the result 2:4.
+  `keep_mask=True` (or `nnx.prune.keep_masks`) keeps the zeros through
+  fine-tuning as `MaskedLinear` layers that checkpoints and Hub saves rebuild;
+  `bake_masks` folds them back into plain Linears before a GGUF or Hugging
+  Face Llama export.
 - **Model surgery.** `nnx.surgery` provides `widen` and `deepen`
   (function-preserving Net2Net edits on validated topologies), `drop_layer`,
   `low_rank_factorize` (SVD) and `expand_embedding`. See
   [Model surgery](surgery.md).
-- **Recorded recipes.** `nnx.transforms.TransformRecipe` records LoRA and SVD
-  low-rank transforms in every checkpoint and Hub save, so `from_checkpoint`
-  and `from_pretrained` rebuild the transformed topology.
+- **Recorded recipes.** `nnx.transforms.TransformRecipe` records LoRA, SVD
+  low-rank and kept prune-mask (`prune_mask`) transforms in every checkpoint
+  and Hub save, so `from_checkpoint` and `from_pretrained` rebuild the
+  transformed topology.
 
 ## 6. Networks, language models and export
 
@@ -200,10 +222,17 @@ clipping.
   NLL, perplexity and accuracy. See
   [Quickstart recipes §3.6](quickstart-recipes.md#36-causal-language-models).
 - **Language modeling.** `TransformerNN` is a decoder-only model with
-  RMSNorm, RoPE, SwiGLU, tied embeddings and a KV cache.
+  RMSNorm, RoPE, SwiGLU, tied embeddings and a KV cache. `NNTransformerParams`
+  options add grouped-query attention (`n_kv_heads`), QK-norm (`qk_norm`), a
+  gated attention output (`attn_gate`), Dynamic Tanh normalization
+  (`norm="dyt"`), activation checkpointing (`activation_checkpointing`) and
+  bidirectional attention (`causal=False`).
   `GenerativeNNModel.generate()` supports greedy, top-k, top-p and
-  repetition-penalty sampling. The `lm` extra adds the BPE tokenizer. See
-  [Language modeling](lm.md).
+  repetition-penalty sampling, `generate_ids()` returns token ids, and
+  `sample()` returns a batch of completions with their masks and
+  log-probabilities. A built-in `TransformerNN` without a `PrefixTuner`
+  decodes into a preallocated `nnx.StaticKVCache`. The `lm` extra adds the BPE
+  tokenizer. See [Language modeling](lm.md).
 - **KV-cache scope.** A CPU regression test requires cached decoding to be at
   least 1.2× faster than full recomputation for its fixed 256-token workload.
   Results on other hardware and workloads vary. Past `max_seq_len`, the cache
@@ -235,6 +264,12 @@ clipping.
   of the three models of [Export conformance](export-conformance.md) §1 at
   batches 1, 2, 3 and 7.
 - **Experimental GGUF** (`gguf-write` extra). `nnx.interop.write_gguf` writes an NNx-tagged GGUF file by default, which stock llama.cpp, Ollama and LM Studio do not implement, or llama.cpp's stock `llama` architecture with `architecture="llama"`. See [Experimental GGUF export](gguf.md).
+- **Hugging Face Llama export** (`hub` extra).
+  `nnx.interop.write_hf_llama(net, tokenizer, out_dir)`, or
+  `GenerativeNNModel.to_hf_llama(out_dir)`, writes a `TransformerNN` and its
+  tokenizer as a `transformers.LlamaForCausalLM` checkpoint directory that
+  `transformers` loads with the network's logits (within 1e-4 in the tests).
+  See [HuggingFace Hub §5](hub.md#5-export-a-transformernn-as-a-hugging-face-llama-checkpoint).
 - **Embeddings** (`embeddings` extra). `nnx.embeddings` trains a text embedder
   from `(anchor, positive)` pairs and exports a FAISS index for downstream
   retrieval. See [Embeddings](embeddings.md).

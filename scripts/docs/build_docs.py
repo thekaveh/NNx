@@ -34,6 +34,7 @@ from .build_wiki import (
     markdown_blocks,
     rewrite_markdown,
 )
+from .check_code_facts import check as check_code_facts
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "docs" / "manifest.yaml"
@@ -924,6 +925,7 @@ def _assert_bundles_match(first: Path, second: Path) -> None:
 
 
 def build(*, check: bool = False) -> None:
+    check_code_facts()
     build_api_reference(check=True)
     validate_repository_docs()
     with tempfile.TemporaryDirectory() as temp:
