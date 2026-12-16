@@ -19803,6 +19803,14 @@ with ``Δ_w`` / ``Δ_l`` the chosen / rejected log-ratio and, for ORPO,
 ``rpo_alpha > 0`` adds ``rpo_alpha · (−log π(y_w|x)/n_w)`` per row (RPO).
 ```
 
+##### `nnx.paradigms.dpo_objective.DPO_LOSS_TYPES`
+
+```python
+nnx.paradigms.dpo_objective.DPO_LOSS_TYPES = ('sigmoid', 'hinge', 'ipo', 'robust', 'sigmoid_norm', 'simpo', 'orpo')
+```
+
+Exported value.
+
 
 #### `nnx.paradigms.dpo_objective.dpo_objective`
 

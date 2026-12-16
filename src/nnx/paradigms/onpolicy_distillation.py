@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from ..nn.generative_nn_model import GenerativeNNModel
     from ..nn.nn_model import NNModel
 
-__all__ = ["OnPolicyDistillObjective", "onpolicy_distill_objective"]
+__all__ = ["OnPolicyDistillObjective", "generalized_jsd", "onpolicy_distill_objective"]
 
 _MODES = ("reverse_kl", "gkd")
 _STATE_KEYS = {"spec", "rollouts"}

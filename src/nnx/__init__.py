@@ -550,7 +550,6 @@ __all__ = [
     "lm_tasks",
     # Experiment loggers: the Logger base and CSVLogger (FEAT-161)
     "loggers",
-    "loggers",
     # Exponential moving averages of weights: EMA callback and teacher (FEAT-160)
     "ema",
     "EMATeacher",

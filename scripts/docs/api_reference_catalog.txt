@@ -1146,7 +1146,7 @@ Walkthrough at [DPO](dpo.md).
 
 @api nnx.paradigms.dpo.response_logprobs
 
-@api nnx.paradigms.dpo_objective members=
+@api nnx.paradigms.dpo_objective members=DPO_LOSS_TYPES
 
 @api nnx.paradigms.dpo_objective.dpo_objective
 

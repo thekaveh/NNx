@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from ..nn.generative_nn_model import GenerativeNNModel
     from ..nn.nn_model import NNModel
 
-__all__ = ["GRPOObjective", "grpo_objective"]
+__all__ = ["GRPOObjective", "grpo_loss_term", "grpo_objective", "grpo_token_loss", "group_advantages"]
 
 _LOSS_TYPES = ("grpo", "dapo", "dr_grpo", "cispo")
 _SCALE_REWARDS = ("group", "batch", "none")

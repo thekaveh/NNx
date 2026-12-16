@@ -131,6 +131,8 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 - **A broken Hub or `tokenizers` install keeps its own import error.** When `huggingface_hub` imported but its `hub_mixin` module failed (a broken inner dependency), `save_pretrained`, `push_to_hub` and `from_pretrained` said the package "became importable after nnx was imported; restart Python" and dropped the real error; they now raise the mixin module's own import error, and the restart message, still raised when both import by the time of the call, carries the error `import nnx` saw as its cause. `tokenizers` is now imported when `NNTokenizerParams` or `train_bpe` runs, through the same check as every other optional package: a missing package still names `pip install "thekaveh-nnx[lm]"`, and an installed one that fails to import raises its own error instead of being reported as missing. `import nnx` no longer imports `tokenizers`.
 
+- **`nnx.__all__` lists `loggers` once, and the documented GRPO and on-policy helpers are exported.** `group_advantages`, `grpo_token_loss` and `grpo_loss_term` are now in `nnx.paradigms.rl.__all__`, and `generalized_jsd` in `nnx.paradigms.onpolicy_distillation.__all__`, as the API reference documents them. `DPO_LOSS_TYPES` is now documented in the API reference and `docs/dpo.md`.
+
 ### Added
 
 - **The `nnx` command.** `nnx validate`, `nnx fit` and `nnx resume` run an `ExperimentPlan` read from a YAML file (a run's `run.yaml` plus a `data` section naming loader factories), with `--set key=value` overrides; `nnx export` writes a run's checkpoint as ONNX or safetensors. A command fit gets the same run id as the equivalent Python plan.

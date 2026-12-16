@@ -338,6 +338,9 @@ two responses' token counts, `b = beta`, `e = label_smoothing`,
 | `"simpo"` | `-log σ(b·(P_w/n_w - P_l/n_l) - g)` | SimPO (no reference) |
 | `"orpo"` | `-P_w/n_w - b·log σ(O_w - O_l)` | ORPO (no reference) |
 
+`nnx.DPO_LOSS_TYPES` is the tuple of these seven names, in the table's
+order; `dpo_objective` refuses any other `loss_type` with a `ValueError`.
+
 For ORPO, `O = a - log(1 - exp(a))` is the log-odds of a response's mean
 token log-probability `a = P/n`. `rpo_alpha > 0` adds a second term,
 `"rpo_nll"`, worth `rpo_alpha · (-P_w/n_w)` per pair (RPO); it does not
