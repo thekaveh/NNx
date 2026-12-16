@@ -333,9 +333,12 @@ Llama rotates the two halves of the head. The export reorders each head's
 query and key rows so `transformers` computes the same logits; the tests
 check this within 1e-4.
 
-- The export refuses what `write_gguf` refuses (a PEFT adapter, an unbaked
-  prune mask, a legacy weight-norm hook, state the tensor map does not read),
-  and any `NNTransformerParams` option it cannot express.
+- The export refuses what `write_gguf` refuses (a PEFT adapter, an unbaked or
+  kept prune mask, a legacy weight-norm hook, state the tensor map does not
+  read), and any `NNTransformerParams` option it cannot express (`causal=False`,
+  `qk_norm=True`, an `attn_gate`, `norm="dyt"`). Call
+  `nnx.prune.bake_masks(model)` before exporting a model pruned with
+  `keep_mask=True`.
 - `num_key_value_heads` is `n_kv_heads` for a grouped-query network (`NNTransformerParams(n_kv_heads=k)`)
   and `num_attention_heads` otherwise.
 - Only `tokenizer.json` carries the tokenizer. NNx's `train_bpe` tokenizer

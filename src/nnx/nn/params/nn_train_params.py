@@ -9,6 +9,7 @@ from ...monitors import MetricSpec, MonitorSpec, _unique_metrics
 from ..enum.optims import Optims
 from ..params.nn_optim_params import NNOptimParams
 from ..params.nn_scheduler_params import NNSchedulerParams
+from ._pickling import pickle_with_trailing_defaults
 
 if TYPE_CHECKING:
     from ...optimizers import NNOptimFactoryParams
@@ -294,16 +295,6 @@ class NNTrainParams:
     resume_from_checkpoint: Optional[str] = field(repr=False, default="last")
     parent_run_id: Optional[str] = field(repr=False, default=None)
     overwrite_existing: bool = field(repr=False, default=False)
-    # DEC-028 — what `seed` does to the cuDNN flags: "strict" (default)
-    # deterministic kernels, no autotuning; "seeded" leaves both flags as the
-    # process has them; "fast" turns autotuning on. Runtime-only: recorded in
-    # metadata.yaml, never in state() or the run id.
-    determinism: str = field(repr=False, default="strict")
-    # FEAT-150 — False silences what train() prints: the "Run Details..."
-    # table, the progress bar and the "Run saved to" line. Runtime-only:
-    # never part of state() or the run id. The environment switch that hides
-    # the progress bar (read in _training_bar) still works on its own.
-    verbose: bool = field(repr=False, default=True)
     # FEAT-005 — how a resume restores state (runtime-only, never serialized):
     # "auto" (default) restores the complete training state when the
     # checkpoint has it and falls back to its weights with a warning;
@@ -322,6 +313,18 @@ class NNTrainParams:
     # update counters carried on. Part of the run identity (it changes what
     # trains), emitted only when not the default.
     resume_epochs: str = field(repr=False, default="additional")
+    # Fields added after 0.5.0 go here, at the end: pickles restore fields by
+    # position (FIX-181).
+    # DEC-028 — what `seed` does to the cuDNN flags: "strict" (default)
+    # deterministic kernels, no autotuning; "seeded" leaves both flags as the
+    # process has them; "fast" turns autotuning on. Runtime-only: recorded in
+    # metadata.yaml, never in state() or the run id.
+    determinism: str = field(repr=False, default="strict")
+    # FEAT-150 — False silences what train() prints: the "Run Details..."
+    # table, the progress bar and the "Run saved to" line. Runtime-only:
+    # never part of state() or the run id. The environment switch that hides
+    # the progress bar (read in _training_bar) still works on its own.
+    verbose: bool = field(repr=False, default=True)
 
     def __post_init__(self):
         # Fail-fast: `n_epochs` drives `range(params.n_epochs)` in the train
@@ -375,3 +378,7 @@ class NNTrainParams:
             **_common_from_state_kwargs(state),
         )
         return _restore_saved_lineage(params, state.get("parent_run_id"))
+
+
+# A pickle written before a trailing field existed restores it with its default (FIX-181).
+pickle_with_trailing_defaults(NNTrainParams)

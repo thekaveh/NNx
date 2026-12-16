@@ -93,7 +93,9 @@ and a tied head that no longer reads the embedding's weight, with a
 They also refuse PEFT adapters, factorized projections and any `state_dict`
 entry that no GGUF tensor carries (an auxiliary head, a `logit_scale`, a bias);
 the `TypeError` names every such key. Remove the entry from the network before
-exporting. A refused export
+exporting. A kept prune mask (a `MaskedLinear` from `keep_mask=True` or
+`nnx.prune.keep_masks`) is refused with a `TypeError` that names the layers:
+call `nnx.prune.bake_masks(model)` on the `NNModel` first. A refused export
 writes no `.gguf`, `model.gguf` or Modelfile.
 
 They also refuse a `TransformerNN` built with an `NNTransformerParams`
@@ -145,6 +147,11 @@ print(len(reader.tensors))
 | `Q8_0` / `Q4_0` | Quantized directly with `gguf.quants`, tensor by tensor (below). |
 | `Q6_K` / `Q5_K_M` / `Q4_K_M` / other llama.cpp modes | Write F16 first, then use a compatible `llama-quantize` binary. |
 
+In every mode, norm weights (`*_norm.weight`) and any other 1-D tensor are
+written as F32, as llama.cpp's converter writes them: llama.cpp's CPU backend
+has no F16 or BF16 case for the norm multiply and aborts on such a file.
+`general.file_type` still names the requested mode.
+
 Under `Q8_0` and `Q4_0` the writer follows llama.cpp's converter and
 `llama-quantize`:
 
@@ -171,9 +178,13 @@ llama.cpp/build/bin/llama-quantize \
 ```
 
 Quantization support for a custom architecture depends on the chosen
-llama.cpp revision or patch set. `write_gguf(..., quantization="Q4_K_M")` (or any label outside `SUPPORTED_QUANTIZATIONS`)
-raises an `ImportError` containing the two-step guidance instead of invoking an
-external binary implicitly.
+llama.cpp revision or patch set. `write_gguf` never invokes an external binary.
+`write_gguf(..., quantization="Q4_K_M")` raises an `ImportError` containing the
+two-step guidance, and so do `Q6_K`, `Q5_K_M`, `Q5_K_S`, `Q4_K_S`, `Q4_1`,
+`Q3_K_S`, `Q3_K_M`, `Q3_K_L`, `Q2_K`, `IQ4_XS`, `IQ4_NL`, `IQ3_XS`, `IQ3_M`,
+`IQ2_XS`, `IQ2_M` and `IQ1_S`. Any other label outside `SUPPORTED_QUANTIZATIONS`
+raises a `ValueError`, including `Q5_0`, `Q5_1` and lowercase spellings such as
+`"q8_0"`.
 
 ## 5. Architecture compatibility
 
@@ -197,8 +208,8 @@ write_gguf(net, tokenizer, "out/model.gguf", architecture="llama")
 
 A test runs llama.cpp's `llama` graph, rebuilt in PyTorch from the file's
 tensors and keys, and matches the network's logits within 1e-4. A second
-test runs the file in llama-cpp-python when it is installed; no NNx extra
-installs it.
+test runs the file in llama-cpp-python at every quantization, each in its own
+process, when it is installed; no NNx extra installs it.
 
 The tokenizer is written as `gpt2` BPE. llama.cpp's byte-level text
 handling differs from NNx's whitespace BPE, so text prompts can tokenize
@@ -261,3 +272,7 @@ characters pass unchanged. The helper writes the standard `FROM`, `PARAMETER`, `
 The writer covers NNx's decoder-only `TransformerNN`. Feed-forward, graph,
 convolutional, diffusion, and other NNx networks are outside its scope. GGUF
 import back into NNx is also not implemented.
+
+The GGUF metadata holds one `feed_forward_length` for every block. A network
+whose blocks have different feed-forward widths (a hand-resized `ffn`) is
+refused with a `ValueError` before anything is written.

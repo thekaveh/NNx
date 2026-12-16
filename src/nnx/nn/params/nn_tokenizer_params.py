@@ -20,23 +20,14 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from types import ModuleType
 from typing import TYPE_CHECKING, Any, Optional, cast
 
 from ... import _atomic_io
+from ..._optional import require
 
 if TYPE_CHECKING:
     from tokenizers import Tokenizer as TokenizerType
-
-try:
-    from tokenizers import Tokenizer
-    from tokenizers.models import BPE
-    from tokenizers.pre_tokenizers import Whitespace
-    from tokenizers.trainers import BpeTrainer
-
-    _HAS_TOKENIZERS = True
-except ImportError:  # pragma: no cover — exercised in CI without the lm extra
-    _HAS_TOKENIZERS = False
-    Tokenizer = None  # type: ignore[assignment,misc]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -62,7 +53,7 @@ class NNTokenizerParams:
         ``NNTokenizerParams.of(tk, path="runs/tok.json")`` to wrap it
         with a paired on-disk artifact.
         """
-        _require_tokenizers()
+        _require_tokenizers("NNTokenizerParams.of")
         # save() is the official HF Rust path — produces the same JSON
         # blob that ``Tokenizer.from_file`` consumes. Write to a unique
         # partial file, flush it and rename it into place, so an interrupt
@@ -93,9 +84,9 @@ class NNTokenizerParams:
         directory requires the same relative layout. That's deliberate:
         storing an absolute path would break run portability across
         machines, which is the more common need."""
-        _require_tokenizers()
+        tokenizers = _require_tokenizers("NNTokenizerParams.from_state")
         path = state["path"]
-        tk = Tokenizer.from_file(path)  # type: ignore[union-attr]
+        tk = tokenizers.Tokenizer.from_file(path)
         return NNTokenizerParams(path=path, tokenizer=tk)
 
     # ---------- (de)serialization ----------
@@ -118,13 +109,10 @@ class NNTokenizerParams:
         return self.tokenizer.decode(ids, skip_special_tokens=skip_special_tokens)  # type: ignore[union-attr]
 
 
-def _require_tokenizers() -> None:
-    if not _HAS_TOKENIZERS:
-        raise ImportError(
-            "The `tokenizers` package is required for NNTokenizerParams. "
-            "Install with `pip install thekaveh-nnx[lm]` "
-            "or `pip install 'tokenizers>=0.20'` directly."
-        )
+def _require_tokenizers(feature: str) -> ModuleType:
+    """Import ``tokenizers`` for ``feature`` when it runs (FIX-186): a missing package names the ``lm``
+    extra (:func:`nnx._optional.require`), and an installed one that fails to import raises its own error."""
+    return require("tokenizers", feature)
 
 
 def train_bpe(
@@ -160,16 +148,16 @@ def train_bpe(
     Returns:
         Tokenizer: a trained ``tokenizers.Tokenizer`` ready for encode/decode + save.
     """
-    _require_tokenizers()
+    tokenizers = _require_tokenizers("train_bpe")
     if files is None and texts is None:
         raise ValueError("Must provide either `files` or `texts`.")
 
-    tk = Tokenizer(BPE(unk_token="<unk>"))  # type: ignore[union-attr]
-    tk.pre_tokenizer = Whitespace()  # type: ignore[union-attr]
+    tk = tokenizers.Tokenizer(tokenizers.models.BPE(unk_token="<unk>"))
+    tk.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
     specials = ["<unk>", "<pad>", "<bos>", "<eos>"] if special_tokens is None else list(special_tokens)
     if "<unk>" not in specials:
         specials.append("<unk>")  # after the caller's tokens, so their ids are kept
-    trainer = BpeTrainer(  # type: ignore[union-attr]
+    trainer = tokenizers.trainers.BpeTrainer(
         vocab_size=vocab_size,
         min_frequency=min_frequency,
         special_tokens=specials,

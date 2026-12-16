@@ -467,9 +467,11 @@ offline.
   `metrics["perplexity"]` — not `exp` of a smoothed or batch-averaged loss.
 - **Attention dropout and reduced precision** — with `attn_dropout=0` (or in
   eval mode), attention runs through `torch.nn.functional.scaled_dot_product_attention`.
-  A full forward and a prefill pass `is_causal=True` and no mask tensor, so
-  PyTorch may choose FlashAttention on CUDA; a one-token decode step passes no
-  mask, and only several new tokens over a cache pass an explicit mask. A
+  Without `attention_mask`, a full forward and a prefill pass `is_causal=True`
+  and no mask tensor, so PyTorch may choose FlashAttention on CUDA; a one-token
+  decode step passes no mask, and only several new tokens over a cache pass an
+  explicit mask. With `attention_mask` (**Left-padded batches** below), every
+  call passes the padded causal mask built from it. A
   nonzero `attn_dropout` in train mode takes the manual, seed-deterministic
   path.
 
@@ -578,7 +580,12 @@ offline.
   `net.forward_with_cache(tokens, past_kvs=nnx.StaticKVCache(capacity))`
   to use one directly. On CPU it speeds up batched decoding, not batch 1;
   `uv run python -m scripts.bench.generate_throughput --rows 32` measures
-  both caches.
+  both caches. The static cache is for inference: each call overwrites
+  buffers an earlier call's backward pass reads, so `forward_with_cache`
+  refuses it while grad is enabled and the net has trainable parameters.
+  Wrap direct calls in `torch.no_grad()`, or use the tuple cache to
+  backpropagate through cached calls. A reused cache must come from a net
+  with the same layer count, key/value head count and head size.
 
     Once
     generation slides past the window, the cache is rebuilt each step for
@@ -621,7 +628,7 @@ Out of scope:
 
 1. samples `num_generations` completions per prompt with `GenerativeNNModel.sample` (§4.8);
 2. calls `reward_fn(samples, batch)`, which returns one float per completion: a `(B * num_generations,)` tensor, in `samples`' row order (prompt 0's completions first);
-3. turns rewards into advantages: each reward minus its prompt group's mean, divided by the group's standard deviation plus `1e-4` (`scale_rewards="group"`), by the batch's (`"batch"`), or not divided (`"none"`);
+3. turns rewards into advantages: each reward minus its prompt group's mean, divided by the group's standard deviation plus `1e-4` (`scale_rewards="group"`), by the batch's (`"batch"`), or not divided (`"none"`). `"batch"` takes the standard deviation over the batch the objective receives, so it is batch-coupled and needs `accumulate_grad_batches=1`;
 4. returns the clipped policy-gradient loss as loss terms, so the shared update engine runs backward, gradient accumulation, mixed precision, clipping and the optimizer step.
 
 ```python

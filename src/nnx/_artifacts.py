@@ -9,9 +9,9 @@ equality and file handling cannot drift apart.
 A new artifact type subclasses :class:`JsonArtifact`: its digest is
 ``sha256:`` plus the SHA-256 of ``_config._canonical_json(state())``
 (sorted keys, compact separators, Unicode kept). Older digests use other
-canonical forms (``LinkSplit``, ``SearchSpace``, ``Question`` and the
-benchmark's provider identity) and are saved in checkpoints and records,
-so they keep their forms.
+canonical forms (``LinkSplit``, ``SearchSpace``, the search plan identity,
+``Question`` and the benchmark's provider identity) and are saved in
+checkpoints, records and Optuna studies, so they keep their forms.
 """
 
 from __future__ import annotations

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/thekaveh/NNx/main/schemas/conformal-sets.v1.schema.json",
+  "title": "NNx conformal prediction sets (nnx.conformal/1, kind classification_sets)",
+  "description": "Written by nnx.conformal.ConformalSets.save and to_json. Read by ConformalSets.load, from_json and from_state. A row's set holds every label whose score is at most qhat. lac scores a label 1 - p. aps scores it by the probability of the labels ranked above it (descending probability, ties in label order) plus u times its own, where u is the row's uniform draw from (seed, sample id) (SplitMix64; tests/golden/conformal-sets.v1.json has examples). The artifact id is \"sha256:\" followed by the SHA-256 of the canonical JSON of this object: keys sorted, separators \",\" and \":\", non-ASCII characters as UTF-8, numbers as Python's repr. Readers also refuse what this schema cannot express: a fit.rank other than ceil((n_calibration + 1)(1 - alpha)) computed exactly, with alpha read as the decimal it prints as; a seed, n_calibration or rank written with a fraction part (19.0); equal split ids (calibration, train, test).",
+  "type": "object",
+  "required": ["format", "kind", "score", "alpha", "qhat", "labels", "model_id", "input_field", "calibrator_id", "seed", "split", "fit"],
+  "additionalProperties": false,
+  "properties": {
+    "format": {"const": "nnx.conformal/1"},
+    "kind": {"const": "classification_sets"},
+    "score": {"enum": ["lac", "aps"]},
+    "alpha": {"description": "The miscoverage level: a set holds the true label with probability at least 1 - alpha.", "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+    "qhat": {"description": "The rank-th smallest calibration score.", "type": "number"},
+    "labels": {
+      "description": "The ordered class names of the probabilities' columns.",
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "minItems": 2,
+      "uniqueItems": true
+    },
+    "model_id": {"type": "string", "minLength": 1},
+    "input_field": {"enum": ["probabilities", "calibrated_probabilities"]},
+    "calibrator_id": {"type": ["string", "null"], "minLength": 1},
+    "seed": {"description": "The APS draws' seed, an unsigned 64-bit integer.", "type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+    "split": {
+      "type": "object",
+      "required": ["calibration", "test", "disjointness"],
+      "additionalProperties": false,
+      "properties": {
+        "calibration": {"type": "string", "minLength": 1},
+        "train": {"type": ["string", "null"], "minLength": 1},
+        "test": {"type": "string", "minLength": 1},
+        "disjointness": {"const": "unverified"}
+      }
+    },
+    "fit": {
+      "type": "object",
+      "required": ["n_calibration", "rank"],
+      "additionalProperties": false,
+      "properties": {
+        "n_calibration": {"type": "integer", "minimum": 1},
+        "rank": {"type": "integer", "minimum": 1}
+      }
+    }
+  },
+  "if": {"required": ["input_field"], "properties": {"input_field": {"const": "calibrated_probabilities"}}},
+  "then": {"properties": {"calibrator_id": {"type": "string"}}},
+  "else": {"properties": {"calibrator_id": {"type": "null"}}}
+}

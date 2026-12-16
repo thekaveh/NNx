@@ -97,6 +97,15 @@ def _alpha(value: Any) -> float:
     )
 
 
+def _seed(value: Any, owner: str) -> int:
+    """``value`` as an APS seed: an integer in ``[0, 2**64)``, the range
+    :func:`_uniforms` reads as an unsigned 64-bit integer."""
+    seed = checked(require_count, value, "seed", owner=owner, error=ConformalError, minimum=0)
+    if seed >= 2**64:
+        raise ConformalError(f"seed must be below 2**64, got {seed}")
+    return seed
+
+
 def _score(value: Any) -> str:
     if value not in SCORES:
         raise ConformalError(f"score must be one of {SCORES}, got {value!r}")
@@ -253,15 +262,14 @@ class ConformalSets(JsonArtifact):
             raise ConformalError(str(exc)) from exc
         n = checked(require_count, self.n_calibration, "n_calibration", owner="ConformalSets", error=ConformalError)
         object.__setattr__(self, "n_calibration", n)
-        if conformal_rank(n, self.alpha) != self.rank:
+        rank = checked(require_count, self.rank, "rank", owner="ConformalSets", error=ConformalError, minimum=1)
+        if conformal_rank(n, self.alpha) != rank:  # an integer, as n_calibration and seed are (FIX-192)
             raise ConformalError(
-                f"rank {self.rank!r} contradicts n_calibration={n} and alpha={self.alpha!r} "
+                f"rank {rank!r} contradicts n_calibration={n} and alpha={self.alpha!r} "
                 f"(ceil((n + 1)(1 - alpha)) = {conformal_rank(n, self.alpha)})"
             )
-        seed = checked(require_count, self.seed, "seed", owner="ConformalSets", error=ConformalError, minimum=0)
-        if seed >= 2**64:
-            raise ConformalError(f"seed must be below 2**64, got {seed}")
-        object.__setattr__(self, "seed", seed)
+        object.__setattr__(self, "rank", rank)
+        object.__setattr__(self, "seed", _seed(self.seed, "ConformalSets"))
 
     @property
     def id(self) -> str:
@@ -484,7 +492,7 @@ def fit_conformal_sets(
             f"the conformal split {calibration!r} is the split the calibrator was fitted on; fit the "
             "conformal sets on a separate split, or the calibration scores are not exchangeable with new ones"
         )
-    seed_value = checked(require_count, seed, "seed", owner="nnx.conformal", error=ConformalError, minimum=0)
+    seed_value = _seed(seed, "nnx.conformal")  # before _uniforms, which overflows past 2**64 - 1 (FIX-191)
     data = _read_input(
         source,
         labels=labels,

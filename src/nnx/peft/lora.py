@@ -190,10 +190,21 @@ class LoRALinear(nn.Module):
     disabled: bool = False
     use_rslora: bool = False
     init: str = "default"  # "pissa" once apply_lora_to(init="pissa") moved the base's top directions into A and B
+    # A PiSSA layer's initial lora_A / lora_B: non-persistent buffers, registered by apply_lora_to (FIX-178).
+    pissa_A: torch.Tensor
+    pissa_B: torch.Tensor
+    # True only inside _merged_state_as_base: a merged layer's state is then its base layer's (FIX-175).
+    _state_as_base: bool = False
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if self.merged or self.disabled:
-            # Merged: the base weight already holds (α/r)·B·A. Disabled: the base alone.
+        if self.merged:
+            # The base weight already holds (α/r)·B·A.
+            return self.base(x)
+        if self.disabled:
+            # The base alone. PiSSA moved the weight's principal part into the initial
+            # factors, so a PiSSA layer adds that part back (FIX-178).
+            if self.init == "pissa":
+                return self.base(x) + (x @ self.pissa_A.t() @ self.pissa_B.t()) * self.scaling
             return self.base(x)
         # Base forward stays unchanged — frozen W·x + b. The LoRA path
         # adds (α/r) · B(A(dropout(x))).
@@ -212,6 +223,10 @@ class LoRALinear(nn.Module):
 
     def _save_to_state_dict(self, destination, prefix, keep_vars):  # type: ignore[no-untyped-def]
         if self.merged:
+            if self._state_as_base:
+                # The base Linear, a child module, saves the merged weight and the bias; lora_A and lora_B,
+                # which the merged forward never reads, are left out (FIX-175).
+                return
             raise RuntimeError(
                 f"LoRALinear {prefix[:-1] or '<root>'} is merged into its base weight, so its state would count "
                 "the adapter twice. Call unmerge_lora(module) before state_dict()."
@@ -292,7 +307,10 @@ def apply_lora_to(
             and ``lora_B`` take the base weight's top-``r`` singular
             directions and the base keeps the rest, so the output is
             unchanged up to rounding. A PiSSA layer cannot be saved
-            adapter-only (:func:`save_lora_weights` refuses it).
+            adapter-only (:func:`save_lora_weights` refuses it). It keeps
+            its initial factors in the buffers ``pissa_A`` / ``pissa_B``,
+            which ``state_dict()`` leaves out, so :func:`disable_adapters`
+            can add the principal part back.
         freeze_others: ``True`` sets ``requires_grad=False`` on every
             parameter of ``module`` except each LoRA layer's ``lora_A`` /
             ``lora_B`` and each DoRA layer's ``magnitude``, whether
@@ -349,6 +367,9 @@ def apply_lora_to(
                     lora_A, lora_B = factors[id(layer.base)]
                     layer.lora_A.copy_(lora_A)
                     layer.lora_B.copy_(lora_B)
+                    # Kept out of state_dict(): disable_adapters adds their product back (FIX-178).
+                    layer.register_buffer("pissa_A", layer.lora_A.detach().clone(), persistent=False)
+                    layer.register_buffer("pissa_B", layer.lora_B.detach().clone(), persistent=False)
                     weight = layer.base.weight
                     delta = _lora_delta(layer)  # from the stored A and B, so the init output is the base's
                     weight.copy_((weight.to(delta.dtype) - delta).to(weight.dtype))
@@ -388,6 +409,19 @@ def _is_layer_record(record: object) -> bool:
     )
 
 
+def _saved_scaling_rule(saved: dict, sub: LoRALinear) -> bool | None:
+    """The ``use_rslora`` the layer record ``saved`` was written with, when its
+    ``r`` and ``alpha`` equal ``sub``'s so that only the scaling rule can
+    differ (FIX-195); ``None`` when ``r`` or ``alpha`` differ, or when the
+    saved ``scaling`` matches neither rule."""
+    if saved["r"] != sub.r or not math.isclose(saved["alpha"], sub.alpha, rel_tol=1e-6):
+        return None
+    for use_rslora in (True, False):
+        if math.isclose(saved["scaling"], _lora_scaling(sub.r, sub.alpha, use_rslora), rel_tol=1e-6):
+            return use_rslora
+    return None
+
+
 def _refuse_lora_settings_mismatch(module: nn.Module, metadata: object, fn_name: str) -> None:
     """Raise ``ValueError`` before anything is copied when the source's
     recorded settings are malformed, newer than this NNx reads, or differ
@@ -407,6 +441,7 @@ def _refuse_lora_settings_mismatch(module: nn.Module, metadata: object, fn_name:
             f"version {_LORA_METADATA_VERSION}, nothing was loaded. Upgrade NNx to load it."
         )
     mismatched = []
+    rules: set[bool | None] = set()  # each mismatched layer's saved use_rslora, None where r or alpha differ (FIX-195)
     for path, sub in module.named_modules():
         saved = metadata["layers"].get(path)
         if not isinstance(sub, LoRALinear) or saved is None:
@@ -416,10 +451,17 @@ def _refuse_lora_settings_mismatch(module: nn.Module, metadata: object, fn_name:
                 f"{path or '<root>'}: saved r={saved['r']}, alpha={saved['alpha']}, scaling={saved['scaling']}; "
                 f"here r={sub.r}, alpha={sub.alpha}, scaling={sub.scaling}"
             )
+            rules.add(_saved_scaling_rule(saved, sub))
     if mismatched:
+        remedy = "Wrap the module with the saved r and alpha before loading."
+        if rules in ({True}, {False}):
+            remedy = (
+                "The saved r and alpha match; only the scaling rule differs: wrap the module with "
+                f"use_rslora={rules.pop()} before loading."
+            )
         raise ValueError(
             f"{fn_name}: the source was saved with other LoRA settings than this module's layers, nothing was "
-            f"loaded: {'; '.join(mismatched[:5])}. Wrap the module with the saved r and alpha before loading."
+            f"loaded: {'; '.join(mismatched[:5])}. {remedy}"
         )
 
 
@@ -628,6 +670,10 @@ def merge_lora(module: nn.Module) -> int:
     (the adapter would count twice), and :func:`save_lora_weights` /
     :func:`load_lora_weights` with it. Unmerge first.
 
+    ``NNModel.to_onnx`` (under both exporters) and ``NNModel.to_pt2``
+    export a merged net: the graph holds each merged weight and bias,
+    and no ``lora_A`` / ``lora_B``.
+
     Every layer is checked before any weight changes. Raises:
         TypeError: a :class:`~nnx.peft.DoRALinear` layer is present.
         RuntimeError: a layer is inside :func:`disable_adapters`.
@@ -672,15 +718,42 @@ def unmerge_lora(module: nn.Module) -> int:
 
 
 @contextmanager
+def _merged_state_as_base(module: nn.Module) -> Iterator[None]:
+    """Inside the ``with`` block, each merged :class:`LoRALinear` in ``module``
+    gives its base layer's state from ``state_dict()`` (the merged weight and
+    the bias) instead of refusing, and leaves out ``lora_A`` and ``lora_B``,
+    which its forward does not read. ``NNModel.to_onnx`` exports inside it:
+    the TorchScript exporter and the unread-state check both call
+    ``state_dict()`` (FIX-175). On exit, normal or by an exception, every
+    merged layer refuses ``state_dict()`` again. Unmerged layers are not
+    affected. A nested block leaves the flags to the outer one."""
+    layers = [layer for _, layer in _lora_layers(module) if layer.merged and not layer._state_as_base]
+    for layer in layers:
+        layer._state_as_base = True
+    try:
+        yield
+    finally:
+        for layer in layers:
+            del layer._state_as_base
+
+
+@contextmanager
 def disable_adapters(module: nn.Module) -> Iterator[int]:
     """Run every LoRA and DoRA layer in ``module`` as its base layer inside a ``with`` block.
 
     Inside the block each :class:`LoRALinear` (and
     :class:`~nnx.peft.DoRALinear`) returns ``base(x)``, so the output
-    equals the model before the adapters were applied. On exit, normal
-    or by an exception, every layer gets back the flag it had, so the
-    blocks nest. No weight or ``requires_grad`` flag changes. IA3,
-    prefix and prompt tuners are not affected.
+    equals the model before the adapters were applied. A layer wrapped
+    with ``apply_lora_to(init="pissa")`` returns
+    ``base(x) + scaling · pissa_B(pissa_A(x))`` instead: its buffers
+    ``pissa_A`` / ``pissa_B`` hold the initial factors, whose product
+    PiSSA moved out of the base weight, so the layer computes its
+    pre-PiSSA output up to float rounding however far ``lora_A`` /
+    ``lora_B`` have trained. On exit, normal or by an exception, every
+    layer gets back the flag it had, so the blocks nest. No weight or
+    ``requires_grad`` flag changes, so a graph built before the block
+    still backpropagates. IA3, prefix and prompt tuners are not
+    affected.
 
     Raises:
         RuntimeError: a layer is merged (its base weight holds the

@@ -225,7 +225,9 @@ class Record:
     @staticmethod
     def from_state(state: Mapping[str, Any]) -> Record:
         """Rebuild a record from :meth:`state` (one line of a :func:`read_records` file); a mapping that is not a
-        ``nnx.decision-record/1`` record, or whose keys or fields do not validate, raises :class:`BenchmarkError`."""
+        ``nnx.decision-record/1`` record, or whose keys or fields do not validate, raises :class:`BenchmarkError`.
+        ``p_false`` is present only when the provider gave one, so ``"p_false": null`` is refused, as the published
+        schema refuses it."""
         if not isinstance(state, Mapping) or state.get("format") != RECORD_FORMAT:
             raise BenchmarkError(f"not a {RECORD_FORMAT} record: {state!r}")
         check_keys(
@@ -235,6 +237,10 @@ class Record:
             what="decision record",
             error=BenchmarkError,
         )
+        if "p_false" in state and state["p_false"] is None:  # state() never writes it; NNx 0.5.0 refuses the key
+            raise BenchmarkError(
+                f"record {state['sample_id']!r}: p_false is written only when the provider gave one, never as null"
+            )
         distribution = state.get("distribution")
         return Record(
             sample_id=state["sample_id"],

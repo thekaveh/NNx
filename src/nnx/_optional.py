@@ -4,21 +4,20 @@ Every optional package NNx imports is registered in :data:`DOMAIN_EXTRAS`
 with the extra that installs it: the graph (``torch_geometric``), vision
 (``torchvision``) and plotting (``plotly``) stacks, and the packages behind
 the ``quantize``, ``gguf-write``, ``jev``, ``embeddings``, ``viz``,
-``viz-interactive``, ``optuna``, ``flow-ot``, ``hub``, ``datasets``, ``onnx``, ``onnx-dynamo``,
+``viz-interactive``, ``optuna``, ``flow-ot``, ``hub``, ``datasets``, ``onnx``,
 ``onnx-runtime``, ``lm``, ``tensorboard``, ``wandb``, ``mlflow`` and ``notebook``
 extras. ``tests/test_optional_extras.py`` derives that set from the imports
 in ``src/nnx``, so a new optional import cannot skip the registry.
 ``import nnx`` loads none of them except ``huggingface_hub`` (``NNModel``
-subclasses its mixin when it is installed), ``tokenizers`` (the module
-behind ``nnx.NNTokenizerParams`` imports it when it is installed) and
-``scipy`` (scikit-learn, a core dependency, imports it); the others are
+subclasses its mixin when it is installed) and ``scipy`` (scikit-learn, a
+core dependency, imports it); the others, ``tokenizers`` included, are
 imported when a feature that uses them runs. :func:`require`
 imports a registered package on use: it names the extra to install when the
 package itself is missing, and lets an ``ImportError`` raised from *inside*
 an installed package (one of its own dependencies missing or broken)
 propagate unchanged, with its cause. :func:`require_onnx` does the same for
 the ``onnx`` extra before a legacy ONNX export, and
-:func:`require_onnxscript` for the ``onnx-dynamo`` extra before a dynamo
+:func:`require_onnxscript` for the ``onnx`` extra before a dynamo
 export.
 """
 
@@ -44,7 +43,7 @@ DOMAIN_EXTRAS: dict[str, tuple[str, str]] = {
     "datasets": ("datasets", "'datasets>=2.20'"),
     "safetensors": ("hub", "safetensors"),
     "huggingface_hub": ("hub", "huggingface_hub"),
-    "onnxscript": ("onnx-dynamo", "onnxscript"),
+    "onnxscript": ("onnx", "onnxscript"),
     "onnx": ("onnx", "onnx"),
     "onnxruntime": ("onnx-runtime", "onnxruntime"),
     "tokenizers": ("lm", "'tokenizers>=0.20'"),
@@ -109,7 +108,7 @@ def require_onnxscript(feature: str) -> None:
 
     Raises:
         ImportError: ``onnxscript`` is not installed; the message names
-            ``thekaveh-nnx[onnx-dynamo]``. An installed ``onnxscript`` that
+            ``thekaveh-nnx[onnx]``. An installed ``onnxscript`` that
             fails to import raises its own error.
     """
     require("onnxscript", feature)

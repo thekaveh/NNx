@@ -399,13 +399,16 @@ def expected_calibration_error(bins: Iterable[ReliabilityBin]) -> Optional[float
 def adaptive_ece(probabilities: Any, targets: Any, *, n_bins: int = 15) -> Optional[float]:
     """Expected calibration error over ``n_bins`` equal-mass confidence bins (adaptive ECE).
 
-    The rows are sorted by top-1 confidence (stable, so ties keep row order)
-    and split into ``n_bins`` consecutive groups whose sizes differ by at most
-    one (``numpy.array_split``); the result is the row-weighted mean of
-    ``|accuracy - confidence|`` over the groups. The prediction is the first
-    class of maximal probability, as in :func:`reliability_bins`. ``None``
-    when there are no rows; with fewer rows than bins, each row is its own
-    group.
+    The rows are sorted by top-1 confidence and cut into ``n_bins``
+    consecutive groups whose sizes differ by at most one (the sizes
+    ``numpy.array_split`` gives). A cut that falls inside a run of equal
+    confidences moves to the end of that run, so rows of equal confidence
+    always share a group, a group can come out larger or empty, and the
+    result does not depend on row order. The result is the row-weighted mean
+    of ``|accuracy - confidence|`` over the non-empty groups. The prediction
+    is the first class of maximal probability, as in
+    :func:`reliability_bins`. ``None`` when there are no rows; with fewer
+    rows than bins, each distinct confidence is its own group.
     """
     bins = _n_bins(n_bins)
     p = _probabilities(probabilities, allow_empty=True)
@@ -416,14 +419,16 @@ def adaptive_ece(probabilities: Any, targets: Any, *, n_bins: int = 15) -> Optio
     confidence = p[np.arange(p.shape[0]), top]
     correct = (top == y).astype(np.float64)
     order = np.argsort(confidence, kind="stable")
+    ranked = confidence[order]
+    # numpy.array_split's cut positions, each moved to the end of the tie run it falls in (FIX-190)
+    sizes = np.full(bins, p.shape[0] // bins)
+    sizes[: p.shape[0] % bins] += 1
+    cuts = np.searchsorted(ranked, ranked[np.cumsum(sizes)[:-1] - 1], side="right")
     total = 0.0
-    for members in np.array_split(order, bins):
+    for members in np.split(order, cuts):
         if members.size:
             total += members.size * abs(float(correct[members].mean()) - float(confidence[members].mean()))
     return total / p.shape[0]
-
-
-# --- float64 softmax -----------------------------------------------------------------------------
 
 
 def _shifted(logits: np.ndarray) -> np.ndarray:
@@ -1210,8 +1215,20 @@ def _lbfgs(
     raise AssertionError("unreachable")  # the loop returns at iteration == max_iterations
 
 
+def _numbers_only(value: Any) -> bool:
+    """Whether ``value`` (nested lists or tuples, or an array) holds only
+    real numbers: a bool or a string is not one, as in the published schema."""
+    if isinstance(value, np.ndarray):
+        return value.dtype.kind in "fiu"
+    if isinstance(value, (list, tuple)):
+        return all(_numbers_only(item) for item in value)
+    return isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool)
+
+
 def _parameters(value: Any, shape: tuple[int, ...], what: str) -> tuple[Any, ...]:
     """Finite float parameters of exactly ``shape``, as (nested) tuples."""
+    if not _numbers_only(value):  # np.asarray would read True as 1.0 and "0.5" as 0.5 (FIX-192)
+        raise CalibrationError(f"{what} must be finite numbers of shape {shape}; a bool or a string is not a number")
     with _malformed(what):
         array = np.asarray(value, dtype=np.float64)
     if array.shape != shape or not np.isfinite(array).all():
@@ -1450,6 +1467,17 @@ def _fit_scaling(
         return ScalingFit("failed", None, reason, _frozen(config, "fit config"), split)
 
     n_samples, n_classes = z.shape
+    missing = np.flatnonzero(np.bincount(y, minlength=n_classes) == 0)
+    if missing.size:
+        # Such a class's parameters would be fitted from no data: the NLL only lowers its probability (FIX-180).
+        names = ", ".join(repr(resolved[index]) for index in missing[:10])
+        if missing.size > 10:
+            names += f", … and {missing.size - 10} more"
+        return failed(
+            f"the calibration split has no row of class(es) {names}, so {kind} scaling would fit their parameters "
+            "from no data and push their probability toward 0; add calibration rows of every class, or fit one "
+            "temperature with fit_temperature"
+        )
     unpenalized = _scaling_objective(z, y, kind, 0.0)
     start = _identity_parameters(kind, n_classes)
     nll_before = unpenalized(start)[0]
@@ -1513,9 +1541,11 @@ def fit_vector_scaling(
     float64 with L-BFGS from the identity map, until the largest gradient
     entry is at most ``gradient_tolerance``. Inputs, labels, split ids and
     refusals follow :func:`fit_temperature`. Returns a failed
-    :class:`ScalingFit` when the fit does not converge, or when ``l2 == 0``
-    and the fitted map classifies every calibration row correctly (a
-    separable split has no finite optimum).
+    :class:`ScalingFit` when a class has no calibration row (at any ``l2``:
+    its parameters would be fitted from no data, which only lowers its
+    probability; the reason names the classes), when the fit does not
+    converge, or when ``l2 == 0`` and the fitted map classifies every
+    calibration row correctly (a separable split has no finite optimum).
     """
     return _fit_scaling(
         "vector",

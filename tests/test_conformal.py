@@ -141,6 +141,8 @@ def test_the_artifact_round_trips_and_its_id_is_its_digest(tmp_path):
         ({"alpha": 1.0}, ConformalError, "alpha"),
         ({"score": "raps"}, ConformalError, "score must be one of"),
         ({"seed": -1}, ConformalError, "seed"),
+        ({"seed": 2**64}, ConformalError, r"seed must be below 2\*\*64, got 18446744073709551616"),
+        ({"seed": -(2**64)}, ConformalError, "requires seed >= 0"),
         ({"input_field": "calibrated_probabilities"}, ConformalMismatchError, "calibrator_id"),
     ],
 )
@@ -148,6 +150,16 @@ def test_fit_refusals(kwargs, error, match):
     p, y = _pool(50, seed=8)
     with pytest.raises(error, match=match):
         _fit(p, y, **kwargs)
+
+
+@pytest.mark.parametrize("score", ["lac", "aps"])
+def test_the_largest_seed_fits_and_round_trips(score):
+    """FIX-191: the seed range is [0, 2**64), the range SplitMix64 reads; fitting and loading agree on it."""
+    p, y = _pool(50, seed=8)
+    sets = _fit(p, y, score=score, seed=2**64 - 1)
+    assert sets.seed == 2**64 - 1 and ConformalSets.from_json(sets.to_json()) == sets
+    with pytest.raises(ConformalError, match=r"seed must be below 2\*\*64"):
+        ConformalSets.from_state({**sets.state(), "seed": 2**64})
 
 
 def test_fit_refuses_the_split_a_calibrator_was_fitted_on():

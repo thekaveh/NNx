@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import dataclasses
+import errno
 import json
+import os
 import re
+import stat
 import sys
 from pathlib import Path
 from typing import Optional
@@ -230,3 +233,102 @@ def test_write_hf_llama_exports_an_activation_checkpointed_net_unchanged(tmp_pat
     b = write_hf_llama(checkpointed, _tokenizer(tmp_path), tmp_path / "checkpointed")
     for name in ("config.json", "model.safetensors"):
         assert (Path(a) / name).read_bytes() == (Path(b) / name).read_bytes()
+
+
+# --- FIX-183: the export's files are flushed, keep an existing file's mode, and a failure keeps the previous export
+
+
+_EXPORTED = ("config.json", "generation_config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json")
+
+
+def _contents(directory: Path) -> dict[str, bytes]:
+    return {name: (directory / name).read_bytes() for name in _EXPORTED}
+
+
+def _modes(directory: Path) -> dict[str, int]:
+    return {name: stat.S_IMODE((directory / name).stat().st_mode) for name in _EXPORTED}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_a_fresh_export_gives_every_file_the_mode_a_plain_write_gives(tmp_path):
+    tokenizer = _tokenizer(tmp_path)
+    old = os.umask(0o022)
+    try:
+        out = Path(write_hf_llama(_net(), tokenizer, tmp_path / "llama"))
+    finally:
+        os.umask(old)
+    assert _modes(out) == dict.fromkeys(_EXPORTED, 0o644)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_a_re_export_keeps_the_mode_of_the_files_it_replaces(tmp_path):
+    tokenizer = _tokenizer(tmp_path)
+    old = os.umask(0o022)  # a fresh file gives 0644, so a kept 0600 is visible
+    try:
+        out = Path(write_hf_llama(_net(), tokenizer, tmp_path / "llama"))
+        for name in _EXPORTED:
+            os.chmod(out / name, 0o600)
+        write_hf_llama(_net(), tokenizer, out)
+    finally:
+        os.umask(old)
+    assert _modes(out) == dict.fromkeys(_EXPORTED, 0o600)
+
+
+def test_every_file_is_flushed_before_it_is_renamed_and_the_directory_after(tmp_path, monkeypatch):
+    import nnx._atomic_io as atomic_io
+
+    tokenizer = _tokenizer(tmp_path)
+    target = tmp_path / "llama"
+    events: list[tuple[str, str, bool]] = []
+    real_fsync_file, real_fsync_directory = atomic_io.fsync_file, atomic_io.fsync_directory
+
+    def fsync_file(path):
+        events.append(("file", os.path.basename(path), (target / os.path.basename(path)).exists()))
+        real_fsync_file(path)
+
+    def fsync_directory(path):
+        events.append(("directory", path, True))
+        real_fsync_directory(path)
+
+    monkeypatch.setattr(atomic_io, "fsync_file", fsync_file)
+    monkeypatch.setattr(atomic_io, "fsync_directory", fsync_directory)
+    write_hf_llama(_net(), tokenizer, target)
+    assert sorted(name for kind, name, _ in events if kind == "file") == list(_EXPORTED)
+    assert not any(renamed for kind, _, renamed in events if kind == "file")  # each flush precedes its rename
+    assert events[-1] == ("directory", str(target.resolve()), True)
+
+
+def test_a_failed_weights_write_leaves_the_previous_export_intact(tmp_path, monkeypatch):
+    import safetensors.torch
+
+    tokenizer = _tokenizer(tmp_path)
+    out = Path(write_hf_llama(_net(), tokenizer, tmp_path / "llama"))
+    previous = _contents(out)
+
+    def interrupted_save(tensors, path, metadata=None):
+        with open(path, "wb") as handle:  # a partial write, then the failure
+            handle.write(b"truncated")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(safetensors.torch, "save_file", interrupted_save)
+    with pytest.raises(OSError, match="disk full"):
+        write_hf_llama(_net(rope_base=500.0), tokenizer, out)
+    assert _contents(out) == previous
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["llama", "tokenizer.json"]
+
+
+def test_a_failed_flush_replaces_no_file(tmp_path, monkeypatch):
+    import nnx._atomic_io as atomic_io
+
+    tokenizer = _tokenizer(tmp_path)
+    out = Path(write_hf_llama(_net(), tokenizer, tmp_path / "llama"))
+    previous = _contents(out)
+
+    def failing_flush(fd):
+        raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr(atomic_io, "full_fsync", failing_flush)
+    with pytest.raises(OSError, match="I/O error"):
+        write_hf_llama(_net(rope_base=500.0), tokenizer, out)
+    assert _contents(out) == previous
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["llama", "tokenizer.json"]

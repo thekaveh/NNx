@@ -25,7 +25,7 @@ The diagram has eight layers, top-to-bottom:
 
     Note: the shared `finalize_step` helper lives under the **Specialization subpackages** layer (Layer 4, in `nnx._step_helpers`). Only paradigm, diffusion and embeddings step-fn factories invoke it — not the supervised loop, which has its own inline NaN+clip path.
 
-6. **Callback bus** (orange) — `on_train_begin / on_epoch_begin / on_epoch_end / on_train_end`, plus `on_optimizer_update` once per committed update (§5).
+6. **Callback bus** (orange) — `on_train_begin / on_epoch_begin / on_batch_end / on_epoch_end / on_train_end`, plus `on_optimizer_update` once per committed update (§5).
 7. **Callback listeners** (orange) — `EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoardCallback`, `WandbCallback`, `EMACallback`, `Logger`, `CSVLogger`, `MLflowLogger`.
 8. **Persistence** (violet) — `NNRun` writes `run.yaml + idps.csv + metadata.yaml` and `NNCheckpoint` writes `*.pt + *.opt.pt` into `runs/<id>/`.
 
@@ -493,16 +493,19 @@ than PyTorch's storage-remapping callback contract.
 
 **File permissions.** A file NNx saves to a path you name gets the mode a
 plain `open(path, "w")` gives under the current umask: Hub files
-(`config.json`, `nnx_hub_manifest.json`, `tokenizer.json`), ONNX, GGUF and
-state-dict exports, PEFT adapter files, `FeedFwdNN.to_file` and
+(`config.json`, `model.safetensors`, `nnx_hub_manifest.json`,
+`tokenizer.json`), ONNX, GGUF and
+state-dict exports, `write_hf_llama` checkpoints, PEFT adapter files, `FeedFwdNN.to_file` and
 `TransformerNN.to_file` weights, the Ollama `Modelfile`, run bundles, calibration,
 abstention, comparison and benchmark artifacts, benchmark and teacher
 records, split manifests, standardizers, export-conformance reports and
 `export_history_csv` output. Files inside `runs/<id>/` (`run.yaml`,
 `metadata.yaml`, `idps.csv`, the history journal, provenance, checkpoints,
 `runs/best`) and `NNCheckpoint.to_file` output are created 0600, readable by
-your user only. Saving over an existing export keeps that file's mode; a run
-file is always rewritten 0600.
+your user only. Saving over an existing export keeps that file's mode, except
+for a run bundle: each export writes a new generation directory and a new
+`bundle.json`, which get the umask's mode again, so keep a bundle private
+through the permissions of its directory. A run file is always rewritten 0600.
 
 ### 4.3. Config vs environment
 
@@ -697,7 +700,7 @@ The component is optional: resuming from a checkpoint without it keeps the fresh
 
 `EMACallback(decay=0.999, *, every=1, eval_with_ema=True)` (`nnx.ema`) keeps an exponential moving average of `model.net`'s parameters: after every `every`-th committed optimizer update, `ema ← decay · ema + (1 − decay) · online`. With `eval_with_ema=True` it copies the average into `model.net` when training ends, so `evaluate`, `predict`, export and the final LAST checkpoint use it; validation during training, BEST and the LAST files written during training use the online weights. The average (and, in the final LAST, the online weights) is component `ema.weights` (§14.1): a stateful resume continues the average from the online weights, and a resume with another `decay` or `every` is refused. A run with several optimizers is refused. `EMATeacher(source, *, schedule=MomentumSchedule.cosine(0.996, 1.0), total_updates=K)` is the same average as a frozen, eval-mode teacher module for self-distillation objectives; `teacher.check(model.net, optimizers)` refuses a teacher inside or sharing the net, owned by an optimizer, or out of step with the net's parameter names, shapes, devices and dtypes.
 
-**Loggers.** `Logger` (a `Callback`) is the base of NNx's experiment loggers: `TensorBoardCallback`, `WandbCallback` and `CSVLogger(path)` (`nnx.loggers`). A logger implements `log_metrics(step, values)` and, if its backend stores them, `log_hparams(run_id, hparams, tags)` and `finalize(status)`. NNx calls `log_hparams` at `on_train_begin` with the run's flattened `NNRun.state()` (dotted keys) and the tags `nnx.run_id`, plus `nnx.provenance_fingerprint` and `nnx.attempt_id` when the fit records a provenance manifest; `log_metrics` at every `on_epoch_end` with the epoch index and the `train/…`, `val/…`, summary and `lr` scalars; and `finalize` at `on_train_end` with `"completed"`, `"failed"` or `"cancelled"`. `CSVLogger` writes one `step,name,value` row per scalar and runs on the writer rank under DDP. `MLflowLogger(experiment, run_name=None, tracking_uri=None)` (`mlflow` extra) creates one MLflow run per fit: the flattened `NNRun.state()` as params, the epoch scalars as metrics at `step=epoch_idx`, the NNx tags, and `FINISHED` / `FAILED` / `KILLED` at the end. MLflow 3 refuses a `file:` tracking URI unless `MLFLOW_ALLOW_FILE_STORE=true` is set; a tracking server (`http://…`) needs nothing.
+**Loggers.** `Logger` (a `Callback`) is the base of NNx's experiment loggers: `TensorBoardCallback`, `WandbCallback` and `CSVLogger(path)` (`nnx.loggers`). A logger implements `log_metrics(step, values)` and, if its backend stores them, `log_hparams(run_id, hparams, tags)` and `finalize(status)`. NNx calls `log_hparams` at `on_train_begin` with the run's flattened `NNRun.state()` (dotted keys) and the tags `nnx.run_id`, plus `nnx.provenance_fingerprint` and `nnx.attempt_id` when the fit records a provenance manifest; `log_metrics` at every `on_epoch_end` with the epoch index and the `train/…`, `val/…`, summary and `lr` scalars; and `finalize` at `on_train_end` with `"completed"`, `"failed"` or `"cancelled"`. `CSVLogger` writes one `step,name,value` row per scalar and runs on the writer rank under DDP. `MLflowLogger(experiment, run_name=None, tracking_uri=None)` (`mlflow` extra) creates one MLflow run per fit: the flattened `NNRun.state()` as params, the epoch scalars as metrics at `step=epoch_idx`, the NNx tags, and `FINISHED` / `FAILED` / `KILLED` at the end. A param key or metric name MLflow refuses is logged under a new name, with a `UserWarning`: each character other than a letter, digit, `_`, `-`, `.`, space or `/` becomes `_` (`trainer.optims.main(1).max_lr` is logged as `trainer.optims.main_1_.max_lr`), and the `MLflowLogger` docstring gives the whole rule. When logging the params raises at `on_train_begin`, the run ends `FAILED`. MLflow 3 refuses a `file:` tracking URI unless `MLFLOW_ALLOW_FILE_STORE=true` is set; a tracking server (`http://…`) needs nothing.
 
 ## 6. Custom training paradigms
 
@@ -754,9 +757,11 @@ training right after that batch. Set in `on_epoch_end`, it stops at that epoch
 boundary.
 
 `Trainer.train` calls update listeners after each committed update too (each
-`ctx.report_update(name)`, or each optimizer's event in an objective run), and
-refuses `ctx.stop_at_update`: it has no update-boundary stop. Set
-`ctx.should_stop` in `on_epoch_end` there.
+`ctx.report_update(name)`, or each optimizer's event in an objective run). It
+increments `committed_updates` before each call, so the count includes every
+optimizer's updates, and it starts at 0 in each `Trainer.train` call, a resumed
+one included. `Trainer.train` refuses `ctx.stop_at_update`: it has no
+update-boundary stop. Set `ctx.should_stop` in `on_epoch_end` there.
 
 On an epoch's last batch, the epoch completes and commits as usual. Inside an
 epoch, the epoch in progress is **discarded, never committed**. LAST, its
@@ -1293,7 +1298,7 @@ where an uninterrupted run would be:
 
 **Objectives that draw their own random numbers.** Subclass `StochasticObjective` for an objective that draws noise, timesteps, collocation points or random projections. It owns a CPU `torch.Generator`, `self.generator`, seeded from `seed=` or, when `seed` is `None`, from one draw of the global RNG at first use. Each run restarts the stream, and a stateful resume restores it. A subclass sets the class attribute `component_id` (its checkpoint component name) and defines `spec() -> dict`, the settings a resume must match; `spec_label` and `resume_hint` word the refusal. Draw on the generator, then move the result to the model's device with `.to(ctx.device)`. `DiffusionObjective` is one.
 
-**Batch-coupled objectives.** The window rule above gives the full-batch update only when the loss is a sum of per-sample terms. A loss that scores each sample against the other samples of its microbatch is not: in-batch negatives (SigLIP), a batch statistic (SIGReg) or a minibatch coupling (OT flow matching) give a different gradient on two half-batches than on the whole batch. Such an objective sets `batch_coupled = True`, as a class attribute or on the instance when one of its options couples the batch, and `NNModel.train` and `Trainer.train` refuse an `accumulate_grad_batches` other than 1 for it, before any run is reserved. Raise the batch size instead. An objective's `check_accumulation(accumulate_grad_batches)` hook runs first and may refuse with its own message, as `RankingObjective`'s does. The supervised, distillation, diffusion, JEPA, causal-LM and link objectives are per-sample.
+**Batch-coupled objectives.** The window rule above gives the full-batch update only when the loss is a sum of per-sample terms. A loss that scores each sample against the other samples of its microbatch is not: in-batch negatives (SigLIP), a batch statistic (SIGReg, GRPO's `scale_rewards="batch"`) or a minibatch coupling (OT flow matching) give a different gradient on two half-batches than on the whole batch. Such an objective sets `batch_coupled = True`, as a class attribute or on the instance when one of its options couples the batch, and `NNModel.train` and `Trainer.train` refuse an `accumulate_grad_batches` other than 1 for it, before any run is reserved. Raise the batch size instead. An objective's `check_accumulation(accumulate_grad_batches)` hook runs first and may refuse with its own message, as `RankingObjective`'s does. The supervised, distillation, diffusion, JEPA, causal-LM and link objectives are per-sample.
 
 Pass an objective itself, not a wrapper. A `lambda` or `functools.partial`
 around it hides its `check_run`, `after_update` and component state from the
@@ -1838,11 +1843,11 @@ A layer merely named `lora_A_projection` or `scaling_projection` therefore never
 
 The allowlist is built from the *destination*, and the loaded count reports only accepted adapter tensors. A wrong-shaped owned key still raises the native size-mismatch error. An adapter file is the trainable delta only, not a resumable model checkpoint. DoRA's `magnitude`, for instance, still needs the full `state_dict()`.
 
-**Merge, unmerge and disable.** `merge_lora(module)` adds each LoRA layer's `scaling · B @ A` into its base weight, so the layer runs as one `Linear`; it returns the number of layers it merged and skips layers already merged. `unmerge_lora(module)` subtracts the same product. Merge for inference; train, save and load only unmerged layers. A merged layer refuses `state_dict()` and `load_state_dict()`, so `save_lora_weights`, `load_lora_weights` and checkpointing raise until you unmerge. `merge_lora` refuses, before changing anything, a `DoRALinear` (its magnitude cannot be unmerged), a layer inside `disable_adapters`, and a base weight it cannot rewrite in place: a tied weight (`TransformerNN`'s output head shares `tok_embed.weight`, so select `"blocks.*"`, not `"*"`), a parametrized or pruned weight, or a quantized one.
+**Merge, unmerge and disable.** `merge_lora(module)` adds each LoRA layer's `scaling · B @ A` into its base weight, so the layer runs as one `Linear`; it returns the number of layers it merged and skips layers already merged. `unmerge_lora(module)` subtracts the same product. Merge for inference; train, save and load only unmerged layers. A merged layer refuses `state_dict()` and `load_state_dict()`, so `save_lora_weights`, `load_lora_weights` and checkpointing raise until you unmerge. `merge_lora` refuses, before changing anything, a `DoRALinear` (its magnitude cannot be unmerged), a layer inside `disable_adapters`, and a base weight it cannot rewrite in place: a tied weight (`TransformerNN`'s output head shares `tok_embed.weight`, so select `"blocks.*"`, not `"*"`), a parametrized or pruned weight, or a quantized one. `NNModel.to_onnx` (under both exporters) and `NNModel.to_pt2` export a merged net: the graph holds each merged weight and bias, and no `lora_A` / `lora_B`.
 
-`with disable_adapters(module):` runs every LoRA and DoRA layer as its base layer, so the block computes the model as it was before the adapters were applied. Use it for a reference model in preference or RL training without keeping a second copy. Blocks nest, and every layer's flag comes back on exit, also after an exception.
+`with disable_adapters(module):` runs every LoRA and DoRA layer as its base layer, so the block computes the model as it was before the adapters were applied. A layer wrapped with `init="pissa"` adds back the principal part that PiSSA moved out of its base weight, from the initial factors it keeps in the buffers `pissa_A` and `pissa_B`, so it too computes its output from before `apply_lora_to`, up to float rounding. No weight changes, so a graph built before the block still backpropagates. Use it for a reference model in preference or RL training without keeping a second copy. Blocks nest, and every layer's flag comes back on exit, also after an exception.
 
-**Scaling, initialisation and what trains.** `apply_lora_to(..., use_rslora=True)` scales the residual by `α/√r` (rsLoRA, Kalajdzievski 2023) instead of `α/r`, so large ranks do not learn more slowly. `init="pissa"` (Meng et al. 2024) sets `lora_A` and `lora_B` from the base weight's top-`r` singular directions and leaves the rest in the base, so the output is unchanged up to rounding and training starts on the principal subspace; it refuses tied, parametrized, pruned, quantized and meta-device weights and `r` larger than the layer. A PiSSA layer's base weight changed, so `save_lora_weights` refuses it: save the full `state_dict()`. By default only each wrapped layer's base is frozen, so norms, embeddings and unwrapped layers keep training. `freeze_others=True` freezes everything except `lora_A`, `lora_B` and DoRA's `magnitude`, as Hugging Face PEFT does.
+**Scaling, initialisation and what trains.** `apply_lora_to(..., use_rslora=True)` scales the residual by `α/√r` (rsLoRA, Kalajdzievski 2023) instead of `α/r`, so large ranks do not learn more slowly. `init="pissa"` (Meng et al. 2024) sets `lora_A` and `lora_B` from the base weight's top-`r` singular directions and leaves the rest in the base, so the output is unchanged up to rounding and training starts on the principal subspace; it refuses tied, parametrized, pruned, quantized and meta-device weights and `r` larger than the layer. A PiSSA layer's base weight changed, so `save_lora_weights` refuses it: save the full `state_dict()`. `state_dict()` leaves out the buffers `pissa_A` and `pissa_B`, so to reload, wrap the same pretrained weights with `init="pissa"` again, then load the saved `state_dict()`. By default only each wrapped layer's base is frozen, so norms, embeddings and unwrapped layers keep training. `freeze_others=True` freezes everything except `lora_A`, `lora_B` and DoRA's `magnitude`, as Hugging Face PEFT does.
 
 After wrapping, parameter names gain a `.base.` segment: `layers.0.weight` becomes `layers.0.base.weight`. Code that did `model.net.layers[0].weight` should switch to `model.net.layers[0].base.weight` or use `model.net.layers[0].base` for the wrapped Linear.
 
@@ -2214,7 +2219,9 @@ reference = freeze_reference(copy.deepcopy(policy), policy=policy)
 policy.train(params=..., components=[FrozenModel(reference)])
 ```
 
-An object that is not a component itself, such as an objective, lists the components it owns in a `__nnx_components__` tuple (`nnx.components.NESTED_COMPONENTS`). `train` registers them right after the object.
+One `FrozenModel`, or one objective that owns one, can serve several runs with the reference changed between them: iterative DPO sets the reference to the trained policy before each new round. Each run records the weights it trained against, because the cached digest is recomputed as soon as a tensor of the reference is written in place or replaced. Do not change the reference during a run. Change it with `load_state_dict` or an in-place operation, not through `.data`, which the cache does not see.
+
+An object that is not a component itself, such as an objective, lists the components it owns in a `__nnx_components__` tuple (`nnx.components.NESTED_COMPONENTS`). `train` registers them right after the object. `dpo_objective` (every loss type but the reference-free `simpo` and `orpo`), `kto_objective` and `grpo_objective` (with a `ref_model`) register their reference this way, as the components `dpo.reference`, `kto.reference` and `grpo.reference`; `onpolicy_distill_objective` registers its teacher as `onpolicy_distill.teacher`.
 
 Sidecars written before component state existed still load. The model, optimizer, scheduler, scaler, epoch and RNG resume as before, and every component starts fresh with a warning.
 
@@ -2660,7 +2667,11 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
   `fit_temperature`. Both return a `ScalingFit`; `require()` gives a
   `ScalingCalibrator`. `l2=` penalizes `|W - I|^2 + |b|^2`. With `l2=0`, a
   split the fitted map classifies perfectly has no finite optimum and the
-  fit fails. Matrix scaling overfits small splits: pass `l2 > 0` there.
+  fit fails. A class with no row in the calibration split fails the fit at
+  any `l2`, and the reason names it: its parameters would be fitted from no
+  data, which only pushes its probability toward 0. Add rows of every
+  class, or fit a temperature. Matrix scaling overfits small splits: pass
+  `l2 > 0` there.
   Unlike a temperature, both maps can change the argmax: `transform` sets
   `calibrated_decoded` (and `temperature=None`), and `nnx.abstention`
   reads the calibrated argmax for the `"calibrated_probabilities"` view. A
@@ -2707,7 +2718,9 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
     - `adaptive_ece(probabilities, targets, n_bins=15)`: the ECE over
       equal-mass bins. Rows are sorted by confidence and split into
       `n_bins` groups whose sizes differ by at most one, so no bin is
-      nearly empty when confidences cluster near 1.
+      nearly empty when confidences cluster near 1. Rows of equal confidence
+      always share a bin: a cut inside a run of ties moves to the end of the
+      run, so the value does not depend on row order.
 - **Reports.** `calibrator.report(logits, targets, split_id="test", ...)`
   puts held-out NLL, Brier, ECE and bins before and after calibration side by
   side. `outcome` is `"improved"` only when neither NLL nor Brier got worse
@@ -3222,10 +3235,12 @@ export_bundle(run_id, dir) ──► inspect_bundle(dir) ──► validate_bund
   or a `ModelCheckpoint` stem such as `"snap_e3"`. A checkpoint written by
   `train()` gives a `"resume"` bundle. A weights-only one (a
   `ModelCheckpoint` snapshot) gives an `"inference"` bundle.
-- **Calibrators** ship alongside. They must calibrate a categorical model
-  with their class count and the task's labels. A fingerprint `model_id`
+- **Calibrators** ship alongside. They must calibrate a categorical model with
+  their class count and the task's labels. A fingerprint `model_id`
   (`model_fingerprint`) must be the bundled weights'. Every validation checks
-  this again.
+  this again. Bundle format v1 carries `TemperatureCalibrator`s only: save a
+  scaling calibrator (§18) or conformal sets (§30) as its own file, which
+  `schemas/` also describes (§31).
 - **Format v1.** Tensors are stored in the safetensors format, which NNx
   writes and reads itself. It needs no optional dependency, and any
   safetensors reader opens the payloads. Everything else is strict JSON with
@@ -4063,7 +4078,7 @@ new probabilities ──► sets.predict(..., labels=..., model_id=...) ──�
   of the labels ranked above it plus a uniform share of its own (Romano,
   Sesia & Candès 2020): sets grow on hard rows and shrink on easy ones, and
   can be empty. APS draws its uniform number from `(seed, sample id)`, so a
-  row gets the same set in any batch; pass stable `sample_ids=`.
+  row gets the same set in any batch; pass stable `sample_ids=`. `seed` is an integer in `[0, 2**64)`; any other value raises `ConformalError`.
 - **The threshold.** `qhat` is the `k`-th smallest calibration score, with
   `k = ceil((n + 1)(1 - alpha))` computed exactly. The expected coverage is
   `k / (n + 1)` (`ConformalSets.expected_coverage`), between `1 - alpha`
@@ -4095,7 +4110,7 @@ new probabilities ──► sets.predict(..., labels=..., model_id=...) ──�
 
 ## 31. Artifact schemas and golden vectors
 
-Five NNx files are plain JSON that a program in any language can read. The
+Seven NNx files are plain JSON that a program in any language can read. The
 repository's `schemas/` directory holds one JSON Schema (Draft 2020-12) per
 file, and `tests/golden/` holds vectors that a reader in another language must
 reproduce.
@@ -4105,6 +4120,8 @@ reproduce.
 | `run-bundle-manifest.v1.schema.json` | `<bundle>/bundle.json` | `nnx.run-bundle`, version 1 | `export_bundle` (§22) |
 | `run-bundle-state.v1.schema.json` | `<bundle>/g-<generation>/state.json` | `nnx.run-bundle`, version 1 | `export_bundle` (§22) |
 | `calibration-temperature.v1.schema.json` | a calibrator file; `calibrator-<n>.json` in a bundle | `nnx.calibration/1`, kind `temperature` | `TemperatureCalibrator.save` (§18) |
+| `calibration-scaling.v1.schema.json` | a calibrator file | `nnx.calibration/1`, kind `vector_scaling` or `matrix_scaling` | `ScalingCalibrator.save` (§18) |
+| `conformal-sets.v1.schema.json` | a conformal sets file | `nnx.conformal/1`, kind `classification_sets` | `ConformalSets.save` (§30) |
 | `abstention-policy.v1.schema.json` | a policy file | `nnx.abstention/1`, artifact `policy` | `AbstentionPolicy.save` (§19) |
 | `decision-record.v1.schema.json` | one line of a records file | `nnx.decision-record/1` | `write_records` (§17) |
 
@@ -4114,15 +4131,28 @@ reproduce.
   `description` lists what the NNx reader checks beyond it, such as payload
   digests, split ids that must differ and a distribution that sums to 1. A
   file that passes its schema can still be refused by NNx.
-- **Ids.** A calibrator's or policy's id is `sha256:` and the SHA-256 of its
-  canonical JSON: keys sorted, separators `,` and `:`, non-ASCII characters
-  as UTF-8, and numbers as Python writes them (`100.0` keeps its `.0`, and
-  `1e-07` its two-digit exponent). The saved file is indented and escapes
-  non-ASCII characters, so hash the canonical form, never the file's bytes.
-- **Golden vectors.** Probabilities agree to `1e-12` relative and logits to
-  float32 rounding; ids, predictions, scores and decisions are exact.
+- **Ids.** A calibrator's, conformal sets' or policy's id is `sha256:` and the
+  SHA-256 of its canonical JSON: keys sorted, separators `,` and `:`, non-ASCII
+  characters as UTF-8, and numbers as Python writes them (`100.0` keeps its
+  `.0`, and `1e-07` its two-digit exponent). The saved file is indented and
+  escapes non-ASCII characters, so hash the canonical form, never the file's
+  bytes.
+- **Golden vectors.** Probabilities and conformal scores agree to `1e-12`
+  relative and logits to float32 rounding; ids, APS draws, predictions, sets,
+  abstention scores and decisions are exact.
     - `calibration-temperature.v1.json`: a calibrator, its canonical JSON and
       id, and the calibrated probabilities of three logit rows.
+    - `calibration-scaling.v1.json`: a vector and a matrix scaling
+      calibrator, their canonical JSON and ids, and the calibrated
+      probabilities and argmax of four logit rows. The last row's calibrated
+      argmax differs from its raw one.
+    - `conformal-sets.v1.json`: LAC sets on raw probabilities (seed 0) and
+      APS sets on calibrated probabilities (seed `2**64 - 1`), their ids,
+      and for six rows each row's APS uniform draw, every label's score, the
+      sets and their sizes. Two rows hold a label scored exactly `qhat` (one
+      for LAC, one for APS), and sample id `-1` wraps to `2**64 - 1`. A
+      set_size policy from `AbstentionPolicy.from_conformal` adds its id and
+      decisions.
     - `abstention-policy.v1.json`: two policies, their ids, and each row's
       prediction, score, acceptance and reason. The margin policy holds
       `0.7 - 0.2 = 0.49999999999999994`, which abstains at threshold 0.5.
@@ -4136,5 +4166,6 @@ reproduce.
   a published version never change. `tests/test_artifact_schemas.py`
   validates every writer's output, reproduces the vectors, and checks that
   each schema names the code's format constants.
-- **Not covered.** Calibration reports, coverage reports, threshold
-  selections, benchmark reports and the other NNx JSON files have no schema.
+- **Not covered.** Calibration reports, coverage reports, threshold selections,
+  benchmark reports and the other NNx JSON files have no schema. A run bundle
+  carries temperature calibrators only (§22).

@@ -1,0 +1,153 @@
+"""Check the code facts that the long-form documentation pages state.
+
+The projection checks compare README, the docs home and the PyPI page with
+each other, not with the code, so a page that lists hooks or objectives
+drifts when the code grows (FIX-202). This check reads both:
+
+- every hook of ``nnx.Callback`` (a method whose name starts with ``on_``) is
+  named in the "Callback bus" row of docs/comparison.md, the "Callbacks"
+  bullet of docs/capabilities.md, the "Callback bus" line of
+  docs/concepts.md and the "Callback Bus" label of docs/architecture.html,
+  and the comparison row states their number (``— 6 hooks``);
+- every ``*_objective`` factory in ``nnx.__all__`` is named in the
+  "Objectives" bullet of docs/capabilities.md, and that bullet names no other.
+
+``python -m scripts.docs.check_code_facts`` prints the facts the pages must
+state; ``--check`` exits non-zero, naming each passage that disagrees.
+"""
+
+from __future__ import annotations
+
+import argparse
+import inspect
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+_BRACES = re.compile(r"\{([^{}]*)\}")
+_TOKEN = re.compile(r"[\w{},]+")
+_HOOK = re.compile(r"\bon_[a-z_]+")
+_OBJECTIVE = re.compile(r"`(\w+_objective)`")
+
+
+def callback_hooks() -> list[str]:
+    """The hooks of ``nnx.Callback`` in definition order: its methods whose names start with ``on_``."""
+    from nnx import Callback
+
+    return [name for name, value in vars(Callback).items() if name.startswith("on_") and inspect.isfunction(value)]
+
+
+def objective_factories() -> list[str]:
+    """The ``*_objective`` factories ``nnx`` exports, in ``nnx.__all__`` order."""
+    import nnx
+
+    return [name for name in nnx.__all__ if name.endswith("_objective")]
+
+
+def _expand_braces(token: str) -> list[str]:
+    """``token`` with each ``{a,b}`` group expanded as a shell expands braces:
+    ``on_{train,epoch}_{begin,end}`` gives four names."""
+    match = _BRACES.search(token)
+    if match is None:
+        return [token]
+    head, tail = token[: match.start()], token[match.end() :]
+    return [name for option in match.group(1).split(",") for name in _expand_braces(head + option + tail)]
+
+
+def hooks_named(text: str) -> set[str]:
+    """The ``on_*`` names ``text`` mentions, brace groups expanded."""
+    return {hook for token in _TOKEN.findall(text) for name in _expand_braces(token) for hook in _HOOK.findall(name)}
+
+
+def _bullet(text: str, opening: str) -> str | None:
+    """The top-level list item that starts with ``opening``, up to the next
+    item or blank line; ``None`` when no line starts with it."""
+    lines = text.splitlines()
+    for start, line in enumerate(lines):
+        if line.startswith(opening):
+            end = start + 1
+            while end < len(lines) and lines[end].strip() and not lines[end].startswith("- "):
+                end += 1
+            return "\n".join(lines[start:end])
+    return None
+
+
+def _line(text: str, opening: str) -> str | None:
+    """The first line that starts with ``opening``; ``None`` when there is none."""
+    return next((line for line in text.splitlines() if line.startswith(opening)), None)
+
+
+def _label(text: str, marker: str) -> str | None:
+    """The first line that contains ``marker``; ``None`` when there is none."""
+    return next((line for line in text.splitlines() if marker in line), None)
+
+
+def _page(relative: str) -> str:
+    return (ROOT / relative).read_text(encoding="utf-8")
+
+
+def problems() -> list[str]:
+    """Every passage whose hooks or objectives disagree with the code, one message each."""
+    hooks = callback_hooks()
+    expected = set(hooks)
+    listed = ", ".join(hooks)
+    found: list[str] = []
+
+    row = _line(_page("docs/comparison.md"), "| Callback bus |")
+    if row is None:
+        found.append("docs/comparison.md has no '| Callback bus |' row")
+    else:
+        nnx_cell = row.split("|")[2]
+        if hooks_named(nnx_cell) != expected:
+            found.append(f"docs/comparison.md 'Callback bus' row names {sorted(hooks_named(nnx_cell))}, not {listed}")
+        if f"— {len(hooks)} hooks" not in nnx_cell:
+            found.append(f"docs/comparison.md 'Callback bus' row does not state '— {len(hooks)} hooks'")
+
+    for relative, opening, find in (
+        ("docs/capabilities.md", "- **Callbacks.**", _bullet),
+        ("docs/concepts.md", "6. **Callback bus**", _line),
+        ("docs/architecture.html", "Callback Bus  •", _label),
+    ):
+        passage = find(_page(relative), opening)
+        if passage is None:
+            found.append(f"{relative} has no passage with {opening!r}")
+        elif hooks_named(passage) != expected:
+            found.append(f"{relative} {opening!r} names {sorted(hooks_named(passage))}, not {listed}")
+
+    factories = objective_factories()
+    bullet = _bullet(_page("docs/capabilities.md"), "- **Objectives.**")
+    if bullet is None:
+        found.append("docs/capabilities.md has no passage starting '- **Objectives.**'")
+    elif set(_OBJECTIVE.findall(bullet)) != set(factories):
+        found.append(
+            f"docs/capabilities.md '- **Objectives.**' names {sorted(set(_OBJECTIVE.findall(bullet)))}, "
+            f"not nnx.__all__'s {', '.join(factories)}"
+        )
+    return found
+
+
+def check() -> None:
+    """Exit non-zero when a page disagrees with the code."""
+    found = problems()
+    if found:
+        raise SystemExit(
+            "documentation states stale code facts; run python -m scripts.docs.check_code_facts to print them:\n- "
+            + "\n- ".join(found)
+        )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    if args.check:
+        check()
+        return
+    hooks = callback_hooks()
+    factories = objective_factories()
+    print(f"nnx.Callback hooks ({len(hooks)}): {', '.join(hooks)}")
+    print(f"objective factories in nnx.__all__ ({len(factories)}): {', '.join(factories)}")
+
+
+if __name__ == "__main__":
+    main()

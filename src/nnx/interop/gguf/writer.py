@@ -11,6 +11,7 @@ Quantization scope:
 * **F32 / F16 / BF16** — handled directly here via ``GGUFWriter``.
   The numpy array's dtype determines the on-disk storage; GGUFWriter
   records the matching ``GGMLQuantizationType`` in the tensor header.
+  Norms and other 1-D tensors are F32 in every mode (#1223).
 * **Q8_0 / Q4_0** — quantized here with ``gguf.quants.quantize``
   (pure Python), following llama.cpp's per-tensor rules.
 * **K-quants and the rest** (Q4_K_M, Q5_K_M, Q6_K, IQ4_XS, ...) require
@@ -173,10 +174,12 @@ def write_gguf(
             ``[PAD<id>]`` entries. llama.cpp's text tokenization of NNx's
             whitespace BPE vocabulary is not NNx's: feed token ids.
         quantization: One of ``"F32"``, ``"F16"``, ``"BF16"``, ``"Q8_0"``,
-            ``"Q4_0"``. Under Q8_0 / Q4_0, norms stay F32; a matrix whose
-            rows are not a multiple of 32 values is written as F16 and named
-            in a ``UserWarning``; a Q4_0 file writes its head
-            (``output.weight``, or the tied ``token_embd.weight``) as Q8_0.
+            ``"Q4_0"``. Norms and other 1-D tensors are written as F32 in
+            every mode, as llama.cpp's converter writes them. Under Q8_0 /
+            Q4_0, a matrix whose rows are not a multiple of 32 values is
+            written as F16 and named in a ``UserWarning``, and a Q4_0 file
+            writes its head (``output.weight``, or the tied
+            ``token_embd.weight``) as Q8_0.
             Other llama.cpp quantizations require the C++
             ``llama-quantize`` binary — see the ``ImportError`` message for
             the shell-out recipe.
@@ -189,11 +192,17 @@ def write_gguf(
     Raises:
         ValueError: an architecture outside SUPPORTED_ARCHITECTURES, or (for ``"llama"``) a tokenizer with more
             tokens than ``vocab_size``. Raised before anything is written.
+        ValueError: when the blocks' feed-forward widths differ (a hand-resized ``ffn``): GGUF stores one
+            ``feed_forward_length`` for every block. Raised before anything is written.
         ImportError: when ``gguf`` is not installed, or when a
             quantization is requested that requires ``llama-quantize``.
         ValueError: when an unknown quantization label is passed.
         TypeError: when the network was built with an NNTransformerParams option GGUF cannot express
-            (``causal=False``, ``qk_norm=True``).
+            (``causal=False``, ``qk_norm=True``, ``attn_gate="elementwise"`` or ``"headwise"``,
+            ``norm="dyt"``).
+        TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`, from
+            ``keep_mask=True`` or :func:`nnx.prune.keep_masks`). Call :func:`nnx.prune.bake_masks`
+            on the ``NNModel`` first.
         TypeError: when the network carries a PEFT adapter (LoRA / DoRA /
             IA3 / prefix tuning), or a projection (``w_qkv`` / ``w_o`` /
             ``w1``–``w3`` / ``lm_head``) is not a plain ``nn.Linear`` (a
@@ -256,7 +265,19 @@ def write_gguf(
     # The SwiGLU hidden width, read from the network whose tensors are
     # written (``SwiGLU`` builds it as ``int(2 * ffn_mult * d_model / 3)``),
     # so a reader rebuilding shapes from the metadata gets the stored ones.
-    feed_forward_length = cast(nn.Linear, transformer_nn.get_submodule("blocks.0.ffn.w1")).out_features
+    # The metadata holds one width, so blocks that differ are refused (FIX-196).
+    blocks_by_width: dict[int, list[str]] = {}
+    for i in range(len(transformer_nn.blocks)):
+        width = cast(nn.Linear, transformer_nn.get_submodule(f"blocks.{i}.ffn.w1")).out_features
+        blocks_by_width.setdefault(width, []).append(f"blocks.{i}")
+    if len(blocks_by_width) > 1:
+        found = "; ".join(f"{width} in {', '.join(blocks)}" for width, blocks in blocks_by_width.items())
+        raise ValueError(
+            f"write_gguf: the blocks' feed-forward widths differ ({found}). GGUF stores one feed_forward_length "
+            "for every block, so the file would contradict its tensors; export a network whose blocks share one "
+            "width. Nothing was written."
+        )
+    (feed_forward_length,) = blocks_by_width
     vocab = _tokenizer_vocab(tokenizer)
     if architecture == "llama":
         vocab = _padded_vocab(vocab, params.vocab_size)
@@ -319,6 +340,9 @@ def write_gguf(
             else:
                 target_dtype = _QUANTIZATIONS[quantization][0]
                 for name, arr in tensors.items():
+                    if _keeps_f32(name, arr):
+                        writer.add_tensor(name, arr)  # already F32: the map returns float32 arrays
+                        continue
                     # The map returns numpy arrays already in F32. Cast via torch
                     # so we get a single code path for F16 / BF16 / F32 (numpy
                     # doesn't have a native bfloat16 dtype; torch + ml_dtypes is
@@ -351,9 +375,16 @@ def write_gguf(
     return out_path
 
 
+def _keeps_f32(name: str, arr: np.ndarray) -> bool:
+    """Whether a tensor is written as F32 whatever the requested type: norms and other vectors, as
+    llama.cpp's converter writes them. llama.cpp's CPU ``mul`` has no F32 x F16 or F32 x BF16 case,
+    so an F16 or BF16 norm aborts the process (#1223)."""
+    return arr.ndim <= 1 or name.endswith("_norm.weight")
+
+
 def _block_tensor_type(name: str, arr: np.ndarray, quantization: str, tie_embeddings: bool) -> str:
     """The type one tensor is written with under a block quantization (follows llama.cpp's rules)."""
-    if arr.ndim <= 1 or name.endswith("_norm.weight"):
+    if _keeps_f32(name, arr):
         return "F32"  # norms and other vectors stay F32, as llama.cpp's converter keeps them
     if arr.shape[-1] % _BLOCK_SIZE:
         return "F16"  # a row that is not whole blocks: llama.cpp's converter and llama-quantize fall back to F16

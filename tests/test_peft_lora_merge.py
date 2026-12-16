@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import warnings
+
+import numpy as np
 import pytest
 import torch
 from torch import nn
@@ -16,6 +19,7 @@ from nnx import (
     save_lora_weights,
     unmerge_lora,
 )
+from nnx._onnx import export_accepts_dynamo
 
 
 def _net() -> nn.Sequential:
@@ -168,3 +172,86 @@ def test_merge_of_a_module_without_lora_returns_zero():
     assert unmerge_lora(_net()) == 0
     with disable_adapters(_net()) as count:
         assert count == 0
+
+
+# --- FIX-175: a net with merged LoRA layers exports to ONNX ---
+
+
+def _merged_model() -> nnx.NNModel:
+    """A FeedFwdNN 8-16-3 with LoRA (r=2) on both Linears, nonzero adapters, merged."""
+    torch.manual_seed(0)
+    model = nnx.NNModel(
+        net_params=nnx.NNParams(
+            input_dim=8, output_dim=3, hidden_dims=[16], dropout_prob=0.0, activation=nnx.Activations.RELU
+        ),
+        params=nnx.NNModelParams(net=nnx.Nets.FEED_FWD, device=nnx.Devices.CPU, loss=nnx.Losses.CROSS_ENTROPY),
+    )
+    apply_lora_to(model.net, "*", r=2, alpha=4.0)
+    with torch.no_grad():
+        for name, p in model.net.named_parameters():
+            if name.endswith("lora_B"):
+                p.normal_(0, 0.1)
+    assert merge_lora(model.net) == 2
+    return model
+
+
+def test_a_merged_layer_reads_as_its_base_only_inside_the_export_block():
+    """FIX-175: inside `_merged_state_as_base` a merged layer's state is its base layer's (the merged weight
+    and the bias); on exit, normal or by an exception, it refuses state_dict() again. An unmerged layer is
+    not affected."""
+    from nnx.peft.lora import _merged_state_as_base
+
+    net, _ = _trained_lora()
+    merge_lora(net)
+    with _merged_state_as_base(net):
+        state = net.state_dict()
+    assert sorted(state) == [f"{i}.base.{name}" for i in (0, 2, 4) for name in ("bias", "weight")]
+    assert torch.equal(state["0.base.weight"], net[0].base.weight)
+    with _merged_state_as_base(net):
+        with _merged_state_as_base(net):
+            pass
+        assert sorted(net.state_dict()) == sorted(state)  # a nested block leaves the flags to the outer one
+    with pytest.raises(RuntimeError, match="LoRALinear 0 is merged into its base weight"):
+        net.state_dict()
+    with pytest.raises(KeyError), _merged_state_as_base(net):
+        raise KeyError("export failed")
+    with pytest.raises(RuntimeError, match="LoRALinear 0 is merged into its base weight"):
+        net.state_dict()
+    unmerge_lora(net)
+    with _merged_state_as_base(net):
+        assert "0.lora_A" in net.state_dict()
+
+
+@pytest.mark.parametrize("dynamo", [True, False], ids=["torch-export", "torchscript"])
+def test_a_merged_net_exports_to_onnx_and_matches_in_onnx_runtime(tmp_path, dynamo, skip_on_dynamo_dispatch_error):
+    """FIX-175: `to_onnx`'s unread-state check, and the TorchScript exporter itself, call state_dict(), which a
+    merged LoRALinear refuses, so the export of a merged net failed under both exporters (the torch.export one
+    after writing a correct file). It now writes the merged one-matmul graph, warns about no unread tensor,
+    and the file matches the merged net in ONNX Runtime. The layers refuse state_dict() again afterwards."""
+    onnx = pytest.importorskip("onnx")
+    ort = pytest.importorskip("onnxruntime")
+    if dynamo:
+        pytest.importorskip("onnxscript")
+        if not export_accepts_dynamo():
+            pytest.skip("dynamo=True needs torch>=2.5")
+    model = _merged_model()
+    path = tmp_path / "merged.onnx"
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=r"to_onnx\(\)", category=UserWarning)
+        try:
+            model.to_onnx(str(path), example_input=torch.randn(2, 8), dynamo=dynamo)
+        except Exception as error:
+            skip_on_dynamo_dispatch_error(error)
+            raise
+    initializers = {tensor.name for tensor in onnx.load(str(path)).graph.initializer}
+    assert {"layers.0.base.weight", "layers.1.base.weight"} <= initializers
+    assert not any("lora" in name for name in initializers)  # one matmul per layer: the merged weight only
+    X = torch.randn(5, 8, generator=torch.Generator().manual_seed(1))
+    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    (out,) = session.run(None, {session.get_inputs()[0].name: X.numpy()})
+    model.net.eval()
+    with torch.no_grad():
+        expected = model.net(X).numpy()
+    np.testing.assert_allclose(out, expected, rtol=1e-4, atol=1e-5)
+    with pytest.raises(RuntimeError, match="is merged into its base weight"):
+        model.net.state_dict()

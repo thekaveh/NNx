@@ -422,7 +422,7 @@ result.calls                                           # provider calls made
       a `list`, is the provider's to judge, as in `collect`.
 
       Any other state (images as dicts, say) is the provider's to
-      judge, as in `collect` and `decide_result`. So is an empty list or
+      judge, as in `collect` and `decide_result`. So is a tensor-like object (one with `detach` and `dtype`) that has no `len()`, whose rows NNx cannot count. So is an empty list or
       tuple, which has no row to tell its modality by (a continuation that
       re-asks the rows that match and finds none, say); it is answered with
       no results. A one-value state (one `str`, or a 0-d tensor or array, alone or as a
@@ -569,7 +569,7 @@ print(report.text())
 - **Replay format.** One `Record` per provider output, one JSON object per
   line (`nnx.decision-record/1`, strict JSON). Each record holds:
     - sample id, question digest, provider and status;
-    - the answer (`distribution`, or `p_true` plus `p_false` when the provider gave its own), or the `reason` there is none; a record holds `p_false` only then, and NNx 0.5.0 cannot read such a record;
+    - the answer (`distribution`, or `p_true` plus `p_false` when the provider gave its own), or the `reason` there is none; a record holds `p_false` only then (`read_records` refuses `"p_false": null`), and NNx 0.5.0 cannot read such a record;
     - model `revision`;
     - `prompt_identity` (by default a digest of the provider's `record()`);
     - `execution` metadata (batch, `batch_size`, `partial_batch`, seconds, attempt).

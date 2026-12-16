@@ -124,6 +124,8 @@ dev = [
     "pip-audit==2.10.1",
     "tensorboard>=2.15",   # exercises TensorBoardCallback path in tests
     "onnx>=1.15",          # exercises NNModel.to_onnx in tests
+    # The torch.export-based exporter, to_onnx's default on torch>=2.9 (FIX-174).
+    "onnxscript>=0.1",
     # Runs exported graphs against the CPU model in tests (FEAT-006).
     "onnxruntime>=1.17",
     # Validates the published artifact schemas in tests/test_artifact_schemas.py.

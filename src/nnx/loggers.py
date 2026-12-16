@@ -4,23 +4,57 @@ subclasses, :class:`CSVLogger` and :class:`MLflowLogger`. ``TensorBoardCallback`
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import os
+import posixpath
+import re
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import IO, Any, Optional, Union
 
 from ._optional import require
+from ._warnings import _warn_at_user_frame
 from .nn.callbacks import Logger
 
 __all__ = ["CSVLogger", "Logger", "MLflowLogger"]
 
 # MLflow's limits (mlflow.utils.validation): a param value holds at most
-# 6000 characters and one log_batch call at most 100 params / 1000 metrics.
+# 6000 characters, a param key or metric name at most 250, and one log_batch
+# call at most 100 params / 1000 metrics.
 _MLFLOW_PARAM_VALUE_LIMIT = 6000
+_MLFLOW_KEY_LIMIT = 250
 _MLFLOW_PARAMS_PER_BATCH = 100
 _MLFLOW_METRICS_PER_BATCH = 1000
 _MLFLOW_STATUS = {"completed": "FINISHED", "failed": "FAILED", "cancelled": "KILLED"}
+# The characters MLflow accepts in a param key or metric name on every
+# platform: letters, digits, "_", "-", ".", space and "/" (":" too, except on Windows).
+_MLFLOW_KEY = re.compile(r"[\w\-. /]+")
+_MLFLOW_REFUSED_CHARACTER = re.compile(r"[^\w\-. /]")
+
+
+def _mlflow_key(key: str) -> str:
+    """``key`` as :class:`MLflowLogger` logs it (FIX-198).
+
+    A key MLflow accepts on every platform is kept: at most 250 characters,
+    only letters, digits, ``_``, ``-``, ``.``, space and ``/``, and a relative
+    path with no empty, ``.`` or ``..`` part. Any other key is renamed: each
+    other character becomes ``_``; each ``/``-separated part that is empty
+    becomes ``_``, and a part's leading ``.`` becomes ``_``; the key is cut to
+    250 characters, and a ``/`` the cut leaves at the end becomes ``_``.
+    """
+    if (
+        len(key) <= _MLFLOW_KEY_LIMIT
+        and _MLFLOW_KEY.fullmatch(key) is not None
+        and posixpath.normpath(key) == key
+        and key != "."
+        and not key.startswith(("/", ".."))
+    ):
+        return key
+    parts = _MLFLOW_REFUSED_CHARACTER.sub("_", key).split("/")
+    renamed = "/".join(f"_{part[1:]}" if part.startswith(".") else part or "_" for part in parts)
+    renamed = renamed[:_MLFLOW_KEY_LIMIT]
+    return f"{renamed[:-1]}_" if renamed.endswith("/") else renamed
 
 
 class CSVLogger(Logger):
@@ -83,7 +117,18 @@ class MLflowLogger(Logger):
     ``nnx.run_id`` and, with a provenance manifest,
     ``nnx.provenance_fingerprint`` and ``nnx.attempt_id``. Each epoch logs
     every scalar at ``step=epoch_idx``. ``on_train_end`` ends the run as
-    ``FINISHED``, ``FAILED`` or ``KILLED`` (a ``KeyboardInterrupt``).
+    ``FINISHED``, ``FAILED`` or ``KILLED`` (a ``KeyboardInterrupt``); a
+    failure while ``on_train_begin`` logs the params ends it ``FAILED`` there.
+
+    A param key or metric name MLflow refuses (a Trainer optimizer named
+    ``main(1)``, a metric named ``top@1``) is logged under a new name: each
+    character other than a letter, digit, ``_``, ``-``, ``.``, space or ``/``
+    becomes ``_``, so ``trainer.optims.main(1).max_lr`` is logged as
+    ``trainer.optims.main_1_.max_lr``; an empty ``/``-separated part, or a
+    part's leading ``.``, becomes ``_``; a name longer than 250 characters is
+    cut to 250. A ``UserWarning`` names each renamed key once. A key MLflow
+    accepts keeps its name, and a renamed key whose new name another key
+    holds is not logged (the warning says so).
 
     Raises:
         ImportError: ``mlflow`` is not installed; the message names the
@@ -102,6 +147,31 @@ class MLflowLogger(Logger):
         self.tracking_uri = tracking_uri
         self._client: Any = None
         self.mlflow_run_id: Optional[str] = None
+        self._reported: set[tuple[str, str]] = set()  # (kind, rename) already named in a warning (FIX-198)
+
+    def _names(self, keys: Iterable[str], kind: str) -> dict[str, str]:
+        """``{key: the name MLflow stores it under}`` for ``keys`` (FIX-198).
+        A key MLflow accepts keeps its name; a renamed key whose new name is
+        already taken is left out. A ``UserWarning`` names each rename the
+        first time this logger makes it."""
+        names = {key: _mlflow_key(key) for key in keys}
+        taken = {name for key, name in names.items() if name == key}
+        kept: dict[str, str] = {}
+        renames: list[str] = []
+        for key, name in names.items():
+            if name == key:
+                kept[key] = name
+            elif name in taken:
+                renames.append(f"{key!r} -> {name!r} (not logged: another key has that name)")
+            else:
+                taken.add(name)
+                kept[key] = name
+                renames.append(f"{key!r} -> {name!r}")
+        new = [rename for rename in renames if (kind, rename) not in self._reported]
+        if new:
+            self._reported.update((kind, rename) for rename in new)
+            _warn_at_user_frame(f"MLflowLogger renamed the {kind}s MLflow refuses: {'; '.join(new)}", UserWarning)
+        return kept
 
     def log_hparams(self, run_id: str, hparams: Mapping[str, Any], tags: Mapping[str, str]) -> None:
         """Start the MLflow run with ``tags`` and log ``hparams`` as its params."""
@@ -113,9 +183,18 @@ class MLflowLogger(Logger):
         run = client.create_run(experiment_id, run_name=self.run_name, tags=dict(tags))
         self._client = client
         self.mlflow_run_id = run.info.run_id
-        params = [Param(key, str(value)[:_MLFLOW_PARAM_VALUE_LIMIT]) for key, value in hparams.items()]
-        for start in range(0, len(params), _MLFLOW_PARAMS_PER_BATCH):
-            client.log_batch(self.mlflow_run_id, params=params[start : start + _MLFLOW_PARAMS_PER_BATCH])
+        try:
+            names = self._names(hparams, "param key")
+            params = [Param(name, str(hparams[key])[:_MLFLOW_PARAM_VALUE_LIMIT]) for key, name in names.items()]
+            for start in range(0, len(params), _MLFLOW_PARAMS_PER_BATCH):
+                client.log_batch(self.mlflow_run_id, params=params[start : start + _MLFLOW_PARAMS_PER_BATCH])
+        except BaseException as error:
+            # A logger whose on_train_begin raised never gets on_train_end, so
+            # the run it created is ended here instead of staying RUNNING (FIX-198).
+            status = _MLFLOW_STATUS["cancelled" if isinstance(error, KeyboardInterrupt) else "failed"]
+            with contextlib.suppress(Exception):  # the logging error is the one to report
+                client.set_terminated(self.mlflow_run_id, status=status)
+            raise
 
     def log_metrics(self, step: int, values: Mapping[str, float]) -> None:
         """Log every scalar at ``step``."""
@@ -124,7 +203,8 @@ class MLflowLogger(Logger):
         if self.mlflow_run_id is None:
             raise RuntimeError("MLflowLogger.log_metrics called before on_train_begin started the MLflow run")
         timestamp = int(time.time() * 1000)
-        metrics = [Metric(key, float(value), timestamp, step) for key, value in values.items()]
+        names = self._names(values, "metric name")
+        metrics = [Metric(name, float(values[key]), timestamp, step) for key, name in names.items()]
         for start in range(0, len(metrics), _MLFLOW_METRICS_PER_BATCH):
             self._client.log_batch(self.mlflow_run_id, metrics=metrics[start : start + _MLFLOW_METRICS_PER_BATCH])
 

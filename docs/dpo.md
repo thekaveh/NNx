@@ -148,7 +148,7 @@ policy.train(
 )
 ```
 
-**Prompt padding (`prompt_packing`).** Prompts are right-padded to a fixed length, and the model has no attention mask. With `prompt_packing=False`, each response is therefore scored after prompt pad tokens that generation never produces. `prompt_packing=True` places each response directly after its valid prompt tokens and puts all padding at the end, where causal attention cannot change the response scores. Packing is the default. It changes results for padded prompts compared with NNx 0.5.0; `prompt_packing=False` restores the previous layout. In this mode, a prompt with no valid token is refused.
+**Prompt padding (`prompt_packing`).** Prompts are right-padded to a fixed length, and the model has no attention mask. With `prompt_packing=False`, each response is therefore scored after prompt pad tokens that generation never produces. `prompt_packing=True` places each response directly after its valid prompt tokens and puts all padding at the end, where causal attention cannot change the response scores. Packing is the default. It changes results for padded prompts compared with NNx 0.5.0; `prompt_packing=False` restores the previous layout. With packing, a prompt with no valid token is refused; `prompt_packing=False` trains on such rows.
 
 ## 4. The `beta` knob
 
@@ -337,6 +337,9 @@ two responses' token counts, `b = beta`, `e = label_smoothing`,
 | `"sigmoid_norm"` | `-log σ(b·(D_w/n_w - D_l/n_l))` | length-normalised DPO |
 | `"simpo"` | `-log σ(b·(P_w/n_w - P_l/n_l) - g)` | SimPO (no reference) |
 | `"orpo"` | `-P_w/n_w - b·log σ(O_w - O_l)` | ORPO (no reference) |
+
+`nnx.DPO_LOSS_TYPES` is the tuple of these seven names, in the table's
+order; `dpo_objective` refuses any other `loss_type` with a `ValueError`.
 
 For ORPO, `O = a - log(1 - exp(a))` is the log-odds of a response's mean
 token log-probability `a = P/n`. `rpo_alpha > 0` adds a second term,

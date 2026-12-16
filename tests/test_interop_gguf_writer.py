@@ -215,8 +215,10 @@ def test_write_gguf_round_trip_f16(tmp_path):
         # array, so compare flattened with the F16-rounded reference
         # (exact, since write_gguf casts to F16 the same way).
         observed = t.data.astype(np.float32).flatten()
-        expected_f16 = expected[t.name].astype(np.float16).astype(np.float32).flatten()
-        assert np.array_equal(observed, expected_f16), t.name
+        reference = expected[t.name]
+        if reference.ndim > 1:  # norms and other vectors are written as F32 (#1223)
+            reference = reference.astype(np.float16)
+        assert np.array_equal(observed, reference.astype(np.float32).flatten()), t.name
 
 
 def test_write_gguf_emits_architecture_metadata(tmp_path):
@@ -329,6 +331,28 @@ def test_the_feed_forward_length_is_read_from_the_network(tmp_path):
     write_gguf(net, _tiny_tokenizer(tmp_path), out_path, quantization="F32")
     field = gguf.GGUFReader(str(out_path)).get_field("nnx_transformer.feed_forward_length")
     assert field.contents() == 64
+
+
+def test_blocks_with_different_feed_forward_widths_are_refused(tmp_path):
+    """FIX-196: GGUF's feed_forward_length holds one width, so a network whose
+    blocks differ is refused before anything is written."""
+    from torch import nn
+
+    from nnx.interop.gguf import write_gguf
+
+    net = _tiny_transformer()  # 2 blocks of SwiGLU width 85
+    block = net.blocks[1]
+    block.ffn.w1 = nn.Linear(32, 64, bias=False)
+    block.ffn.w3 = nn.Linear(32, 64, bias=False)
+    block.ffn.w2 = nn.Linear(64, 32, bias=False)
+    with pytest.raises(ValueError) as caught:
+        write_gguf(net, _tiny_tokenizer(tmp_path), tmp_path / "out" / "resized.gguf", quantization="F32")
+    assert str(caught.value) == (
+        "write_gguf: the blocks' feed-forward widths differ (85 in blocks.0; 64 in blocks.1). GGUF stores one "
+        "feed_forward_length for every block, so the file would contradict its tensors; export a network whose "
+        "blocks share one width. Nothing was written."
+    )
+    assert not (tmp_path / "out").exists()
 
 
 def test_export_ollama_modelfile_emits_gguf_and_modelfile(tmp_path):
@@ -1343,23 +1367,95 @@ def test_the_default_architecture_file_is_unchanged(tmp_path):
     assert reader.get_field("nnx_transformer.vocab_size") is None
 
 
-def test_llama_cpp_python_runs_a_llama_gguf_with_the_networks_logits(tmp_path):
-    """Runs only where llama-cpp-python is installed; no NNx extra or CI lane installs it."""
-    llama_cpp = pytest.importorskip("llama_cpp")
+_LLAMA_CPP_RUN = """
+import sys
+
+import llama_cpp
+import numpy as np
+
+ids = [int(i) for i in sys.argv[2].split(",")]
+llm = llama_cpp.Llama(model_path=sys.argv[1], n_ctx=16, n_threads=1, logits_all=True, verbose=False)
+llm.eval(ids)
+np.save(sys.argv[3], np.array(llm.scores[: len(ids)], dtype=np.float32))
+"""
+
+
+# Tolerances: the largest |llama.cpp - network| measured on 2-layer test networks with
+# llama-cpp-python 0.3.38 was 1.5e-3 at F16 and 1.6e-2 at BF16. Q8_0 / Q4_0 have none:
+# llama.cpp also quantizes activations there, and the reference-graph test checks their weights.
+@pytest.mark.parametrize(
+    ("quantization", "atol"), [("F32", 1e-3), ("F16", 1e-2), ("BF16", 5e-2), ("Q8_0", None), ("Q4_0", None)]
+)
+def test_llama_cpp_python_runs_a_llama_gguf_with_the_networks_logits(tmp_path, quantization, atol):
+    """Runs only where llama-cpp-python is installed; no NNx extra or CI lane installs it.
+    Each file runs in its own process: llama.cpp aborts the interpreter on a tensor type
+    its kernels lack, as it did on F16 and BF16 norms (#1223)."""
+    pytest.importorskip("llama_cpp")
+    import subprocess
+    import sys
+
     import numpy as np
     import torch
 
     from nnx.interop.gguf import write_gguf
 
-    net = _nontrivial(_tiny_transformer())
-    path = write_gguf(net, _tiny_tokenizer(tmp_path), tmp_path / "model.gguf", architecture="llama", quantization="F32")
+    blocks = quantization in ("Q8_0", "Q4_0")
+    net = _nontrivial(_block_friendly_transformer() if blocks else _tiny_transformer())
+    path = write_gguf(
+        net, _tiny_tokenizer(tmp_path), tmp_path / "model.gguf", architecture="llama", quantization=quantization
+    )
     ids = _llama_tokens(1)
-    llm = llama_cpp.Llama(model_path=path, n_ctx=16, n_threads=1, logits_all=True, verbose=False)
-    llm.eval(ids[0].tolist())
-    got = torch.from_numpy(np.array(llm.scores[: ids.shape[1]], dtype=np.float32))
-    with torch.no_grad():
-        expected = net(ids)[0]
-    assert torch.allclose(got, expected, atol=1e-3, rtol=1e-3)
+    scores = tmp_path / "scores.npy"
+    run = subprocess.run(
+        [sys.executable, "-c", _LLAMA_CPP_RUN, str(path), ",".join(str(i) for i in ids[0].tolist()), str(scores)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert run.returncode == 0, run.stderr[-2000:]  # -6 (SIGABRT) was the F16 / BF16 norm abort
+    got = torch.from_numpy(np.load(scores))
+    assert tuple(got.shape) == (ids.shape[1], 64) and bool(torch.isfinite(got).all())
+    if atol is not None:
+        with torch.no_grad():
+            expected = net(ids)[0]
+        assert torch.allclose(got, expected, atol=atol, rtol=atol)
+
+
+@pytest.mark.parametrize("architecture", ["nnx_transformer", "llama"])
+@pytest.mark.parametrize("quantization", ["F32", "F16", "BF16", "Q8_0", "Q4_0"])
+def test_norms_and_other_vectors_are_written_as_f32_in_every_mode(tmp_path, architecture, quantization):
+    """llama.cpp's CPU backend has no F16 or BF16 case for the norm multiply, so a file with
+    F16 or BF16 norms aborts it (#1223). Every 1-D tensor is F32 and holds the network's exact
+    value; the matrices keep the requested type and general.file_type follows the mode."""
+    import gguf
+    import numpy as np
+
+    from nnx.interop.gguf import write_gguf
+    from nnx.interop.gguf.tensor_name_map import map_tensors
+
+    file_types = {
+        "F32": "ALL_F32",
+        "F16": "MOSTLY_F16",
+        "BF16": "MOSTLY_BF16",
+        "Q8_0": "MOSTLY_Q8_0",
+        "Q4_0": "MOSTLY_Q4_0",
+    }
+    net = _nontrivial(_block_friendly_transformer())
+    path = write_gguf(
+        net, _tiny_tokenizer(tmp_path), tmp_path / "model.gguf", architecture=architecture, quantization=quantization
+    )
+    reader = gguf.GGUFReader(str(path))
+    assert reader.get_field("general.file_type").contents() == int(gguf.LlamaFileType[file_types[quantization]])
+    expected = map_tensors(net)
+    vectors = {t.name: t for t in reader.tensors if len(t.shape) == 1}
+    assert set(vectors) == {name for name, array in expected.items() if array.ndim == 1}
+    assert {"blk.0.attn_norm.weight", "blk.0.ffn_norm.weight", "output_norm.weight"} <= set(vectors)
+    for name, tensor in vectors.items():
+        assert tensor.tensor_type == gguf.GGMLQuantizationType.F32, (name, tensor.tensor_type.name)
+        assert np.array_equal(np.asarray(tensor.data), expected[name]), name
+    if quantization in ("F32", "F16", "BF16"):
+        matrices = {t.tensor_type.name for t in reader.tensors if len(t.shape) > 1}
+        assert matrices == {quantization}
 
 
 def test_write_gguf_exports_grouped_query_attention(tmp_path):

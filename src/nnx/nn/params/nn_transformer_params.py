@@ -291,3 +291,52 @@ class NNTransformerParams(NNParams):
 # A whole-module pickle written before a trailing field existed restores that
 # field's default instead of leaving the slot unset (FEAT-168).
 pickle_with_trailing_defaults(NNTransformerParams)
+
+
+# The consumers that rebuild a TransformerNN from its weights in another form.
+_Consumer = Literal["gguf", "hf_llama", "prefix_tuning"]
+_EVERY_CONSUMER: frozenset[_Consumer] = frozenset({"gguf", "hf_llama", "prefix_tuning"})
+
+# Which consumers support each NNTransformerParams field away from its default:
+# write_gguf / map_tensors ("gguf"), write_hf_llama ("hf_llama") and PrefixTuner
+# ("prefix_tuning"). A consumer refuses a net whose state() holds a field it is not
+# listed for, and a state() key missing here is refused by every consumer, so a new
+# field stays refused until its entry says otherwise. tests/test_transformer_option_support.py
+# fails when a field has no entry (FIX-204).
+_OPTION_SUPPORT: dict[str, frozenset[_Consumer]] = {
+    # NNParams base fields: TransformerNN reads none of them.
+    "dropout_prob": _EVERY_CONSUMER,
+    "dropout_probs": _EVERY_CONSUMER,
+    "activation": _EVERY_CONSUMER,
+    "activations": _EVERY_CONSUMER,
+    "input_dim": _EVERY_CONSUMER,
+    "output_dim": _EVERY_CONSUMER,
+    "hidden_dims": _EVERY_CONSUMER,
+    # Shapes every consumer reads.
+    "n_heads": _EVERY_CONSUMER,
+    "vocab_size": _EVERY_CONSUMER,
+    "n_layers": _EVERY_CONSUMER,
+    "d_model": _EVERY_CONSUMER,
+    "max_seq_len": _EVERY_CONSUMER,
+    "ffn_mult": _EVERY_CONSUMER,
+    "rope_base": _EVERY_CONSUMER,
+    "tie_embeddings": _EVERY_CONSUMER,
+    # Training only: the weights and the inference forward are unchanged.
+    "attn_dropout": _EVERY_CONSUMER,
+    "resid_dropout": _EVERY_CONSUMER,
+    "activation_checkpointing": _EVERY_CONSUMER,
+    # GGUF's head_count_kv and Hugging Face's num_key_value_heads carry it; the
+    # prefix-injecting attention forward does not implement it.
+    "n_kv_heads": frozenset({"gguf", "hf_llama"}),
+    # GGUF and Hugging Face Llama apply RMSNorm; the prefix forward is attention only.
+    "norm": frozenset({"prefix_tuning"}),
+    # No GGUF key or tensor, no Llama config field, and not the prefix forward's attention.
+    "causal": frozenset(),
+    "qk_norm": frozenset(),
+    "attn_gate": frozenset(),
+}
+
+
+def _unsupported_options(params: NNTransformerParams, consumer: _Consumer) -> dict[str, object]:
+    """The ``params.state()`` entries ``consumer`` cannot express, in state order."""
+    return {name: value for name, value in params.state().items() if consumer not in _OPTION_SUPPORT.get(name, ())}

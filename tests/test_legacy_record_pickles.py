@@ -13,6 +13,12 @@ every 0.2.3 run, so re-saving an upgraded best run removed the pointer.
 
 The 0.2.3 layout is reproduced by truncating the current state to the
 fields 0.2.3 had, exactly what its generated ``__getstate__`` wrote.
+
+``NNRun`` and the training params pickled by NNx 0.5.0 restore whole too
+(FIX-181): the fields added since 0.5.0 come after the fields 0.5.0 had, and
+a 0.5.0 pickle restores the missing ones with their defaults. The 0.5.0
+layout is reproduced by name, from the field order 0.5.0 had.
+```
 """
 
 from __future__ import annotations
@@ -31,6 +37,7 @@ from torch.utils.data import DataLoader, TensorDataset
 import nnx.nn.params.nn_run as nn_run
 from nnx import (
     Activations,
+    CompileRecord,
     Devices,
     Losses,
     Nets,
@@ -38,12 +45,20 @@ from nnx import (
     NNModel,
     NNModelParams,
     NNMoEParams,
+    NNOptimFactoryParams,
     NNOptimParams,
+    NNParamGroupSpec,
     NNParams,
     NNRun,
+    NNSchedulerParams,
+    NNTrainerParams,
     NNTrainParams,
     NNTransformerParams,
+    NNViTParams,
     Optims,
+    ResolvedPrecision,
+    ResumeStatus,
+    Schedulers,
 )
 from nnx.nn.enum.checkpoints import Checkpoints
 from nnx.nn.params.nn_checkpoint import NNCheckpoint, NNCheckpointTransform
@@ -171,6 +186,260 @@ _FIELDS_0_2_3 = {
 def test_checkpoint_classes_only_ever_append_fields(cls):
     names = tuple(spec.name for spec in dataclasses.fields(cls))
     assert names[: len(_FIELDS_0_2_3[cls])] == _FIELDS_0_2_3[cls]
+
+
+# The fields each frozen ``slots`` class a pickled NNRun or checkpoint holds
+# had in NNx 0.5.0, in order (FIX-181). Pickles restore by position, so a
+# field may only be appended: add new fields after the last one.
+_FIELDS_0_5_0 = {
+    NNRun: (
+        "net",
+        "train",
+        "model",
+        "trainer",
+        "salt",
+        "transforms",
+        "_id",
+        "_state",
+        "idps",
+        "resume_status",
+        "provenance",
+        "history",
+        "precision",
+        "compile",
+    ),
+    NNTrainParams: (
+        "n_epochs",
+        "scheduler",
+        "optim",
+        "seed",
+        "data_id",
+        "save_phase_checkpoints",
+        "train_loader",
+        "val_loader",
+        "metrics",
+        "monitor",
+        "extra_metrics",
+        "resume_from_run_id",
+        "resume_from_checkpoint",
+        "parent_run_id",
+        "overwrite_existing",
+        "resume_mode",
+        "resume_epochs",
+    ),
+    NNTrainerParams: (
+        "n_epochs",
+        "optims",
+        "schedulers",
+        "seed",
+        "data_id",
+        "save_phase_checkpoints",
+        "auto_step_schedulers",
+        "overwrite_existing",
+        "train_loader",
+        "val_loader",
+        "extra_metrics",
+        "resume_from_run_id",
+        "resume_from_checkpoint",
+        "parent_run_id",
+        "resume_mode",
+        "metrics",
+        "monitor",
+    ),
+    NNSchedulerParams: (
+        "min_lr",
+        "factor",
+        "patience",
+        "cooldown",
+        "threshold",
+        "kind",
+        "step_size",
+        "T_max",
+        "max_lr",
+        "total_steps",
+        "warmup_steps",
+        "clock",
+    ),
+    NNOptimParams: (
+        "name",
+        "max_lr",
+        "weight_decay",
+        "momentum",
+        "grad_clip_norm",
+        "accumulate_grad_batches",
+        "param_groups",
+        "eps",
+    ),
+    NNOptimFactoryParams: (
+        "factory",
+        "max_lr",
+        "weight_decay",
+        "grad_clip_norm",
+        "accumulate_grad_batches",
+        "param_groups",
+    ),
+    NNParamGroupSpec: ("name_pattern", "lr", "lr_multiplier", "weight_decay"),
+    ResumeStatus: (
+        "mode",
+        "source_run_id",
+        "source_checkpoint",
+        "restored_components",
+        "fresh_components",
+        "source_epoch",
+        "source_generation",
+        "source_checkpoint_id",
+        "attempt_token",
+        "source_attempt_token",
+    ),
+    ResolvedPrecision: ("requested", "effective", "device_type", "source", "fallback_reason", "tf32", "covers"),
+    CompileRecord: ("backend", "options", "on_failure", "torch_version", "effective", "graph_breaks", "restart"),
+    NNModelParams: ("net", "device", "loss", "mixed_precision", "task", "precision"),
+    NNParams: _PARAMS_0_2_3,
+    NNConvParams: _FIELDS_0_2_3[NNConvParams],
+    NNMoEParams: _FIELDS_0_2_3[NNMoEParams],
+    NNTransformerParams: _FIELDS_0_2_3[NNTransformerParams],
+    NNViTParams: (
+        *_PARAMS_0_2_3,
+        "image_size",
+        "patch_size",
+        "d_model",
+        "n_layers",
+        "in_channels",
+        "ffn_mult",
+        "attn_dropout",
+        "resid_dropout",
+    ),
+    NNCheckpoint: _FIELDS_0_2_3[NNCheckpoint],
+    NNCheckpointTransform: _FIELDS_0_2_3[NNCheckpointTransform],
+    NNIterationDataPoint: (*_FIELDS_0_2_3[NNIterationDataPoint], "train_summary", "selection", "update_count"),
+    NNEvaluationDataPoint: (*_FIELDS_0_2_3[NNEvaluationDataPoint], "kind", "count", "status", "metrics"),
+}
+
+
+@pytest.mark.parametrize("cls", list(_FIELDS_0_5_0), ids=lambda cls: cls.__name__)
+def test_frozen_slots_classes_only_ever_append_fields_after_0_5_0(cls):
+    names = tuple(spec.name for spec in dataclasses.fields(cls))
+    assert names[: len(_FIELDS_0_5_0[cls])] == _FIELDS_0_5_0[cls]
+
+
+# The classes a 0.5.0 pickle restored shifted or half-built before FIX-181.
+_RESTORED_0_5_0 = (NNRun, NNTrainParams, NNTrainerParams, NNSchedulerParams, NNParamGroupSpec)
+
+
+@contextlib.contextmanager
+def _pickled_as_0_5_0():
+    """Pickle each class as 0.5.0's generated ``__getstate__`` did: the values of its 0.5.0 fields, in that order."""
+    with contextlib.ExitStack() as stack:
+        for cls in _RESTORED_0_5_0:
+            names = _FIELDS_0_5_0[cls]
+            stack.enter_context(
+                mock.patch.object(cls, "__getstate__", lambda self, names=names: [getattr(self, n) for n in names])
+            )
+        yield
+
+
+def _group() -> NNParamGroupSpec:
+    return NNParamGroupSpec(name_pattern="layers.*", lr_multiplier=0.5)
+
+
+def _scheduler() -> NNSchedulerParams:
+    return NNSchedulerParams(
+        min_lr=0.0,
+        factor=0.5,
+        patience=1,
+        cooldown=0,
+        threshold=0.0,
+        kind=Schedulers.STEP,
+        step_size=3,
+        clock="optimizer_update",
+    )
+
+
+def _optim() -> NNOptimParams:
+    return NNOptimParams(name=Optims.SGD, max_lr=1e-2, momentum=0.0, weight_decay=0.0, param_groups=(_group(),))
+
+
+def _train() -> NNTrainParams:
+    return NNTrainParams(
+        n_epochs=2,
+        optim=_optim(),
+        scheduler=_scheduler(),
+        seed=7,
+        overwrite_existing=True,
+        resume_mode="stateful",
+        resume_epochs="planned",
+    )
+
+
+def _trainer() -> NNTrainerParams:
+    return NNTrainerParams(
+        n_epochs=2,
+        optims={"main": _optim()},
+        schedulers={"main": _scheduler()},
+        seed=7,
+        overwrite_existing=True,
+        resume_mode="stateful",
+    )
+
+
+def _run() -> NNRun:
+    return NNRun(
+        train=_train(),
+        model=NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
+        net=NNParams(input_dim=6, output_dim=3, hidden_dims=[8], dropout_prob=0.0, activation=Activations.RELU),
+        salt="s",
+    )
+
+
+_SAMPLES_0_5_0 = {
+    NNRun: _run,
+    NNTrainParams: _train,
+    NNTrainerParams: _trainer,
+    NNSchedulerParams: _scheduler,
+    NNParamGroupSpec: _group,
+}
+
+
+@pytest.mark.parametrize("cls", _RESTORED_0_5_0, ids=lambda cls: cls.__name__)
+def test_a_0_5_0_pickle_restores_every_field_in_place(cls):
+    original = _SAMPLES_0_5_0[cls]()
+    with _pickled_as_0_5_0():
+        blob = pickle.dumps(original)
+    restored = pickle.loads(blob)
+
+    for spec in dataclasses.fields(cls):
+        assert getattr(restored, spec.name) == getattr(original, spec.name), spec.name
+    assert restored == original
+    assert repr(restored) == repr(original)
+    assert pickle.loads(pickle.dumps(restored)) == original
+    added = [spec for spec in dataclasses.fields(cls) if spec.name not in _FIELDS_0_5_0[cls]]
+    assert added and all(getattr(restored, spec.name) == spec.default for spec in added)
+    if cls is NNRun:
+        assert restored.id == original.id and restored.state() == original.state()
+
+
+def test_a_current_pickle_keeps_the_fields_added_after_0_5_0():
+    train = dataclasses.replace(_train(), determinism="fast", verbose=False)
+    trainer = dataclasses.replace(_trainer(), determinism="seeded", verbose=False)
+    wsd = NNSchedulerParams(
+        min_lr=0.0,
+        factor=0.5,
+        patience=1,
+        cooldown=0,
+        threshold=0.0,
+        kind=Schedulers.WSD,
+        total_steps=10,
+        warmup_steps=2,
+        decay_fraction=0.2,
+        decay_shape="cosine",
+    )
+    run = dataclasses.replace(
+        _run(), objective={"name": "dpo"}, fused_optimizers={"default": False}, determinism="fast"
+    )
+    for value in (train, trainer, wsd, run, NNParamGroupSpec(name_pattern="*", options={"use_muon": True})):
+        restored = pickle.loads(pickle.dumps(value))
+        assert restored == value and repr(restored) == repr(value)
+    assert pickle.loads(pickle.dumps(run)).objective == {"name": "dpo"}
 
 
 def _train_tiny_run(tmp_path, monkeypatch) -> str:

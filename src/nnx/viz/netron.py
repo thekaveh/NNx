@@ -28,6 +28,7 @@ from torch import nn
 from .._onnx import example_inputs, export_kwargs
 from .._optional import require, require_onnx
 from ..nn.nn_model import NNModel
+from ..nn.params.nn_run import _commit_export_dir, _discard_export_dir, _reserve_export_dir
 from ..utils import _capture_training_modes, _restore_training_modes
 
 
@@ -41,6 +42,11 @@ def netron_export(
     dynamic_batch: bool = True,
 ) -> str:
     """Export `model` to an ONNX file at `path` (optionally open Netron).
+
+    The export is written into a hidden directory beside `path` and moved
+    onto it only once complete, flushed first, so a failed export leaves an
+    existing file at `path` unchanged. Replacing a file keeps its
+    permission bits.
 
     Args:
         model: An `NNModel` (unwrapped to `.net`) or any `torch.nn.Module`.
@@ -97,22 +103,31 @@ def netron_export(
         # Lazy import — keeps `netron` out of required deps. Checked before
         # the export, so a missing viewer writes no file.
         netron = require("netron", "netron_export(launch=True)")
+    # Staged in a new hidden directory beside ``path`` and moved onto it only once complete, as
+    # NNModel.to_onnx does (FIX-184): torch's exporter opens its target with "wb", so a failed export
+    # would otherwise truncate an existing file.
+    staging, staged = _reserve_export_dir(path)
     training_modes = _capture_training_modes(net)
     net.eval()
     try:
-        # Pin the legacy TorchScript path, which NNModel.to_onnx no longer
-        # defaults to, so plain `pip install onnx` is enough; the dynamo path needs
-        # `onnxscript` which we keep off the viz dep set.
-        torch.onnx.export(
-            net,
-            example_input,
-            path,
-            **export_kwargs(
-                input_names=in_names, output_names=out_names, opset_version=opset_version, dynamic_axes=dynamic_axes
-            ),
-        )
-    finally:
-        _restore_training_modes(training_modes)
+        try:
+            # Pin the legacy TorchScript path, which NNModel.to_onnx no longer
+            # defaults to, so plain `pip install onnx` is enough; the dynamo path needs
+            # `onnxscript` which we keep off the viz dep set.
+            torch.onnx.export(
+                net,
+                example_input,
+                staged,
+                **export_kwargs(
+                    input_names=in_names, output_names=out_names, opset_version=opset_version, dynamic_axes=dynamic_axes
+                ),
+            )
+        finally:
+            _restore_training_modes(training_modes)
+        _commit_export_dir(staging, path)
+    except BaseException:
+        _discard_export_dir(staging)
+        raise
 
     if netron is not None:
         netron.start(path)

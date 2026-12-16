@@ -41,7 +41,7 @@ import sys
 class BlockTokenizers(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         if fullname == "tokenizers" or fullname.startswith("tokenizers."):
-            raise ModuleNotFoundError("blocked tokenizers for test")
+            raise ModuleNotFoundError(f"No module named {fullname!r}", name=fullname)
         return None
 
 sys.meta_path.insert(0, BlockTokenizers())
@@ -53,6 +53,51 @@ except ImportError as exc:
     assert "thekaveh-nnx[lm]" in str(exc)
 else:
     raise AssertionError("missing optional LM dependency did not raise ImportError")
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_a_broken_tokenizers_install_keeps_its_own_error():
+    """FIX-186: an installed tokenizers whose own import fails is not reported as missing: the error
+    propagates with its name, and no install command replaces it."""
+    code = r"""
+import importlib.abc
+import sys
+
+class BrokenTokenizers(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "tokenizers":
+            raise ModuleNotFoundError("No module named 'tokenizers_inner_dep'", name="tokenizers_inner_dep")
+        return None
+
+sys.meta_path.insert(0, BrokenTokenizers())
+import nnx
+for call in (
+    lambda: nnx.train_bpe(texts=["hello world"], vocab_size=32),
+    lambda: nnx.NNTokenizerParams.from_state({"path": "tokenizer.json"}),
+):
+    try:
+        call()
+    except ModuleNotFoundError as exc:
+        assert exc.name == "tokenizers_inner_dep", exc
+        assert "thekaveh-nnx" not in str(exc), exc
+    else:
+        raise AssertionError("a broken tokenizers install did not raise")
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_import_nnx_does_not_import_tokenizers():
+    """FIX-186: tokenizers is imported when a tokenizer feature runs, like every other optional package."""
+    code = r"""
+import importlib.util
+import sys
+import nnx
+assert "tokenizers" not in sys.modules, "import nnx imported tokenizers"
+if importlib.util.find_spec("tokenizers") is not None:  # the floor-deps lane installs no lm extra
+    tokenizer = nnx.train_bpe(texts=["hello world", "the cat sat"] * 4, vocab_size=32)
+    assert "tokenizers" in sys.modules
+    assert tokenizer.get_vocab_size() > 0
 """
     subprocess.run([sys.executable, "-c", code], check=True)
 
