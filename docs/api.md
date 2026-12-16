@@ -20624,6 +20624,9 @@ Raises:
     TypeError: when the network was built with an NNTransformerParams option GGUF cannot express
         (``causal=False``, ``qk_norm=True``, ``attn_gate="elementwise"`` or ``"headwise"``,
         ``norm="dyt"``).
+    TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`, from
+        ``keep_mask=True`` or :func:`nnx.prune.keep_masks`). Call :func:`nnx.prune.bake_masks`
+        on the ``NNModel`` first.
     TypeError: when the network carries a PEFT adapter (LoRA / DoRA /
         IA3 / prefix tuning), or a projection (``w_qkv`` / ``w_o`` /
         ``w1``–``w3`` / ``lm_head``) is not a plain ``nn.Linear`` (a
@@ -20691,6 +20694,8 @@ Raises:
     TypeError: when the network was built with an NNTransformerParams
         option GGUF cannot express (``causal=False``, ``qk_norm=True``,
         ``attn_gate="elementwise"`` or ``"headwise"``, ``norm="dyt"``).
+    TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`); call
+        :func:`nnx.prune.bake_masks` on the ``NNModel`` first.
     TypeError: when the network carries a PEFT adapter, a projection
         is not a plain ``nn.Linear``, or any module carries an unbaked
         prune mask or a legacy ``weight_norm`` / ``spectral_norm``

@@ -54,21 +54,18 @@ def _weight(module) -> torch.Tensor:
     return w
 
 
-# NNTransformerParams options GGUF has no key or tensor for, each with the one
-# value an export accepts (its default). Any other value is refused (FEAT-168).
-_UNEXPORTABLE_OPTIONS: dict[str, object] = {"causal": True, "qk_norm": False, "attn_gate": "none", "norm": "rms"}
-
-
 def _refuse_unexportable_options(net: torch.nn.Module) -> None:
     """GGUF describes the default decoder only: refuse a net built with an
     NNTransformerParams option no GGUF key or tensor carries, which a GGUF
-    reader would silently rebuild as a different model."""
+    reader would silently rebuild as a different model. The options GGUF
+    carries are listed in ``nnx.nn.params.nn_transformer_params._OPTION_SUPPORT``;
+    an option it does not list is refused (FIX-204)."""
+    from nnx.nn.params.nn_transformer_params import NNTransformerParams, _unsupported_options
+
     params = getattr(net, "params", None)
-    off = [
-        f"{name}={getattr(params, name, default)!r}"
-        for name, default in _UNEXPORTABLE_OPTIONS.items()
-        if getattr(params, name, default) != default
-    ]
+    if not isinstance(params, NNTransformerParams):
+        return
+    off = [f"{name}={value!r}" for name, value in _unsupported_options(params, "gguf").items()]
     if off:
         raise TypeError(
             f"GGUF export has no key or tensor for NNTransformerParams({', '.join(off)}), so a GGUF reader "
@@ -106,6 +103,22 @@ def _refuse_adapters(net: torch.nn.Module) -> None:
         raise TypeError(
             f"GGUF export needs plain nn.Linear projections, but {', '.join(factorized[:5])} "
             "are factorized or wrapped. Export a model with plain projections."
+        )
+
+
+def _refuse_kept_prune_masks(net: torch.nn.Module) -> None:
+    """A kept prune mask (``MaskedLinear``, from ``keep_mask=True`` or
+    ``nnx.prune.keep_masks``) multiplies the weight by its ``mask`` buffer in
+    the forward, and GGUF has no tensor for the mask: refuse it and name the
+    call that folds it into a plain ``nn.Linear``."""
+    from nnx.prune.masked import MaskedLinear
+
+    masked = [name for name, module in net.named_modules() if isinstance(module, MaskedLinear)]
+    if masked:
+        raise TypeError(
+            f"GGUF export reads plain nn.Linear weights, but {_listed(masked, 'a kept prune mask (MaskedLinear)')}. "
+            "Call nnx.prune.bake_masks(model) on the NNModel that holds this network first: it folds each mask "
+            "into its weight and leaves a plain nn.Linear."
         )
 
 
@@ -240,6 +253,8 @@ def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
         TypeError: when the network was built with an NNTransformerParams
             option GGUF cannot express (``causal=False``, ``qk_norm=True``,
             ``attn_gate="elementwise"`` or ``"headwise"``, ``norm="dyt"``).
+        TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`); call
+            :func:`nnx.prune.bake_masks` on the ``NNModel`` first.
         TypeError: when the network carries a PEFT adapter, a projection
             is not a plain ``nn.Linear``, or any module carries an unbaked
             prune mask or a legacy ``weight_norm`` / ``spectral_norm``
@@ -250,6 +265,7 @@ def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
     """
     _refuse_unexportable_options(net)
     _refuse_adapters(net)
+    _refuse_kept_prune_masks(net)
     # A weight that a forward pre-hook recomputes is stale in storage.
     _refuse_reparameterized(net)
     # A tied head that no longer reads the embedding's weight has no GGUF slot.

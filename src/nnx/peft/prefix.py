@@ -54,19 +54,11 @@ from ..nn.net.transformer_layers import (
     multi_head_causal_attention,
 )
 from ..nn.net.transformer_nn import TransformerNN
+from ..nn.params.nn_transformer_params import _unsupported_options
 from ._mode import inherit_training_mode
 from ._source import _load_owned, _resolve_source_to_state_dict, _save_owned
 from .ia3 import IA3Linear
 from .lora import LoRALinear
-
-# NNTransformerParams attention options the prefix-injecting forward does not
-# implement, each with the one value it accepts (its default) (FEAT-168).
-_DEFAULT_ATTENTION_OPTIONS: dict[str, object] = {
-    "causal": True,
-    "qk_norm": False,
-    "attn_gate": "none",
-    "n_kv_heads": None,
-}
 
 
 class PrefixTuner(nn.Module):
@@ -158,11 +150,9 @@ class PrefixTuner(nn.Module):
                 "TransformerNN (deep-copy the model before tuning it to keep both)."
             )
 
-        off = [
-            f"{name}={getattr(model.params, name)!r}"
-            for name, default in _DEFAULT_ATTENTION_OPTIONS.items()
-            if getattr(model.params, name) != default
-        ]
+        # The options the prefix-injecting forward implements are listed in
+        # _OPTION_SUPPORT; any other is refused (FIX-204).
+        off = [f"{name}={value!r}" for name, value in _unsupported_options(model.params, "prefix_tuning").items()]
         if off:
             raise ValueError(
                 f"PrefixTuner: this TransformerNN was built with NNTransformerParams({', '.join(off)}), but the "
