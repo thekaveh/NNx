@@ -1,7 +1,8 @@
 """Shared pytest configuration for the nnx test suite.
 
 Today this file sets the OpenMP environment (``KMP_DUPLICATE_LIB_OK``,
-``OMP_NUM_THREADS``), registers session-wide hygiene (suppressing tqdm
+``OMP_NUM_THREADS``) and the telemetry opt-outs (``MLFLOW_DISABLE_TELEMETRY``,
+``DO_NOT_TRACK``), registers session-wide hygiene (suppressing tqdm
 output so pytest's runs stay clean) and per-test env_snapshot cache resets
 so tests that chdir don't pollute each other's metadata.yaml, and provides
 the ``skip_on_dynamo_dispatch_error`` and ``rmsnorm_fp64_oracle`` fixtures
@@ -34,6 +35,15 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 # from threaded BLAS / FAISS inside a test. Linux CI doesn't hit either
 # problem and is unaffected by the pin.
 os.environ.setdefault("OMP_NUM_THREADS", "1")
+
+# MLflow sends usage telemetry to its own host unless MLFLOW_DISABLE_TELEMETRY
+# or DO_NOT_TRACK is "true" (huggingface_hub honours DO_NOT_TRACK too).
+# MLflow's own test detection reads PYTEST_CURRENT_TEST when MLflow is first
+# imported, and tests/test_mlflow_logger.py imports it at collection time,
+# before pytest sets that variable, so a local run would contact the
+# telemetry host. ``setdefault`` keeps a caller's own value.
+os.environ.setdefault("MLFLOW_DISABLE_TELEMETRY", "true")
+os.environ.setdefault("DO_NOT_TRACK", "true")
 
 import pytest
 

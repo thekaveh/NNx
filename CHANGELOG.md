@@ -134,6 +134,8 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 - **`nnx.__all__` lists `loggers` once, and the documented GRPO and on-policy helpers are exported.** `group_advantages`, `grpo_token_loss` and `grpo_loss_term` are now in `nnx.paradigms.rl.__all__`, and `generalized_jsd` in `nnx.paradigms.onpolicy_distillation.__all__`, as the API reference documents them. `DPO_LOSS_TYPES` is now documented in the API reference and `docs/dpo.md`.
 
+- **The test suite opts out of MLflow's telemetry, and the train-step-overhead CI job installs only the core dependencies.** `tests/conftest.py` sets `MLFLOW_DISABLE_TELEMETRY=true` and `DO_NOT_TRACK=true` unless they are already set, so a local run of the MLflow tests no longer fetches MLflow's telemetry configuration from its telemetry host. The `train-step-overhead` job runs `uv sync --frozen --python "3.12"` instead of installing every extra: the benchmark imports only torch and NNx's core.
+
 ### Added
 
 - **The `nnx` command.** `nnx validate`, `nnx fit` and `nnx resume` run an `ExperimentPlan` read from a YAML file (a run's `run.yaml` plus a `data` section naming loader factories), with `--set key=value` overrides; `nnx export` writes a run's checkpoint as ONNX or safetensors. A command fit gets the same run id as the equivalent Python plan.
