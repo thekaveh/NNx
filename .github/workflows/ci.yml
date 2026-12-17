@@ -313,9 +313,13 @@ jobs:
             python: "3.11"
             torch: "2.4.1"
             torchvision: "0.19.1"
+          # torch 2.16.0 has no torch.jit.script, which torch_geometric calls at
+          # import (the graph profile), so this pair stays on 2.15.0, the version
+          # that passed on develop until 2.16.0 shipped. Unpin when torch_geometric
+          # supports the newer torch.
           - pair: current
             python: "3.12"
-            torch: ""
+            torch: "2.15.0"
             torchvision: ""
     env:
       PYTHON_VERSION: ${{ matrix.python }}
