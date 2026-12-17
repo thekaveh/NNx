@@ -87,7 +87,7 @@ uv run pytest -n logical --dist loadgroup --cov=nnx --cov-report=term-missing  #
 
 Tests must not write into the repository root. Use `tmp_path`, and `monkeypatch.chdir` when the code under test uses relative paths. Run pyright with the project environment first on `PATH`, as `uv run pyright --warnings` does; a bare `pyright` picks up the shell's Python and reports errors that CI does not.
 
-Tests live under `tests/`. The `conftest.py` holds a few shared fixtures and hygiene guards. They include a session-wide `NNX_TQDM_DISABLE`, a per-test `env_snapshot` cache reset and a dynamo-dispatch skip guard. Otherwise it is intentionally minimal. Add a shared fixture there when boilerplate repeats across several tests, not preemptively.
+Tests live under `tests/`. The `conftest.py` holds a few shared fixtures and hygiene guards. They include a session-wide `NNX_TQDM_DISABLE`, the telemetry opt-outs `MLFLOW_DISABLE_TELEMETRY=true` and `DO_NOT_TRACK=true` (so no test run reports usage to MLflow), a per-test `env_snapshot` cache reset and a dynamo-dispatch skip guard. Otherwise it is intentionally minimal. Add a shared fixture there when boilerplate repeats across several tests, not preemptively.
 
 ### 5.1. Feature combinations
 

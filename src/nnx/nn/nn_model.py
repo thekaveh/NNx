@@ -10,6 +10,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import tempfile
 import uuid
 from collections import OrderedDict
@@ -99,6 +100,7 @@ from ..monitors import (
     _not_ignored,
     _TrainEpochSummary,
 )
+from ..peft.lora import _merged_state_as_base
 from ..precision import EVALUATE as _PRECISION_EVALUATE
 from ..precision import FULL_PRECISION_ONLY as _FULL_PRECISION_ONLY
 from ..precision import PREDICT as _PRECISION_PREDICT
@@ -169,8 +171,17 @@ try:
     from huggingface_hub import PyTorchModelHubMixin as _HubMixinBase  # pyright: ignore[reportAssignmentType]
 
     _HUB_AVAILABLE = True
-except ImportError:  # pragma: no cover — gated by optional dep
+except ImportError as _hub_error:  # pragma: no cover — gated by optional dep
+    _HUB_IMPORT_ERROR = _hub_error  # the except target is unbound when the block ends
     _HUB_IMPORTED_LATE = "huggingface_hub became importable after nnx was imported; restart Python to use the Hub"
+
+    def _raise_hub_unavailable() -> NoReturn:
+        """Raise why the Hub mixin is missing (FIX-186): the ``hub`` extra's install command when
+        ``huggingface_hub`` is not installed; the error that importing ``huggingface_hub`` or its
+        ``hub_mixin`` module raises now; else the restart message, caused by the error ``import nnx`` saw."""
+        require("huggingface_hub", "Hugging Face Hub integration")
+        require("huggingface_hub.hub_mixin", "Hugging Face Hub integration")
+        raise ImportError(_HUB_IMPORTED_LATE) from _HUB_IMPORT_ERROR
 
     class _HubMixinBase:
         """No-op stub installed when ``huggingface_hub`` could not be imported.
@@ -178,14 +189,15 @@ except ImportError:  # pragma: no cover — gated by optional dep
         Any attempt to call save_pretrained / from_pretrained / push_to_hub
         raises the ImportError :func:`nnx._optional.require` gives: one
         naming the ``thekaveh-nnx[hub]`` extra when the package is
-        missing, or an installed package's own import error.
+        missing, or the import error of an installed package or of its
+        ``hub_mixin`` module. When both import by then, it says to restart
+        Python, with the error ``import nnx`` saw as the cause.
         """
 
         _optional_stub = True  # the API reference renders the real mixin's methods only
 
         def _hub_unavailable(self) -> NoReturn:
-            require("huggingface_hub", "Hugging Face Hub integration")
-            raise ImportError(_HUB_IMPORTED_LATE)
+            _raise_hub_unavailable()
 
         def save_pretrained(self, *args, **kwargs):
             self._hub_unavailable()
@@ -195,8 +207,7 @@ except ImportError:  # pragma: no cover — gated by optional dep
 
         @classmethod
         def from_pretrained(cls, *args, **kwargs):
-            require("huggingface_hub", "Hugging Face Hub integration")
-            raise ImportError(_HUB_IMPORTED_LATE)
+            _raise_hub_unavailable()
 
     _HUB_AVAILABLE = False
 
@@ -2809,6 +2820,25 @@ def _unread_state_keys(net: torch.nn.Module, example_input: tuple[torch.Tensor, 
     ]
 
 
+# The metadata entry to_pt2 writes into a .pt2 package (FIX-177): a JSON list with one {"dtype", "shape"} per input,
+# where a null size is the dynamic batch. NNModel.load_pt2 checks each call against it.
+_PT2_INPUTS_KEY = "nnx.inputs"
+
+
+def _pt2_input_record(example: tuple[torch.Tensor, ...], dynamic_batch: bool) -> str:
+    """The ``_PT2_INPUTS_KEY`` value for ``example``: each input's dtype
+    (``"float32"``) and shape, dimension 0 as ``null`` when ``dynamic_batch``."""
+    return json.dumps(
+        [
+            {
+                "dtype": str(tensor.dtype).removeprefix("torch."),
+                "shape": [None if dynamic_batch and dim == 0 else size for dim, size in enumerate(tensor.shape)],
+            }
+            for tensor in example
+        ]
+    )
+
+
 def _copies_async(value: Any, device: torch.device) -> bool:
     """Whether ``value``'s copy to ``device`` may run without blocking the
     host: a pinned CPU tensor going to an accelerator (FEAT-148). The copy
@@ -4607,21 +4637,24 @@ class NNModel(_HubMixinBase):
                         "ONNX exporter wasn't available before then). Upgrade torch or "
                         "call with dynamo=False."
                     )
-                torch.onnx.export(
-                    self.net,
-                    example_input,
-                    staged,
-                    **export_kwargs(
-                        input_names=in_names,
-                        output_names=out_names,
-                        opset_version=opset_version,
-                        dynamic_axes=dynamic_axes,
-                        dynamic_shapes=dynamic_shapes,
-                        dynamo=dynamo,
-                    ),
-                )
-                # Read while the net is still in eval mode, as the exporter traced it.
-                unread = _unread_state_keys(self.net, example_input)
+                # The TorchScript exporter and the unread-state check call state_dict(), which a merged LoRA
+                # layer refuses; inside this block its state is its base layer's merged weight and bias (FIX-175).
+                with _merged_state_as_base(self.net):
+                    torch.onnx.export(
+                        self.net,
+                        example_input,
+                        staged,
+                        **export_kwargs(
+                            input_names=in_names,
+                            output_names=out_names,
+                            opset_version=opset_version,
+                            dynamic_axes=dynamic_axes,
+                            dynamic_shapes=dynamic_shapes,
+                            dynamo=dynamo,
+                        ),
+                    )
+                    # Read while the net is still in eval mode, as the exporter traced it.
+                    unread = _unread_state_keys(self.net, example_input)
             finally:
                 _restore_training_modes(training_modes)
             _commit_export_dir(staging, path)
@@ -4648,6 +4681,7 @@ class NNModel(_HubMixinBase):
         """Compile the network ahead of time into a ``torch.export`` / AOTInductor ``.pt2`` package.
 
         The package runs without NNx or Python model code: load it with
+        :meth:`load_pt2` (which checks every call's inputs) or
         ``torch._inductor.aoti_load_package(path)`` in Python, or with
         ``torch::inductor::AOTIModelPackageLoader`` in C++, and call it with
         the same positional tensors as the network.
@@ -4672,8 +4706,12 @@ class NNModel(_HubMixinBase):
 
         Compiling needs a C++ compiler (AOTInductor builds a shared library)
         and takes tens of seconds even for a small network. The package
-        checks no input shapes beyond what the kernels need: a wrong
-        feature width fails inside a kernel, not with a shape message.
+        records each input's dtype and shape (``"nnx.inputs"`` in its
+        metadata), and :meth:`load_pt2` checks every call against them.
+        AOTInductor's own loaders read each input with the compiled shape
+        and layout and check neither unless the loading process sets
+        ``AOTI_RUNTIME_CHECK_INPUTS=1`` (torch>=2.7): a wrong feature width
+        or a transposed view can return wrong values without an error.
 
         Raises:
             RuntimeError: torch older than 2.6 (no
@@ -4701,7 +4739,8 @@ class NNModel(_HubMixinBase):
         target = os.fspath(path)
         if not target.endswith(".pt2"):
             raise ValueError(f"to_pt2() writes a .pt2 package; got path {target!r}")
-        example = example_inputs(example_input, net=self.net, device=self.device)
+        # Compiled for contiguous inputs, the layout load_pt2 passes (FIX-177).
+        example = tuple(t.contiguous() for t in example_inputs(example_input, net=self.net, device=self.device))
         dynamic_shapes = None
         if dynamic_batch:
             if any(tensor.dim() == 0 or tensor.shape[0] < 2 for tensor in example):
@@ -4723,8 +4762,10 @@ class NNModel(_HubMixinBase):
             finally:
                 _restore_training_modes(training_modes)
             staged = partial + ".pt2"  # AOTInductor writes the package itself, to a path ending in .pt2
+            # Each input's dtype and shape go into the package's metadata, for load_pt2 to check (FIX-177).
+            record = {"aot_inductor.metadata": {_PT2_INPUTS_KEY: _pt2_input_record(example, dynamic_batch)}}
             try:
-                compile_and_package(program, package_path=staged)
+                compile_and_package(program, package_path=staged, inductor_configs=record)
                 os.replace(staged, partial)
             except BaseException:
                 with contextlib.suppress(FileNotFoundError):
@@ -4735,6 +4776,65 @@ class NNModel(_HubMixinBase):
             _atomic_io.discard_partial(partial)
             raise
         return target
+
+    @staticmethod
+    def load_pt2(path: Union[str, os.PathLike[str]]) -> Callable[..., Any]:
+        """Load a ``.pt2`` package :meth:`to_pt2` wrote, as a callable that checks every call's inputs.
+
+        Each call must pass as many tensors as the network takes, each with
+        the dtype and shape of :meth:`to_pt2`'s example; dimension 0 takes
+        any size when the package was compiled with ``dynamic_batch=True``.
+        The callable passes each tensor in contiguous layout, which the
+        package was compiled for, and returns the package's output. A
+        package loaded with ``torch._inductor.aoti_load_package`` reads each
+        input with the compiled shape and layout and checks neither unless
+        the process sets ``AOTI_RUNTIME_CHECK_INPUTS=1`` (torch>=2.7).
+
+        Raises:
+            RuntimeError: torch older than 2.6 (no
+                ``torch._inductor.aoti_load_package``).
+            ValueError: the package has no input record (:meth:`to_pt2`
+                did not write it, or wrote it before the record existed).
+                The returned callable raises ``ValueError`` when a call's
+                input count, dtype or shape differs from the record.
+        """
+        import torch._inductor  # not loaded by `import torch` on every version
+
+        load_package = getattr(torch._inductor, "aoti_load_package", None)
+        if load_package is None:
+            raise RuntimeError(
+                f"load_pt2() requires torch>=2.6 (torch._inductor.aoti_load_package); this is torch {torch.__version__}"
+            )
+        target = os.fspath(path)
+        runner = load_package(target)
+        record = runner.get_metadata().get(_PT2_INPUTS_KEY)
+        if record is None:
+            raise ValueError(
+                f"{target} has no input record from NNModel.to_pt2, so load_pt2() cannot check its inputs; export it "
+                "again with to_pt2(), or load it with torch._inductor.aoti_load_package, which checks none"
+            )
+        expected = [(getattr(torch, entry["dtype"]), tuple(entry["shape"])) for entry in json.loads(record)]
+
+        def run(*inputs: torch.Tensor) -> Any:
+            if len(inputs) != len(expected):
+                raise ValueError(f"{target} takes {len(expected)} input tensor(s), got {len(inputs)}")
+            for index, (tensor, (dtype, shape)) in enumerate(zip(inputs, expected, strict=True)):
+                if not (
+                    isinstance(tensor, torch.Tensor)
+                    and tensor.dtype == dtype
+                    and tensor.dim() == len(shape)
+                    and all(size is None or got == size for got, size in zip(tensor.shape, shape, strict=True))
+                ):
+                    wanted = "(" + ", ".join("batch" if size is None else str(size) for size in shape) + ")"
+                    got = (
+                        f"{tensor.dtype} {tuple(tensor.shape)}"
+                        if isinstance(tensor, torch.Tensor)
+                        else type(tensor).__name__
+                    )
+                    raise ValueError(f"input {index} of {target} must be a {dtype} tensor of shape {wanted}; got {got}")
+            return runner(*(tensor.contiguous() for tensor in inputs))
+
+        return run
 
     @classmethod
     def from_checkpoint(
@@ -5111,7 +5211,11 @@ class NNModel(_HubMixinBase):
         # interrupted export never leaves a truncated weights file under the final name.
         weights_path = save_dir / _HUB_MODEL_FILENAME
         with _atomic_io.partial_file(weights_path) as partial:
+            plain_mode = stat.S_IMODE(os.stat(partial).st_mode)  # reserve_partial's: what a plain write gives
             save_file(tensors, partial)
+            # safetensors renames its own 0600 temporary file over the partial: give the weights the
+            # mode config.json and the manifest get (FIX-182)
+            os.chmod(partial, plain_mode)
 
         config: dict[str, Any] = {
             "params": self.params.state(),

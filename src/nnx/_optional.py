@@ -9,9 +9,8 @@ the ``quantize``, ``gguf-write``, ``jev``, ``embeddings``, ``viz``,
 extras. ``tests/test_optional_extras.py`` derives that set from the imports
 in ``src/nnx``, so a new optional import cannot skip the registry.
 ``import nnx`` loads none of them except ``huggingface_hub`` (``NNModel``
-subclasses its mixin when it is installed), ``tokenizers`` (the module
-behind ``nnx.NNTokenizerParams`` imports it when it is installed) and
-``scipy`` (scikit-learn, a core dependency, imports it); the others are
+subclasses its mixin when it is installed) and ``scipy`` (scikit-learn, a
+core dependency, imports it); the others, ``tokenizers`` included, are
 imported when a feature that uses them runs. :func:`require`
 imports a registered package on use: it names the extra to install when the
 package itself is missing, and lets an ``ImportError`` raised from *inside*

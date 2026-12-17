@@ -81,7 +81,7 @@ import numbers
 import pickle
 import sys
 import time
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence, Sized
 from dataclasses import dataclass, field, replace
 from typing import Any, Optional, Union, cast
 
@@ -579,11 +579,13 @@ def _first(state: Any) -> Any:
 def _modality(state: Any) -> Optional[tuple[str, int]]:
     """The modality and batch size a provider's capabilities are checked
     against, read from the state's :func:`_first` part, or ``None`` when NNx
-    cannot tell: a provider-specific input or an empty batch (no row to
-    tell it by, as in ``collect``), the provider's to judge."""
+    cannot tell: a provider-specific input, an empty batch (no row to tell it
+    by, as in ``collect``) or a tensor-like object without a length (no rows
+    NNx can count), the provider's to judge."""
     modality = _input_modality(state)
     first = _first(state)
-    if modality is None or getattr(first, "ndim", 1) == 0:  # a 0-d value has no rows to count
+    # a 0-d value has no rows to count; nor has an object with detach and dtype but no __len__ (FIX-188)
+    if modality is None or getattr(first, "ndim", 1) == 0 or not isinstance(first, Sized):
         return None
     return modality, len(first)
 

@@ -59,6 +59,33 @@ def test_pissa_keeps_the_output_and_moves_the_top_directions(use_rslora):
     assert torch.allclose(net.q.base.weight, weight - top, atol=1e-5)
 
 
+@pytest.mark.parametrize("saved_rslora", [True, False])
+def test_a_load_that_differs_only_in_the_scaling_rule_names_use_rslora(tmp_path, saved_rslora):
+    source = _Block()
+    apply_lora_to(source, "q", "out", r=4, alpha=8.0, use_rslora=saved_rslora)
+    path = save_lora_weights(source, tmp_path / "a.pt")
+    target = _Block()
+    apply_lora_to(target, "q", "out", r=4, alpha=8.0, use_rslora=not saved_rslora)
+    with pytest.raises(ValueError) as caught:
+        load_lora_weights(target, path)
+    assert str(caught.value).endswith(
+        "The saved r and alpha match; only the scaling rule differs: wrap the module with "
+        f"use_rslora={saved_rslora} before loading."
+    )
+
+
+def test_a_load_with_another_alpha_keeps_the_r_and_alpha_remedy(tmp_path):
+    source = _Block()
+    apply_lora_to(source, "q", r=4, alpha=8.0, use_rslora=True)
+    path = save_lora_weights(source, tmp_path / "a.pt")
+    target = _Block()
+    apply_lora_to(target, "q", r=4, alpha=4.0)
+    with pytest.raises(ValueError) as caught:
+        load_lora_weights(target, path)
+    assert str(caught.value).endswith("Wrap the module with the saved r and alpha before loading.")
+    assert "use_rslora" not in str(caught.value)
+
+
 def test_pissa_refuses_before_changing_anything():
     torch.manual_seed(0)
     net = _Block()

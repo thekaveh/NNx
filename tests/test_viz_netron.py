@@ -158,3 +158,33 @@ def test_netron_export_keeps_integer_token_inputs(tmp_path):
     net = nn.Sequential(nn.Embedding(10, 4), nn.Linear(4, 2))
     path = netron_export(net, str(tmp_path / "tokens.onnx"), torch.tensor([[1, 2, 3]]))
     assert os.path.exists(path)
+
+
+def test_a_failed_export_leaves_the_previous_file_intact(tmp_path, tiny_feedfwd, monkeypatch):
+    """FIX-184: torch's exporter opens its target with "wb", so a failure part-way truncated the earlier
+    export; the export is staged beside the target and moved onto it only once complete."""
+    out = tmp_path / "model.onnx"
+    netron_export(tiny_feedfwd, str(out), torch.randn(1, 4))
+    previous = out.read_bytes()
+
+    def interrupted_export(model, args, f, *more, **kwargs):
+        with open(f, "wb") as handle:  # a partial write, then the failure
+            handle.write(b"truncated")
+        raise RuntimeError("export failed")
+
+    monkeypatch.setattr(torch.onnx, "export", interrupted_export)
+    with pytest.raises(RuntimeError, match="export failed"):
+        netron_export(tiny_feedfwd, str(out), torch.randn(1, 4))
+    assert out.read_bytes() == previous
+    assert os.listdir(tmp_path) == ["model.onnx"]  # no staging directory left behind
+    assert tiny_feedfwd.net.training  # the training mode is restored after a failure too
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_a_re_export_keeps_the_files_mode(tmp_path, tiny_feedfwd):
+    out = tmp_path / "model.onnx"
+    netron_export(tiny_feedfwd, str(out), torch.randn(1, 4))
+    os.chmod(out, 0o600)
+    netron_export(tiny_feedfwd, str(out), torch.randn(1, 4))
+    assert os.stat(out).st_mode & 0o777 == 0o600
+    assert os.listdir(tmp_path) == ["model.onnx"]

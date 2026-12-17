@@ -93,7 +93,9 @@ and a tied head that no longer reads the embedding's weight, with a
 They also refuse PEFT adapters, factorized projections and any `state_dict`
 entry that no GGUF tensor carries (an auxiliary head, a `logit_scale`, a bias);
 the `TypeError` names every such key. Remove the entry from the network before
-exporting. A refused export
+exporting. A kept prune mask (a `MaskedLinear` from `keep_mask=True` or
+`nnx.prune.keep_masks`) is refused with a `TypeError` that names the layers:
+call `nnx.prune.bake_masks(model)` on the `NNModel` first. A refused export
 writes no `.gguf`, `model.gguf` or Modelfile.
 
 They also refuse a `TransformerNN` built with an `NNTransformerParams`
@@ -176,9 +178,13 @@ llama.cpp/build/bin/llama-quantize \
 ```
 
 Quantization support for a custom architecture depends on the chosen
-llama.cpp revision or patch set. `write_gguf(..., quantization="Q4_K_M")` (or any label outside `SUPPORTED_QUANTIZATIONS`)
-raises an `ImportError` containing the two-step guidance instead of invoking an
-external binary implicitly.
+llama.cpp revision or patch set. `write_gguf` never invokes an external binary.
+`write_gguf(..., quantization="Q4_K_M")` raises an `ImportError` containing the
+two-step guidance, and so do `Q6_K`, `Q5_K_M`, `Q5_K_S`, `Q4_K_S`, `Q4_1`,
+`Q3_K_S`, `Q3_K_M`, `Q3_K_L`, `Q2_K`, `IQ4_XS`, `IQ4_NL`, `IQ3_XS`, `IQ3_M`,
+`IQ2_XS`, `IQ2_M` and `IQ1_S`. Any other label outside `SUPPORTED_QUANTIZATIONS`
+raises a `ValueError`, including `Q5_0`, `Q5_1` and lowercase spellings such as
+`"q8_0"`.
 
 ## 5. Architecture compatibility
 
@@ -266,3 +272,7 @@ characters pass unchanged. The helper writes the standard `FROM`, `PARAMETER`, `
 The writer covers NNx's decoder-only `TransformerNN`. Feed-forward, graph,
 convolutional, diffusion, and other NNx networks are outside its scope. GGUF
 import back into NNx is also not implemented.
+
+The GGUF metadata holds one `feed_forward_length` for every block. A network
+whose blocks have different feed-forward widths (a hand-resized `ffn`) is
+refused with a `ValueError` before anything is written.

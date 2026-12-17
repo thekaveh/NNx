@@ -192,11 +192,17 @@ def write_gguf(
     Raises:
         ValueError: an architecture outside SUPPORTED_ARCHITECTURES, or (for ``"llama"``) a tokenizer with more
             tokens than ``vocab_size``. Raised before anything is written.
+        ValueError: when the blocks' feed-forward widths differ (a hand-resized ``ffn``): GGUF stores one
+            ``feed_forward_length`` for every block. Raised before anything is written.
         ImportError: when ``gguf`` is not installed, or when a
             quantization is requested that requires ``llama-quantize``.
         ValueError: when an unknown quantization label is passed.
         TypeError: when the network was built with an NNTransformerParams option GGUF cannot express
-            (``causal=False``, ``qk_norm=True``).
+            (``causal=False``, ``qk_norm=True``, ``attn_gate="elementwise"`` or ``"headwise"``,
+            ``norm="dyt"``).
+        TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`, from
+            ``keep_mask=True`` or :func:`nnx.prune.keep_masks`). Call :func:`nnx.prune.bake_masks`
+            on the ``NNModel`` first.
         TypeError: when the network carries a PEFT adapter (LoRA / DoRA /
             IA3 / prefix tuning), or a projection (``w_qkv`` / ``w_o`` /
             ``w1``–``w3`` / ``lm_head``) is not a plain ``nn.Linear`` (a
@@ -259,7 +265,19 @@ def write_gguf(
     # The SwiGLU hidden width, read from the network whose tensors are
     # written (``SwiGLU`` builds it as ``int(2 * ffn_mult * d_model / 3)``),
     # so a reader rebuilding shapes from the metadata gets the stored ones.
-    feed_forward_length = cast(nn.Linear, transformer_nn.get_submodule("blocks.0.ffn.w1")).out_features
+    # The metadata holds one width, so blocks that differ are refused (FIX-196).
+    blocks_by_width: dict[int, list[str]] = {}
+    for i in range(len(transformer_nn.blocks)):
+        width = cast(nn.Linear, transformer_nn.get_submodule(f"blocks.{i}.ffn.w1")).out_features
+        blocks_by_width.setdefault(width, []).append(f"blocks.{i}")
+    if len(blocks_by_width) > 1:
+        found = "; ".join(f"{width} in {', '.join(blocks)}" for width, blocks in blocks_by_width.items())
+        raise ValueError(
+            f"write_gguf: the blocks' feed-forward widths differ ({found}). GGUF stores one feed_forward_length "
+            "for every block, so the file would contradict its tensors; export a network whose blocks share one "
+            "width. Nothing was written."
+        )
+    (feed_forward_length,) = blocks_by_width
     vocab = _tokenizer_vocab(tokenizer)
     if architecture == "llama":
         vocab = _padded_vocab(vocab, params.vocab_size)

@@ -796,15 +796,29 @@ nnx export RUN_ID --format onnx --out model.onnx --example-shape 1,8
 nnx export RUN_ID --format safetensors --out model.safetensors --checkpoint last
 ```
 
+`nnx export --format onnx` traces an all-zero example of `--example-shape`:
+int64 token ids for a `transformer` run, float32 features for every other
+net.
+
 Values are written the way `state()` writes them: a sequence is a quoted
 Python literal (`hidden_dims: '[16]'`, `--set net.hidden_dims=[32,16]`), and
 a float needs a decimal point (`3.0e-4`; YAML reads `3e-4` as text). A
 missing `train.optim` or `train.scheduler` is the `NNTrainParams` default,
 taken whole: to change one optimizer value, write the whole `optim` mapping.
 The network must be a built-in one. The file names code that the command
-imports from the working directory, so run only files you trust. A command
-fit and the §2.20 plan with the same parameters, data identity and
-`--attempt` get the same run id.
+imports from the working directory, so run only files you trust. `resume`
+and `export` unpickle the run's checkpoint, which can run code too: use only
+run directories you trust. A command fit and the §2.20 plan with the same
+parameters, data identity and `--attempt` get the same run id.
+
+The command exits 0 on success and 1 when `validate` finds problems. Input
+it cannot use exits 2 with one `nnx <command>: <reason>` line on stderr: a
+file that is not UTF-8 or not YAML, an `--set` value that is not YAML, a
+factory that cannot be imported, a run id that is missing or leaves `runs/`,
+a corrupted checkpoint, component state the resume cannot restore, an
+`--example-shape` the network cannot take, a missing `safetensors` package
+and an output path that cannot be written. An error raised inside a data
+factory or during training keeps its traceback.
 
 ## 3. Beyond supervised classification
 

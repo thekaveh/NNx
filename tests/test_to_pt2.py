@@ -10,6 +10,7 @@ import pytest
 import torch
 import torch._inductor
 
+from nnx import NNModel
 from nnx.export_conformance import CONV_MODEL, MODEL, TRANSFORMER_MODEL, build_model
 
 needs_aoti = pytest.mark.skipif(
@@ -54,6 +55,11 @@ def test_a_fixed_batch_package_accepts_a_one_row_example(tmp_path):
     x = _inputs(MODEL, 1, 1001)
     got = torch._inductor.aoti_load_package(path)(x)
     np.testing.assert_allclose(got.detach().numpy(), np.asarray(model.predict(x).logits), rtol=1e-4, atol=1e-5)
+    # FIX-177: with dynamic_batch=False the recorded shape includes the example's batch.
+    runner = NNModel.load_pt2(path)
+    np.testing.assert_allclose(runner(x).detach().numpy(), got.detach().numpy())
+    with pytest.raises(ValueError, match=r"tensor of shape \(1, 4\); got torch\.float32 \(2, 4\)$"):
+        runner(_inputs(MODEL, 2, 1002))
 
 
 @needs_aoti
@@ -80,7 +86,7 @@ def test_a_failed_compile_keeps_the_previous_package(tmp_path, monkeypatch):
     target = tmp_path / "model.pt2"
     target.write_bytes(b"previous")
 
-    def failing_compile(program, package_path):
+    def failing_compile(program, package_path, inductor_configs=None):
         with open(package_path, "wb") as handle:
             handle.write(b"half")
         raise RuntimeError("compiler failed")
@@ -90,3 +96,55 @@ def test_a_failed_compile_keeps_the_previous_package(tmp_path, monkeypatch):
         build_model(MODEL).to_pt2(target, torch.randn(2, 4))
     assert target.read_bytes() == b"previous"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["model.pt2"]
+
+
+# --- FIX-177: NNModel.load_pt2 checks every call's inputs against the ones to_pt2 recorded ---
+
+
+@needs_aoti
+def test_load_pt2_checks_every_call_against_the_recorded_inputs(tmp_path):
+    """FIX-177: AOTInductor reads each input with the compiled shape and layout and checks nothing unless the
+    process sets AOTI_RUNTIME_CHECK_INPUTS=1, so a ConvNN package returned finite numbers for widths 63, 65 and
+    48, and wrong ones for a transposed view. to_pt2 now records each input's dtype and shape in the package's
+    metadata, and the NNModel.load_pt2 callable refuses a mismatch before running the package, passes each input
+    in contiguous layout, and still runs any batch size."""
+    model = build_model(CONV_MODEL)
+    path = model.to_pt2(tmp_path / "conv.pt2", _inputs(CONV_MODEL, 2, 7))
+    metadata = torch._inductor.aoti_load_package(path).get_metadata()
+    assert metadata["nnx.inputs"] == '[{"dtype": "float32", "shape": [null, 64]}]'
+    runner = NNModel.load_pt2(path)
+    transposed = torch.randn(64, 3, generator=torch.Generator().manual_seed(5)).T
+    for x in (_inputs(CONV_MODEL, 1, 1001), _inputs(CONV_MODEL, 3, 1003), transposed):
+        expected = np.asarray(model.predict(x.contiguous()).logits)
+        np.testing.assert_allclose(runner(x).detach().numpy(), expected, rtol=1e-4, atol=1e-5)
+    for width in (63, 65, 48):
+        message = (
+            rf"^input 0 of .*conv\.pt2 must be a torch\.float32 tensor of shape \(batch, 64\); "
+            rf"got torch\.float32 \(3, {width}\)$"
+        )
+        with pytest.raises(ValueError, match=message):
+            runner(torch.randn(3, width))
+    with pytest.raises(ValueError, match=r"tensor of shape \(batch, 64\); got torch\.float64 \(3, 64\)$"):
+        runner(torch.randn(3, 64, dtype=torch.float64))
+    with pytest.raises(ValueError, match=r"tensor of shape \(batch, 64\); got torch\.float32 \(64,\)$"):
+        runner(torch.randn(64))
+    with pytest.raises(ValueError, match=r"tensor of shape \(batch, 64\); got ndarray$"):
+        runner(np.zeros((3, 64), dtype=np.float32))
+    with pytest.raises(ValueError, match=r"conv\.pt2 takes 1 input tensor\(s\), got 2$"):
+        runner(torch.randn(3, 64), torch.randn(3, 64))
+
+
+def test_load_pt2_refuses_a_package_without_an_input_record(tmp_path, monkeypatch):
+    """FIX-177: a package that to_pt2 did not write, or wrote before the record existed, has nothing to check
+    its inputs against; a torch without AOTInductor packages is refused."""
+
+    class _Unrecorded:
+        def get_metadata(self) -> dict[str, str]:
+            return {"AOTI_DEVICE_KEY": "cpu"}
+
+    monkeypatch.setattr(torch._inductor, "aoti_load_package", lambda path: _Unrecorded(), raising=False)
+    with pytest.raises(ValueError, match=r"other\.pt2 has no input record from NNModel\.to_pt2"):
+        NNModel.load_pt2(tmp_path / "other.pt2")
+    monkeypatch.delattr(torch._inductor, "aoti_load_package")
+    with pytest.raises(RuntimeError, match=r"load_pt2\(\) requires torch>=2\.6"):
+        NNModel.load_pt2(tmp_path / "other.pt2")

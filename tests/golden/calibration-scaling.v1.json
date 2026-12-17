@@ -1,0 +1,103 @@
+{
+  "about": "ScalingCalibrator cases (fit_vector_scaling, and fit_matrix_scaling with l2=0.001): each calibrator's file, canonical JSON and id, and for the shared logits the calibrated probabilities softmax(logits * weights + bias) or softmax(logits @ transpose(weights) + bias) in float64, and their argmax. The last row's raw argmax is 2 and its calibrated argmax 0. Float-repr and Unicode cases: gradient_tolerance 1e-05, l2 0.0 and 0.001, a logit 1e-07, non-ASCII labels and model id.",
+  "logits": [
+    [2.0, 1.0, 0.1],
+    [0.5, 0.5, 0.5],
+    [-1.0, 3.0, 1e-07],
+    [-0.6, -0.4, 0.0]
+  ],
+  "cases": [
+    {
+      "name": "vector",
+      "calibrator": {
+        "bias": [0.7193630854258469, -0.084024126199782, -0.635338959226064],
+        "fit": {
+          "config": {
+            "dtype": "float64",
+            "gradient_tolerance": 1e-05,
+            "l2": 0.0,
+            "max_iterations": 1000,
+            "method": "vector_scaling",
+            "objective": "nll",
+            "optimizer": "lbfgs"
+          },
+          "result": {
+            "iterations": 8,
+            "n_classes": 3,
+            "n_samples": 400,
+            "nll_after": 0.5922909501208631,
+            "nll_before": 0.6734077518503352
+          }
+        },
+        "format": "nnx.calibration/1",
+        "kind": "vector_scaling",
+        "labels": ["café", "日本", "plain"],
+        "model_id": "model-α",
+        "split": {
+          "calibration": "calibration",
+          "disjointness": "unverified",
+          "test": "test",
+          "train": "train"
+        },
+        "weights": [1.5570686173878783, 1.728407188728807, 1.5501798739732326]
+      },
+      "canonical_json": "{\"bias\":[0.7193630854258469,-0.084024126199782,-0.635338959226064],\"fit\":{\"config\":{\"dtype\":\"float64\",\"gradient_tolerance\":1e-05,\"l2\":0.0,\"max_iterations\":1000,\"method\":\"vector_scaling\",\"objective\":\"nll\",\"optimizer\":\"lbfgs\"},\"result\":{\"iterations\":8,\"n_classes\":3,\"n_samples\":400,\"nll_after\":0.5922909501208631,\"nll_before\":0.6734077518503352}},\"format\":\"nnx.calibration/1\",\"kind\":\"vector_scaling\",\"labels\":[\"café\",\"日本\",\"plain\"],\"model_id\":\"model-α\",\"split\":{\"calibration\":\"calibration\",\"disjointness\":\"unverified\",\"test\":\"test\",\"train\":\"train\"},\"weights\":[1.5570686173878783,1.728407188728807,1.5501798739732326]}",
+      "id": "sha256:72f0ac761da7433debd5b6b12644de6b39cc75a5ef37bd6bd8399d30887663d1",
+      "calibrated_probabilities": [
+        [0.888574609985899, 0.09953420554097929, 0.011891184473121737],
+        [0.5730654791208356, 0.2795782054922248, 0.14735631538693972],
+        [0.0026195657861263766, 0.9941733079178187, 0.003207126296054996],
+        [0.4489010314095127, 0.25628587655946783, 0.29481309203101946]
+      ],
+      "calibrated_decoded": [0, 0, 1, 0]
+    },
+    {
+      "name": "matrix",
+      "calibrator": {
+        "bias": [0.7404463049047966, -0.03598257031461655, -0.7044637345901793],
+        "fit": {
+          "config": {
+            "dtype": "float64",
+            "gradient_tolerance": 1e-05,
+            "l2": 0.001,
+            "max_iterations": 1000,
+            "method": "matrix_scaling",
+            "objective": "nll",
+            "optimizer": "lbfgs"
+          },
+          "result": {
+            "iterations": 12,
+            "n_classes": 3,
+            "n_samples": 400,
+            "nll_after": 0.584992080188896,
+            "nll_before": 0.6734077518503352
+          }
+        },
+        "format": "nnx.calibration/1",
+        "kind": "matrix_scaling",
+        "labels": ["café", "日本", "plain"],
+        "model_id": "model-α",
+        "split": {
+          "calibration": "calibration",
+          "disjointness": "unverified",
+          "test": "test",
+          "train": "train"
+        },
+        "weights": [
+          [1.423022032486835, -0.19424038301101232, -0.405261498936325],
+          [-0.16173646966890817, 1.4271063175654952, 0.013422503726592783],
+          [-0.2612855628179267, -0.23286593455448387, 1.391838995209732]
+        ]
+      },
+      "canonical_json": "{\"bias\":[0.7404463049047966,-0.03598257031461655,-0.7044637345901793],\"fit\":{\"config\":{\"dtype\":\"float64\",\"gradient_tolerance\":1e-05,\"l2\":0.001,\"max_iterations\":1000,\"method\":\"matrix_scaling\",\"objective\":\"nll\",\"optimizer\":\"lbfgs\"},\"result\":{\"iterations\":12,\"n_classes\":3,\"n_samples\":400,\"nll_after\":0.584992080188896,\"nll_before\":0.6734077518503352}},\"format\":\"nnx.calibration/1\",\"kind\":\"matrix_scaling\",\"labels\":[\"café\",\"日本\",\"plain\"],\"model_id\":\"model-α\",\"split\":{\"calibration\":\"calibration\",\"disjointness\":\"unverified\",\"test\":\"test\",\"train\":\"train\"},\"weights\":[[1.423022032486835,-0.19424038301101232,-0.405261498936325],[-0.16173646966890817,1.4271063175654952,0.013422503726592783],[-0.2612855628179267,-0.23286593455448387,1.391838995209732]]}",
+      "id": "sha256:26884be5f9be948ecb1a084e47d137d55446c995aceac3767ff53b9e0537628a",
+      "calibrated_probabilities": [
+        [0.89980274075477, 0.09178462350711675, 0.008412635738113256],
+        [0.5487506578184879, 0.31698402822799976, 0.1342653139535124],
+        [0.003414669175803007, 0.9927217219222714, 0.0038636089019255396],
+        [0.43855350254664616, 0.27297203740795645, 0.28847446004539734]
+      ],
+      "calibrated_decoded": [0, 0, 1, 0]
+    }
+  ]
+}
