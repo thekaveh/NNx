@@ -25,12 +25,10 @@ RUNNER = "ubuntu-26.04"
 # FEAT-043 CUDA (NNX_GPU_RUNNER), FEAT-050 Apple-silicon MPS (NNX_MPS_RUNNER).
 SELF_HOSTED = {
     ("docs.yml", "gpu-evidence"): ["self-hosted", "linux", "x64", "gpu"],
-    ("mps.yml", "gpu-check"): ["self-hosted", "macos", "arm64"],
     ("mps.yml", "mps-evidence"): ["self-hosted", "macos", "arm64"],
 }
 OPT_IN = {
     ("docs.yml", "gpu-evidence"): "NNX_GPU_RUNNER",
-    ("mps.yml", "gpu-check"): "NNX_MPS_RUNNER",
     ("mps.yml", "mps-evidence"): "NNX_MPS_RUNNER",
 }
 APT_STEP_MINUTES = 5
@@ -94,13 +92,28 @@ def test_a_stalled_mps_queue_never_holds_the_ci_run():
     (which lets pushes finish) never waits behind it."""
     workflows = {path.name: yaml.safe_load(path.read_text(encoding="utf-8")) for path in WORKFLOWS}
     # mps-gate-without-mps runs on a hosted image, so it never waits for the self-hosted runner
-    assert set(workflows["mps.yml"]["jobs"]) == {"gpu-check", "mps-evidence", "mps-gate-without-mps"}
+    assert set(workflows["mps.yml"]["jobs"]) == {"mps-evidence", "mps-gate-without-mps"}
     assert "self-hosted" not in str(workflows["mps.yml"]["jobs"]["mps-gate-without-mps"]["runs-on"])
     assert workflows["mps.yml"]["concurrency"] == {
         "group": "mps-${{ github.workflow }}-${{ github.ref }}",
         "cancel-in-progress": True,
     }
     assert not any("self-hosted" in str(job.get("runs-on")) for job in workflows["ci.yml"]["jobs"].values())
+
+
+def test_the_mps_gpu_steps_run_under_the_owners_wrapper_and_no_job_skips_them():
+    """DEC-015: GPU sharing on the runner machine is the owner's command, named by the NNX_MPS_GPU_WRAPPER
+    repository variable. The workflow names no local service or lock, and no job can skip mps-evidence
+    and leave the run green (#572: it fails, not skips)."""
+    job = dict((name, job) for workflow, name, job in _jobs() if workflow == "mps.yml")["mps-evidence"]
+    assert "needs" not in job and "needs." not in job["if"]
+    steps = {step.get("name"): step for step in job["steps"]}
+    for name in ("Probe the MPS device (fails without one)", "Run the MPS tests (a missing device fails, never skips)"):
+        assert "$NNX_MPS_GPU_WRAPPER uv run --frozen --no-sync " in steps[name]["run"], name
+        assert steps[name]["env"]["NNX_MPS_GPU_WRAPPER"] == "${{ vars.NNX_MPS_GPU_WRAPPER }}", name
+    text = repo_file(".github", "workflows", "mps.yml").read_text(encoding="utf-8")
+    for local in ("8188", "11434", "mac-gpu", "with_mac_gpu_lock", "NNX_MAC_GPU_LOCK"):
+        assert local not in text, local
 
 
 def test_contributing_says_a_stalled_gpu_queue_holds_the_docs_run():
