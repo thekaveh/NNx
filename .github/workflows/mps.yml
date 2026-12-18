@@ -22,67 +22,7 @@ permissions:
   contents: read
 
 jobs:
-  # A non-waiting probe of the shared GPU lock. A busy lock skips mps-evidence with a warning,
-  # which is a visible skip, never a pass: no evidence is produced for that run.
-  gpu-check:
-    name: GPU lock check (self-hosted Apple silicon)
-    if: vars.NNX_MPS_RUNNER == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'))
-    runs-on: [self-hosted, macos, arm64]
-    timeout-minutes: 5
-    outputs:
-      busy: ${{ steps.probe.outputs.busy }}
-    steps:
-      - name: Probe the GPU lock without waiting
-        id: probe
-        run: |
-          busy=$(python3 - <<'PY'
-          import fcntl, json, os, urllib.error, urllib.request
-
-          def service_busy(url, busy_for):
-              # ComfyUI (8188) and Ollama (11434) use the GPU without the lock; a request to
-              # either is checked here. An unreachable service is not running; a reply that
-              # is not JSON is treated as busy, since its state is unknown.
-              try:
-                  with urllib.request.urlopen(url, timeout=5) as response:
-                      body = response.read()
-              except OSError:
-                  return False
-              try:
-                  return busy_for(json.loads(body))
-              except ValueError:
-                  return True
-
-          def comfy_busy(queue):
-              return bool(queue.get("queue_running")) or bool(queue.get("queue_pending"))
-
-          def ollama_busy(loaded):
-              return bool(loaded.get("models"))
-
-          path = os.environ.get("NNX_MAC_GPU_LOCK") or os.path.expanduser("~/.cache/mac-gpu.lock")
-          os.makedirs(os.path.dirname(path), exist_ok=True)
-          lock_busy = False
-          with open(path, "a+") as handle:
-              try:
-                  fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-              except BlockingIOError:
-                  lock_busy = True
-              else:
-                  fcntl.flock(handle, fcntl.LOCK_UN)
-          busy = (
-              lock_busy
-              or service_busy("http://127.0.0.1:8188/queue", comfy_busy)
-              or service_busy("http://127.0.0.1:11434/api/ps", ollama_busy)
-          )
-          print("true" if busy else "false")
-          PY
-          )
-          echo "busy=$busy" >> "$GITHUB_OUTPUT"
-          if [ "$busy" = "true" ]; then
-            echo "::warning title=MPS evidence not produced::the GPU lock is held, or ComfyUI or Ollama is busy, so the mps tests were skipped. A skip is not evidence; rerun the workflow once the GPU is free."
-          fi
-
   mps-evidence:
-    needs: gpu-check
     # FEAT-050: the tests marked `mps` (MPS has no float64; the CPU hops and
     # the MPS generator snapshots) on an Apple-silicon MPS device. Every other
     # lane is Linux, where they skip; tests/test_mps_cpu_pins.py pins the
@@ -95,9 +35,10 @@ jobs:
     # cannot pass by skipping: the probe fails without MPS, and the tests
     # run with NNX_REQUIRE_MPS=1, which fails an `mps` test without MPS.
     name: MPS tests (self-hosted Apple silicon)
-    if: vars.NNX_MPS_RUNNER == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && needs.gpu-check.outputs.busy == 'false'
+    if: vars.NNX_MPS_RUNNER == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'))
     runs-on: [self-hosted, macos, arm64]
-    # Each GPU step waits up to 15 minutes for the shared Mac GPU lock (scripts/with_mac_gpu_lock.py).
+    # Each GPU step runs under the command in the NNX_MPS_GPU_WRAPPER repository variable
+    # (CONTRIBUTING §5.2), which may wait for the GPU; unset, the step runs its command directly.
     timeout-minutes: 60
     steps:
       - name: Checkout
@@ -115,8 +56,10 @@ jobs:
         run: uv sync --frozen --all-extras --python "3.12"
 
       - name: Probe the MPS device (fails without one)
+        env:
+          NNX_MPS_GPU_WRAPPER: ${{ vars.NNX_MPS_GPU_WRAPPER }}
         run: |
-          python3 scripts/with_mac_gpu_lock.py -- uv run --frozen --no-sync python - <<'PY'
+          $NNX_MPS_GPU_WRAPPER uv run --frozen --no-sync python - <<'PY'
           import platform, torch
           built, available = torch.backends.mps.is_built(), torch.backends.mps.is_available()
           print("torch", torch.__version__, platform.platform(), "mps built:", built, "available:", available)
@@ -128,9 +71,10 @@ jobs:
         env:
           NNX_REQUIRE_MPS: "1"
           NNX_TQDM_DISABLE: "1"
+          NNX_MPS_GPU_WRAPPER: ${{ vars.NNX_MPS_GPU_WRAPPER }}
         run: |
           mkdir -p mps-evidence
-          python3 scripts/with_mac_gpu_lock.py -- uv run --frozen --no-sync pytest tests -m mps -p no:cacheprovider -rs -q --junitxml=mps-evidence/pytest.xml
+          $NNX_MPS_GPU_WRAPPER uv run --frozen --no-sync pytest tests -m mps -p no:cacheprovider -rs -q --junitxml=mps-evidence/pytest.xml
           uv run --frozen --no-sync python - <<'PY'
           import xml.etree.ElementTree as ET
           suite = ET.parse("mps-evidence/pytest.xml").getroot().find("testsuite")
