@@ -26,7 +26,7 @@ except _PackageNotFoundError:
     # Editable install before metadata exists, or run from the source tree
     # without installation. release-please updates this line through its
     # marker on every release; never edit the version by hand.
-    __version__ = "0.5.0"  # x-release-please-version
+    __version__ = "0.5.1"  # x-release-please-version
 
 from . import (
     abstention,
