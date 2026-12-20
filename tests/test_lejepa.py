@@ -30,6 +30,7 @@ from nnx import (
     lejepa_objective,
     set_seed,
 )
+from tests._mps import off_cpu
 
 
 @pytest.fixture(autouse=True)
@@ -74,17 +75,51 @@ def test_sigreg_is_the_epps_pulley_statistic_of_random_unit_projections():
     torch.testing.assert_close(paper, exact, rtol=1e-3, atol=0)  # the paper's 17 knots: about 1e-4 here
 
 
-def test_sigreg_matches_the_papers_listing_on_its_grid():
-    # The paper's Algorithm 1: trapezoid over linspace(-5, 5, 17) of |ECF - exp(-t^2/2)|^2 * exp(-t^2/2), times N.
-    torch.manual_seed(1)
-    z = torch.randn(64, 3, dtype=torch.float64)
-    directions = _directions(3, 8, seed=2)
+def _paper_listing(z: torch.Tensor, directions: torch.Tensor) -> torch.Tensor:
+    """The paper's Algorithm 1 in float64: trapezoid over linspace(-5, 5, 17) of
+    |ECF - exp(-t^2/2)|^2 * exp(-t^2/2), times N, averaged over the directions."""
     t = torch.linspace(-5.0, 5.0, 17, dtype=torch.float64)
     window = torch.exp(-0.5 * t * t)
-    ecf = torch.exp(1j * (z @ directions).unsqueeze(-1) * t).mean(0)  # (8, 17)
-    listing = z.shape[0] * torch.trapezoid((ecf - window).abs().square() * window, t, dim=-1)  # (8,)
+    ecf = torch.exp(1j * (z @ directions).unsqueeze(-1) * t).mean(0)  # (S, 17)
+    return (z.shape[0] * torch.trapezoid((ecf - window).abs().square() * window, t, dim=-1)).mean()
+
+
+def test_sigreg_matches_the_papers_listing_on_its_grid():
+    torch.manual_seed(1)
+    z = torch.randn(64, 3, dtype=torch.float64)
     ours = _sigreg(8).double()(z, generator=torch.Generator().manual_seed(2))
-    torch.testing.assert_close(ours, listing.mean(), rtol=1e-12, atol=0)
+    torch.testing.assert_close(ours, _paper_listing(z, _directions(3, 8, seed=2)), rtol=1e-12, atol=0)
+
+
+def test_sigreg_holds_no_float64_buffer():
+    # FIX-221: Module.to(device) keeps a buffer's dtype and MPS has no float64, so one float64 buffer makes
+    # SIGReg(...).to("mps") raise. The grid stays float64 all the same, so the statistic does not change.
+    sigreg = _sigreg(8)
+    assert [name for name, buffer in sigreg.named_buffers() if buffer.dtype == torch.float64] == []
+    assert {constant.dtype for constant in (sigreg.knots, sigreg.target_cf, sigreg.quadrature)} == {torch.float64}
+    torch.manual_seed(1)
+    z = torch.randn(64, 3, dtype=torch.float64)
+    listing = _paper_listing(z, _directions(3, 8, seed=2))
+    double = sigreg(z, generator=torch.Generator().manual_seed(2))  # the module as built: no .double()
+    assert double.dtype == torch.float64
+    torch.testing.assert_close(double, listing, rtol=1e-12, atol=0)
+    single = sigreg(z.float(), generator=torch.Generator().manual_seed(2))
+    assert single.dtype == torch.float32
+    torch.testing.assert_close(single.double(), listing, rtol=1e-5, atol=0)  # float32 rounding: about 1e-7 here
+    # A stand-in that refuses float64 as an MPS tensor does (tests/_mps.py): the forward never widens to it.
+    stand_in = sigreg(off_cpu(z.float()), generator=torch.Generator().manual_seed(2))
+    assert stand_in.as_subclass(torch.Tensor) == single
+
+
+@pytest.mark.mps
+def test_sigreg_moves_to_mps():
+    # FIX-221, on a device: the move and a forward on MPS embeddings, against the CPU value.
+    z = torch.randn(64, 3, generator=torch.Generator().manual_seed(1))
+    on_cpu = _sigreg(8)(z, generator=torch.Generator().manual_seed(2))
+    sigreg = _sigreg(8).to("mps")
+    on_mps = sigreg(z.to("mps"), generator=torch.Generator().manual_seed(2))
+    assert on_mps.device.type == "mps" and on_mps.dtype == torch.float32
+    torch.testing.assert_close(on_mps.cpu(), on_cpu, rtol=1e-4, atol=0)
 
 
 def test_sigreg_is_small_for_gaussian_and_large_for_collapsed_embeddings():
