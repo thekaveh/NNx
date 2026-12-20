@@ -30,12 +30,15 @@ repos:
 
   # Local hook: commit messages carry no attribution footers. Enabled with
   # `pre-commit install --hook-type commit-msg` (see CONTRIBUTING.md, section 6).
+  # `language: python` runs the script with the interpreter of the environment
+  # pre-commit builds for the hook, so no `python3` command has to be on PATH
+  # (a Windows install can have only `python` or `py`).
   - repo: local
     hooks:
       - id: no-attribution-trailers
         name: no attribution trailers in commit messages
-        entry: python3 scripts/check_commit_trailers.py
-        language: system
+        entry: python scripts/check_commit_trailers.py
+        language: python
         stages: [commit-msg]
         pass_filenames: true
         always_run: true
