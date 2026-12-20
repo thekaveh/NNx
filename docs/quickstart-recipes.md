@@ -813,11 +813,15 @@ The network must be a built-in one. The file names code that the command
 imports from the working directory, so run only files you trust. `resume`
 and `export` unpickle the run's checkpoint, which can run code too: use only
 run directories you trust. A command fit and the §2.20 plan with the same
-parameters, data identity and `--attempt` get the same run id.
+parameters, data identity and `--attempt` get the same run id. A fitted run's
+`run.yaml` works as written: its top-level `id` and `salt` are ignored, so
+`--attempt` names the attempt and the fit computes a new run id.
 
 The command exits 0 on success and 1 when `validate` finds problems. Input
 it cannot use exits 2 with one `nnx <command>: <reason>` line on stderr: a
-file that is not UTF-8 or not YAML, an `--set` value that is not YAML, a
+file that is not UTF-8 or not YAML, an `--set` value that is not YAML, a key
+inside `model`, `net` or `train` that the parameters do not read (a typo
+such as `train.seeed`, or a runtime-only field such as `train.verbose`), a
 factory module or attribute that cannot be found, a run id that is missing
 or leaves `runs/`, a corrupted checkpoint (with or without a manifest;
 `resume` refuses it before it calls a data factory), component state the
