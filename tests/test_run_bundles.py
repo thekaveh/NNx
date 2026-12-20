@@ -726,3 +726,32 @@ def test_every_bundle_file_and_directory_is_flushed(monkeypatch):
     assert key(os.path.join("bundle", "bundle.json")) in flushed
     assert key(generation) in flushed
     assert flushed.count(key("bundle")) == 2
+
+
+class _UnwritableLock:
+    """``filelock.FileLock`` in a directory this process cannot write: the lock file cannot be opened."""
+
+    def __init__(self, path, *args, **kwargs):
+        self.path = path
+
+    def acquire(self, *args, **kwargs):
+        raise PermissionError(errno.EACCES, "Permission denied", self.path)
+
+    __enter__ = acquire
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_export_bundle_reads_a_run_directory_it_cannot_write(monkeypatch):
+    """FIX-212: a bundle export reads the run through the checkpoint's lock, whose file cannot be created or
+    opened in a run directory the process can read but not write; the readers then go without the lock."""
+    _, batches = _data()
+    torch.manual_seed(7)
+    run = _classifier().train(params=_params(1, "read-only", batches))
+    monkeypatch.setattr(nn_checkpoint, "FileLock", _UnwritableLock)
+    assert nn_checkpoint.NNCheckpoint.verify(run.id, "last") is not None
+    assert nn_checkpoint.NNCheckpoint.load_training_state(run.id, "last") is not None
+    assert nn_checkpoint.NNCheckpoint.load_with_training_state(run.id, "last")[1] is not None
+    info = export_bundle(run.id, "bundle")
+    assert info.verified and (info.source_run_id, info.source_checkpoint) == (run.id, "last")

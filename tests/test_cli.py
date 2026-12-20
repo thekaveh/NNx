@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import importlib
 import os
 import stat
@@ -14,6 +15,7 @@ import numpy as np
 import pytest
 import torch
 
+import nnx.nn.params.nn_checkpoint as nn_checkpoint
 from nnx import ExperimentPlan, NNModelParams, NNParams, NNTrainParams
 from nnx.cli import build_plan, load_config, main
 from nnx.nn.enum.activations import Activations
@@ -368,3 +370,74 @@ def test_export_to_a_fifo_exits_2(workdir, capsys, fmt):
     )
     assert stat.S_ISFIFO(os.lstat("pipe.out").st_mode)
     assert sorted(os.listdir(workdir)) == before  # no partial file, staging directory or external data left
+
+
+# --- FIX-212: export from a run directory the process cannot write -------------------------------
+
+
+class _UnwritableLock:
+    """``filelock.FileLock`` in a directory this process cannot write: the lock file cannot be opened."""
+
+    def __init__(self, path, *args, **kwargs):
+        self.path = path
+
+    def acquire(self, *args, **kwargs):
+        raise PermissionError(errno.EACCES, "Permission denied", self.path)
+
+    __enter__ = acquire
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_export_reads_a_run_directory_it_cannot_write(workdir, capsys, monkeypatch):
+    """FIX-212: the manifest check `nnx export` runs took the checkpoint's lock, whose file cannot be created or
+    opened in a run directory the process can read but not write; the export ended in a `PermissionError`."""
+    pytest.importorskip("safetensors")
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+    monkeypatch.setattr(nn_checkpoint, "FileLock", _UnwritableLock)
+    assert NNCheckpoint.verify(run_id, Checkpoints.LAST) is not None  # the digests are still checked
+    export = ["export", run_id, "--format", "safetensors", "--out", "m.safetensors", "--checkpoint", "last"]
+    assert main(export) == 0
+    assert (workdir / "m.safetensors").stat().st_size > 0
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="a read-only folder is writable by root")
+def test_export_reads_a_read_only_run(workdir, capsys):
+    """FIX-212: `chmod -R a-w runs` (an archived run, a read-only mount) must not stop an export, and the export
+    leaves no lock file behind."""
+    pytest.importorskip("safetensors")
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+    runs = workdir / "runs"
+    checkpoints = runs / run_id / "checkpoints"
+    for lock in checkpoints.glob("*.lock"):
+        lock.unlink()  # as in a copied or archived run
+    modes = {path: path.stat().st_mode & 0o777 for path in (runs, *runs.rglob("*")) if not path.is_symlink()}
+    for path, mode in modes.items():
+        path.chmod(mode & ~0o222)
+    try:
+        export = ["export", run_id, "--format", "safetensors", "--out", "m.safetensors", "--checkpoint", "last"]
+        assert main(export) == 0
+        assert list(checkpoints.glob("*.lock")) == []
+    finally:
+        for path, mode in modes.items():
+            path.chmod(mode)
+    assert (workdir / "m.safetensors").stat().st_size > 0
+
+
+def test_export_of_a_run_it_cannot_read_exits_2(workdir, capsys, monkeypatch):
+    """FIX-212: any other I/O error while the checkpoint is verified or loaded is one line, not a traceback."""
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+
+    class _FailingLock(_UnwritableLock):
+        def acquire(self, *args, **kwargs):
+            raise OSError(errno.EIO, "Input/output error", self.path)
+
+        __enter__ = acquire
+
+    monkeypatch.setattr(nn_checkpoint, "FileLock", _FailingLock)
+    export = ["export", run_id, "--format", "safetensors", "--out", "m.safetensors", "--checkpoint", "last"]
+    assert _refused(export, capsys) == f"nnx export: cannot read run {run_id!r}: Input/output error"
