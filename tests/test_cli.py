@@ -543,3 +543,105 @@ def test_a_graph_run_exports_to_onnx_from_python_as_the_refusal_says(workdir, ca
     edge_index = torch.tensor([list(range(12)), [(i + 1) % 12 for i in range(12)]])
     model.to_onnx("g.onnx", (torch.zeros(12, 8), edge_index), dynamic_batch=False)
     assert (workdir / "g.onnx").stat().st_size > 0
+
+
+# --- FIX-231: the remaining unusable values exit 2; a factory's own errors keep their traceback ---
+
+
+@pytest.mark.parametrize(
+    ("config", "start", "end"),
+    [
+        (
+            CONFIG + "1: x\nfoo: y\n",
+            "nnx validate: bad.yaml: unknown top-level keys ['foo', 1]; expected model, net, train and data",
+            "",
+        ),
+        (
+            CONFIG.replace("identity: toy-v1}", "identity: toy-v1, 1: x}"),
+            "nnx validate: data: expected train and ",
+            ", got ['identity', 'train', 'val', 1]",
+        ),
+        (
+            CONFIG.replace("hidden_dims: '[16]'", "hidden_dims: '[16'"),
+            "nnx validate: model / net / train: '[16' is not a Python literal: ",  # then Python's own reason
+            "",
+        ),
+        (
+            CONFIG.replace("seed: 0}", "seed: 0, scheduler: plateau}"),
+            "nnx validate: train.scheduler: a mapping is required",
+            "",
+        ),
+        (
+            CONFIG.replace("seed: 0}", "seed: 0, optim: adam}"),
+            "nnx validate: train.optim: a mapping is required",
+            "",
+        ),
+        (
+            "model: " + "[" * 5000 + "\n",
+            "nnx validate: bad.yaml: not valid YAML: nested too deeply",
+            "",
+        ),
+    ],
+    ids=[
+        "mixed-key-types",
+        "data-mixed-key-types",
+        "unclosed-literal",
+        "scheduler-not-a-mapping",
+        "optim-not-a-mapping",
+        "nested-too-deeply",
+    ],
+)
+def test_unusable_config_values_exit_2(workdir, capsys, config, start, end):
+    """FIX-231: each of these ended in a `TypeError`, `SyntaxError`, `AttributeError` or `RecursionError`
+    traceback with exit status 1 (a scalar `train.optim` exited 2 with the message of a failed `dict()`)."""
+    (workdir / "bad.yaml").write_text(config)
+    line = _refused(["validate", "bad.yaml"], capsys)
+    assert line.startswith(start) and line.endswith(end)
+
+
+def test_an_override_nested_too_deeply_exits_2(workdir, capsys):
+    argv = ["validate", "experiment.yaml", "--set", "train.n_epochs=" + "[" * 5000]
+    assert _refused(argv, capsys) == "nnx validate: --set train.n_epochs: not valid YAML: nested too deeply"
+
+
+def test_a_factorys_own_file_exists_error_keeps_its_traceback(workdir):
+    """FIX-231: `nnx fit` reported every `FileExistsError` as an attempt that already has a run."""
+    (workdir / "cli_mkdir_data.py").write_text(
+        "import os\n\nfrom cli_toy_data import train_loader as _train_loader\n\n\n"
+        "def train_loader():\n    os.mkdir('cache')\n    return _train_loader()\n"
+    )
+    (workdir / "cache").mkdir()
+    with pytest.raises(FileExistsError) as raised:
+        main(["fit", "experiment.yaml", "--set", "data.train=cli_mkdir_data:train_loader"])
+    assert type(raised.value) is FileExistsError and raised.value.filename == "cache"
+
+
+def test_a_run_collision_raises_run_exists_error(workdir, capsys, monkeypatch):
+    """FIX-231: the run-directory collision has its own type, a `FileExistsError`, and the command reports
+    only that one; without `--attempt` its line no longer reads "attempt None"."""
+    from nnx import RunExistsError
+
+    plan = build_plan(load_config("experiment.yaml"))
+    plan.fit(attempt="a1")
+    with pytest.raises(RunExistsError, match="already exists") as raised:
+        plan.fit(attempt="a1")
+    assert isinstance(raised.value, FileExistsError)
+    capsys.readouterr()
+    assert _refused(["fit", "experiment.yaml", "--attempt", "a1"], capsys) == (
+        "nnx fit: attempt 'a1' already has a run for this configuration"
+    )
+
+    def taken(self, root=None, *, overwrite=False):
+        raise RunExistsError(f"run {self.id} already exists")
+
+    monkeypatch.setattr(NNRun, "ensure_writable", taken)
+    assert _refused(["fit", "experiment.yaml"], capsys) == "nnx fit: a run for this configuration already exists"
+
+
+def test_a_plan_error_is_one_line(workdir, capsys):
+    """FIX-231: a `PlanError` printed a header line and one indented line per problem."""
+    (workdir / "cli_str_data.py").write_text("def train_loader():\n    return 'not a loader'\n")
+    factory = "cli_str_data:train_loader"
+    argv = ["fit", "experiment.yaml", "--set", f"data.train={factory}", "--set", f"data.val={factory}"]
+    problem = "needs a re-iterable of batches (a DataLoader or a list); the factory returned 'not a loader'"
+    assert _refused(argv, capsys) == f"nnx fit: data.train: {problem}; data.val: {problem}"

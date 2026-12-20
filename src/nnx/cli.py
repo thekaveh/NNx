@@ -51,6 +51,7 @@ from .nn.nn_model import NNModel
 from .nn.params.nn_checkpoint import NNCheckpoint, ResumePointError, _existing_checkpoint
 from .nn.params.nn_model_params import NNModelParams
 from .nn.params.nn_params import NNParams
+from .nn.params.nn_run import RunExistsError
 from .nn.params.nn_train_params import NNTrainParams
 from .plans import ExperimentPlan, PlanError
 
@@ -80,8 +81,9 @@ def _first_line(error: BaseException) -> str:
 
 def load_config(path: str, overrides: Sequence[str] = ()) -> dict[str, Any]:
     """Read the YAML file ``path`` and apply ``key.path=value`` overrides.
-    A file that cannot be read, is not UTF-8 or is not YAML, and an override
-    value that is not YAML, raise :class:`ConfigError`."""
+    A file that cannot be read, is not UTF-8, is not YAML or nests too
+    deeply to parse, and an override value that is not YAML, raise
+    :class:`ConfigError`."""
     try:
         doc = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     except OSError as error:
@@ -90,10 +92,11 @@ def load_config(path: str, overrides: Sequence[str] = ()) -> dict[str, Any]:
         raise ConfigError(f"{path}: not UTF-8 text: {error.reason} at byte {error.start}") from error
     except yaml.YAMLError as error:
         raise ConfigError(f"{path}: not valid YAML: {_yaml_problem(error)}") from error
-
+    except RecursionError as error:  # PyYAML recurses once per nesting level; not a YAMLError (FIX-231)
+        raise ConfigError(f"{path}: not valid YAML: nested too deeply") from error
     if not isinstance(doc, dict):
         raise ConfigError(f"{path}: the top level must be a mapping with model, net, train and data")
-    unknown = sorted(set(doc) - set(_SECTIONS) - _IGNORED)
+    unknown = sorted(set(doc) - set(_SECTIONS) - _IGNORED, key=repr)  # YAML keys can be of any type (FIX-231)
     if unknown:
         raise ConfigError(f"{path}: unknown top-level keys {unknown}; expected model, net, train and data")
     for item in overrides:
@@ -107,7 +110,8 @@ def load_config(path: str, overrides: Sequence[str] = ()) -> dict[str, Any]:
             value = yaml.safe_load(raw)
         except yaml.YAMLError as error:
             raise ConfigError(f"--set {item!r}: not valid YAML: {_yaml_problem(error)}") from error
-
+        except RecursionError as error:
+            raise ConfigError(f"--set {key}: not valid YAML: nested too deeply") from error
         if isinstance(value, (list, dict)):
             value = raw  # state() stores a sequence as its Python literal string
         node = doc
@@ -143,7 +147,6 @@ def _factory(spec: Any, where: str) -> Any:
     try:
         with _working_directory_importable():
             target = getattr(importlib.import_module(module_name), attribute)
-
     except (ImportError, AttributeError) as error:
         raise ConfigError(f"{where}: cannot import {spec!r}: {error}") from error
     if not callable(target):
@@ -158,15 +161,20 @@ def build_plan(doc: dict[str, Any]) -> ExperimentPlan:
             raise ConfigError(f"{key}: a mapping is required")
     data = doc["data"]
     if "train" not in data or set(data) - _DATA_KEYS:
-        raise ConfigError(f"data: expected train and optionally val and identity, got {sorted(data)}")
+        raise ConfigError(f"data: expected train and optionally val and identity, got {sorted(data, key=repr)}")
     defaults = NNTrainParams(n_epochs=1).state()
     train_state = {"optim": defaults["optim"], "scheduler": defaults["scheduler"], **doc["train"]}
+    for key in ("optim", "scheduler"):  # from_state reads them as mappings (FIX-231)
+        if not isinstance(train_state[key], dict):
+            raise ConfigError(f"train.{key}: a mapping is required")
     try:
         model = NNModelParams.from_state(doc["model"])
         net = NNParams.resolve_from_state(doc["net"]) if model.builtin else None
         train = NNTrainParams.from_state(train_state)
     except KeyError as error:
         raise ConfigError(f"model / net / train: missing key {error}") from error
+    except SyntaxError as error:  # ast.literal_eval of an unclosed sequence literal such as '[16' (FIX-231)
+        raise ConfigError(f"model / net / train: {error.text!r} is not a Python literal: {error.msg}") from error
     except (TypeError, ValueError) as error:
         raise ConfigError(f"model / net / train: {error}") from error
     if not model.builtin:
@@ -225,7 +233,9 @@ def _fit(args: argparse.Namespace) -> int:
         plan = plan.resuming(args.run_id, checkpoint=args.checkpoint, mode=args.mode, epochs=args.epochs)
     try:
         result = plan.fit(attempt=args.attempt)
-    except FileExistsError as error:  # NNModel.train's message names overwrite_existing, which a plan never sets
+    except RunExistsError as error:  # its message names overwrite_existing, which a plan never sets
+        if args.attempt is None:
+            raise ConfigError("a run for this configuration already exists") from error
         raise ConfigError(f"attempt {args.attempt!r} already has a run for this configuration") from error
     except ComponentRestoreError as error:  # one line: the problems, not the error's bulleted list
         raise ConfigError(f"cannot restore component state: {'; '.join(error.problems)}") from error
@@ -363,8 +373,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         with _working_directory_importable():  # data factories, their imports and loader workers (FIX-193)
             return handler(args)
-
-    except (ConfigError, PlanError) as error:
+    except PlanError as error:  # one line: the problems, not the error's header and bulleted list (FIX-231)
+        problems = "; ".join(f"{d.path}: {d.message}" for d in error.diagnostics)
+        print(f"nnx {args.command}: {problems}", file=sys.stderr)
+        return 2
+    except ConfigError as error:
         print(f"nnx {args.command}: {error}", file=sys.stderr)
         return 2
 

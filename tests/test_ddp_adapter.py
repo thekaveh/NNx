@@ -328,7 +328,7 @@ def test_a_fit_failing_before_the_loop_or_in_ddps_forward_releases_the_wrapper(t
     out = tmp_path / "release"
     launch("release_on_failure", out)
     first, second = (rank["cases"] for rank in results(out))
-    assert first["reservation"]["error"].startswith("FileExistsError")
+    assert first["reservation"]["error"].startswith("RunExistsError")
     assert second["reservation"]["error"].startswith("DistributedFailure: reserving the run failed on rank 0")
     assert first["build"]["error"].startswith("DistributedFailure: building the DDP wrapper failed on rank 1")
     assert second["build"]["error"] == "RuntimeError: Reducer failed (injected on rank 1)"

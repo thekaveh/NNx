@@ -818,13 +818,13 @@ parameters, data identity and `--attempt` get the same run id.
 The command exits 0 on success and 1 when `validate` finds problems. Input
 it cannot use exits 2 with one `nnx <command>: <reason>` line on stderr: a
 file that is not UTF-8 or not YAML, an `--set` value that is not YAML, a
-factory that cannot be imported, a run id that is missing or leaves `runs/`,
-a corrupted checkpoint (with or without a manifest; `resume` refuses it
-before it calls a data factory), component state the resume cannot restore,
-an `--example-shape` that cannot be built or that the network cannot take,
-an ONNX export of a graph run, a missing `safetensors` package and an output
-path that cannot be written. An error raised inside a data factory or during
-training keeps its traceback.
+factory module or attribute that cannot be found, a run id that is missing
+or leaves `runs/`, a corrupted checkpoint (with or without a manifest;
+`resume` refuses it before it calls a data factory), component state the
+resume cannot restore, an `--example-shape` that cannot be built or that the
+network cannot take, an ONNX export of a graph run, a missing `safetensors`
+package and an output path that cannot be written. An error raised inside a
+data factory or during training keeps its traceback.
 
 ## 3. Beyond supervised classification
 

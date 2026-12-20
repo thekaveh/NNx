@@ -776,6 +776,8 @@ Through Optuna (extra `optuna`); see Concepts §29.
 
 @api nnx.nn.params.nn_run.NNRun
 
+@api nnx.nn.params.nn_run.RunExistsError
+
 @api nnx.nn.params.nn_checkpoint.NNCheckpointTransform
 
 @api nnx.nn.params.nn_checkpoint.NNCheckpoint

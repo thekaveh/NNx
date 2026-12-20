@@ -188,7 +188,7 @@ from .nn.params.nn_moe_params import NNMoEParams
 from .nn.params.nn_optim_params import NNOptimParams
 from .nn.params.nn_optim_params_builder import NNOptimParamsBuilder
 from .nn.params.nn_params import NNParams
-from .nn.params.nn_run import NNRun
+from .nn.params.nn_run import NNRun, RunExistsError
 from .nn.params.nn_scheduler_params import NNSchedulerParams
 from .nn.params.nn_scheduler_params_builder import NNSchedulerParamsBuilder
 
@@ -430,6 +430,7 @@ __all__ = [
     "NNConvParams",
     "NNMoEParams",
     "NNRun",
+    "RunExistsError",
     "NNCheckpoint",
     "ResumePointError",
     "NNCheckpointTransform",

@@ -643,8 +643,8 @@ Raises:
         ``'val'`` or is built on another split, a val split beyond the
         evaluator's ``max_candidates``, or a link predictor with a
         ``val_loader`` but without ``eval_step_fn=task.eval_step()``.
-    FileExistsError: If the content-addressed run already exists and
-        ``overwrite_existing`` is false.
+    RunExistsError: If the content-addressed run already exists and
+        ``overwrite_existing`` is false (a ``FileExistsError``).
     FloatingPointError: If the default step encounters non-finite loss.
 
 The run lease prevents another process using ``overwrite_existing``
@@ -8571,7 +8571,7 @@ resume. The run's ``salt`` is ``"plan-attempt:<attempt>"``, where
 ``attempt`` defaults to a fresh random id, so every fit gets its own
 run id and directory. ``overwrite_existing`` is never set; reusing
 an ``attempt`` id for the same configuration raises
-``FileExistsError`` from ``NNModel.train``.
+``RunExistsError`` (a ``FileExistsError``) from ``NNModel.train``.
 
 The fit trains in this process (no ``distributed=``): inside a
 ``torch.distributed`` process group of more than one rank (a
@@ -11520,7 +11520,7 @@ Run the ``nnx`` command and return its exit status: 0 on success, 1 when ``valid
 nnx.cli.load_config(path: 'str', overrides: 'Sequence[str]' = ()) -> 'dict[str, Any]'
 ```
 
-Read the YAML file ``path`` and apply ``key.path=value`` overrides. A file that cannot be read, is not UTF-8 or is not YAML, and an override value that is not YAML, raise `ConfigError`.
+Read the YAML file ``path`` and apply ``key.path=value`` overrides. A file that cannot be read, is not UTF-8, is not YAML or nests too deeply to parse, and an override value that is not YAML, raise `ConfigError`.
 
 
 #### `nnx.cli.build_plan`
@@ -12877,6 +12877,15 @@ nnx.nn.params.nn_run.NNRun.all(root: 'Optional[str]' = None) -> 'list[NNRun]'
 ```
 
 List every saved NNRun under the runs root, skipping the `best` pointer and a stale `best.tmp` left by an interrupted repoint. Returns [] when the runs/ directory doesn't exist yet. Non-directory entries (stray files, .DS_Store), dot-names and directories without run.yaml (a leftover from an aborted experiment) are filtered out so they don't trigger spurious NNRun.load failures. A run interrupted before its first commit loads with an empty history.
+
+
+#### `nnx.nn.params.nn_run.RunExistsError`
+
+```python
+class nnx.nn.params.nn_run.RunExistsError
+```
+
+The run directory ``runs/<id>`` already exists and ``overwrite_existing`` is false (`NNRun.ensure_writable`, and so ``NNModel.train`` and ``Trainer.train``). It is a ``FileExistsError``, so code catching that still catches it; the type tells a run collision from any other file that exists (FIX-231).
 
 
 #### `nnx.nn.params.nn_checkpoint.NNCheckpointTransform`

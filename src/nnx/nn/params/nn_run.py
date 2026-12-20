@@ -457,6 +457,14 @@ class _MalformedRunYaml(ValueError):
     """A ``run.yaml`` that does not hold a mapping (:func:`_read_run_yaml`)."""
 
 
+class RunExistsError(FileExistsError):
+    """The run directory ``runs/<id>`` already exists and
+    ``overwrite_existing`` is false (:meth:`NNRun.ensure_writable`, and so
+    ``NNModel.train`` and ``Trainer.train``). It is a ``FileExistsError``, so
+    code catching that still catches it; the type tells a run collision from
+    any other file that exists (FIX-231)."""
+
+
 def _read_run_yaml(run_path: str) -> dict[str, Any]:
     """The mapping the run at ``run_path`` records in ``run.yaml``. Read with
     ``yaml.safe_load``, never FullLoader: a tampered file must not build
@@ -1152,7 +1160,7 @@ class NNRun:
         os.makedirs(runs_root, exist_ok=True)
         with FileLock(os.path.join(runs_root, ".admission.lock")):
             if os.path.exists(run_path) and not overwrite:
-                raise FileExistsError(
+                raise RunExistsError(
                     f"run {self.id} already exists; set overwrite_existing=True or "
                     "provide a distinct data_id to preserve the existing history"
                 )

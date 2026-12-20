@@ -1197,7 +1197,7 @@ class ExperimentPlan:
         ``attempt`` defaults to a fresh random id, so every fit gets its own
         run id and directory. ``overwrite_existing`` is never set; reusing
         an ``attempt`` id for the same configuration raises
-        ``FileExistsError`` from ``NNModel.train``.
+        ``RunExistsError`` (a ``FileExistsError``) from ``NNModel.train``.
 
         The fit trains in this process (no ``distributed=``): inside a
         ``torch.distributed`` process group of more than one rank (a
