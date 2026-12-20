@@ -19654,6 +19654,12 @@ Args:
         5.0, the domain ``[-5, 5]`` (Section 6.1).
     n_directions: random unit directions (slices) per call, at least 1.
         The paper recommends 1024 (Section 6.1).
+
+The grid (``knots``, ``target_cf``, ``quadrature``) is held in float64 on
+the CPU as plain attributes, not buffers: ``.to(device)`` and ``.half()``
+leave it alone, and ``forward`` casts it to the embeddings' dtype and
+device on every call. A ``SIGReg`` therefore moves to any device, MPS
+(which has no float64) included, and has an empty ``state_dict()``.
 ```
 
 ##### `nnx.paradigms.lejepa.SIGReg.forward`
