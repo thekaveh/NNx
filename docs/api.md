@@ -2485,8 +2485,12 @@ cached until one of its tensors is written in place or replaced, so a
 ``FrozenModel`` reused for another run after its weights changed (an
 iterative DPO round) records the new weights. The reference must not
 change during a run; it may change between runs. A write through
-``.data`` keeps the cache: change weights with ``load_state_dict`` or
-in-place ops under ``torch.no_grad()``.
+``.data`` keeps the cache within a run, but with ``save="once"`` the
+weights file of each run is hashed in full when it is written, so that
+run records the weights it holds. With ``save="every"`` or ``"never"``,
+change weights with ``load_state_dict`` or in-place ops under
+``torch.no_grad()``. For an ``NNModel`` the reference is ``model.net``
+as it is at each use: a net assigned to ``model.net`` later is followed.
 
 Args:
     model: the reference, an ``NNModel`` or a ``torch.nn.Module``.

@@ -121,8 +121,12 @@ class FrozenModel:
     ``FrozenModel`` reused for another run after its weights changed (an
     iterative DPO round) records the new weights. The reference must not
     change during a run; it may change between runs. A write through
-    ``.data`` keeps the cache: change weights with ``load_state_dict`` or
-    in-place ops under ``torch.no_grad()``.
+    ``.data`` keeps the cache within a run, but with ``save="once"`` the
+    weights file of each run is hashed in full when it is written, so that
+    run records the weights it holds. With ``save="every"`` or ``"never"``,
+    change weights with ``load_state_dict`` or in-place ops under
+    ``torch.no_grad()``. For an ``NNModel`` the reference is ``model.net``
+    as it is at each use: a net assigned to ``model.net`` later is followed.
 
     Args:
         model: the reference, an ``NNModel`` or a ``torch.nn.Module``.
@@ -150,7 +154,7 @@ class FrozenModel:
         name: str = "reference",
         save: Literal["once", "every", "never"] = "once",
     ) -> None:
-        self._net = _net_of(model, "model", "FrozenModel")
+        _net_of(model, "model", "FrozenModel")  # refuses anything but an NNModel or a module
         if save not in _SAVE_MODES:
             raise ValueError(f"FrozenModel save must be 'once', 'every' or 'never', got {save!r}")
         self.model = model
@@ -161,6 +165,12 @@ class FrozenModel:
         self._run_id: Optional[str] = None  # the run whose file holds the weights ("once")
         # (digest, CPU copy) of the weights the last load replaced: a rolled-back restore puts them back.
         self._replaced: Optional[tuple[str, dict[str, torch.Tensor]]] = None
+
+    @property
+    def _net(self) -> torch.nn.Module:
+        """The reference's net as it is now: an ``NNModel`` whose ``net`` was
+        replaced is followed (FIX-219)."""
+        return _net_of(self.model, "model", "FrozenModel")
 
     @property
     def name(self) -> str:
@@ -241,10 +251,13 @@ class FrozenModel:
             return
         os.makedirs(directory, exist_ok=True)
         state_dict = self._net.state_dict()
+        # Hashed in full, once per run: a write through .data since the last run does not change the cache
+        # key, and this file and the run's checkpoints must name the weights written here (FIX-219).
+        self._digest, self._digest_key = _state_digest(state_dict), _weights_key(state_dict)
         payload = {
             "nnx_frozen_model": _FILE_FORMAT,
             "name": self.name,
-            "digest": self._digest_of(state_dict),  # of the weights written, not of an earlier run's (FIX-179)
+            "digest": self._digest,
             "state_dict": state_dict,
         }
         _atomic_torch_save(payload, path)
