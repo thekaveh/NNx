@@ -10,7 +10,6 @@ import math
 import os
 import re
 import shutil
-import stat
 import tempfile
 import uuid
 from collections import OrderedDict
@@ -144,7 +143,6 @@ from .params.nn_run import (
     NNRun,
     _best_err,
     _commit_export_dir,
-    _destination_mode,
     _discard_export_dir,
     _may_name_best_pointer,
     _print_run_saved,
@@ -4534,11 +4532,12 @@ class NNModel(_HubMixinBase):
         and nothing behind. External data the exporter writes beside the
         file (``dynamo=True`` writes ``<name>.data``, for example
         ``model.onnx.data``) then moves first, under the name the exporter
-        gave it, and the file itself last. These moves are not one atomic
-        step: an interruption between them can leave the previous file next
-        to the new external data, so export again after an interrupted
-        move. External data an earlier export wrote under another name is
-        not removed.
+        gave it, and the file itself last. Each file is flushed to stable
+        storage before its rename, and the directory after the last one.
+        These moves are not one atomic step: an interruption between them
+        can leave the previous file next to the new external data, so export
+        again after an interrupted move. External data an earlier export
+        wrote under another name is not removed.
 
         A symlink at ``path`` is replaced, never written through; any other
         non-regular file there (a directory, FIFO, socket or device, or a
@@ -5047,7 +5046,8 @@ class NNModel(_HubMixinBase):
         written through; any other non-regular file there (a directory,
         FIFO, socket or device, or a symlink to one) is refused with
         ``OSError`` before any file moves in. An existing ``README.md`` is
-        kept, whatever it is.
+        kept, whatever it is. Each file is flushed to stable storage before
+        it moves in, and the directory after the last move.
 
         The save is staged in a hidden ``.nnx-hub-*`` directory inside
         ``save_directory`` (inside the directory a symlink names) and its
@@ -5097,15 +5097,11 @@ class NNModel(_HubMixinBase):
                 else None
             )
             # config.json, then the manifest, move last: an interrupted move leaves the previous manifest beside files
-            # it no longer matches, which a load refuses rather than reading a mix of two saves.
-            for name in sorted(produced, key=lambda produced_name: _HUB_MOVE_ORDER.get(produced_name, 0)):
-                if name == "README.md" and (final / name).exists():
-                    continue  # huggingface_hub does not overwrite an existing model card
-                staged_file = os.path.join(staging, name)
-                existing = _destination_mode(str(final / name))
-                if existing is not None:  # the save replaces this file: it keeps the bits the user gave it
-                    os.chmod(staged_file, existing)
-                os.replace(staged_file, final / name)
+            # it no longer matches, which a load refuses rather than reading a mix of two saves. Each file is flushed
+            # and keeps the bits of the file it replaces; the directory is flushed after the last move (FIX-226).
+            # huggingface_hub does not overwrite an existing model card.
+            kept = {"README.md"} if (final / "README.md").exists() else set()
+            _atomic_io.publish_staged(staging, str(final), order=_HUB_MOVE_ORDER, skip=kept)
             if stale_tokenizer is not None:
                 _remove_if_unchanged(final / _HUB_TOKENIZER_FILENAME, stale_tokenizer)
             complete = True
@@ -5244,11 +5240,9 @@ class NNModel(_HubMixinBase):
         # interrupted export never leaves a truncated weights file under the final name.
         weights_path = save_dir / _HUB_MODEL_FILENAME
         with _atomic_io.partial_file(weights_path) as partial:
-            plain_mode = stat.S_IMODE(os.stat(partial).st_mode)  # reserve_partial's: what a plain write gives
-            save_file(tensors, partial)
-            # safetensors renames its own 0600 temporary file over the partial: give the weights the
-            # mode config.json and the manifest get (FIX-182)
-            os.chmod(partial, plain_mode)
+            # safetensors renames its own 0600 temporary file over the partial: the weights get the partial's mode
+            # back, the one config.json and the manifest get (FIX-182)
+            _atomic_io.save_safetensors(save_file, tensors, partial)
 
         config: dict[str, Any] = {
             "params": self.params.state(),

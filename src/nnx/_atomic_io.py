@@ -4,7 +4,9 @@ The one home of NNx's flush primitive (:func:`full_fsync`: ``F_FULLFSYNC``
 where the platform has it, else ``os.fsync``), its directory and path
 variants, the atomic text and bytes writers, and the partial-file protocol
 (:func:`reserve_partial` / :func:`commit_partial` / :func:`discard_partial`,
-or the :func:`partial_file` context manager). Tests patch
+or the :func:`partial_file` context manager), the staged-directory publisher
+(:func:`publish_staged`) and the safetensors mode reset
+(:func:`save_safetensors`). Tests patch
 ``nnx._atomic_io.full_fsync`` to see every flush except a run file's:
 :func:`atomic_write_text` without ``full_flush`` calls ``os.fsync``
 directly. Internal; not part of the public API.
@@ -19,8 +21,8 @@ import os
 import secrets
 import stat
 import tempfile
-from collections.abc import Iterator
-from typing import Optional, Union
+from collections.abc import Callable, Collection, Iterator, Mapping
+from typing import Any, Optional, Union
 
 try:
     import fcntl
@@ -351,3 +353,53 @@ def partial_file(path: Union[str, os.PathLike[str]]) -> Iterator[str]:
     except BaseException:
         discard_partial(partial)
         raise
+
+
+def save_safetensors(
+    save_file: Callable[..., Any],
+    tensors: Mapping[str, Any],
+    path: str,
+    metadata: Optional[Mapping[str, str]] = None,
+) -> None:
+    """Write ``tensors`` over the existing file ``path`` with ``save_file``
+    and give the result the mode ``path`` had (FIX-226). ``save_file`` is
+    ``safetensors.torch.save_file``, passed in because this module imports
+    the standard library only: it renames its own 0600 temporary file over
+    ``path``, which would leave the weights private beside files that got
+    the mode a plain write gives. The caller creates ``path`` first, as a
+    plain write does (:func:`reserve_partial`, or ``open(path, "xb")``).
+    ``metadata`` is passed on only when given."""
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    if metadata is None:
+        save_file(tensors, path)
+    else:
+        save_file(tensors, path, metadata=metadata)
+    os.chmod(path, mode)
+
+
+def publish_staged(
+    staging: str,
+    target: str,
+    *,
+    order: Optional[Mapping[str, int]] = None,
+    skip: Collection[str] = (),
+) -> None:
+    """Move every file a writer left in the directory ``staging`` into the
+    directory ``target``, under its own name (FIX-226). Names in ``skip``
+    stay in ``staging``. The files move sorted by name, then by ``order``
+    (a name it lacks counts as 0), so the names with the highest numbers
+    move last. Every destination is checked before the first move
+    (:func:`refuse_non_regular`), so nothing moves when one is refused. Each
+    file is then flushed, given the permission bits of the file it replaces
+    and renamed (:func:`commit_partial`), and ``target`` is flushed after the
+    last rename (:func:`fsync_directory`). ``staging`` must be on
+    ``target``'s filesystem. The moves are not one atomic step: a failure
+    between two renames leaves the files that already moved. ``staging``
+    itself is left for the caller to remove."""
+    ranks = order or {}
+    names = sorted((name for name in sorted(os.listdir(staging)) if name not in skip), key=lambda n: ranks.get(n, 0))
+    for name in names:
+        refuse_non_regular(os.path.join(target, name))
+    for name in names:
+        commit_partial(os.path.join(staging, name), os.path.join(target, name))
+    fsync_directory(target)
