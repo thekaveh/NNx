@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 
 import pytest
@@ -12,6 +13,7 @@ from nnx import (
     GenerativeNNModel,
     Losses,
     Nets,
+    NNModel,
     NNModelParams,
     NNOptimParams,
     NNTrainParams,
@@ -416,3 +418,22 @@ def test_extra_metrics_are_refused_before_any_update(tmp_path, monkeypatch):
     with contextlib.redirect_stdout(io.StringIO()), pytest.raises(ValueError, match="drop extra_metrics"):
         policy.train(params=params, objective=objective, salt="metrics")
     assert all(torch.equal(value, before[key]) for key, value in policy.net.state_dict().items())
+
+
+def test_a_bidirectional_reference_is_refused(tmp_path, monkeypatch):
+    """FIX-218: the reference scores each sampled token from the tokens before it."""
+    monkeypatch.chdir(tmp_path)
+    policy = _policy()
+    ref = NNModel(
+        net_params=dataclasses.replace(policy.net_params, causal=False),
+        params=NNModelParams(net=Nets.TRANSFORMER, loss=Losses.CROSS_ENTROPY),
+    )
+    objective = grpo_objective(_reward, ref, num_generations=4, max_new_tokens=2, beta=0.1)
+    with pytest.raises(
+        ValueError,
+        match=r"^grpo_objective scores each token from the tokens before it, which needs a causal net: "
+        "the reference model is bidirectional",
+    ):
+        _train(policy, objective, _batches(n=1))
+    assert all(p.requires_grad for p in ref.net.parameters())  # refused before the reference is frozen
+    assert not (tmp_path / "runs").exists()

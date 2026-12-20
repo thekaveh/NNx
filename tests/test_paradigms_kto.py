@@ -27,7 +27,7 @@ from nnx import (  # noqa: E402
 )
 from nnx.objectives import ObjectiveContext  # noqa: E402
 from nnx.paradigms.dpo import _response_logprobs  # noqa: E402
-from tests.test_paradigms_dpo import _make_model, _make_tokenizer  # noqa: E402
+from tests.test_paradigms_dpo import _BIDIRECTIONAL, _bidirectional, _make_model, _make_tokenizer  # noqa: E402
 
 _PROMPTS = ["the cat", "the dog", "the world", "hello there", "good morning", "the cat", "the dog", "the world"]
 _COMPLETIONS = ["is happy", "is loud", "is round", "friend", "sunshine", "sat on the mat", "ran", "is full of pain"]
@@ -252,3 +252,17 @@ def test_dpo_objective_points_an_unpaired_batch_to_kto(tmp_path):
         match=r"which DPO cannot train: every row needs a chosen and a rejected response; train it with kto_objective$",
     ):
         dpo_objective(ref_model, pad_token_id=1)(ObjectiveContext(model=policy, batch=batch, epoch_idx=0, batch_idx=0))
+
+
+@pytest.mark.parametrize("role", ["policy", "reference"])
+def test_kto_objective_refuses_a_bidirectional_policy_or_reference(role, tmp_path, monkeypatch):
+    """FIX-218: KTO scores completions as DPO scores responses, so it needs causal nets too."""
+    monkeypatch.chdir(tmp_path)
+    tokenizer = _make_tokenizer(tmp_path)
+    causal, bidirectional = _make_model(tokenizer), _bidirectional(tokenizer)
+    policy, reference = (bidirectional, causal) if role == "policy" else (causal, bidirectional)
+    named = "the policy" if role == "policy" else "the reference model"
+    with pytest.raises(ValueError, match=_BIDIRECTIONAL.format(owner="kto_objective", role=named)):
+        _fit(policy, _dataset(tokenizer).train_loader, kto_objective(reference, pad_token_id=1))
+    assert all(p.requires_grad for p in reference.net.parameters())  # refused before the reference is frozen
+    assert not (tmp_path / "runs").exists()

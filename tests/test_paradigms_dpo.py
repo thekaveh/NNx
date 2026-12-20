@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 
 import pytest
 import torch
@@ -15,6 +16,7 @@ from nnx import (  # noqa: E402
     GenerativeNNModel,
     Losses,
     Nets,
+    NNModel,
     NNModelParams,
     NNOptimParams,
     NNPreferenceDataset,
@@ -1406,3 +1408,62 @@ def test_first_empty_row_names_the_row_and_the_reason():
     assert _first_empty_row(torch.tensor([[2, 3], [1, 1]]), 1) == (1, "every position is the pad id 1")
     assert _first_empty_row(torch.tensor([[2, 3]]), 1) is None
     assert _first_empty_row(torch.zeros(2, 0, dtype=torch.long), None) == (0, "it is empty")
+
+
+# --- FIX-218: a bidirectional net is refused wherever response tokens are scored ---
+
+
+def _bidirectional(tokenizer: NNTokenizerParams) -> NNModel:
+    """An ``NNModel`` whose TransformerNN is bidirectional (``GenerativeNNModel`` refuses to build one)."""
+    net_params = dataclasses.replace(_make_model(tokenizer).net_params, causal=False)
+    model_params = NNModelParams(net=Nets.TRANSFORMER, device=Devices.CPU, loss=Losses.CROSS_ENTROPY)
+    return NNModel(net_params=net_params, params=model_params)
+
+
+_BIDIRECTIONAL = (
+    r"^{owner} scores each token from the tokens before it, which needs a causal net: {role} is bidirectional"
+)
+
+
+@pytest.mark.parametrize("role", ["policy", "reference"])
+def test_dpo_objective_refuses_a_bidirectional_policy_or_reference(role, tmp_path, monkeypatch):
+    from nnx import dpo_objective
+
+    monkeypatch.chdir(tmp_path)
+    tokenizer = _make_tokenizer(tmp_path)
+    causal, bidirectional = _make_model(tokenizer), _bidirectional(tokenizer)
+    policy, reference = (bidirectional, causal) if role == "policy" else (causal, bidirectional)
+    named = "the policy" if role == "policy" else "the reference model"
+    with pytest.raises(ValueError, match=_BIDIRECTIONAL.format(owner="dpo_objective", role=named)):
+        _objective_fit(
+            policy, _preference_loader(tokenizer, n_pairs=4, batch_size=4), dpo_objective(reference, pad_token_id=1)
+        )
+    assert all(p.requires_grad for p in reference.net.parameters())  # refused before the reference is frozen
+    assert not (tmp_path / "runs").exists()
+
+
+def test_the_dpo_factory_refuses_a_bidirectional_reference_and_policy(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    tokenizer = _make_tokenizer(tmp_path)
+    owner = "dpo_train_step_factory"
+    with pytest.raises(ValueError, match=_BIDIRECTIONAL.format(owner=owner, role="the reference model")):
+        dpo_train_step_factory(_bidirectional(tokenizer), pad_token_id=1)  # when the step is built
+    reference = _make_model(tokenizer)
+    with pytest.raises(ValueError, match=_BIDIRECTIONAL.format(owner=owner, role="the policy")):
+        _dpo_fit(  # at the first step, where the reference's placement is checked too
+            _bidirectional(tokenizer),  # type: ignore[arg-type]
+            _preference_loader(tokenizer, n_pairs=4, batch_size=4),
+            dpo_train_step_factory(reference, pad_token_id=1),
+        )
+    assert all(p.requires_grad for p in reference.net.parameters())  # refused before the reference is frozen
+
+
+def test_response_logprobs_refuses_a_bidirectional_net(tmp_path):
+    from nnx import PromptTuner
+    from nnx.paradigms.dpo import response_logprobs
+
+    net = _bidirectional(_make_tokenizer(tmp_path)).net
+    ids = torch.tensor([[2, 3, 4]])
+    for scored in (net, PromptTuner(net, n_prompt_tokens=2)):
+        with pytest.raises(ValueError, match=_BIDIRECTIONAL.format(owner="response_logprobs", role="net")):
+            response_logprobs(scored, ids, ids, None)

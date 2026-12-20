@@ -19742,9 +19742,12 @@ Returns:
 
 Raises:
     ValueError: if ``beta`` is not a finite positive number, if
-        ``pad_token_id`` is not a non-negative integer, or if
-        ``prompt_packing`` is not a ``bool``. At the first
-        step, before anything is frozen or run: a reference that is
+        ``pad_token_id`` is not a non-negative integer, if
+        ``prompt_packing`` is not a ``bool``, or if ``ref_model``'s
+        net is a bidirectional ``TransformerNN``
+        (``NNTransformerParams(causal=False)``). At the first
+        step, before anything is frozen or run: a policy whose net is
+        bidirectional, and a reference that is
         the policy's net, lies inside it or shares a parameter with it
         (freezing it would freeze the policy).
         At every step, before any forward: a chosen or rejected
@@ -19798,7 +19801,9 @@ Returns:
 
 Raises:
     TypeError: if ``net`` is not a ``torch.nn.Module``.
-    ValueError: if ``prompt_ids`` or ``response_ids`` is not a 2-D
+    ValueError: if ``net`` is a bidirectional ``TransformerNN``
+        (``NNTransformerParams(causal=False)``), also inside a
+        ``PromptTuner``; if ``prompt_ids`` or ``response_ids`` is not a 2-D
         ``torch.long`` tensor, the two hold different numbers of rows,
         ``prompt_ids`` has no column, ``pad_token_id`` is not ``None``
         or a non-negative integer, ``prompt_packing`` or ``per_token``
@@ -19935,7 +19940,7 @@ The hyperparameters that define the loss (FIX-161 (#1180)'s run-id spec): ``loss
 nnx.paradigms.dpo_objective.DPOObjective.check_run(self, model: 'NNModel', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
 ```
 
-Refuse, before any run is reserved or anything is frozen, a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
+Refuse, before any run is reserved or anything is frozen, a policy or a reference whose net is bidirectional (``NNTransformerParams(causal=False)``) and a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
 
 
 #### `nnx.paradigms.kto_objective`
@@ -20039,7 +20044,7 @@ The hyperparameters that define the loss (FIX-161 (#1180)'s run-id spec): ``beta
 nnx.paradigms.kto_objective.KTOObjective.check_run(self, model: 'NNModel', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
 ```
 
-Refuse, before any run is reserved or anything is frozen, a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
+Refuse, before any run is reserved or anything is frozen, a policy or a reference whose net is bidirectional (``NNTransformerParams(causal=False)``) and a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
 
 
 ### 14.7. On-policy RL (GRPO family)
@@ -20092,7 +20097,7 @@ Group Relative Policy Optimization and its variants as an objective (see `grpo_o
 nnx.paradigms.rl.GRPOObjective.check_run(self, model: 'NNModel', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
 ```
 
-Refuse a model that cannot sample, and a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
+Refuse a model that cannot sample, a reference whose net is bidirectional (``NNTransformerParams(causal=False)``), and a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
 
 ##### `nnx.paradigms.rl.GRPOObjective.check_accumulation`
 
@@ -20221,7 +20226,7 @@ On-policy distillation as an objective (see `onpolicy_distill_objective`).
 nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.check_run(self, model: 'NNModel', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
 ```
 
-Refuse a model that cannot sample, and a teacher that is the student's net, lies inside it or shares a parameter with it; then freeze the teacher.
+Refuse a model that cannot sample, a teacher whose net is bidirectional (``NNTransformerParams(causal=False)``), and a teacher that is the student's net, lies inside it or shares a parameter with it; then freeze the teacher.
 
 ##### `nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.spec`
 

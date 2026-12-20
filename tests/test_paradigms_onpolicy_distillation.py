@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 
 import pytest
@@ -13,6 +14,7 @@ from nnx import (
     GenerativeNNModel,
     Losses,
     Nets,
+    NNModel,
     NNModelParams,
     NNOptimParams,
     NNTrainParams,
@@ -214,3 +216,21 @@ def test_extra_metrics_are_refused_before_any_update():
     with contextlib.redirect_stdout(io.StringIO()), pytest.raises(ValueError, match="drop extra_metrics"):
         student.train(params=params, objective=objective, salt="metrics")
     assert all(torch.equal(value, before[key]) for key, value in student.net.state_dict().items())
+
+
+def test_a_bidirectional_teacher_is_refused(tmp_path):
+    """FIX-218: the teacher scores each sampled token from the tokens before it."""
+    student = _lm(0)
+    teacher = NNModel(
+        net_params=dataclasses.replace(student.net_params, causal=False),
+        params=NNModelParams(net=Nets.TRANSFORMER, loss=Losses.CROSS_ENTROPY),
+    )
+    objective = onpolicy_distill_objective(teacher, num_generations=2, max_new_tokens=2)
+    with pytest.raises(
+        ValueError,
+        match=r"^onpolicy_distill_objective scores each token from the tokens before it, which needs a causal net: "
+        "the teacher is bidirectional",
+    ):
+        _train(student, objective, _batches(n=1))
+    assert all(p.requires_grad for p in teacher.net.parameters())  # refused before the teacher is frozen
+    assert not (tmp_path / "runs").exists()

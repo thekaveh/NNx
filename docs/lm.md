@@ -525,7 +525,13 @@ offline.
       encoder: every position attends to every position, as a masked
       diffusion LM's denoiser or a masked LM needs. `forward_with_cache`,
       `GenerativeNNModel`, `CausalLMTask`, `PrefixTuner` and GGUF export
-      refuse it; `PromptTuner` supports it.
+      refuse it. So does everything that scores a token from the tokens
+      before it: `dpo_objective`, `dpo_train_step_factory` and
+      `kto_objective` (the policy and the reference), `grpo_objective`
+      (its reference), `onpolicy_distill_objective` (its teacher) and
+      `response_logprobs`. `PromptTuner` wraps a bidirectional net for an
+      objective of your own; the entry points above refuse it inside a
+      `PromptTuner` too.
     - `qk_norm=True` (builder: `.qk_norm(True)`) applies an RMSNorm over
       each head's query and key after the head split and before RoPE, as
       Qwen3 does (OLMo 2 normalizes the whole projection instead). It adds

@@ -17,6 +17,7 @@ from typing import Any, Optional, Union, cast
 import torch
 
 from .. import _atomic_io
+from .._causal import sees_future_tokens
 from .._validation import require_count
 from ..generation.logits_chain import LogitsChain
 from ..generation.logits_processors import (
@@ -70,12 +71,12 @@ class GenerativeNNModel(NNModel):
             raise TypeError(
                 f"GenerativeNNModel hosts a built-in Nets.TRANSFORMER or a registered ModelSpec net, got {params.net}"
             )
-        if getattr(net_params, "causal", True) is False:
+        if getattr(net_params, "causal", True) is False:  # before the net is built: nothing is drawn or allocated
             raise ValueError(_NEEDS_CAUSAL_NET)
         super().__init__(net_params=net_params, params=params)
         if not self.params.builtin:
             # A registered net has net_params=None: read the built net's own params (FIX-200).
-            if getattr(getattr(self.net, "params", None), "causal", True) is False:
+            if sees_future_tokens(self):
                 raise ValueError(_NEEDS_CAUSAL_NET)
             _require_generative_net(self.net, owner=f"GenerativeNNModel({self.params.net})")
         self.tokenizer = tokenizer
@@ -523,6 +524,10 @@ class GenerativeNNModel(NNModel):
         should_stop: Optional[Callable[[list[int]], bool]],
     ) -> list[int]:
         """The decoding loop shared by :meth:`generate` and :meth:`generate_ids`: returns ``prompt_ids`` followed by the generated ids."""
+        # The constructor checked the net it built; one assigned to self.net since then (a PromptTuner, say)
+        # is checked here, because the uncached loop never reaches forward_with_cache's own refusal (FIX-218).
+        if sees_future_tokens(self):
+            raise ValueError(_NEEDS_CAUSAL_NET)
         max_seq_len = self._context_window()
         # Build the processor chain. Two paths:
         # (a) If the caller supplied a pre-built ``logits_chain``, use
