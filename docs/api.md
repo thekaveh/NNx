@@ -11536,6 +11536,18 @@ nnx.cli.build_plan(doc: 'dict[str, Any]') -> 'ExperimentPlan'
 
 The `ExperimentPlan` a configuration describes. Raises `ConfigError` for a section that is missing or not a mapping, a value the parameters cannot take, a data factory that cannot be imported, and a key inside ``model``, ``net`` or ``train`` that the parameters do not read.
 
+**Details**
+
+```text
+A data factory is imported, and later called, with the directory the plan
+was built in first on ``sys.path``; it is taken off again after each, so
+``sys.path`` is left as it was. ``DataLoader`` worker processes start
+later, while ``fit()`` trains: if they import a module of that directory
+(a dataset class defined there, under the ``spawn`` start method), keep
+the directory on ``sys.path`` for the fit yourself, as :func:`main` does
+for the command.
+```
+
 
 #### `nnx.cli.ConfigError`
 
