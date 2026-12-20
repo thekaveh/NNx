@@ -238,6 +238,10 @@ def write_gguf(
             for a tokenizer that cannot be read (its own error propagates).
             A write that fails part-way leaves an existing file at
             ``out_path`` untouched (the file is renamed onto it only once complete).
+        OSError: when the resolved ``out_path`` is not a regular file (a
+            directory, FIFO, socket or device); nothing is written.
+            ``out_path`` is resolved first, so a symlink there is followed:
+            the file it names is replaced and the link is kept.
     """
     # The label first: a misspelled or sub-F16 quantization gets its own
     # message (ValueError / the llama-quantize guidance) even without gguf.

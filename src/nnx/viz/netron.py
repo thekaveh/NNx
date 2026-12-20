@@ -46,7 +46,10 @@ def netron_export(
     The export is written into a hidden directory beside `path` and moved
     onto it only once complete, flushed first, so a failed export leaves an
     existing file at `path` unchanged. Replacing a file keeps its
-    permission bits.
+    permission bits. A symlink at `path` is replaced, never written through;
+    any other non-regular file there (a directory, FIFO, socket or device,
+    or a symlink to one) is refused with `OSError` before anything is
+    written.
 
     Args:
         model: An `NNModel` (unwrapped to `.net`) or any `torch.nn.Module`.

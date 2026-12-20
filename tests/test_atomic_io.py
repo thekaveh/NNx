@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import errno
 import os
 import stat
 import sys
@@ -154,3 +155,101 @@ def test_commit_partial_replaces_a_read_only_file_and_keeps_its_mode(tmp_path):
     assert target.read_bytes() == b"new"
     assert stat.S_IMODE(target.stat().st_mode) == 0o444
     assert os.listdir(tmp_path) == ["model.onnx"]
+
+
+# --- FIX-225: a destination that is not a regular file -------------------------------------------
+
+_NOT_REGULAR = "the destination exists and is not a regular file"
+_needs_fifo = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="this platform has no FIFOs")
+
+
+def _write(partial: str) -> None:
+    with open(partial, "wb") as handle:
+        handle.write(b"new")
+
+
+@_needs_fifo
+def test_a_fifo_at_the_destination_is_refused_before_anything_is_written(tmp_path):
+    """A FIFO (or a socket or device node) at the path was renamed over: the node was gone and a regular file
+    took its place. It is refused before a partial file or a staging directory is created."""
+    target = tmp_path / "model.bin"
+    os.mkfifo(target)
+    message = rf"{_NOT_REGULAR} \(a FIFO\); NNx replaces only a regular file or a symlink to one"
+    with pytest.raises(OSError, match=message) as refused:
+        with atomic_io.partial_file(target) as partial:
+            _write(partial)
+    assert refused.value.errno == errno.EINVAL and refused.value.filename == str(target)
+    with pytest.raises(OSError, match=message):
+        nn_run._reserve_export_dir(str(target))  # to_onnx and netron_export stage through it
+    assert stat.S_ISFIFO(os.lstat(target).st_mode)
+    assert os.listdir(tmp_path) == ["model.bin"]
+
+
+@_needs_fifo
+def test_commit_partial_refuses_a_fifo_that_appeared_after_the_reservation(tmp_path):
+    target = tmp_path / "model.bin"
+    partial = atomic_io.reserve_partial(str(target))
+    _write(partial)
+    os.mkfifo(target)
+    with pytest.raises(OSError, match=rf"{_NOT_REGULAR} \(a FIFO\)"):
+        atomic_io.commit_partial(partial, str(target))
+    assert stat.S_ISFIFO(os.lstat(target).st_mode)
+    assert os.path.exists(partial)  # the caller discards it, as after any failed commit
+
+
+@_needs_fifo
+def test_a_symlink_to_a_fifo_is_refused(tmp_path):
+    os.mkfifo(tmp_path / "pipe")
+    target = tmp_path / "model.bin"
+    target.symlink_to("pipe")
+    with pytest.raises(OSError, match=rf"{_NOT_REGULAR} \(a symlink to a FIFO\)"):
+        with atomic_io.partial_file(target) as partial:
+            _write(partial)
+    assert target.is_symlink() and stat.S_ISFIFO(os.lstat(tmp_path / "pipe").st_mode)
+    assert sorted(os.listdir(tmp_path)) == ["model.bin", "pipe"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="creating a symlink needs a privilege")
+def test_a_symlink_to_a_regular_file_is_replaced_and_its_target_kept(tmp_path):
+    """The rule every NNx writer follows (FIX-116): the link becomes a regular file, its target is not written."""
+    real = tmp_path / "real.bin"
+    real.write_bytes(b"original")
+    target = tmp_path / "model.bin"
+    target.symlink_to("real.bin")
+    with atomic_io.partial_file(target) as partial:
+        _write(partial)
+    assert not target.is_symlink() and target.read_bytes() == b"new"
+    assert real.read_bytes() == b"original"
+    dangling = tmp_path / "other.bin"  # a link whose target is missing is replaced the same way
+    dangling.symlink_to("missing.bin")
+    with atomic_io.partial_file(dangling) as partial:
+        _write(partial)
+    assert not dangling.is_symlink() and dangling.read_bytes() == b"new"
+    assert sorted(os.listdir(tmp_path)) == ["model.bin", "other.bin", "real.bin"]
+
+
+def test_a_directory_at_the_destination_is_refused_before_anything_is_written(tmp_path):
+    """The rename onto a directory failed only after the whole file had been written beside it."""
+    target = tmp_path / "model.bin"
+    target.mkdir()
+    with pytest.raises(IsADirectoryError, match=rf"{_NOT_REGULAR} \(a directory\)") as refused:
+        with atomic_io.partial_file(target) as partial:
+            _write(partial)
+    assert refused.value.errno == errno.EISDIR and refused.value.filename == str(target)
+    assert os.listdir(tmp_path) == ["model.bin"] and os.listdir(target) == []
+
+
+@pytest.mark.parametrize(
+    ("file_type", "kind"),
+    [(stat.S_IFCHR, "a character device"), (stat.S_IFBLK, "a block device"), (stat.S_IFSOCK, "a socket")],
+    ids=["character-device", "block-device", "socket"],
+)
+def test_a_device_or_socket_is_refused_by_its_kind(tmp_path, monkeypatch, file_type, kind):
+    """No device node or socket is created: ``os.lstat`` reports one at the path."""
+    target = str(tmp_path / "node")
+    with monkeypatch.context() as patched:
+        patched.setattr(atomic_io.os, "lstat", lambda path: os.stat_result((file_type | 0o666, *([0] * 9))))
+        with pytest.raises(OSError, match=rf"{_NOT_REGULAR} \({kind}\)") as refused:
+            atomic_io.refuse_non_regular(target)
+    assert refused.value.errno == errno.EINVAL and refused.value.filename == target
+    assert os.listdir(tmp_path) == []

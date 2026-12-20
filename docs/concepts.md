@@ -507,6 +507,17 @@ for a run bundle: each export writes a new generation directory and a new
 `bundle.json`, which get the umask's mode again, so keep a bundle private
 through the permissions of its directory. A run file is always rewritten 0600.
 
+**What is at the path.** An export writes a new file beside its path and
+renames it into place. A symlink at the path is replaced by a regular file,
+and the file it pointed to is never written. `write_gguf` is the exception: it
+resolves its path first, so it follows the link and replaces the file the link
+names. Anything else that is not a regular file (a directory, FIFO, socket or
+device, or a symlink to one) is refused with `OSError` before anything is
+written. This holds for `to_onnx`, `to_pt2`, `netron_export`, `write_gguf`,
+`write_hf_llama`, `save_pretrained`, `NNCheckpoint.to_file`,
+`export_state_dict`, `export_to_safetensors`, `NNTokenizerParams.of` and the
+artifact `save` methods.
+
 ### 4.3. Config vs environment
 
 `run.yaml` is the configuration; `metadata.yaml` is the environment. Two runs

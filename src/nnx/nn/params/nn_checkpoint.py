@@ -644,10 +644,14 @@ class NNCheckpoint:
         (``.<name>.<random>``), flush it to disk and rename it into place,
         so an interrupted save can never leave a half-written checkpoint at
         the destination — matching the atomicity guarantee NNRun.save
-        offers for YAML/CSV.
+        offers for YAML/CSV. A symlink at ``path`` is replaced, never
+        written through; any other non-regular file there (a directory,
+        FIFO, socket or device, or a symlink to one) is refused with
+        ``OSError`` before anything is written.
         """
         if format not in ("pickle", "safetensors"):  # before any directory is created
             raise ValueError(f"unknown checkpoint format: {format!r} (expected 'pickle' or 'safetensors')")
+        _atomic_io.refuse_non_regular(path)  # FIX-225: a FIFO or device node at path is never renamed over
         metadata: dict[str, str] = {}
         if format == "safetensors":
             self._require_portable()  # before any directory or file is created

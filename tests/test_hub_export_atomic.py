@@ -202,3 +202,21 @@ def test_save_pretrained_stages_inside_the_resolved_save_directory(tmp_path, mon
     if through_symlink:
         assert save_directory.is_symlink()  # the link is kept: the files went into the directory it names
         assert os.listdir(tmp_path / "parent") == ["hub"]
+
+
+# --- FIX-225: a file of the save that is not a regular file ---------------------------------------
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="this platform has no FIFOs")
+def test_a_fifo_where_a_hub_file_goes_is_refused_before_any_file_moves(tmp_path):
+    """The move loop renamed each staged file over whatever was at its name: a FIFO was replaced."""
+    _tiny_model().save_pretrained(str(tmp_path))
+    kept = {name: (tmp_path / name).read_bytes() for name in ("model.safetensors", "nnx_hub_manifest.json")}
+    os.remove(tmp_path / "config.json")
+    os.mkfifo(tmp_path / "config.json")
+    with pytest.raises(OSError, match=r"is not a regular file \(a FIFO\)") as refused:
+        _tiny_model().save_pretrained(str(tmp_path))
+    assert refused.value.filename == str(tmp_path / "config.json")
+    assert stat.S_ISFIFO(os.lstat(tmp_path / "config.json").st_mode)
+    assert {name: (tmp_path / name).read_bytes() for name in kept} == kept  # no file of the new save moved in
+    assert sorted(os.listdir(tmp_path)) == ["README.md", "config.json", "model.safetensors", "nnx_hub_manifest.json"]
