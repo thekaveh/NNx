@@ -1225,10 +1225,23 @@ def _numbers_only(value: Any) -> bool:
     return isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool)
 
 
+def _not_a_number(value: Any) -> str:
+    """What :func:`_numbers_only` refuses in ``value``, for the message: the
+    array's dtype, or the type of the first item that is not a real number."""
+    if isinstance(value, np.ndarray):
+        return f"a NumPy array of dtype {value.dtype}"
+    if isinstance(value, (list, tuple)):
+        return next(_not_a_number(item) for item in value if not _numbers_only(item))
+    return f"a value of type {type(value).__name__}"
+
+
 def _parameters(value: Any, shape: tuple[int, ...], what: str) -> tuple[Any, ...]:
     """Finite float parameters of exactly ``shape``, as (nested) tuples."""
     if not _numbers_only(value):  # np.asarray would read True as 1.0 and "0.5" as 0.5 (FIX-192)
-        raise CalibrationError(f"{what} must be finite numbers of shape {shape}; a bool or a string is not a number")
+        raise CalibrationError(
+            f"{what} must be finite numbers of shape {shape}: got {_not_a_number(value)}; pass a list or a NumPy "
+            "array of int or float values"
+        )
     with _malformed(what):
         array = np.asarray(value, dtype=np.float64)
     if array.shape != shape or not np.isfinite(array).all():
@@ -1345,8 +1358,10 @@ class ScalingCalibrator(_BoundCalibrator, JsonArtifact):
         if state.get("format") != FORMAT:
             raise CalibrationError(f"unsupported calibration format {state.get('format')!r}; expected {FORMAT!r}")
         kinds = {f"{kind}_scaling": kind for kind in SCALING_KINDS}
-        if state.get("kind") not in kinds:
-            raise CalibrationError(f"unsupported scaling calibrator kind {state.get('kind')!r}")
+        kind = state.get("kind")
+        # FIX-228: a list or a mapping cannot be hashed, so ``kind not in kinds`` alone raised TypeError
+        if not isinstance(kind, str) or kind not in kinds:
+            raise CalibrationError(f"unsupported scaling calibrator kind {kind!r}")
         check_keys(
             state,
             required=("format", "kind", "weights", "bias", "labels", "model_id", "split", "fit"),
@@ -1368,7 +1383,7 @@ class ScalingCalibrator(_BoundCalibrator, JsonArtifact):
             raise CalibrationError(f"unsupported split disjointness {split.get('disjointness')!r}")
         with _malformed("calibrator state"):
             return ScalingCalibrator(
-                kind=kinds[state["kind"]],
+                kind=kinds[kind],
                 weights=state["weights"],
                 bias=state["bias"],
                 labels=state["labels"],

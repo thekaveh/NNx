@@ -180,7 +180,9 @@ Probing a run that was never written is side-effect free.
 `NNCheckpoint.load_with_training_state(run=..., type=Checkpoints.LAST)`
 returns `(None, None)` for it and does not create the run's directory, so a
 preflight check never blocks the first fit. On an existing run, a probe takes
-the checkpoint's lock file, created when missing.
+the checkpoint's lock file, created when missing; in a run directory the
+process cannot write (a read-only mount, an archived run), it reads without
+the lock.
 
 ### 2.4. Loading a finished run
 
@@ -798,7 +800,9 @@ nnx export RUN_ID --format safetensors --out model.safetensors --checkpoint last
 
 `nnx export --format onnx` traces an all-zero example of `--example-shape`:
 int64 token ids for a `transformer` run, float32 features for every other
-net.
+net. A shape too large to build is refused. So is a graph run, whose network
+takes node features and an edge index: export it from Python with
+`NNModel.to_onnx(path, (x, edge_index), dynamic_batch=False)`.
 
 Values are written the way `state()` writes them: a sequence is a quoted
 Python literal (`hidden_dims: '[16]'`, `--set net.hidden_dims=[32,16]`), and
@@ -809,16 +813,27 @@ The network must be a built-in one. The file names code that the command
 imports from the working directory, so run only files you trust. `resume`
 and `export` unpickle the run's checkpoint, which can run code too: use only
 run directories you trust. A command fit and the §2.20 plan with the same
-parameters, data identity and `--attempt` get the same run id.
+parameters, data identity and `--attempt` get the same run id. A fitted run's
+`run.yaml` works as written: its top-level `id` and `salt` are ignored, so
+`--attempt` names the attempt and the fit computes a new run id.
 
 The command exits 0 on success and 1 when `validate` finds problems. Input
 it cannot use exits 2 with one `nnx <command>: <reason>` line on stderr: a
-file that is not UTF-8 or not YAML, an `--set` value that is not YAML, a
-factory that cannot be imported, a run id that is missing or leaves `runs/`,
-a corrupted checkpoint, component state the resume cannot restore, an
-`--example-shape` the network cannot take, a missing `safetensors` package
-and an output path that cannot be written. An error raised inside a data
-factory or during training keeps its traceback.
+file that is not UTF-8 or not YAML, an `--set` value that is not YAML, a key
+inside `model`, `net` or `train` that the parameters do not read (a typo
+such as `train.seeed`, or a runtime-only field such as `train.verbose`), a
+factory module or attribute that cannot be found, a run id that is missing
+or leaves `runs/`, a corrupted checkpoint (with or without a manifest;
+`resume` refuses it before it calls a data factory), component state the
+resume cannot restore, an `--example-shape` that cannot be built or that the
+network cannot take, an ONNX export of a graph run, a missing `safetensors`
+package and an output path that cannot be written. An error raised inside a
+data factory or during training keeps its traceback.
+
+`fit` and `resume` print the run id, and nothing else, on stdout, so
+`RUN_ID=$(nnx fit experiment.yaml)` captures it. The run table, the progress
+bar, the `Run saved to` line and anything the data module prints go to
+stderr.
 
 ## 3. Beyond supervised classification
 

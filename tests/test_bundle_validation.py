@@ -12,9 +12,11 @@ component before any model is allocated.
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import pickle
 import shutil
+import types
 
 import pytest
 import torch
@@ -1099,6 +1101,61 @@ def test_a_bundle_of_a_run_windows_would_rename_validates_and_resumes_under_wind
     assert resumed.resume_status.mode == "stateful"
     with pytest.raises(ValueError, match="must not end in a space or a dot"):
         NNRun.load("legacy.")
+
+
+# --- FIX-229: the recorded run-id rule is the same on every platform ---------------------------------
+# No Windows machine is needed: Windows path rules are Python's ``ntpath`` module, which imports everywhere.
+# The tests hand ``nn_run`` an ``os`` whose ``path`` is ``ntpath`` and never create a file named after the id,
+# so they run on Linux, macOS and Windows alike.
+
+_DRIVE_SHAPED_RUN_IDS = ["a:b", "C:x", "1:2"]  # ntpath reads the first two characters as a drive: basename drops them
+
+
+def _windows_os() -> types.ModuleType:
+    """``os`` as a module sees it on Windows: ``path`` is ``ntpath``; every other name is the real one."""
+    fake = types.ModuleType("os")
+    fake.__dict__.update(vars(os))
+    fake.path = ntpath
+    return fake
+
+
+@pytest.mark.parametrize("run_id", _DRIVE_SHAPED_RUN_IDS)
+def test_the_recorded_run_id_rule_is_the_same_on_windows(monkeypatch, run_id):
+    """A recorded run id is never opened, so the rule may not depend on the platform's path module."""
+    from nnx.nn.params import nn_run
+
+    assert ntpath.basename(run_id) != run_id  # what made Windows refuse it
+    monkeypatch.setattr(nn_run, "os", _windows_os())
+    assert nn_run._validate_recorded_run_id(run_id) == run_id
+
+
+@pytest.mark.parametrize("run_id", _DRIVE_SHAPED_RUN_IDS)
+def test_a_read_of_the_run_directory_still_refuses_a_drive_shaped_run_id_on_windows(monkeypatch, run_id):
+    """``runs/C:x`` is ``x`` on drive C there: a read that opens ``runs/<id>`` keeps refusing it, on Windows only."""
+    from nnx.nn.params import nn_run
+
+    monkeypatch.setattr(nn_run, "os", _windows_os())
+    monkeypatch.setattr(nn_run, "_ON_WINDOWS", True)
+    with pytest.raises(ValueError, match="run id must be a single path component"):
+        nn_run._validate_run_id(run_id)
+
+
+def test_a_bundle_whose_source_run_id_has_a_colon_validates_under_windows_path_rules(bundle, monkeypatch):
+    """The state schema accepts ``a:b`` and so do Linux and macOS; the same bundle must validate on Windows."""
+    from nnx.nn.params import nn_run
+
+    target = os.path.join(_generation_dir(bundle), "state.json")
+    with open(target, encoding="utf-8") as handle:
+        state = json.load(handle)
+    state["source"]["run_id"] = "a:b"
+    with open(target, "w", encoding="utf-8") as handle:
+        json.dump(state, handle)
+    _rehash(bundle, "state.json")
+    assert validate_bundle(bundle).source_run_id == "a:b"
+    monkeypatch.setattr(nn_run, "os", _windows_os())
+    monkeypatch.setattr(nn_run, "_ON_WINDOWS", True)
+    assert validate_bundle(bundle).source_run_id == "a:b"
+    assert inspect_bundle(bundle).source_run_id == "a:b"
 
 
 def test_a_config_nested_past_the_bundle_bound_is_refused_before_anything_is_written():

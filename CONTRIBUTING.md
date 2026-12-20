@@ -180,9 +180,14 @@ builds a tensor on the MPS device has no CPU pin; an `mps` test covers it.
   test fail with the gate message. Each GPU step of the `mps-evidence` job runs under the command in
   the repository variable `NNX_MPS_GPU_WRAPPER`. To share the Mac's GPU with
   other work, set it to a command on the runner machine that waits until the
-  GPU is free and then runs its arguments. When it gives up, it must exit
-  non-zero, so a busy GPU fails the run instead of skipping it. Unset, each
-  step runs its command directly. Pull requests from forks and from Dependabot never run on it. While the
+  GPU is free and then runs its arguments, passing stdin through, and exits
+  with their exit status. When it gives up, it must exit non-zero, so a busy
+  GPU fails the run instead of skipping it. The step's shell splits the value
+  on whitespace and reads quotes, `~` and `$NAME` in it as plain characters,
+  so write the command and its arguments as absolute paths without spaces. The
+  job also fails when the JUnit report shows a failed or errored test,
+  whatever the wrapper returned. Unset, each step runs its command
+  directly. Pull requests from forks and from Dependabot never run on it. While the
   runner is offline, a run waits in its queue; it is a workflow of its own,
   so the CI run is not held, and a newer commit replaces the waiting run.
   Unset the variable to stop queuing runs. Hosted macOS

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -10,7 +11,7 @@ import tempfile
 import threading
 import uuid
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -23,6 +24,7 @@ from filelock import FileLock
 from ... import _atomic_io
 from ..._artifacts import file_sha256
 from ..._optional import require
+from ..._tensors import not_dense_reason
 from ...monitors import MonitorRecord
 from ..enum.checkpoints import Checkpoints
 from ..params.nn_evaluation_data_point import NNEvaluationDataPoint
@@ -163,6 +165,30 @@ def _existing_checkpoint(run: str, type: Checkpoints, root: Optional[str] = None
     return None if target is None or not _run_directory_exists(target[1]) else target
 
 
+@contextlib.contextmanager
+def _reader_lock(path: str) -> Iterator[None]:
+    """Hold the checkpoint lock file ``path`` while the block reads. When this
+    process cannot create or open the lock file (a run directory it can read
+    but not write: a read-only mount, an archived run, another user's files),
+    the block runs without the lock (FIX-212): a process that cannot write
+    the directory cannot race a writer through it. Any other error from
+    taking the lock is raised."""
+    lock = FileLock(path)
+    try:
+        lock.acquire()
+    except OSError as error:  # PermissionError is EACCES and EPERM
+        if not isinstance(error, PermissionError) and error.errno != errno.EROFS:
+            raise
+        held = False
+    else:
+        held = True
+    try:
+        yield
+    finally:
+        if held:
+            lock.release()
+
+
 def _generation_sidecar_path(checkpoint_path: str, generation: str) -> str:
     return f"{checkpoint_path}.opt.{generation}.pt"
 
@@ -203,15 +229,34 @@ def _snapshot_state_dict(state: Any) -> Any:
     return deepcopy(state)
 
 
+def _refuse_non_dense_state(state: Any, *, operation: str) -> None:
+    """Raise ``TypeError`` naming every tensor in ``state`` that is not dense
+    (sparse, quantized, meta or nested), which a safetensors file cannot hold
+    (FIX-223). A non-tensor entry is skipped: :func:`_refuse_non_tensor_state`
+    names those. Copies nothing and reads no tensor's shape."""
+    not_dense = sorted(
+        f"{key} ({reason})"
+        for key, value in state.items()
+        if isinstance(value, torch.Tensor) and (reason := not_dense_reason(value)) is not None
+    )
+    if not_dense:
+        raise TypeError(
+            f"{operation} writes dense tensors only; these state entries are sparse, quantized, meta or nested: "
+            f"{', '.join(not_dense)}"
+        )
+
+
 def _refuse_non_tensor_state(state: Any, *, operation: str) -> None:
     """Raise ``TypeError`` if ``state`` holds a non-tensor entry (module extra
-    state), which a tensor-only export cannot store. Copies nothing."""
+    state) or a tensor that is not dense (:func:`_refuse_non_dense_state`),
+    neither of which a tensor-only export can store. Copies nothing."""
     non_tensor_keys = [key for key, value in state.items() if not isinstance(value, torch.Tensor)]
     if non_tensor_keys:
         raise TypeError(
             f"{operation} does not support non-tensor state_dict entries {non_tensor_keys}; "
             "use NNCheckpoint pickle format to preserve module extra state"
         )
+    _refuse_non_dense_state(state, operation=operation)
 
 
 def _tensor_state_dict(state: Any, *, operation: str) -> dict[str, torch.Tensor]:
@@ -644,10 +689,14 @@ class NNCheckpoint:
         (``.<name>.<random>``), flush it to disk and rename it into place,
         so an interrupted save can never leave a half-written checkpoint at
         the destination — matching the atomicity guarantee NNRun.save
-        offers for YAML/CSV.
+        offers for YAML/CSV. A symlink at ``path`` is replaced, never
+        written through; any other non-regular file there (a directory,
+        FIFO, socket or device, or a symlink to one) is refused with
+        ``OSError`` before anything is written.
         """
         if format not in ("pickle", "safetensors"):  # before any directory is created
             raise ValueError(f"unknown checkpoint format: {format!r} (expected 'pickle' or 'safetensors')")
+        _atomic_io.refuse_non_regular(path)  # FIX-225: a FIFO or device node at path is never renamed over
         metadata: dict[str, str] = {}
         if format == "safetensors":
             self._require_portable()  # before any directory or file is created
@@ -936,9 +985,13 @@ class NNCheckpoint:
         is taken, created when missing): a point whose writer stopped between
         publishing the checkpoint and its live manifest is recognized by its
         staged manifest — every digest matching — and that manifest is
-        returned (the writer's next save makes it live). ``run="best"``
-        checks the run the ``runs/best`` pointer names (``None`` when no
-        run holds it), as :meth:`load` does."""
+        returned (the writer's next save makes it live). In a run directory
+        this process can read but not write (a read-only mount, an archived
+        run), the lock file cannot be created or opened: the check then runs
+        without the lock, and so do :meth:`load_training_state` and
+        :meth:`load_with_training_state`. ``run="best"`` checks the run the
+        ``runs/best`` pointer names (``None`` when no run holds it), as
+        :meth:`load` does."""
         target = _existing_checkpoint(run, type, root=root)
         if target is None:
             return None
@@ -948,7 +1001,7 @@ class NNCheckpoint:
         name = os.path.basename(ckpt_path)
         if not os.path.isdir(directory):
             return None
-        with FileLock(ckpt_path + ".lock"):  # one consistent view against a concurrent writer
+        with _reader_lock(ckpt_path + ".lock"):  # one consistent view against a concurrent writer
             manifest = _read_manifest(ckpt_path)
             problem = None if manifest is None else _manifest_problem(directory, name, manifest)
             if manifest is None or problem is not None:
@@ -1000,7 +1053,7 @@ class NNCheckpoint:
         if target is None:
             return None
         checkpoint_path = target[1]
-        with FileLock(checkpoint_path + ".lock"):
+        with _reader_lock(checkpoint_path + ".lock"):
             checkpoint = NNCheckpoint.from_file(checkpoint_path, map_location=map_location)
             return NNCheckpoint._load_training_state_unlocked(checkpoint_path, checkpoint, map_location)
 
@@ -1022,7 +1075,7 @@ class NNCheckpoint:
         if target is None:
             return None, None
         checkpoint_path = target[1]
-        with FileLock(checkpoint_path + ".lock"):
+        with _reader_lock(checkpoint_path + ".lock"):
             checkpoint = NNCheckpoint.from_file(checkpoint_path, map_location=map_location)
             state = NNCheckpoint._load_training_state_unlocked(checkpoint_path, checkpoint, map_location)
             return checkpoint, state
@@ -1053,7 +1106,7 @@ class NNCheckpoint:
         label = f"{run}/{type}"
         changed = f"{label}: the resume point changed while it was being read"
         retry = "— retry once its writer has finished"
-        with FileLock(checkpoint_path + ".lock"):
+        with _reader_lock(checkpoint_path + ".lock"):
             generation = verified.get("generation")
             published = [m for m in (_read_manifest(checkpoint_path), _read_staged_manifest(checkpoint_path)) if m]
             generations = [manifest.get("generation") for manifest in published]

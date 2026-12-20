@@ -223,16 +223,26 @@ def _digest(model: NNModel) -> str:
     return _state_digest(model.net.state_dict())
 
 
-def _two_rounds(save: str) -> tuple[FrozenModel, NNModel, NNModel, NNModel, NNModel]:
+def _two_rounds(save: str, sync: str = "load_state_dict") -> tuple[FrozenModel, NNModel, NNModel, NNModel, NNModel]:
     """Run A, then the reference takes the policy's weights (iterative DPO),
-    then run B with the same FrozenModel. Returns the FrozenModel, the
-    reference, a copy of its round-1 weights and the two runs."""
+    then run B with the same FrozenModel. ``sync`` is how it takes them:
+    ``"load_state_dict"``, ``"data"`` (each parameter's ``.data.copy_``, the
+    way TRL's ``SyncRefModelCallback`` writes) or ``"replace_net"``
+    (``reference.net = copy.deepcopy(policy.net)``). Returns the FrozenModel,
+    the reference, a copy of its round-1 weights and the two runs."""
     policy, reference = _model(), freeze_reference(_model(1))
     frozen = FrozenModel(reference, save=save)  # type: ignore[arg-type]
     round_1 = copy.deepcopy(reference)
     run_a = policy.train(params=_params(1), components=[frozen], salt="a")
-    with torch.no_grad():
-        reference.net.load_state_dict(policy.net.state_dict())
+    if sync == "data":
+        for target, source in zip(reference.net.parameters(), policy.net.parameters(), strict=True):
+            target.data.copy_(source.data)  # does not bump the tensor's _version
+    elif sync == "replace_net":
+        reference.net = copy.deepcopy(policy.net)
+        freeze_reference(reference, policy=policy)
+    else:
+        with torch.no_grad():
+            reference.net.load_state_dict(policy.net.state_dict())
     run_b = policy.train(params=_params(1), components=[frozen], salt="b")
     return frozen, reference, round_1, run_a, run_b
 
@@ -287,3 +297,46 @@ def test_a_frozen_model_reused_in_process_sees_weights_changed_after_its_last_ru
         reference.net.load_state_dict(round_1.net.state_dict())
     _model().train(params=_params(2, resume_from_run_id=run_b.id), components=[frozen], salt="b")
     assert _digest(reference) == round_2  # run B's weights, put back from run B's file
+
+
+# --- FIX-219: the weights file is hashed in full, and a replaced net is followed ---
+
+
+def test_a_reference_synced_through_data_between_runs_records_its_weights(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    frozen, reference, round_1, _, run_b = _two_rounds("once", sync="data")
+    assert _digest(reference) != _digest(round_1)
+    payload = torch.load(os.path.join("runs", run_b.id, "components", "reference.pt"), weights_only=True)
+    assert payload["digest"] == _state_digest(payload["state_dict"]) == _digest(reference)
+    sidecars = _sidecar_components(run_b.id)
+    assert sidecars and all(c["reference"]["state"]["digest"] == _digest(reference) for c in sidecars)
+    assert frozen.digest() == _digest(reference)
+    # Run B resumes with the reference it trained against, and gives it back to a stale one.
+    same = copy.deepcopy(reference)
+    resumed = _model().train(params=_params(2, resume_from_run_id=run_b.id), components=[FrozenModel(same)], salt="b")
+    assert resumed.resume_status is not None and "reference" in resumed.resume_status.restored_components
+    assert _digest(same) == _digest(reference)
+    stale = copy.deepcopy(round_1)
+    _model().train(params=_params(2, resume_from_run_id=run_b.id), components=[FrozenModel(stale)], salt="b")
+    assert _digest(stale) == _digest(reference)
+
+
+@pytest.mark.parametrize("save", ["once", "every", "never"])
+def test_a_frozen_model_follows_a_replaced_reference_net(save, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    frozen, reference, round_1, _, run_b = _two_rounds(save, sync="replace_net")
+    assert _digest(reference) != _digest(round_1)
+    assert frozen.digest() == _digest(reference)
+    sidecars = _sidecar_components(run_b.id)
+    assert sidecars and all(c["reference"]["state"]["digest"] == _digest(reference) for c in sidecars)
+    if save == "once":
+        payload = torch.load(os.path.join("runs", run_b.id, "components", "reference.pt"), weights_only=True)
+        assert payload["digest"] == _state_digest(payload["state_dict"]) == _digest(reference)
+    if save != "never":  # a resume puts run B's reference back into a stale one
+        stale = copy.deepcopy(round_1)
+        _model().train(
+            params=_params(2, resume_from_run_id=run_b.id),
+            components=[FrozenModel(stale, save=save)],  # type: ignore[arg-type]
+            salt="b",
+        )
+        assert _digest(stale) == _digest(reference)

@@ -273,6 +273,7 @@ The writer covers NNx's decoder-only `TransformerNN`. Feed-forward, graph,
 convolutional, diffusion, and other NNx networks are outside its scope. GGUF
 import back into NNx is also not implemented.
 
-The GGUF metadata holds one `feed_forward_length` for every block. A network
-whose blocks have different feed-forward widths (a hand-resized `ffn`) is
-refused with a `ValueError` before anything is written.
+The GGUF metadata holds one `feed_forward_length` for every block, read from
+the stored `ffn_gate` tensors. A network whose blocks have
+different feed-forward widths (a hand-resized `ffn`) is refused with a
+`ValueError` before anything is written.

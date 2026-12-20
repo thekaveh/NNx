@@ -10,7 +10,19 @@ drifts when the code grows (FIX-202). This check reads both:
   docs/concepts.md and the "Callback Bus" label of docs/architecture.html,
   and the comparison row states their number (``— 6 hooks``);
 - every ``*_objective`` factory in ``nnx.__all__`` is named in the
-  "Objectives" bullet of docs/capabilities.md, and that bullet names no other.
+  "Objectives" bullet of docs/capabilities.md, and that bullet names no other;
+- every precision ``train(compile=...)`` accepts (``_COMPILE_PRECISIONS`` in
+  ``nnx.nn.nn_model``, which ``_compile_session`` checks) is named, in upper
+  case, in each passage that states compile='s scope: the "Opt-in
+  compilation" bullet of docs/capabilities.md, the ``torch.compile`` row and
+  paragraph of docs/comparison.md, the "Scope" bullet of docs/concepts.md
+  §28, the line of scripts/docs/api_reference_catalog.txt, the ``compile``
+  entry of ``NNModel.train``'s docstring and the first line of
+  ``nnx.compilation``'s docstring; and none of them says "reduced precision"
+  while a precision other than FP32 is accepted (FIX-236);
+- every policy kind of ``nnx.abstention`` (``POLICY_KINDS``) is named, by its
+  phrase in ``POLICY_PHRASES``, in the "Abstention" bullet of
+  docs/capabilities.md (FIX-236).
 
 ``python -m scripts.docs.check_code_facts`` prints the facts the pages must
 state; ``--check`` exits non-zero, naming each passage that disagrees.
@@ -28,6 +40,8 @@ _BRACES = re.compile(r"\{([^{}]*)\}")
 _TOKEN = re.compile(r"[\w{},]+")
 _HOOK = re.compile(r"\bon_[a-z_]+")
 _OBJECTIVE = re.compile(r"`(\w+_objective)`")
+POLICY_PHRASES = {"max_probability": "probability", "margin": "margin", "set_size": "conformal set"}
+"""The words the "Abstention" bullet of docs/capabilities.md uses for each policy kind of ``nnx.abstention``."""
 
 
 def callback_hooks() -> list[str]:
@@ -42,6 +56,20 @@ def objective_factories() -> list[str]:
     import nnx
 
     return [name for name in nnx.__all__ if name.endswith("_objective")]
+
+
+def compile_precisions() -> list[str]:
+    """The effective precisions a ``train(compile=...)`` fit accepts, as ``_compile_session`` checks them."""
+    from nnx.nn.nn_model import _COMPILE_PRECISIONS
+
+    return list(_COMPILE_PRECISIONS)
+
+
+def policy_kinds() -> list[str]:
+    """The abstention policy kinds, in ``nnx.abstention.POLICY_KINDS`` order."""
+    from nnx.abstention import POLICY_KINDS
+
+    return list(POLICY_KINDS)
 
 
 def _expand_braces(token: str) -> list[str]:
@@ -86,8 +114,47 @@ def _page(relative: str) -> str:
     return (ROOT / relative).read_text(encoding="utf-8")
 
 
+def _doc_entry(doc: str, name: str) -> str | None:
+    """The ``name:`` entry of a docstring's ``Args:`` section, with its more deeply indented
+    lines; ``None`` when there is none."""
+    lines = doc.splitlines()
+    for start, line in enumerate(lines):
+        if line.strip().startswith(f"{name}: "):
+            indent = len(line) - len(line.lstrip())
+            end = start + 1
+            while end < len(lines) and (not lines[end].strip() or len(lines[end]) - len(lines[end].lstrip()) > indent):
+                end += 1
+            return "\n".join(lines[start:end])
+    return None
+
+
+def _compile_passages() -> list[tuple[str, str | None]]:
+    """Each text that states compile='s scope, as ``(where, passage)``; the passage is ``None`` when it is missing."""
+    import nnx.compilation
+    from nnx import NNModel
+
+    passages: list[tuple[str, str | None]] = [
+        (f"{relative} {opening!r}", find(_page(relative), opening))
+        for relative, opening, find in (
+            ("docs/capabilities.md", "- **Opt-in compilation.**", _bullet),
+            ("docs/comparison.md", "| `torch.compile` |", _line),
+            ("docs/comparison.md", "`torch.compile` is opt-in", _bullet),
+            ("docs/concepts.md", "- **Scope.** Compilation requires", _bullet),
+            ("scripts/docs/api_reference_catalog.txt", "`train(compile=...)` compiles", _line),
+        )
+    ]
+    passages.append(
+        ("NNModel.train's docstring, the compile entry,", _doc_entry(NNModel.train.__doc__ or "", "compile"))
+    )
+    passages.append(
+        ("nnx.compilation's docstring, the first line,", next(iter((nnx.compilation.__doc__ or "").splitlines()), None))
+    )
+    return passages
+
+
 def problems() -> list[str]:
-    """Every passage whose hooks or objectives disagree with the code, one message each."""
+    """Every passage whose hooks, objectives, compile precisions or abstention policy kinds
+    disagree with the code, one message each."""
     hooks = callback_hooks()
     expected = set(hooks)
     listed = ", ".join(hooks)
@@ -123,6 +190,35 @@ def problems() -> list[str]:
             f"docs/capabilities.md '- **Objectives.**' names {sorted(set(_OBJECTIVE.findall(bullet)))}, "
             f"not nnx.__all__'s {', '.join(factories)}"
         )
+
+    precisions = compile_precisions()
+    reduced = [precision for precision in precisions if precision != "fp32"]
+    for where, passage in _compile_passages():
+        if passage is None:
+            found.append(f"{where} is missing")
+            continue
+        said = " ".join(passage.split())
+        missing = [precision.upper() for precision in precisions if precision.upper() not in said]
+        if missing:
+            found.append(f"{where} does not name {', '.join(missing)}, which train(compile=...) accepts")
+        if reduced and "reduced precision" in said:
+            found.append(
+                f"{where} says 'reduced precision' is refused, but train(compile=...) accepts {', '.join(reduced)}"
+            )
+
+    bullet = _bullet(_page("docs/capabilities.md"), "- **Abstention.**")
+    if bullet is None:
+        found.append("docs/capabilities.md has no passage starting '- **Abstention.**'")
+    else:
+        said = " ".join(bullet.split())
+        for kind in policy_kinds():
+            phrase = POLICY_PHRASES.get(kind)
+            if phrase is None:
+                found.append(
+                    f"scripts/docs/check_code_facts.py POLICY_PHRASES has no phrase for the abstention policy kind {kind!r}"
+                )
+            elif phrase not in said:
+                found.append(f"docs/capabilities.md '- **Abstention.**' does not say {phrase!r} (policy kind {kind!r})")
     return found
 
 
@@ -147,6 +243,10 @@ def main() -> None:
     factories = objective_factories()
     print(f"nnx.Callback hooks ({len(hooks)}): {', '.join(hooks)}")
     print(f"objective factories in nnx.__all__ ({len(factories)}): {', '.join(factories)}")
+    precisions = compile_precisions()
+    kinds = policy_kinds()
+    print(f"train(compile=...) precisions ({len(precisions)}): {', '.join(precisions)}")
+    print(f"abstention policy kinds ({len(kinds)}): {', '.join(kinds)}")
 
 
 if __name__ == "__main__":

@@ -62,6 +62,12 @@ class SIGReg(nn.Module):
             5.0, the domain ``[-5, 5]`` (Section 6.1).
         n_directions: random unit directions (slices) per call, at least 1.
             The paper recommends 1024 (Section 6.1).
+
+    The grid (``knots``, ``target_cf``, ``quadrature``) is held in float64 on
+    the CPU as plain attributes, not buffers: ``.to(device)`` and ``.half()``
+    leave it alone, and ``forward`` casts it to the embeddings' dtype and
+    device on every call. A ``SIGReg`` therefore moves to any device, MPS
+    (which has no float64) included, and has an empty ``state_dict()``.
     """
 
     knots: torch.Tensor
@@ -78,10 +84,11 @@ class SIGReg(nn.Module):
         trapezoid = torch.full((self.n_points,), step, dtype=torch.float64)
         trapezoid[0] = trapezoid[-1] = step / 2
         gaussian_cf = torch.exp(-0.5 * t * t)  # N(0, 1)'s characteristic function, also the window w(t)
-        self.register_buffer("knots", t, persistent=False)
-        self.register_buffer("target_cf", gaussian_cf, persistent=False)
-        # Quadrature weight per knot: trapezoid * w(t) over the whole line.
-        self.register_buffer("quadrature", trapezoid * gaussian_cf, persistent=False)
+        # Float64 CPU constants, not buffers (FIX-221): Module.to(device) keeps a buffer's dtype and MPS has
+        # no float64, so a float64 buffer would make .to("mps") raise. forward casts them on every call.
+        self.knots = t
+        self.target_cf = gaussian_cf
+        self.quadrature = trapezoid * gaussian_cf  # quadrature weight per knot: trapezoid * w(t) over the whole line
 
     def forward(self, z: torch.Tensor, generator: Optional[torch.Generator] = None) -> torch.Tensor:
         """SIGReg of ``z`` shaped ``(..., N, K)``: the Epps–Pulley statistic of the ``N`` samples along each
@@ -94,7 +101,10 @@ class SIGReg(nn.Module):
         # Directions drawn on the generator's device (the CPU for an objective's generator), then moved.
         directions = torch.randn(z.shape[-1], self.n_directions, generator=generator).to(z)
         directions = directions / directions.norm(dim=0, keepdim=True)
-        knots, target_cf, quadrature = (buffer.to(z) for buffer in (self.knots, self.target_cf, self.quadrature))
+        # Cast on the CPU first, then move: only a tensor of z's dtype reaches z's device (MPS has no float64).
+        knots, target_cf, quadrature = (
+            constant.to(z.dtype).to(z.device) for constant in (self.knots, self.target_cf, self.quadrature)
+        )
         angles = (z @ directions).unsqueeze(-1) * knots  # (..., N, S, P)
         real = angles.cos().mean(-3) - target_cf  # (..., S, P)
         imag = angles.sin().mean(-3)

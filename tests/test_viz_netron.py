@@ -188,3 +188,30 @@ def test_a_re_export_keeps_the_files_mode(tmp_path, tiny_feedfwd):
     netron_export(tiny_feedfwd, str(out), torch.randn(1, 4))
     assert os.stat(out).st_mode & 0o777 == 0o600
     assert os.listdir(tmp_path) == ["model.onnx"]
+
+
+def test_a_merged_lora_net_exports(tmp_path):
+    """FIX-217: netron_export always uses the TorchScript exporter, which calls state_dict(), and a merged
+    LoRALinear refuses that, so a merged net that NNModel.to_onnx exports (#1426) failed here. The export
+    runs with each merged layer's state read as its base layer's: the file holds the merged weights and
+    computes the merged net's outputs, and the layers refuse state_dict() again afterwards."""
+    import numpy as np
+    import onnx
+    from onnx.reference import ReferenceEvaluator
+
+    from tests.test_peft_lora_merge import _merged_model
+
+    model = _merged_model()  # a FeedFwdNN 8-16-3 whose two LoRA layers are merged
+    out = tmp_path / "merged.onnx"
+    assert netron_export(model, str(out), torch.randn(2, 8)) == str(out)
+    proto = onnx.load(str(out))
+    onnx.checker.check_model(proto)
+    assert {"layers.0.base.weight", "layers.1.base.weight"} <= {tensor.name for tensor in proto.graph.initializer}
+    x = torch.randn(5, 8, generator=torch.Generator().manual_seed(1))
+    (got,) = ReferenceEvaluator(proto).run(None, {"input_0": x.numpy()})
+    model.net.eval()
+    with torch.no_grad():
+        np.testing.assert_allclose(got, model.net(x).numpy(), rtol=1e-4, atol=1e-5)
+    with pytest.raises(RuntimeError, match="is merged into its base weight"):
+        model.net.state_dict()
+    assert os.listdir(tmp_path) == ["merged.onnx"]

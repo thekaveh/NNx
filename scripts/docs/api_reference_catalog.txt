@@ -326,7 +326,7 @@ Opt-in; see Concepts §27.
 
 ### 2.13. Opt-in compilation (`nnx.compilation`)
 
-`train(compile=...)` compiles the built-in FP32 forward; see Concepts §28.
+`train(compile=...)` compiles the FP32 or BF16 forward of the built-in step or an objective; see Concepts §28.
 
 @api nnx.compilation.CompileSpec
 
@@ -775,6 +775,8 @@ Through Optuna (extra `optuna`); see Concepts §29.
 @api nnx.nn.params.nn_tokenizer_params.train_bpe
 
 @api nnx.nn.params.nn_run.NNRun
+
+@api nnx.nn.params.nn_run.RunExistsError
 
 @api nnx.nn.params.nn_checkpoint.NNCheckpointTransform
 

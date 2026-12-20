@@ -289,11 +289,17 @@ writes it leaves an existing file and its external data untouched
 and nothing behind. External data the exporter writes beside the
 file (``dynamo=True`` writes ``<name>.data``, for example
 ``model.onnx.data``) then moves first, under the name the exporter
-gave it, and the file itself last. These moves are not one atomic
-step: an interruption between them can leave the previous file next
-to the new external data, so export again after an interrupted
-move. External data an earlier export wrote under another name is
-not removed.
+gave it, and the file itself last. Each file is flushed to stable
+storage before its rename, and the directory after the last one.
+These moves are not one atomic step: an interruption between them
+can leave the previous file next to the new external data, so export
+again after an interrupted move. External data an earlier export
+wrote under another name is not removed.
+
+A symlink at ``path`` is replaced, never written through; any other
+non-regular file there (a directory, FIFO, socket or device, or a
+symlink to one) is refused with ``OSError`` before anything is
+written.
 
 Raises:
     ImportError: no ``onnx`` package, or the `torch.export`-based
@@ -340,7 +346,10 @@ Args:
 Returns the path written. The network is put in eval mode for the
 capture and every module's mode is restored afterwards. The package
 is written beside ``path`` and renamed onto it only once complete,
-so a failed compile leaves an existing file untouched.
+so a failed compile leaves an existing file untouched. A symlink at
+``path`` is replaced, never written through; any other non-regular
+file there (a directory, FIFO, socket or device, or a symlink to
+one) is refused with ``OSError`` before anything is written.
 
 Compiling needs a C++ compiler (AOTInductor builds a shared library)
 and takes tens of seconds even for a small network. The package
@@ -463,17 +472,29 @@ tensors attached to the net beside an unchanged base (a JEPA
 predictor, a ``logit_scale``) are saved; ``from_pretrained`` leaves
 them out through ``exclude_submodules``.
 
-The save is staged in a hidden ``.nnx-hub-*`` directory beside
-``save_directory`` and its files move in only once it has succeeded:
-the weights (with ``tokenizer.json`` and a new ``README.md``) first,
-then ``config.json``, then ``nnx_hub_manifest.json``; a
-``tokenizer.json`` an earlier NNx save wrote and this save does not
-produce is removed last, and only if it is unchanged. A refused save,
+A symlink where one of the saved files goes is replaced, never
+written through; any other non-regular file there (a directory,
+FIFO, socket or device, or a symlink to one) is refused with
+``OSError`` before any file moves in. An existing ``README.md`` is
+kept, whatever it is. Each file is flushed to stable storage before
+it moves in, and the directory after the last move.
+
+The save is staged in a hidden ``.nnx-hub-*`` directory inside
+``save_directory`` (inside the directory a symlink names) and its
+files move in only once it has succeeded: the weights (with
+``tokenizer.json`` and a new ``README.md``) first, then
+``config.json``, then ``nnx_hub_manifest.json``; a ``tokenizer.json``
+an earlier NNx save wrote and this save does not produce is removed
+last, and only if it is unchanged. Staging inside the directory keeps
+every move on one filesystem, so ``save_directory`` can be a mount
+point, and only that directory needs to be writable. A refused save,
 or one that fails before files move, leaves the previous artifact
-intact. One interrupted while moving leaves files of both saves
-beside the previous manifest, which ``from_pretrained`` refuses to
-load; save again to repair the directory. The moves are not one
-atomic step.
+intact, and no directory when this call created ``save_directory``.
+One interrupted while moving leaves files of both saves beside the
+previous manifest, which ``from_pretrained`` refuses to load; save
+again to repair the directory. The moves are not one atomic step. A
+save killed part-way can leave the hidden ``.nnx-hub-*`` directory
+inside ``save_directory``; remove it before uploading the directory.
 ```
 
 ##### `nnx.nn.nn_model.NNModel.push_to_hub`
@@ -584,13 +605,13 @@ Args:
         keeps the eager in-memory list and CSV. Never part of the
         run id.
     compile: Optional :class:`~nnx.compilation.CompileSpec`:
-        run the built-in step's FP32 forward (and the
-        fit's validation) through ``torch.compile``. The wrapper is
-        built per call beside ``model.net``, never assigned to it, so
-        checkpoints, export and optimizers see the eager module.
-        Refused, before any run is reserved, with a custom
-        ``train_step_fn`` or ``objective``, a graph or custom net, a
-        reduced precision or a topology-changing callback (QAT).
+        run the FP32 or BF16 forward of the built-in step or an
+        objective (and the fit's validation) through
+        ``torch.compile``. The wrapper is built per call beside
+        ``model.net``, never assigned to it, so checkpoints, export
+        and optimizers see the eager module. Refused, before any run
+        is reserved, with a custom ``train_step_fn``, a graph or
+        custom net, FP16, or a topology-changing callback (QAT).
         ``NNRun.compile`` records the request and what took effect.
         ``None`` (the default) trains eagerly. Never part of the run
         id.
@@ -622,8 +643,8 @@ Raises:
         ``'val'`` or is built on another split, a val split beyond the
         evaluator's ``max_candidates``, or a link predictor with a
         ``val_loader`` but without ``eval_step_fn=task.eval_step()``.
-    FileExistsError: If the content-addressed run already exists and
-        ``overwrite_existing`` is false.
+    RunExistsError: If the content-addressed run already exists and
+        ``overwrite_existing`` is false (a ``FileExistsError``).
     FloatingPointError: If the default step encounters non-finite loss.
 
 The run lease prevents another process using ``overwrite_existing``
@@ -2464,8 +2485,12 @@ cached until one of its tensors is written in place or replaced, so a
 ``FrozenModel`` reused for another run after its weights changed (an
 iterative DPO round) records the new weights. The reference must not
 change during a run; it may change between runs. A write through
-``.data`` keeps the cache: change weights with ``load_state_dict`` or
-in-place ops under ``torch.no_grad()``.
+``.data`` keeps the cache within a run, but with ``save="once"`` the
+weights file of each run is hashed in full when it is written, so that
+run records the weights it holds. With ``save="every"`` or ``"never"``,
+change weights with ``load_state_dict`` or in-place ops under
+``torch.no_grad()``. For an ``NNModel`` the reference is ``model.net``
+as it is at each use: a net assigned to ``model.net`` later is followed.
 
 Args:
     model: the reference, an ``NNModel`` or a ``torch.nn.Module``.
@@ -5413,7 +5438,7 @@ str).
 
 ### 2.13. Opt-in compilation (`nnx.compilation`)
 
-`train(compile=...)` compiles the built-in FP32 forward; see Concepts §28.
+`train(compile=...)` compiles the FP32 or BF16 forward of the built-in step or an objective; see Concepts §28.
 
 #### `nnx.compilation.CompileSpec`
 
@@ -8550,7 +8575,7 @@ resume. The run's ``salt`` is ``"plan-attempt:<attempt>"``, where
 ``attempt`` defaults to a fresh random id, so every fit gets its own
 run id and directory. ``overwrite_existing`` is never set; reusing
 an ``attempt`` id for the same configuration raises
-``FileExistsError`` from ``NNModel.train``.
+``RunExistsError`` (a ``FileExistsError``) from ``NNModel.train``.
 
 The fit trains in this process (no ``distributed=``): inside a
 ``torch.distributed`` process group of more than one rank (a
@@ -11465,10 +11490,15 @@ finished run's ``runs/<id>/run.yaml`` is a valid starting point::
     train: {n_epochs: 2, seed: 0}
     data: {train: "my_data:train_loader", val: "my_data:val_loader", identity: toy-v1}
 
+A ``run.yaml``'s own top-level ``id`` and ``salt`` are ignored, so the file
+works as written: the fit computes a new id, and ``--attempt`` names the
+attempt.
+
 The network is a built-in one (``model.net`` names an ``nnx.Nets`` value).
 ``model``, ``net`` and ``train`` hold what ``NNModelParams.state()``,
 ``NNParams.state()`` and ``NNTrainParams.state()`` write, so a sequence is
-its Python literal in quotes, as ``run.yaml`` stores it. A missing
+its Python literal in quotes, as ``run.yaml`` stores it. A key inside them
+that the parameters do not read is refused, not dropped. A missing
 ``train.optim`` or ``train.scheduler`` is taken whole from ``NNTrainParams``'
 defaults. ``data.train`` and ``data.val`` name zero-argument factories as
 ``module:attribute``, imported with the working directory on ``sys.path`` and
@@ -11499,7 +11529,7 @@ Run the ``nnx`` command and return its exit status: 0 on success, 1 when ``valid
 nnx.cli.load_config(path: 'str', overrides: 'Sequence[str]' = ()) -> 'dict[str, Any]'
 ```
 
-Read the YAML file ``path`` and apply ``key.path=value`` overrides. A file that cannot be read, is not UTF-8 or is not YAML, and an override value that is not YAML, raise `ConfigError`.
+Read the YAML file ``path`` and apply ``key.path=value`` overrides. A file that cannot be read, is not UTF-8, is not YAML or nests too deeply to parse, and an override value that is not YAML, raise `ConfigError`. So does a top-level key other than ``model``, ``net``, ``train`` and ``data``, except the ``id`` and ``salt`` a run's ``run.yaml`` records, which are ignored.
 
 
 #### `nnx.cli.build_plan`
@@ -11508,7 +11538,19 @@ Read the YAML file ``path`` and apply ``key.path=value`` overrides. A file that 
 nnx.cli.build_plan(doc: 'dict[str, Any]') -> 'ExperimentPlan'
 ```
 
-The `ExperimentPlan` a configuration describes.
+The `ExperimentPlan` a configuration describes. Raises `ConfigError` for a section that is missing or not a mapping, a value the parameters cannot take, a data factory that cannot be imported, and a key inside ``model``, ``net`` or ``train`` that the parameters do not read.
+
+**Details**
+
+```text
+A data factory is imported, and later called, with the directory the plan
+was built in first on ``sys.path``; it is taken off again after each, so
+``sys.path`` is left as it was. ``DataLoader`` worker processes start
+later, while ``fit()`` trains: if they import a module of that directory
+(a dataset class defined there, under the ``spawn`` start method), keep
+the directory on ``sys.path`` for the fit yourself, as :func:`main` does
+for the command.
+```
 
 
 #### `nnx.cli.ConfigError`
@@ -12858,6 +12900,15 @@ nnx.nn.params.nn_run.NNRun.all(root: 'Optional[str]' = None) -> 'list[NNRun]'
 List every saved NNRun under the runs root, skipping the `best` pointer and a stale `best.tmp` left by an interrupted repoint. Returns [] when the runs/ directory doesn't exist yet. Non-directory entries (stray files, .DS_Store), dot-names and directories without run.yaml (a leftover from an aborted experiment) are filtered out so they don't trigger spurious NNRun.load failures. A run interrupted before its first commit loads with an empty history.
 
 
+#### `nnx.nn.params.nn_run.RunExistsError`
+
+```python
+class nnx.nn.params.nn_run.RunExistsError
+```
+
+The run directory ``runs/<id>`` already exists and ``overwrite_existing`` is false (`NNRun.ensure_writable`, and so ``NNModel.train`` and ``Trainer.train``). It is a ``FileExistsError``, so code catching that still catches it; the type tells a run collision from any other file that exists (FIX-231).
+
+
 #### `nnx.nn.params.nn_checkpoint.NNCheckpointTransform`
 
 ```python
@@ -12955,7 +13006,10 @@ Both formats write to a hidden temporary file beside ``path``
 (``.<name>.<random>``), flush it to disk and rename it into place,
 so an interrupted save can never leave a half-written checkpoint at
 the destination — matching the atomicity guarantee NNRun.save
-offers for YAML/CSV.
+offers for YAML/CSV. A symlink at ``path`` is replaced, never
+written through; any other non-regular file there (a directory,
+FIFO, socket or device, or a symlink to one) is refused with
+``OSError`` before anything is written.
 ```
 
 ##### `nnx.nn.params.nn_checkpoint.NNCheckpoint.save`
@@ -13022,7 +13076,7 @@ The manifest stamping this checkpoint's resume point — ``generation``, ``check
 nnx.nn.params.nn_checkpoint.NNCheckpoint.verify(run: 'str', type: 'Checkpoints', root: 'Optional[str]' = None) -> 'Optional[dict[str, Any]]'
 ```
 
-Check a resume point before anything is restored from it and return its manifest (``None`` for a checkpoint without one, which loads as before). Raises `ResumePointError` naming the reason: a listed file missing or a manifest naming another checkpoint (*torn*), files of different generations (*mixed*), or a file whose SHA-256 differs (*digest mismatch*). Every listed file is hashed; only the matching training-state sidecar is deserialized, with ``torch.load(weights_only=True)``, to compare its generation; no checkpoint data is written (only the checkpoint's lock file is taken, created when missing): a point whose writer stopped between publishing the checkpoint and its live manifest is recognized by its staged manifest — every digest matching — and that manifest is returned (the writer's next save makes it live). ``run="best"`` checks the run the ``runs/best`` pointer names (``None`` when no run holds it), as `load` does.
+Check a resume point before anything is restored from it and return its manifest (``None`` for a checkpoint without one, which loads as before). Raises `ResumePointError` naming the reason: a listed file missing or a manifest naming another checkpoint (*torn*), files of different generations (*mixed*), or a file whose SHA-256 differs (*digest mismatch*). Every listed file is hashed; only the matching training-state sidecar is deserialized, with ``torch.load(weights_only=True)``, to compare its generation; no checkpoint data is written (only the checkpoint's lock file is taken, created when missing): a point whose writer stopped between publishing the checkpoint and its live manifest is recognized by its staged manifest — every digest matching — and that manifest is returned (the writer's next save makes it live). In a run directory this process can read but not write (a read-only mount, an archived run), the lock file cannot be created or opened: the check then runs without the lock, and so do `load_training_state` and `load_with_training_state`. ``run="best"`` checks the run the ``runs/best`` pointer names (``None`` when no run holds it), as `load` does.
 
 ##### `nnx.nn.params.nn_checkpoint.NNCheckpoint.load_training_state`
 
@@ -14152,7 +14206,9 @@ Wrap a pandas DataFrame as train/val/test DataLoaders.
 
 ```text
 `feature_cols` columns are stacked into the input tensor (boolean
-columns as 0 and 1, also next to numeric ones); `target_col` is the
+columns as 0 and 1, also next to numeric ones; pandas nullable and
+Arrow-backed numeric columns, such as ``convert_dtypes()`` gives, as
+their NumPy dtypes); `target_col` is the
 target column. By default, targets are coerced to int64 (long)
 and validated as contiguous integer classes 0..K-1 (classification);
 the loaders yield 1-D class-index targets `(batch,)` (the
@@ -16015,9 +16071,9 @@ A merged layer refuses ``state_dict()`` and ``load_state_dict()``
 (the adapter would count twice), and :func:`save_lora_weights` /
 :func:`load_lora_weights` with it. Unmerge first.
 
-``NNModel.to_onnx`` (under both exporters) and ``NNModel.to_pt2``
-export a merged net: the graph holds each merged weight and bias,
-and no ``lora_A`` / ``lora_B``.
+``NNModel.to_onnx`` (under both exporters), ``NNModel.to_pt2`` and
+``nnx.viz.netron_export`` export a merged net: the graph holds each
+merged weight and bias, and no ``lora_A`` / ``lora_B``.
 
 Every layer is checked before any weight changes. Raises:
     TypeError: a :class:`~nnx.peft.DoRALinear` layer is present.
@@ -16438,7 +16494,8 @@ Raises:
         ``attn_gate="elementwise"`` or ``"headwise"``, or ``n_kv_heads``
         below ``n_heads`` (grouped-query attention). Use
         :class:`~nnx.peft.PromptTuner` or :func:`~nnx.peft.apply_lora_to`
-        for such a net.
+        for such a net. This error is also a ``TypeError``, the type
+        GGUF export documented for the same condition.
 ```
 
 ##### `nnx.peft.prefix.PrefixTuner.forward`
@@ -19599,6 +19656,12 @@ Args:
         5.0, the domain ``[-5, 5]`` (Section 6.1).
     n_directions: random unit directions (slices) per call, at least 1.
         The paper recommends 1024 (Section 6.1).
+
+The grid (``knots``, ``target_cf``, ``quadrature``) is held in float64 on
+the CPU as plain attributes, not buffers: ``.to(device)`` and ``.half()``
+leave it alone, and ``forward`` casts it to the embeddings' dtype and
+device on every call. A ``SIGReg`` therefore moves to any device, MPS
+(which has no float64) included, and has an empty ``state_dict()``.
 ```
 
 ##### `nnx.paradigms.lejepa.SIGReg.forward`
@@ -19691,9 +19754,12 @@ Returns:
 
 Raises:
     ValueError: if ``beta`` is not a finite positive number, if
-        ``pad_token_id`` is not a non-negative integer, or if
-        ``prompt_packing`` is not a ``bool``. At the first
-        step, before anything is frozen or run: a reference that is
+        ``pad_token_id`` is not a non-negative integer, if
+        ``prompt_packing`` is not a ``bool``, or if ``ref_model``'s
+        net is a bidirectional ``TransformerNN``
+        (``NNTransformerParams(causal=False)``). At the first
+        step, before anything is frozen or run: a policy whose net is
+        bidirectional, and a reference that is
         the policy's net, lies inside it or shares a parameter with it
         (freezing it would freeze the policy).
         At every step, before any forward: a chosen or rejected
@@ -19747,7 +19813,9 @@ Returns:
 
 Raises:
     TypeError: if ``net`` is not a ``torch.nn.Module``.
-    ValueError: if ``prompt_ids`` or ``response_ids`` is not a 2-D
+    ValueError: if ``net`` is a bidirectional ``TransformerNN``
+        (``NNTransformerParams(causal=False)``), also inside a
+        ``PromptTuner``; if ``prompt_ids`` or ``response_ids`` is not a 2-D
         ``torch.long`` tensor, the two hold different numbers of rows,
         ``prompt_ids`` has no column, ``pad_token_id`` is not ``None``
         or a non-negative integer, ``prompt_packing`` or ``per_token``
@@ -19884,7 +19952,7 @@ The hyperparameters that define the loss (FIX-161 (#1180)'s run-id spec): ``loss
 nnx.paradigms.dpo_objective.DPOObjective.check_run(self, model: 'NNModel', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
 ```
 
-Refuse, before any run is reserved or anything is frozen, a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
+Refuse, before any run is reserved or anything is frozen, a policy or a reference whose net is bidirectional (``NNTransformerParams(causal=False)``) and a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
 
 
 #### `nnx.paradigms.kto_objective`
@@ -19988,7 +20056,7 @@ The hyperparameters that define the loss (FIX-161 (#1180)'s run-id spec): ``beta
 nnx.paradigms.kto_objective.KTOObjective.check_run(self, model: 'NNModel', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
 ```
 
-Refuse, before any run is reserved or anything is frozen, a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
+Refuse, before any run is reserved or anything is frozen, a policy or a reference whose net is bidirectional (``NNTransformerParams(causal=False)``) and a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
 
 
 ### 14.7. On-policy RL (GRPO family)
@@ -20041,7 +20109,7 @@ Group Relative Policy Optimization and its variants as an objective (see `grpo_o
 nnx.paradigms.rl.GRPOObjective.check_run(self, model: 'NNModel', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
 ```
 
-Refuse a model that cannot sample, and a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
+Refuse a model that cannot sample, a reference whose net is bidirectional (``NNTransformerParams(causal=False)``), and a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
 
 ##### `nnx.paradigms.rl.GRPOObjective.check_accumulation`
 
@@ -20170,7 +20238,7 @@ On-policy distillation as an objective (see `onpolicy_distill_objective`).
 nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.check_run(self, model: 'NNModel', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
 ```
 
-Refuse a model that cannot sample, and a teacher that is the student's net, lies inside it or shares a parameter with it; then freeze the teacher.
+Refuse a model that cannot sample, a teacher whose net is bidirectional (``NNTransformerParams(causal=False)``), and a teacher that is the student's net, lies inside it or shares a parameter with it; then freeze the teacher.
 
 ##### `nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.spec`
 
@@ -20621,12 +20689,14 @@ Raises:
     ImportError: when ``gguf`` is not installed, or when a
         quantization is requested that requires ``llama-quantize``.
     ValueError: when an unknown quantization label is passed.
-    TypeError: when the network was built with an NNTransformerParams option GGUF cannot express
+    ValueError: when the network was built with an NNTransformerParams option GGUF cannot express
         (``causal=False``, ``qk_norm=True``, ``attn_gate="elementwise"`` or ``"headwise"``,
-        ``norm="dyt"``).
+        ``norm="dyt"``). The error is also a ``TypeError``, so ``except TypeError`` still catches it.
     TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`, from
         ``keep_mask=True`` or :func:`nnx.prune.keep_masks`). Call :func:`nnx.prune.bake_masks`
         on the ``NNModel`` first.
+    TypeError: when the number of blocks differs from ``NNTransformerParams.n_layers`` (a block
+        removed or added by hand): GGUF's ``block_count`` is written from the params.
     TypeError: when the network carries a PEFT adapter (LoRA / DoRA /
         IA3 / prefix tuning), or a projection (``w_qkv`` / ``w_o`` /
         ``w1``–``w3`` / ``lm_head``) is not a plain ``nn.Linear`` (a
@@ -20661,6 +20731,10 @@ Raises:
         for a tokenizer that cannot be read (its own error propagates).
         A write that fails part-way leaves an existing file at
         ``out_path`` untouched (the file is renamed onto it only once complete).
+    OSError: when the resolved ``out_path`` is not a regular file (a
+        directory, FIFO, socket or device); nothing is written.
+        ``out_path`` is resolved first, so a symlink there is followed:
+        the file it names is replaced and the link is kept.
 ```
 
 
@@ -20691,9 +20765,10 @@ Returns:
     models).
 
 Raises:
-    TypeError: when the network was built with an NNTransformerParams
+    ValueError: when the network was built with an NNTransformerParams
         option GGUF cannot express (``causal=False``, ``qk_norm=True``,
         ``attn_gate="elementwise"`` or ``"headwise"``, ``norm="dyt"``).
+        The error is also a ``TypeError``, so ``except TypeError`` still catches it.
     TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`); call
         :func:`nnx.prune.bake_masks` on the ``NNModel`` first.
     TypeError: when the network carries a PEFT adapter, a projection
@@ -20703,6 +20778,8 @@ Raises:
         reads the embedding's weight (see
         :func:`nnx.interop.gguf.write_gguf`), or a ``state_dict`` entry that no
         tensor of the map carries (it would be dropped; the error names every such key).
+    TypeError: when the number of blocks differs from ``NNTransformerParams.n_layers``
+        (a block removed or added by hand): the writers record the count from the params.
 ```
 
 
@@ -20782,11 +20859,16 @@ Write a TransformerNN + tokenizer as a Hugging Face ``LlamaForCausalLM`` directo
 **Details**
 
 ```text
-The files are written into a hidden ``.nnx-hf-llama-*`` directory beside
+The files are written into a hidden ``.nnx-hf-llama-*`` directory inside
 ``out_dir`` and move in only once all are written, ``config.json`` last;
 each is flushed to stable storage before its rename, and ``out_dir``
-after the last one. A failure while writing leaves the previous export
-intact; one while moving files in can leave files of both exports.
+after the last one. Staging inside ``out_dir`` keeps every rename on one
+filesystem, so ``out_dir`` can be a mount point, and only ``out_dir``
+itself needs to be writable. A failure while writing leaves the previous
+export intact, and no directory when this call created ``out_dir``; one
+while moving files in can leave files of both exports. An export killed
+part-way can leave the hidden ``.nnx-hf-llama-*`` directory inside
+``out_dir``; remove it before uploading the directory.
 
 Args:
     transformer_nn: the network. Its query/key rows are reordered for
@@ -20795,8 +20877,8 @@ Args:
         with at most ``vocab_size`` tokens. ``<bos>``, ``<eos>``,
         ``<unk>`` and ``<pad>`` become the special tokens when present.
     out_dir: the checkpoint directory. Existing files of the same names
-        are replaced; other files are kept.
-
+        are replaced and keep their permission bits; other files are
+        kept. New files get the mode a plain ``open(path, "w")`` gives.
     dtype: ``"float32"``, ``"float16"`` or ``"bfloat16"`` weights.
 
 Returns:
@@ -20804,10 +20886,19 @@ Returns:
 
 Raises:
     TypeError: ``transformer_nn`` is not a ``TransformerNN``, or
-        ``map_tensors`` refuses it (the message wraps its reason).
+        ``map_tensors`` refuses it (the message wraps its reason): among
+        its refusals, a network whose number of blocks differs from
+        ``NNTransformerParams.n_layers``.
     ValueError: an unknown ``dtype``; a ``TransformerNN`` option this
-        format cannot express; a tokenizer larger than ``vocab_size``.
+        format cannot express (this error is also a ``TypeError``, the
+        type ``write_gguf`` documented for it); blocks whose feed-forward
+        widths differ (``config.json`` holds one ``intermediate_size``
+        for every block); a tokenizer larger than ``vocab_size``.
     ImportError: ``safetensors`` is missing (the ``hub`` extra).
+    OSError: one of the files' paths in ``out_dir`` holds a directory,
+        FIFO, socket or device (or a symlink to one); no file moves in.
+        A symlink to a regular file there is replaced, never written
+        through.
     Nothing is written on any refusal.
 ```
 
@@ -22035,7 +22126,10 @@ Export `model` to an ONNX file at `path` (optionally open Netron).
 The export is written into a hidden directory beside `path` and moved
 onto it only once complete, flushed first, so a failed export leaves an
 existing file at `path` unchanged. Replacing a file keeps its
-permission bits.
+permission bits. A symlink at `path` is replaced, never written through;
+any other non-regular file there (a directory, FIFO, socket or device,
+or a symlink to one) is refused with `OSError` before anything is
+written.
 
 Args:
     model: An `NNModel` (unwrapped to `.net`) or any `torch.nn.Module`.

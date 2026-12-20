@@ -86,6 +86,71 @@ def test_a_load_with_another_alpha_keeps_the_r_and_alpha_remedy(tmp_path):
     assert "use_rslora" not in str(caught.value)
 
 
+def _wrapped(*calls: tuple[str, float, bool]) -> _Block:
+    """A ``_Block`` with one ``apply_lora_to`` call per ``(layer, alpha, use_rslora)``, each with ``r=4``."""
+    net = _Block()
+    for layer, alpha, use_rslora in calls:
+        apply_lora_to(net, layer, r=4, alpha=alpha, use_rslora=use_rslora)
+    return net
+
+
+_MIXED = (("q", 8.0, True), ("out", 8.0, False))  # q saved with rsLoRA (scaling 4.0), out plain (scaling 2.0)
+_Q_TRUE = "q with use_rslora=True (apply_lora_to(module, 'q', ..., use_rslora=True))"
+_OUT_FALSE = "out with use_rslora=False (apply_lora_to(module, 'out', ..., use_rslora=False))"
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "named", "as_told"),
+    [
+        (_MIXED, (("q", 8.0, False), ("out", 8.0, False)), _Q_TRUE, _MIXED),
+        (_MIXED, (("q", 8.0, True), ("out", 8.0, True)), _OUT_FALSE, _MIXED),
+        (_MIXED, (("q", 8.0, False), ("out", 8.0, True)), f"{_Q_TRUE} and {_OUT_FALSE}", _MIXED),
+        # out matches by its scaling alone (saved rsLoRA alpha=4.0, here plain alpha=8.0: both 2.0), so
+        # one use_rslora=True for the whole module would break it.
+        (
+            (("q", 8.0, True), ("out", 4.0, True)),
+            (("q", 8.0, False), ("out", 8.0, False)),
+            _Q_TRUE,
+            (("q", 8.0, True), ("out", 8.0, False)),
+        ),
+    ],
+    ids=["one-layer-rslora", "one-layer-plain", "both-rules", "a-match-with-another-alpha"],
+)
+def test_a_mixed_rule_source_names_the_layers_to_rewrap(tmp_path, source, target, named, as_told):
+    path = save_lora_weights(_wrapped(*source), tmp_path / "a.pt")
+    with pytest.raises(ValueError) as caught:
+        load_lora_weights(_wrapped(*target), path)
+    message = str(caught.value)
+    assert message.endswith(
+        "The saved r and alpha match; only the scaling rule differs, for these layers only: wrap "
+        f"{named} before loading, and wrap the other layers as they are now."
+    )
+    assert "wrap the module with use_rslora" not in message
+    assert load_lora_weights(_wrapped(*as_told), path) == 4  # the module the message describes loads
+
+
+def test_the_rewrap_remedy_names_at_most_five_layers_per_rule(tmp_path):
+    def stack() -> nn.Module:
+        net = nn.Module()
+        net.blocks = nn.ModuleList(nn.Linear(8, 8) for _ in range(7))
+        net.head = nn.Linear(8, 8)
+        return net
+
+    source = stack()
+    apply_lora_to(source, "blocks.*", r=4, alpha=8.0, use_rslora=True)
+    apply_lora_to(source, "head", r=4, alpha=8.0)
+    path = save_lora_weights(source, tmp_path / "a.pt")
+    target = stack()
+    apply_lora_to(target, "*", r=4, alpha=8.0)
+    with pytest.raises(ValueError) as caught:
+        load_lora_weights(target, path)
+    assert str(caught.value).endswith(
+        "for these layers only: wrap blocks.0, blocks.1, blocks.2, blocks.3, blocks.4 and 2 more with "
+        "use_rslora=True (apply_lora_to(module, 'blocks.0', 'blocks.1', 'blocks.2', 'blocks.3', 'blocks.4', ..., "
+        "use_rslora=True)) before loading, and wrap the other layers as they are now."
+    )
+
+
 def test_pissa_refuses_before_changing_anything():
     torch.manual_seed(0)
     net = _Block()

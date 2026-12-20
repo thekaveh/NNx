@@ -355,6 +355,75 @@ def test_blocks_with_different_feed_forward_widths_are_refused(tmp_path):
     assert not (tmp_path / "out").exists()
 
 
+def test_a_network_whose_block_count_differs_from_n_layers_is_refused(tmp_path):
+    """FIX-215: write_gguf records block_count from NNTransformerParams.n_layers and reads the tensors from
+    net.blocks. After a block was deleted by hand it wrote block_count = 3 beside two blocks' tensors, a file
+    llama.cpp cannot load. The network is refused before anything is written."""
+    import torch
+
+    from nnx.interop.gguf import write_gguf
+    from nnx.interop.gguf.tensor_name_map import map_tensors
+
+    params = NNTransformerParams(
+        input_dim=64, output_dim=64, dropout_prob=0.0, vocab_size=64, n_layers=3, n_heads=4, d_model=32, max_seq_len=16
+    )
+    net = TransformerNN(params=params).eval()
+    del net.blocks[1]
+    assert tuple(net(torch.randint(4, 64, (1, 6))).shape) == (1, 6, 64)  # the forward runs on the 2 blocks left
+    refusal = (
+        r"^GGUF export writes block_count from NNTransformerParams\.n_layers=3, but the network has 2 blocks; "
+        r"export a TransformerNN whose blocks match its params\.$"
+    )
+    with pytest.raises(TypeError, match=refusal):
+        map_tensors(net)
+    with pytest.raises(TypeError, match=refusal):
+        write_gguf(net, _tiny_tokenizer(tmp_path), tmp_path / "out" / "m.gguf", quantization="F32")
+    assert not (tmp_path / "out").exists()
+
+
+def _resize_ffn_by_assigning_weights(block, width: int) -> None:
+    """Drop feed-forward hidden units the usual way: assign narrower weight
+    Parameters. The layers' ``out_features`` / ``in_features`` keep the old width."""
+    from torch import nn
+
+    ffn = block.ffn
+    ffn.w1.weight = nn.Parameter(ffn.w1.weight.detach()[:width].clone())
+    ffn.w3.weight = nn.Parameter(ffn.w3.weight.detach()[:width].clone())
+    ffn.w2.weight = nn.Parameter(ffn.w2.weight.detach()[:, :width].clone())
+
+
+def test_blocks_resized_by_assigning_weights_are_refused(tmp_path):
+    """FIX-196 amendment: the width is read from the tensors written, so a block
+    resized by assigning narrower weights (``out_features`` still 85) is refused."""
+    import torch
+
+    from nnx.interop.gguf import write_gguf
+
+    net = _tiny_transformer()  # 2 blocks of SwiGLU width 85
+    _resize_ffn_by_assigning_weights(net.blocks[1], 64)
+    assert net.blocks[1].ffn.w1.out_features == 85
+    assert net(torch.zeros(1, 6, dtype=torch.long)).shape == (1, 6, 64)  # the resized net still runs
+    with pytest.raises(ValueError, match=r"feed-forward widths differ \(85 in blocks\.0; 64 in blocks\.1\)"):
+        write_gguf(net, _tiny_tokenizer(tmp_path), tmp_path / "out" / "resized.gguf", quantization="F32")
+    assert not (tmp_path / "out").exists()
+
+
+def test_the_feed_forward_length_is_the_stored_tensors_width(tmp_path):
+    """FIX-196 amendment: every block resized by assigning narrower weights is
+    written with the stored tensors' width, not the stale ``out_features``."""
+    import gguf
+
+    from nnx.interop.gguf import write_gguf
+
+    net = _tiny_transformer()
+    for block in net.blocks:
+        _resize_ffn_by_assigning_weights(block, 64)
+    out_path = tmp_path / "resized.gguf"
+    write_gguf(net, _tiny_tokenizer(tmp_path), out_path, quantization="F32")
+    field = gguf.GGUFReader(str(out_path)).get_field("nnx_transformer.feed_forward_length")
+    assert field.contents() == 64
+
+
 def test_export_ollama_modelfile_emits_gguf_and_modelfile(tmp_path):
     from nnx.interop import export_ollama_modelfile
 

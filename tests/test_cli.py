@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import errno
 import importlib
+import os
+import stat
 import sys
 import textwrap
 import tomllib
+import zipfile
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
+import yaml
 
+import nnx.nn.params.nn_checkpoint as nn_checkpoint
 from nnx import ExperimentPlan, NNModelParams, NNParams, NNTrainParams
 from nnx.cli import build_plan, load_config, main
 from nnx.nn.enum.activations import Activations
@@ -343,3 +349,421 @@ def test_sys_path_is_restored_and_factories_import_from_the_working_directory(wo
     # the factory imports a module from the working directory when the fit calls it
     assert main(["fit", "experiment.yaml", "--set", "data.train=cli_toy_lazy:train_loader"]) == 0
     assert sys.path == before
+
+
+# --- FIX-225: an --out that is not a regular file ------------------------------------------------
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="this platform has no FIFOs")
+@pytest.mark.parametrize("fmt", ["onnx", "safetensors"])
+def test_export_to_a_fifo_exits_2(workdir, capsys, fmt):
+    """The export renamed its file over a FIFO or a device node at --out, which replaced the node."""
+    pytest.importorskip(fmt)
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+    os.mkfifo("pipe.out")
+    before = sorted(os.listdir(workdir))
+    export = ["export", run_id, "--format", fmt, "--out", "pipe.out", "--checkpoint", "last"]
+    if fmt == "onnx":
+        export += ["--example-shape", "1,8"]
+    assert _refused(export, capsys) == (
+        "nnx export: cannot write pipe.out: the destination exists and is not a regular file (a FIFO); "
+        "NNx replaces only a regular file or a symlink to one"
+    )
+    assert stat.S_ISFIFO(os.lstat("pipe.out").st_mode)
+    assert sorted(os.listdir(workdir)) == before  # no partial file, staging directory or external data left
+
+
+# --- FIX-212: export from a run directory the process cannot write -------------------------------
+
+
+class _UnwritableLock:
+    """``filelock.FileLock`` in a directory this process cannot write: the lock file cannot be opened."""
+
+    def __init__(self, path, *args, **kwargs):
+        self.path = path
+
+    def acquire(self, *args, **kwargs):
+        raise PermissionError(errno.EACCES, "Permission denied", self.path)
+
+    __enter__ = acquire
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_export_reads_a_run_directory_it_cannot_write(workdir, capsys, monkeypatch):
+    """FIX-212: the manifest check `nnx export` runs took the checkpoint's lock, whose file cannot be created or
+    opened in a run directory the process can read but not write; the export ended in a `PermissionError`."""
+    pytest.importorskip("safetensors")
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+    monkeypatch.setattr(nn_checkpoint, "FileLock", _UnwritableLock)
+    assert NNCheckpoint.verify(run_id, Checkpoints.LAST) is not None  # the digests are still checked
+    export = ["export", run_id, "--format", "safetensors", "--out", "m.safetensors", "--checkpoint", "last"]
+    assert main(export) == 0
+    assert (workdir / "m.safetensors").stat().st_size > 0
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="a read-only folder is writable by root")
+def test_export_reads_a_read_only_run(workdir, capsys):
+    """FIX-212: `chmod -R a-w runs` (an archived run, a read-only mount) must not stop an export, and the export
+    leaves no lock file behind."""
+    pytest.importorskip("safetensors")
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+    runs = workdir / "runs"
+    checkpoints = runs / run_id / "checkpoints"
+    for lock in checkpoints.glob("*.lock"):
+        lock.unlink()  # as in a copied or archived run
+    modes = {path: path.stat().st_mode & 0o777 for path in (runs, *runs.rglob("*")) if not path.is_symlink()}
+    for path, mode in modes.items():
+        path.chmod(mode & ~0o222)
+    try:
+        export = ["export", run_id, "--format", "safetensors", "--out", "m.safetensors", "--checkpoint", "last"]
+        assert main(export) == 0
+        assert list(checkpoints.glob("*.lock")) == []
+    finally:
+        for path, mode in modes.items():
+            path.chmod(mode)
+    assert (workdir / "m.safetensors").stat().st_size > 0
+
+
+def test_export_of_a_run_it_cannot_read_exits_2(workdir, capsys, monkeypatch):
+    """FIX-212: any other I/O error while the checkpoint is verified or loaded is one line, not a traceback."""
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+
+    class _FailingLock(_UnwritableLock):
+        def acquire(self, *args, **kwargs):
+            raise OSError(errno.EIO, "Input/output error", self.path)
+
+        __enter__ = acquire
+
+    monkeypatch.setattr(nn_checkpoint, "FileLock", _FailingLock)
+    export = ["export", run_id, "--format", "safetensors", "--out", "m.safetensors", "--checkpoint", "last"]
+    assert _refused(export, capsys) == f"nnx export: cannot read run {run_id!r}: Input/output error"
+
+
+# --- FIX-230: unreadable checkpoints, unbuildable examples and graph runs exit 2 -----------------
+
+GRAPH_DATA_MODULE = """
+import torch
+from torch_geometric.data import Data
+
+
+def train_loader():
+    g = torch.Generator().manual_seed(0)
+    edge_index = torch.tensor([list(range(12)), [(i + 1) % 12 for i in range(12)]])
+    return [Data(x=torch.randn(12, 8, generator=g), edge_index=edge_index, y=torch.randint(0, 3, (12,), generator=g))]
+"""
+
+GRAPH_CONFIG = """
+model: {net: graph_conv, loss: cross_entropy, device: cpu}
+net: {input_dim: 8, output_dim: 3, hidden_dims: '[16]', dropout_prob: 0.1, activation: relu}
+train: {n_epochs: 1, seed: 0}
+data: {train: cli_graph_data:train_loader, identity: graph-v1}
+"""
+
+
+def test_a_corrupted_checkpoint_without_a_manifest_exits_2(workdir, capsys):
+    """FIX-230: a checkpoint written before manifests (NNx < 0.4.0), or whose manifest is gone, has no digest
+    to refuse it by; a torn one reached `torch.load` and ended in a `RuntimeError` traceback."""
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+    last = workdir / "runs" / run_id / "checkpoints" / "last.pt"
+    (last.parent / "last.pt.manifest.json").unlink()
+    assert main(["resume", "experiment.yaml", run_id, "--epochs", "additional"]) == 0  # intact: loads as before
+    capsys.readouterr()
+    export = ["export", run_id, "--format", "safetensors", "--out", "x.safetensors", "--checkpoint", "last"]
+    last.write_bytes(last.read_bytes()[:100])  # torn: the archive's directory is gone
+    refusal = f"{run_id}/last: cannot read last.pt: not the zip archive torch.save writes"
+    assert _refused(export, capsys) == f"nnx export: {refusal}"
+    assert _refused(["resume", "experiment.yaml", run_id], capsys) == f"nnx resume: {refusal}"
+    with zipfile.ZipFile(last, "w") as archive:  # a zip archive, but not one torch.save wrote
+        archive.writestr("notes.txt", "not a checkpoint")
+    assert _refused(export, capsys).startswith(f"nnx export: {run_id}/last: cannot read last.pt: ")
+    assert not (workdir / "x.safetensors").exists()
+
+
+def test_a_corrupted_checkpoint_is_refused_before_any_data_factory_runs(workdir, capsys):
+    """FIX-230: `nnx resume` called the data factories before training refused the checkpoint's digest."""
+    (workdir / "cli_marking_data.py").write_text(
+        "from pathlib import Path\n\nfrom cli_toy_data import train_loader as _train_loader\n\n\n"
+        "def train_loader():\n    Path('factory_ran.txt').touch()\n    return _train_loader()\n"
+    )
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+    last = workdir / "runs" / run_id / "checkpoints" / "last.pt"
+    last.write_bytes(last.read_bytes()[:100])  # the manifest stays: a digest mismatch
+    argv = ["resume", "experiment.yaml", run_id, "--set", "data.train=cli_marking_data:train_loader"]
+    refusal = f"{run_id}/last: digest mismatch in last.pt — the file changed after it was written"
+    assert _refused(argv, capsys) == f"nnx resume: {refusal}"
+    assert not (workdir / "factory_ran.txt").exists()
+
+
+def test_an_example_shape_too_large_for_a_tensor_exits_2(workdir, capsys):
+    """FIX-230: the example was built outside any `try`; a size past int64 raised torch's `TypeError`."""
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+    argv = ["export", run_id, "--format", "onnx", "--out", "m.onnx", "--checkpoint", "last"]
+    message = _refused([*argv, "--example-shape", "99999999999999999999,8"], capsys)
+    assert message.startswith(
+        "nnx export: --example-shape '99999999999999999999,8': cannot build an example of shape "
+        "(99999999999999999999, 8): "
+    )
+    assert not (workdir / "m.onnx").exists()
+
+
+def _fit_graph_run(workdir, capsys, monkeypatch) -> str:
+    pytest.importorskip("torch_geometric")
+    (workdir / "cli_graph_data.py").write_text(textwrap.dedent(GRAPH_DATA_MODULE))
+    monkeypatch.delitem(sys.modules, "cli_graph_data", raising=False)
+    (workdir / "graph.yaml").write_text(GRAPH_CONFIG)
+    assert main(["fit", "graph.yaml"]) == 0
+    return _last_line(capsys)
+
+
+def test_an_onnx_export_of_a_graph_run_exits_2(workdir, capsys, monkeypatch):
+    """FIX-230: a graph net's forward takes node features and an edge index, so the one `--example-shape`
+    tensor ended in `TypeError: GraphNNBase.forward() missing 1 required positional argument: 'E'`."""
+    run_id = _fit_graph_run(workdir, capsys, monkeypatch)
+    argv = ["export", run_id, "--format", "onnx", "--out", "g.onnx", "--checkpoint", "last", "--example-shape", "12,8"]
+    assert _refused(argv, capsys) == (
+        "nnx export: --format onnx traces one input tensor, and a graph run's network takes node features and an "
+        "edge index; export it from Python with NNModel.to_onnx(path, (x, edge_index), dynamic_batch=False)"
+    )
+    assert not (workdir / "g.onnx").exists()
+
+
+def test_a_graph_run_exports_to_onnx_from_python_as_the_refusal_says(workdir, capsys, monkeypatch):
+    """FIX-230: the call the refusal names writes the file."""
+    pytest.importorskip("onnx")
+    run_id = _fit_graph_run(workdir, capsys, monkeypatch)
+    model = NNModel.from_checkpoint(NNCheckpoint.load(run_id, Checkpoints.LAST))
+    edge_index = torch.tensor([list(range(12)), [(i + 1) % 12 for i in range(12)]])
+    model.to_onnx("g.onnx", (torch.zeros(12, 8), edge_index), dynamic_batch=False)
+    assert (workdir / "g.onnx").stat().st_size > 0
+
+
+# --- FIX-231: the remaining unusable values exit 2; a factory's own errors keep their traceback ---
+
+
+@pytest.mark.parametrize(
+    ("config", "start", "end"),
+    [
+        (
+            CONFIG + "1: x\nfoo: y\n",
+            "nnx validate: bad.yaml: unknown top-level keys ['foo', 1]; expected model, net, train and data",
+            "",
+        ),
+        (
+            CONFIG.replace("identity: toy-v1}", "identity: toy-v1, 1: x}"),
+            "nnx validate: data: expected train and ",
+            ", got ['identity', 'train', 'val', 1]",
+        ),
+        (
+            CONFIG.replace("hidden_dims: '[16]'", "hidden_dims: '[16'"),
+            "nnx validate: model / net / train: '[16' is not a Python literal: ",  # then Python's own reason
+            "",
+        ),
+        (
+            CONFIG.replace("seed: 0}", "seed: 0, scheduler: plateau}"),
+            "nnx validate: train.scheduler: a mapping is required",
+            "",
+        ),
+        (
+            CONFIG.replace("seed: 0}", "seed: 0, optim: adam}"),
+            "nnx validate: train.optim: a mapping is required",
+            "",
+        ),
+        (
+            "model: " + "[" * 5000 + "\n",
+            "nnx validate: bad.yaml: not valid YAML: nested too deeply",
+            "",
+        ),
+    ],
+    ids=[
+        "mixed-key-types",
+        "data-mixed-key-types",
+        "unclosed-literal",
+        "scheduler-not-a-mapping",
+        "optim-not-a-mapping",
+        "nested-too-deeply",
+    ],
+)
+def test_unusable_config_values_exit_2(workdir, capsys, config, start, end):
+    """FIX-231: each of these ended in a `TypeError`, `SyntaxError`, `AttributeError` or `RecursionError`
+    traceback with exit status 1 (a scalar `train.optim` exited 2 with the message of a failed `dict()`)."""
+    (workdir / "bad.yaml").write_text(config)
+    line = _refused(["validate", "bad.yaml"], capsys)
+    assert line.startswith(start) and line.endswith(end)
+
+
+def test_an_override_nested_too_deeply_exits_2(workdir, capsys):
+    argv = ["validate", "experiment.yaml", "--set", "train.n_epochs=" + "[" * 5000]
+    assert _refused(argv, capsys) == "nnx validate: --set train.n_epochs: not valid YAML: nested too deeply"
+
+
+def test_a_factorys_own_file_exists_error_keeps_its_traceback(workdir):
+    """FIX-231: `nnx fit` reported every `FileExistsError` as an attempt that already has a run."""
+    (workdir / "cli_mkdir_data.py").write_text(
+        "import os\n\nfrom cli_toy_data import train_loader as _train_loader\n\n\n"
+        "def train_loader():\n    os.mkdir('cache')\n    return _train_loader()\n"
+    )
+    (workdir / "cache").mkdir()
+    with pytest.raises(FileExistsError) as raised:
+        main(["fit", "experiment.yaml", "--set", "data.train=cli_mkdir_data:train_loader"])
+    assert type(raised.value) is FileExistsError and raised.value.filename == "cache"
+
+
+def test_a_run_collision_raises_run_exists_error(workdir, capsys, monkeypatch):
+    """FIX-231: the run-directory collision has its own type, a `FileExistsError`, and the command reports
+    only that one; without `--attempt` its line no longer reads "attempt None"."""
+    from nnx import RunExistsError
+
+    plan = build_plan(load_config("experiment.yaml"))
+    plan.fit(attempt="a1")
+    with pytest.raises(RunExistsError, match="already exists") as raised:
+        plan.fit(attempt="a1")
+    assert isinstance(raised.value, FileExistsError)
+    capsys.readouterr()
+    assert _refused(["fit", "experiment.yaml", "--attempt", "a1"], capsys) == (
+        "nnx fit: attempt 'a1' already has a run for this configuration"
+    )
+
+    def taken(self, root=None, *, overwrite=False):
+        raise RunExistsError(f"run {self.id} already exists")
+
+    monkeypatch.setattr(NNRun, "ensure_writable", taken)
+    assert _refused(["fit", "experiment.yaml"], capsys) == "nnx fit: a run for this configuration already exists"
+
+
+def test_a_plan_error_is_one_line(workdir, capsys):
+    """FIX-231: a `PlanError` printed a header line and one indented line per problem."""
+    (workdir / "cli_str_data.py").write_text("def train_loader():\n    return 'not a loader'\n")
+    factory = "cli_str_data:train_loader"
+    argv = ["fit", "experiment.yaml", "--set", f"data.train={factory}", "--set", f"data.val={factory}"]
+    problem = "needs a re-iterable of batches (a DataLoader or a list); the factory returned 'not a loader'"
+    assert _refused(argv, capsys) == f"nnx fit: data.train: {problem}; data.val: {problem}"
+
+
+# --- FIX-232: an unknown key inside model, net or train is refused -------------------------------
+
+
+@pytest.mark.parametrize(
+    ("overrides", "refusal"),
+    [
+        (["train.seeed=7"], "train: unknown keys ['seeed']"),
+        (["net.dropout_probz=0.5"], "net: unknown keys ['dropout_probz']"),
+        (["model.devcie=cuda"], "model: unknown keys ['devcie']"),
+        (["train.verbose=false"], "train: unknown keys ['verbose']"),  # an NNTrainParams field state() never holds
+        (
+            ["train.seeed=7", "net.dropout_probz=0.5", "model.devcie=cuda"],
+            "model: unknown keys ['devcie']; net: unknown keys ['dropout_probz']; train: unknown keys ['seeed']",
+        ),
+    ],
+    ids=["train", "net", "model", "runtime-only-field", "all-three"],
+)
+def test_unknown_keys_inside_a_section_exit_2(workdir, capsys, overrides, refusal):
+    """FIX-232: `from_state` ignores a key it does not read, so a mistyped optional key validated `ok` and the
+    fit trained without it, under the run id of the configuration without the key."""
+    options = [part for item in overrides for part in ("--set", item)]
+    assert _refused(["validate", "experiment.yaml", *options], capsys) == f"nnx validate: {refusal}"
+    assert _refused(["fit", "experiment.yaml", *options], capsys) == f"nnx fit: {refusal}"
+    assert not (workdir / "runs").exists()
+
+
+def test_a_fitted_runs_run_yaml_with_a_data_section_validates(workdir, capsys):
+    """FIX-232: every key a run's own `run.yaml` holds inside `model`, `net` and `train` stays accepted (the
+    lineage keys a resume writes among them), and so does a default written out explicitly."""
+    assert main(["fit", "experiment.yaml"]) == 0
+    first = _last_line(capsys)
+    assert main(["resume", "experiment.yaml", first, "--epochs", "additional"]) == 0
+    doc = yaml.safe_load((workdir / "runs" / _last_line(capsys) / "run.yaml").read_text())
+    assert {"data_id", "seed", "parent_run_id", "parent_checkpoint"} <= set(doc["train"])
+    doc["data"] = yaml.safe_load(CONFIG)["data"]
+    doc["train"].update(save_phase_checkpoints=True, resume_epochs="additional")  # defaults state() leaves out
+    doc["model"]["mixed_precision"] = False
+    doc["net"]["n_heads"] = None
+    (workdir / "from_run.yaml").write_text(yaml.safe_dump(doc))
+    assert main(["validate", "from_run.yaml"]) == 0
+    assert _last_line(capsys) == "ok"
+
+
+def test_a_fitted_runs_run_yaml_validates_and_fits_as_written(workdir, capsys):
+    """FIX-232: every plan fit records its attempt as a top-level `salt` in `run.yaml`, and the command refused
+    it as an unknown top-level key, so no `nnx fit` run's file was the starting point the docs promise."""
+    assert main(["fit", "experiment.yaml", "--attempt", "first"]) == 0
+    run_id = _last_line(capsys)
+    recorded = (workdir / "runs" / run_id / "run.yaml").read_text()
+    assert "\nsalt: plan-attempt:first\n" in recorded
+    data = "data: {train: cli_toy_data:train_loader, val: cli_toy_data:val_loader, identity: toy-v1}\n"
+    (workdir / "from_run.yaml").write_text(recorded + data)
+    assert main(["validate", "from_run.yaml"]) == 0
+    assert _last_line(capsys) == "ok"
+    # the recorded salt is ignored: the attempt is a new one, or the one --attempt names
+    assert main(["fit", "from_run.yaml"]) == 0
+    again = _last_line(capsys)
+    assert again != run_id and NNRun.load(again).salt != "plan-attempt:first"
+    assert main(["fit", "from_run.yaml", "--attempt", "second"]) == 0
+    assert NNRun.load(_last_line(capsys)).salt == "plan-attempt:second"
+    # the file describes the same configuration: the first attempt's id is taken
+    assert _refused(["fit", "from_run.yaml", "--attempt", "first"], capsys) == (
+        "nnx fit: attempt 'first' already has a run for this configuration"
+    )
+    # every other top-level key is still refused
+    (workdir / "extra.yaml").write_text(recorded + data + "transforms: []\n")
+    assert _refused(["validate", "extra.yaml"], capsys) == (
+        "nnx validate: extra.yaml: unknown top-level keys ['transforms']; expected model, net, train and data"
+    )
+
+
+# --- FIX-233: fit and resume print the run id, and only it, on stdout ----------------------------
+
+
+def test_fit_and_resume_print_only_the_run_id_on_stdout(workdir, capsys):
+    """FIX-233: stdout also held the "Run Details..." table and the "Run saved to" line, so
+    `RUN_ID=$(nnx fit experiment.yaml)` captured 29 lines."""
+    (workdir / "cli_printing_data.py").write_text(
+        "from cli_toy_data import train_loader as _train_loader\n\nprint('importing the data module')\n\n\n"
+        "def train_loader():\n    print('building the loader')\n    return _train_loader()\n"
+    )
+    assert main(["fit", "experiment.yaml", "--set", "data.train=cli_printing_data:train_loader"]) == 0
+    fit = capsys.readouterr()
+    (run_id,) = fit.out.splitlines()
+    assert NNRun.load(run_id).id == run_id
+    for line in ("importing the data module", "building the loader", "Run Details...", f"Run saved to runs/{run_id}"):
+        assert line in fit.err
+    assert main(["resume", "experiment.yaml", run_id, "--epochs", "additional"]) == 0
+    resume = capsys.readouterr()
+    (resumed,) = resume.out.splitlines()
+    assert resumed != run_id and NNRun.load(resumed).train.parent_run_id == run_id
+    assert "Run Details..." in resume.err
+
+
+# --- FIX-234: a built plan calls its factories with the working directory importable -------------
+
+
+def test_a_built_plan_calls_its_factories_with_the_working_directory_importable(workdir, monkeypatch):
+    """FIX-234: outside `main`, the working directory was importable only while `build_plan` imported the
+    factory, so a factory that imports a sibling module when it is called raised `ModuleNotFoundError`."""
+    (workdir / "cli_lazy_helper.py").write_text("from cli_toy_data import train_loader\n")
+    (workdir / "cli_lazy_data.py").write_text(
+        "def train_loader():\n    from cli_lazy_helper import train_loader\n\n    return train_loader()\n\n\n"
+        "def needs_argument(batch_size):\n    return train_loader()\n"
+    )
+    monkeypatch.delitem(sys.modules, "cli_lazy_helper", raising=False)
+    before = list(sys.path)
+    plan = build_plan(load_config("experiment.yaml", ["data.train=cli_lazy_data:train_loader"]))
+    assert "cli_lazy_helper" not in sys.modules and sys.path == before
+    (workdir / "elsewhere").mkdir()
+    monkeypatch.chdir(workdir / "elsewhere")  # the directory the plan was built in stays the one imported from
+    run = plan.fit().run
+    assert "cli_lazy_helper" in sys.modules and sys.path == before
+    assert (workdir / "elsewhere" / "runs" / run.id).is_dir()
+    # the plan still sees the factory's own signature and name
+    monkeypatch.chdir(workdir)
+    report = build_plan(load_config("experiment.yaml", ["data.train=cli_lazy_data:needs_argument"])).validate()
+    (diagnostic,) = report.diagnostics
+    assert diagnostic.path == "data.train" and "<function needs_argument at " in diagnostic.message

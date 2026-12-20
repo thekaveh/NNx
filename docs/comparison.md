@@ -174,8 +174,7 @@ NNx publishes to the same Hub HF uses; there's no separate NNx model zoo.
 | Scoring recorded with each result | Templates, label ids, scoring method, truncation, revision; `calibrated: False` | Scores only | Scores only |
 
 Among label-conditioned providers, NNx ships only the NLI baseline (`NLIProvider`); GLiClass is a follow-on comparison under the same provider contract, not a shipped adapter. Transfer to a decision task is
-measured on labelled records, never assumed. GLiClass is a follow-on
-comparison under the same provider contract rather than a shipped adapter.
+measured on labelled records, never assumed.
 
 A local label-conditioned scorer is a research pilot, **experimental
 and no-go**. Its mechanics are verified offline. Its empirical comparison
@@ -236,7 +235,7 @@ not cover:
 
 `torch.compile` is opt-in and deliberately narrow (`nnx.compilation`). It
 covers the built-in train step's and objectives' FP32 or BF16 forward on built-in
-non-graph nets. It is refused with custom steps, reduced precision or
+non-graph nets. It is refused with custom steps, FP16 or
 topology-changing callbacks (QAT), and is not combined with DDP or
 quantization. It guarantees no speedup; `nnx.benchmarking` measures compile
 cost and warmed latency on your hardware.

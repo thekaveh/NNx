@@ -422,6 +422,34 @@ def _saved_scaling_rule(saved: dict, sub: LoRALinear) -> bool | None:
     return None
 
 
+def _fits_scaling_rule(saved: dict, sub: LoRALinear, use_rslora: bool) -> bool:
+    """Whether ``sub``, wrapped again with its own ``r`` and ``alpha`` under
+    ``use_rslora``, would have the ``r`` and ``scaling`` of the layer record
+    ``saved`` (FIX-220)."""
+    return saved["r"] == sub.r and math.isclose(
+        saved["scaling"], _lora_scaling(sub.r, sub.alpha, use_rslora), rel_tol=1e-6
+    )
+
+
+def _rewrap_remedy(rewrap: dict[bool, list[str]]) -> str:
+    """The remedy that names the layers to wrap again, by the ``use_rslora``
+    each was saved with (FIX-220): at most five paths per rule."""
+    groups = []
+    for use_rslora in (True, False):
+        paths = rewrap[use_rslora]
+        if not paths:
+            continue
+        names = ", ".join(paths[:5]) + (f" and {len(paths) - 5} more" if len(paths) > 5 else "")
+        patterns = ", ".join(repr(path) for path in paths[:5])
+        groups.append(
+            f"{names} with use_rslora={use_rslora} (apply_lora_to(module, {patterns}, ..., use_rslora={use_rslora}))"
+        )
+    return (
+        "The saved r and alpha match; only the scaling rule differs, for these layers only: wrap "
+        f"{' and '.join(groups)} before loading, and wrap the other layers as they are now."
+    )
+
+
 def _refuse_lora_settings_mismatch(module: nn.Module, metadata: object, fn_name: str) -> None:
     """Raise ``ValueError`` before anything is copied when the source's
     recorded settings are malformed, newer than this NNx reads, or differ
@@ -441,24 +469,41 @@ def _refuse_lora_settings_mismatch(module: nn.Module, metadata: object, fn_name:
             f"version {_LORA_METADATA_VERSION}, nothing was loaded. Upgrade NNx to load it."
         )
     mismatched = []
-    rules: set[bool | None] = set()  # each mismatched layer's saved use_rslora, None where r or alpha differ (FIX-195)
+    compared: list[tuple[LoRALinear, dict]] = []  # every layer with a record, matching or not (FIX-220)
+    # The mismatched layers by the use_rslora each was saved with; None once one differs in r or alpha (FIX-195).
+    rewrap: dict[bool, list[str]] | None = {True: [], False: []}
     for path, sub in module.named_modules():
         saved = metadata["layers"].get(path)
         if not isinstance(sub, LoRALinear) or saved is None:
             continue
+        compared.append((sub, saved))
         if saved["r"] != sub.r or not math.isclose(saved["scaling"], sub.scaling, rel_tol=1e-6):
             mismatched.append(
                 f"{path or '<root>'}: saved r={saved['r']}, alpha={saved['alpha']}, scaling={saved['scaling']}; "
                 f"here r={sub.r}, alpha={sub.alpha}, scaling={sub.scaling}"
             )
-            rules.add(_saved_scaling_rule(saved, sub))
+            rule = _saved_scaling_rule(saved, sub)
+            if rule is None:
+                rewrap = None
+            elif rewrap is not None:
+                rewrap[rule].append(path or "<root>")
     if mismatched:
         remedy = "Wrap the module with the saved r and alpha before loading."
-        if rules in ({True}, {False}):
-            remedy = (
-                "The saved r and alpha match; only the scaling rule differs: wrap the module with "
-                f"use_rslora={rules.pop()} before loading."
-            )
+        if rewrap is not None:
+            # One use_rslora for the whole module is the remedy only when every compared layer would then
+            # match its record, the layers that match today included (FIX-220).
+            whole = [
+                use_rslora
+                for use_rslora in (True, False)
+                if all(_fits_scaling_rule(saved, sub, use_rslora) for sub, saved in compared)
+            ]
+            if whole:
+                remedy = (
+                    "The saved r and alpha match; only the scaling rule differs: wrap the module with "
+                    f"use_rslora={whole[0]} before loading."
+                )
+            else:
+                remedy = _rewrap_remedy(rewrap)
         raise ValueError(
             f"{fn_name}: the source was saved with other LoRA settings than this module's layers, nothing was "
             f"loaded: {'; '.join(mismatched[:5])}. {remedy}"
@@ -670,9 +715,9 @@ def merge_lora(module: nn.Module) -> int:
     (the adapter would count twice), and :func:`save_lora_weights` /
     :func:`load_lora_weights` with it. Unmerge first.
 
-    ``NNModel.to_onnx`` (under both exporters) and ``NNModel.to_pt2``
-    export a merged net: the graph holds each merged weight and bias,
-    and no ``lora_A`` / ``lora_B``.
+    ``NNModel.to_onnx`` (under both exporters), ``NNModel.to_pt2`` and
+    ``nnx.viz.netron_export`` export a merged net: the graph holds each
+    merged weight and bias, and no ``lora_A`` / ``lora_B``.
 
     Every layer is checked before any weight changes. Raises:
         TypeError: a :class:`~nnx.peft.DoRALinear` layer is present.
