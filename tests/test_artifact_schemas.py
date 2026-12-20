@@ -457,6 +457,7 @@ REFUSED_BY_BOTH = [
     ("calibration-temperature", ("seed",), 0),
     ("calibration-scaling", ("kind",), "temperature"),
     ("calibration-scaling", ("kind",), "vector_scaling"),  # with a matrix of weights
+    ("calibration-scaling", ("kind",), ["vector_scaling"]),  # FIX-228: not a string, and not a TypeError
     ("calibration-scaling", ("format",), "nnx.calibration/2"),
     ("calibration-scaling", ("weights", 0, 1), "0.5"),  # numbers, never numeric strings or Booleans
     ("calibration-scaling", ("weights", 2, 2), True),
