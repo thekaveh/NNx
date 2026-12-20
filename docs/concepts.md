@@ -2727,11 +2727,12 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
       bins are kept with count 0 and no means.
     - `expected_calibration_error`.
     - `adaptive_ece(probabilities, targets, n_bins=15)`: the ECE over
-      equal-mass bins. Rows are sorted by confidence and split into
-      `n_bins` groups whose sizes differ by at most one, so no bin is
-      nearly empty when confidences cluster near 1. Rows of equal confidence
-      always share a bin: a cut inside a run of ties moves to the end of the
-      run, so the value does not depend on row order.
+      equal-mass bins. Rows are sorted by confidence and cut at the
+      positions that give `n_bins` groups of equal size, to within one row,
+      so no bin is nearly empty when confidences cluster near 1. Rows of
+      equal confidence always share a bin: a cut inside a run of ties moves
+      to the end of the run, so a group can come out larger or empty, and
+      the value does not depend on row order.
 - **Reports.** `calibrator.report(logits, targets, split_id="test", ...)`
   puts held-out NLL, Brier, ECE and bins before and after calibration side by
   side. `outcome` is `"improved"` only when neither NLL nor Brier got worse
@@ -4089,7 +4090,13 @@ new probabilities ──► sets.predict(..., labels=..., model_id=...) ──�
   of the labels ranked above it plus a uniform share of its own (Romano,
   Sesia & Candès 2020): sets grow on hard rows and shrink on easy ones, and
   can be empty. APS draws its uniform number from `(seed, sample id)`, so a
-  row gets the same set in any batch; pass stable `sample_ids=`. `seed` is an integer in `[0, 2**64)`; any other value raises `ConformalError`.
+  row gets the same set in any batch; pass stable `sample_ids=`. `seed` is
+  an integer in `[0, 2**64)`; any other value raises `ConformalError`. A
+  program in another language parses a saved seed as an exact integer,
+  never as a double, which holds 53 bits. It computes an APS score in
+  float64 as `max(c - p, 0) + u * p`, one rounded operation at a time,
+  where `p` is the label's probability, `c` the running sum of the ranked
+  probabilities through that label and `u` the row's draw (§31).
 - **The threshold.** `qhat` is the `k`-th smallest calibration score, with
   `k = ceil((n + 1)(1 - alpha))` computed exactly. The expected coverage is
   `k / (n + 1)` (`ConformalSets.expected_coverage`), between `1 - alpha`
@@ -4141,13 +4148,26 @@ reproduce.
   answered record has a distribution or a `p_true`, never both). Each schema's
   `description` lists what the NNx reader checks beyond it, such as payload
   digests, split ids that must differ and a distribution that sums to 1. A
-  file that passes its schema can still be refused by NNx.
+  file that passes its schema can still be refused by NNx. Every NNx reader
+  also refuses what JSON parsers differ on: `NaN` or `Infinity`, a number
+  that overflows a float64 (`1e400`), an object that names a key twice, and
+  nesting past 256 levels (64 in a run bundle's files).
 - **Ids.** A calibrator's, conformal sets' or policy's id is `sha256:` and the
-  SHA-256 of its canonical JSON: keys sorted, separators `,` and `:`, non-ASCII
-  characters as UTF-8, and numbers as Python writes them (`100.0` keeps its
-  `.0`, and `1e-07` its two-digit exponent). The saved file is indented and
-  escapes non-ASCII characters, so hash the canonical form, never the file's
-  bytes.
+  SHA-256 of the canonical JSON of its state as NNx reads it back: keys
+  sorted, separators `,` and `:`, non-ASCII characters as UTF-8, and numbers
+  as Python writes them (`100.0` keeps its `.0`, and `1e-07` its two-digit
+  exponent). The saved file is indented and escapes non-ASCII characters, so
+  hash the canonical form, never the file's bytes. A file NNx wrote already
+  holds that state. A file from another writer can pass its schema and still
+  differ from it, so bring it to this form before hashing:
+    - a temperature, every weight and bias, `alpha`, `qhat` and a threshold
+      are float64 values, so a `1` in the file is hashed as `1.0`. That
+      holds for a set_size threshold too, and a `qhat` of `-0.0` is hashed
+      as `0.0`;
+    - every key is present: an absent `split.train` or `split.test` is
+      `null`, an absent `split.disjointness` is `"unverified"`, and a
+      temperature calibrator's absent `fit`, `fit.config` or `fit.result`
+      is `{}` (`fit` always holds both).
 - **Golden vectors.** Probabilities and conformal scores agree to `1e-12`
   relative and logits to float32 rounding; ids, APS draws, predictions, sets,
   abstention scores and decisions are exact.
@@ -4163,7 +4183,10 @@ reproduce.
       sets and their sizes. Two rows hold a label scored exactly `qhat` (one
       for LAC, one for APS), and sample id `-1` wraps to `2**64 - 1`. A
       set_size policy from `AbstentionPolicy.from_conformal` adds its id and
-      decisions.
+      decisions. Parse the APS seed as an exact integer: a parser that reads
+      numbers as doubles turns it into `2**64` and draws other uniforms. The
+      schema's description gives the float64 steps of an APS score; a set
+      whose label scores exactly `qhat` depends on the score's last bit.
     - `abstention-policy.v1.json`: two policies, their ids, and each row's
       prediction, score, acceptance and reason. The margin policy holds
       `0.7 - 0.2 = 0.49999999999999994`, which abstains at threshold 0.5.

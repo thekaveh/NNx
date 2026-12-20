@@ -94,6 +94,14 @@ def _sha256_id(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _nested(levels: int) -> dict[str, Any]:
+    """``levels`` JSON objects inside one another: ``{}`` is one level."""
+    value: dict[str, Any] = {}
+    for _ in range(levels - 1):
+        value = {"x": value}
+    return value
+
+
 @pytest.fixture(autouse=True)
 def _quiet(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
@@ -522,11 +530,15 @@ REFUSED_BY_THE_READER_ONLY = [
     ("calibration-temperature", ("split", "train"), "calibration"),
     ("calibration-temperature", ("fit", "result", "n_classes"), 4),
     ("calibration-temperature", ("temperature",), 200.0),
+    ("calibration-temperature", ("fit", "config"), _nested(255)),  # FIX-227: the file would nest 257 levels
     ("calibration-scaling", ("weights",), [[1.0, 0.0], [0.0, 1.0]]),
     ("calibration-scaling", ("bias",), [0.1, 0.2]),
     ("calibration-scaling", ("split", "test"), "calibration"),
     ("calibration-scaling", ("fit", "result", "n_classes"), 4),
+    ("calibration-scaling", ("fit", "config"), _nested(255)),  # FIX-227: the file would nest 257 levels
+    ("calibration-scaling", ("fit", "result"), _nested(255)),
     ("conformal-sets", ("fit", "rank"), 17),  # ceil((19 + 1)(1 - 0.1)) = 18
+    ("conformal-sets", ("fit",), {"n_calibration": 5, "rank": 6}),  # FIX-227: ceil((5 + 1)(1 - 0.1)) = 6 > 5 rows
     ("conformal-sets", ("fit", "rank"), 18.0),
     ("conformal-sets", ("fit", "n_calibration"), 19.0),
     ("conformal-sets", ("seed",), 5.0),
@@ -545,6 +557,209 @@ def test_checks_beyond_the_schema_are_left_to_the_reader(tmp_path, name, path, v
     assert _validator(name).is_valid(state)
     with pytest.raises(_ERRORS[name]):
         _read(name, state, tmp_path)
+
+
+# --- the rest of the contract (FIX-227) --------------------------------------------------------------
+
+_READERS: dict[str, Any] = {
+    "calibration-temperature": TemperatureCalibrator,
+    "calibration-scaling": ScalingCalibrator,
+    "conformal-sets": ConformalSets,
+    "abstention-policy": AbstentionPolicy,
+}
+_DEPTH_RULE = (
+    "fit.config or fit.result nested deeper than NNx's JSON depth limit (the whole file nests at most 256 levels "
+    "of objects and arrays, so each of the two at most 254"
+)
+
+
+def test_the_conformal_description_declares_rank_at_most_n_calibration():
+    description = _schema("conformal-sets")["description"]
+    assert "a rank above n_calibration (alpha needs at least ceil((1 - alpha)/alpha) calibration rows)" in description
+    assert "a seed, n_calibration or rank written with a fraction part or an exponent (19.0, 1.9e1)" in description
+
+
+def test_the_calibrator_descriptions_declare_the_depth_limit():
+    in_a_bundle = "; 64 levels for calibrator-<n>.json in a run bundle)."
+    assert _DEPTH_RULE + ")." in _schema("calibration-scaling")["description"]
+    assert _DEPTH_RULE + in_a_bundle in _schema("calibration-temperature")["description"]
+
+
+def test_the_seed_description_says_to_parse_it_exactly():
+    description = _schema("conformal-sets")["properties"]["seed"]["description"]
+    assert "Parse it as an exact integer (an unsigned 64-bit or big-integer type), never as a double" in description
+    assert f"turns {2**64 - 1} into {2**64}" in description
+    assert float(2**64 - 1) == float(2**64)  # why: both are one double, so a double cannot tell them apart
+
+
+def test_the_conformal_description_gives_the_aps_recipe():
+    description = _schema("conformal-sets")["description"]
+    assert "aps scores it above + u * p" in description
+    assert "c is the running sum of the ranked probabilities from the first through the label's own" in description
+    assert "above is max(c - p, 0); the score is above plus the rounded product u * p" in description
+
+
+# What each reader normalizes before it hashes, as its schema's description states it.
+_ID_NORMALIZATION = {
+    "calibration-temperature": (
+        "NNx reads temperature as a float64 (a 2 in the file is hashed as 2.0), an absent split.train or split.test "
+        'as null, an absent split.disjointness as "unverified", and fit as an object that always holds config and '
+        "result (each {} when the file leaves it out)."
+    ),
+    "calibration-scaling": (
+        "NNx reads every weight and bias as a float64 (a 1 in the file is hashed as 1.0), an absent split.train or "
+        'split.test as null and an absent split.disjointness as "unverified".'
+    ),
+    "conformal-sets": (
+        "NNx reads alpha and qhat as float64 values (a qhat written 1 is hashed as 1.0, and -0.0 as 0.0) and an "
+        "absent split.train as null."
+    ),
+    "abstention-policy": "NNx reads threshold as a float64, a set_size threshold too: a 1 in the file is hashed as 1.0.",
+}
+
+
+@pytest.mark.parametrize("name", list(_ID_NORMALIZATION))
+def test_every_id_description_says_what_nnx_hashes(name):
+    description = _schema(name)["description"]
+    assert "the SHA-256 of the canonical JSON of this object as NNx reads it back" in description
+    assert _ID_NORMALIZATION[name] in description
+
+
+def _documented_id(state: Any) -> str:
+    """The id as the schema descriptions define it, written without NNx: SHA-256 of the canonical JSON."""
+    return _sha256_id(json.dumps(state, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
+
+
+def _id_base(name: str) -> Any:
+    if name == "set-size-policy":
+        return _golden("conformal-sets.v1.json")["set_size_policy"]["policy"]
+    if name == "abstention-policy":
+        return _golden("abstention-policy.v1.json")["cases"][1]["policy"]  # the margin one
+    if name == "calibration-scaling":
+        return _golden("calibration-scaling.v1.json")["cases"][0]["calibrator"]  # the vector one
+    if name == "conformal-sets":
+        return _golden("conformal-sets.v1.json")["cases"][0]["sets"]  # LAC
+    return _golden("calibration-temperature.v1.json")["calibrator"]
+
+
+# (base, path, what a schema-valid file holds there, what NNx reads back there)
+READ_BACK = [
+    pytest.param("calibration-scaling", ("split", "train"), _DROP, None, id="scaling-without-split.train"),
+    pytest.param("calibration-scaling", ("split", "test"), _DROP, None, id="scaling-without-split.test"),
+    pytest.param(
+        "calibration-scaling", ("split", "disjointness"), _DROP, "unverified", id="scaling-without-disjointness"
+    ),
+    pytest.param("calibration-scaling", ("bias",), [0, 0, 0], [0.0, 0.0, 0.0], id="scaling-integer-bias"),
+    pytest.param("calibration-scaling", ("weights",), [1, 1, 1], [1.0, 1.0, 1.0], id="scaling-integer-weights"),
+    pytest.param("conformal-sets", ("split", "train"), _DROP, None, id="conformal-without-split.train"),
+    pytest.param("conformal-sets", ("qhat",), 1, 1.0, id="conformal-integer-qhat"),
+    pytest.param("conformal-sets", ("qhat",), -0.0, 0.0, id="conformal-negative-zero-qhat"),
+    pytest.param("set-size-policy", ("threshold",), 1, 1.0, id="set-size-integer-threshold"),
+    pytest.param("abstention-policy", ("threshold",), 0, 0.0, id="margin-integer-threshold"),
+    pytest.param("calibration-temperature", ("temperature",), 2, 2.0, id="temperature-integer"),
+    pytest.param("calibration-temperature", ("split", "train"), _DROP, None, id="temperature-without-split.train"),
+    pytest.param(
+        "calibration-temperature", ("fit",), _DROP, {"config": {}, "result": {}}, id="temperature-without-fit"
+    ),
+    pytest.param("calibration-temperature", ("fit", "result"), _DROP, {}, id="temperature-without-fit.result"),
+]
+
+
+@pytest.mark.parametrize(("base", "path", "value", "read_back"), READ_BACK)
+def test_an_id_is_computed_over_the_state_nnx_reads_back(base, path, value, read_back):
+    """A schema-valid file is not always the object NNx hashes: the reader stores some numbers as floats and
+    fills in keys a file may leave out. The id is the documented hash of what the reader gives back."""
+    name = "abstention-policy" if base == "set-size-policy" else base
+    state = _changed(_id_base(base), path, value)
+    assert _validator(name).is_valid(state)
+    artifact = _READERS[name].from_state(state)
+    back = artifact.state()
+    assert artifact.id == _documented_id(back)
+    assert artifact.id != _documented_id(state)  # the hash of the file's own object is another id
+    target = back
+    for key in path[:-1]:
+        target = target[key]
+    assert json.dumps(target[path[-1]]) == json.dumps(read_back)  # 1.0, not 1; null and {} where a key was absent
+    assert _READERS[name].from_state(back).state() == back  # what NNx reads back reads back as itself
+
+
+def _aps_by_the_documented_recipe(row: list[float], u: float) -> list[float]:
+    """One row's APS scores as the conformal-sets description gives them, in plain Python floats: each ``+``,
+    ``-`` and ``*`` below is one rounded IEEE 754 float64 operation, as in any language without fused operations."""
+    order = sorted(range(len(row)), key=lambda label: (-row[label], label))  # descending probability, ties by label
+    scores, c = [0.0] * len(row), 0.0
+    for label in order:
+        c = c + row[label]  # the running sum through this label
+        above = max(c - row[label], 0.0)
+        product = u * row[label]
+        scores[label] = above + product
+    return scores
+
+
+def test_aps_scores_follow_the_documented_recipe():
+    """Pins the float recipe: a score that differs in its last bit changes a set whose label scores exactly qhat."""
+    p = np.random.default_rng(0).dirichlet(np.ones(5), size=2000)
+    p[:100, 1] = p[:100, 0]  # tied probabilities: the label order decides the rank
+    u = _uniforms(7, np.arange(2000))
+    documented = np.array(
+        [_aps_by_the_documented_recipe(row, draw) for row, draw in zip(p.tolist(), u.tolist(), strict=True)]
+    )
+    assert np.array_equal(_candidate_scores(p, "aps", u), documented)  # bit for bit
+    # Summing only the labels ranked above is another function of the same numbers: it differs in the last bit.
+    ranked = -np.sort(-p, axis=1)
+    through = np.maximum(np.cumsum(ranked, axis=1) - ranked, 0.0) + u[:, None] * ranked
+    before = np.concatenate([np.zeros((2000, 1)), np.cumsum(ranked[:, :-1], axis=1)], axis=1) + u[:, None] * ranked
+    assert (through != before).any()
+    np.testing.assert_allclose(before, through, rtol=0, atol=1e-15)
+
+
+@pytest.mark.parametrize(
+    ("key", "digits", "written"),
+    [("seed", str(2**64 - 1), "5e0"), ("rank", "18", "1.8e1"), ("n_calibration", "19", "1.9e1")],
+)
+def test_an_integer_written_with_an_exponent_is_refused_by_the_reader_only(key, digits, written):
+    """JSON Schema's "integer" accepts 5e0 and 1.8e1. NNx reads an integer from digits only, so the change has to
+    be made in the file's text: a parsed state cannot tell 5e0 from 5.0."""
+    text = json.dumps(_golden("conformal-sets.v1.json")["cases"][1]["sets"])  # APS: seed 2**64 - 1, n 19, rank 18
+    changed = text.replace(f'"{key}": {digits}', f'"{key}": {written}', 1)
+    assert changed != text
+    assert _validator("conformal-sets").is_valid(json.loads(changed))
+    with pytest.raises(ConformalError, match=f"requires {key} to be an integer"):
+        ConformalSets.from_json(changed)
+
+
+@pytest.mark.parametrize("name", ["calibration-temperature", "calibration-scaling"])
+@pytest.mark.parametrize("field", ["config", "result"])
+def test_fit_config_and_fit_result_nest_254_levels_and_no_more(tmp_path, name, field):
+    """A calibrator file nests at most 256 levels and wraps two around fit.config and fit.result."""
+    state = _changed(_base(name, tmp_path), ("fit", field), _nested(254))
+    assert _validator(name).is_valid(state)
+    _read(name, state, tmp_path)
+    _READERS[name].from_json(json.dumps(state))
+    deeper = json.dumps(_changed(state, ("fit", field), _nested(255)))
+    with pytest.raises(CalibrationError, match="the calibrator file nests more than 256 levels"):
+        _READERS[name].from_json(deeper)
+
+
+def test_a_bundle_calibrator_nests_64_levels_and_no_more(tmp_path):
+    """A run bundle's JSON payloads keep the bundle's tighter limit, calibrator-<n>.json included."""
+    bundle = _golden_bundle(tmp_path)
+    manifest_path = bundle / "bundle.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    payload = bundle / f"g-{manifest['generation']}" / "calibrator-0.json"
+    record = json.loads(payload.read_text(encoding="utf-8"))
+    for levels, refused in ((62, False), (63, True)):  # the file wraps two levels around fit.config
+        state = _changed(record, ("fit", "config"), _nested(levels))
+        assert _validator("calibration-temperature").is_valid(state)
+        data = (json.dumps(state, ensure_ascii=False) + "\n").encode("utf-8")
+        payload.write_bytes(data)
+        manifest["payloads"]["calibrator-0.json"] = {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        if refused:
+            with pytest.raises(BundleIntegrityError, match="nests more than 64 levels"):
+                inspect_bundle(bundle)
+        else:
+            inspect_bundle(bundle)
 
 
 # --- p_false (FIX-187) ------------------------------------------------------------------------------
