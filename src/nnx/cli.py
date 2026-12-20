@@ -35,12 +35,13 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import importlib
 import os
 import pickle
 import sys
 import zipfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Optional
 
@@ -160,11 +161,11 @@ def load_config(path: str, overrides: Sequence[str] = ()) -> dict[str, Any]:
 
 
 @contextlib.contextmanager
-def _working_directory_importable() -> Iterator[None]:
-    """Put the working directory first on ``sys.path`` for the block (a
-    console script does not), and take it off again afterwards (FIX-193).
-    A ``sys.path`` that already holds it is left as it is."""
-    cwd = os.getcwd()
+def _working_directory_importable(cwd: Optional[str] = None) -> Iterator[None]:
+    """Put ``cwd`` (default: the working directory) first on ``sys.path`` for
+    the block (a console script does not), and take it off again afterwards
+    (FIX-193). A ``sys.path`` that already holds it is left as it is."""
+    cwd = os.getcwd() if cwd is None else cwd
     if cwd in sys.path:
         yield
         return
@@ -176,18 +177,29 @@ def _working_directory_importable() -> Iterator[None]:
             sys.path.remove(cwd)
 
 
-def _factory(spec: Any, where: str) -> Any:
+def _factory(spec: Any, where: str) -> Callable[..., Any]:
+    """The data factory ``spec`` names, imported with the working directory
+    importable. The callable returned calls it the same way (FIX-234): a
+    factory may import modules of that directory only when it runs."""
     if not isinstance(spec, str) or spec.count(":") != 1:
         raise ConfigError(f"{where}: expected 'module:attribute', got {spec!r}")
     module_name, attribute = spec.split(":")
+    cwd = os.getcwd()  # the directory the plan is built in, also when the fit runs somewhere else
     try:
-        with _working_directory_importable():
+        with _working_directory_importable(cwd):
             target = getattr(importlib.import_module(module_name), attribute)
     except (ImportError, AttributeError) as error:
         raise ConfigError(f"{where}: cannot import {spec!r}: {error}") from error
     if not callable(target):
         raise ConfigError(f"{where}: {spec!r} is not callable")
-    return target
+
+    def factory(*args: Any, **kwargs: Any) -> Any:
+        with _working_directory_importable(cwd):
+            return target(*args, **kwargs)
+
+    # The plan reads the factory's signature (it must take no arguments) and shows its name in diagnostics:
+    # __wrapped__ and the copied names make both the target's own. updated=() leaves the target's __dict__ alone.
+    return functools.update_wrapper(factory, target, updated=())
 
 
 def build_plan(doc: dict[str, Any]) -> ExperimentPlan:
@@ -195,7 +207,15 @@ def build_plan(doc: dict[str, Any]) -> ExperimentPlan:
     Raises :class:`ConfigError` for a section that is missing or not a
     mapping, a value the parameters cannot take, a data factory that cannot
     be imported, and a key inside ``model``, ``net`` or ``train`` that the
-    parameters do not read."""
+    parameters do not read.
+
+    A data factory is imported, and later called, with the directory the plan
+    was built in first on ``sys.path``; it is taken off again after each, so
+    ``sys.path`` is left as it was. ``DataLoader`` worker processes start
+    later, while ``fit()`` trains: if they import a module of that directory
+    (a dataset class defined there, under the ``spawn`` start method), keep
+    the directory on ``sys.path`` for the fit yourself, as :func:`main` does
+    for the command."""
     for key in _SECTIONS:
         if not isinstance(doc.get(key), dict):
             raise ConfigError(f"{key}: a mapping is required")

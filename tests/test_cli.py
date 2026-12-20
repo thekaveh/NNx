@@ -740,3 +740,30 @@ def test_fit_and_resume_print_only_the_run_id_on_stdout(workdir, capsys):
     (resumed,) = resume.out.splitlines()
     assert resumed != run_id and NNRun.load(resumed).train.parent_run_id == run_id
     assert "Run Details..." in resume.err
+
+
+# --- FIX-234: a built plan calls its factories with the working directory importable -------------
+
+
+def test_a_built_plan_calls_its_factories_with_the_working_directory_importable(workdir, monkeypatch):
+    """FIX-234: outside `main`, the working directory was importable only while `build_plan` imported the
+    factory, so a factory that imports a sibling module when it is called raised `ModuleNotFoundError`."""
+    (workdir / "cli_lazy_helper.py").write_text("from cli_toy_data import train_loader\n")
+    (workdir / "cli_lazy_data.py").write_text(
+        "def train_loader():\n    from cli_lazy_helper import train_loader\n\n    return train_loader()\n\n\n"
+        "def needs_argument(batch_size):\n    return train_loader()\n"
+    )
+    monkeypatch.delitem(sys.modules, "cli_lazy_helper", raising=False)
+    before = list(sys.path)
+    plan = build_plan(load_config("experiment.yaml", ["data.train=cli_lazy_data:train_loader"]))
+    assert "cli_lazy_helper" not in sys.modules and sys.path == before
+    (workdir / "elsewhere").mkdir()
+    monkeypatch.chdir(workdir / "elsewhere")  # the directory the plan was built in stays the one imported from
+    run = plan.fit().run
+    assert "cli_lazy_helper" in sys.modules and sys.path == before
+    assert (workdir / "elsewhere" / "runs" / run.id).is_dir()
+    # the plan still sees the factory's own signature and name
+    monkeypatch.chdir(workdir)
+    report = build_plan(load_config("experiment.yaml", ["data.train=cli_lazy_data:needs_argument"])).validate()
+    (diagnostic,) = report.diagnostics
+    assert diagnostic.path == "data.train" and "<function needs_argument at " in diagnostic.message
