@@ -16443,7 +16443,8 @@ Raises:
         ``attn_gate="elementwise"`` or ``"headwise"``, or ``n_kv_heads``
         below ``n_heads`` (grouped-query attention). Use
         :class:`~nnx.peft.PromptTuner` or :func:`~nnx.peft.apply_lora_to`
-        for such a net.
+        for such a net. This error is also a ``TypeError``, the type
+        GGUF export documented for the same condition.
 ```
 
 ##### `nnx.peft.prefix.PrefixTuner.forward`
@@ -20626,9 +20627,9 @@ Raises:
     ImportError: when ``gguf`` is not installed, or when a
         quantization is requested that requires ``llama-quantize``.
     ValueError: when an unknown quantization label is passed.
-    TypeError: when the network was built with an NNTransformerParams option GGUF cannot express
+    ValueError: when the network was built with an NNTransformerParams option GGUF cannot express
         (``causal=False``, ``qk_norm=True``, ``attn_gate="elementwise"`` or ``"headwise"``,
-        ``norm="dyt"``).
+        ``norm="dyt"``). The error is also a ``TypeError``, so ``except TypeError`` still catches it.
     TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`, from
         ``keep_mask=True`` or :func:`nnx.prune.keep_masks`). Call :func:`nnx.prune.bake_masks`
         on the ``NNModel`` first.
@@ -20698,9 +20699,10 @@ Returns:
     models).
 
 Raises:
-    TypeError: when the network was built with an NNTransformerParams
+    ValueError: when the network was built with an NNTransformerParams
         option GGUF cannot express (``causal=False``, ``qk_norm=True``,
         ``attn_gate="elementwise"`` or ``"headwise"``, ``norm="dyt"``).
+        The error is also a ``TypeError``, so ``except TypeError`` still catches it.
     TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`); call
         :func:`nnx.prune.bake_masks` on the ``NNModel`` first.
     TypeError: when the network carries a PEFT adapter, a projection
@@ -20822,9 +20824,10 @@ Raises:
         its refusals, a network whose number of blocks differs from
         ``NNTransformerParams.n_layers``.
     ValueError: an unknown ``dtype``; a ``TransformerNN`` option this
-        format cannot express; blocks whose feed-forward widths differ
-        (``config.json`` holds one ``intermediate_size`` for every
-        block); a tokenizer larger than ``vocab_size``.
+        format cannot express (this error is also a ``TypeError``, the
+        type ``write_gguf`` documented for it); blocks whose feed-forward
+        widths differ (``config.json`` holds one ``intermediate_size``
+        for every block); a tokenizer larger than ``vocab_size``.
     ImportError: ``safetensors`` is missing (the ``hub`` extra).
     Nothing is written on any refusal.
 ```

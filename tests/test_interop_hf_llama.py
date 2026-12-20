@@ -141,7 +141,7 @@ def test_refused_exports_write_nothing(tmp_path, monkeypatch):
         write_hf_llama(net, tokenizer, out)
     original_state = NNTransformerParams.state
     monkeypatch.setattr(NNTransformerParams, "state", lambda self: {**original_state(self), "qk_norm": True})
-    with pytest.raises(ValueError, match="write_hf_llama cannot express qk_norm"):
+    with pytest.raises(ValueError, match=r"write_hf_llama cannot express NNTransformerParams\(qk_norm=True\)"):
         write_hf_llama(_net(), tokenizer, out)
     monkeypatch.undo()
     monkeypatch.setitem(sys.modules, "safetensors", None)
@@ -220,7 +220,10 @@ _HF_REFUSED_OPTIONS = [("causal", False), ("qk_norm", True), ("attn_gate", "elem
 @pytest.mark.parametrize(("option", "value"), _HF_REFUSED_OPTIONS)
 def test_write_hf_llama_refuses_an_option_llama_cannot_express(tmp_path, option, value):
     net = TransformerNN(params=dataclasses.replace(_net().params, **{option: value}))
-    with pytest.raises(ValueError, match=f"write_hf_llama cannot express {option} in a Hugging Face Llama checkpoint"):
+    message = (
+        f"write_hf_llama cannot express NNTransformerParams({option}={value!r}) in a Hugging Face Llama checkpoint"
+    )
+    with pytest.raises(ValueError, match=re.escape(message)):
         write_hf_llama(net, _tokenizer(tmp_path), tmp_path / "out")
     assert not (tmp_path / "out").exists()
 

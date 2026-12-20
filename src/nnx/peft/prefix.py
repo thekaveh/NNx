@@ -54,7 +54,7 @@ from ..nn.net.transformer_layers import (
     multi_head_causal_attention,
 )
 from ..nn.net.transformer_nn import TransformerNN
-from ..nn.params.nn_transformer_params import _unsupported_options
+from ..nn.params.nn_transformer_params import UnsupportedOptionError, _unsupported_options
 from ._mode import inherit_training_mode
 from ._source import _load_owned, _resolve_source_to_state_dict, _save_owned
 from .ia3 import IA3Linear
@@ -103,7 +103,8 @@ class PrefixTuner(nn.Module):
             ``attn_gate="elementwise"`` or ``"headwise"``, or ``n_kv_heads``
             below ``n_heads`` (grouped-query attention). Use
             :class:`~nnx.peft.PromptTuner` or :func:`~nnx.peft.apply_lora_to`
-            for such a net.
+            for such a net. This error is also a ``TypeError``, the type
+            GGUF export documented for the same condition.
     """
 
     model: TransformerNN
@@ -154,7 +155,7 @@ class PrefixTuner(nn.Module):
         # _OPTION_SUPPORT; any other is refused (FIX-204).
         off = [f"{name}={value!r}" for name, value in _unsupported_options(model.params, "prefix_tuning").items()]
         if off:
-            raise ValueError(
+            raise UnsupportedOptionError(
                 f"PrefixTuner: this TransformerNN was built with NNTransformerParams({', '.join(off)}), but the "
                 "prefix-injecting attention forward implements only the default attention. Use PromptTuner or "
                 "apply_lora_to for this net."

@@ -60,14 +60,14 @@ def _refuse_unexportable_options(net: torch.nn.Module) -> None:
     reader would silently rebuild as a different model. The options GGUF
     carries are listed in ``nnx.nn.params.nn_transformer_params._OPTION_SUPPORT``;
     an option it does not list is refused (FIX-204)."""
-    from nnx.nn.params.nn_transformer_params import NNTransformerParams, _unsupported_options
+    from nnx.nn.params.nn_transformer_params import NNTransformerParams, UnsupportedOptionError, _unsupported_options
 
     params = getattr(net, "params", None)
     if not isinstance(params, NNTransformerParams):
         return
     off = [f"{name}={value!r}" for name, value in _unsupported_options(params, "gguf").items()]
     if off:
-        raise TypeError(
+        raise UnsupportedOptionError(
             f"GGUF export has no key or tensor for NNTransformerParams({', '.join(off)}), so a GGUF reader "
             "would rebuild a different model. Save the model with NNModel.save_pretrained instead: it keeps "
             "every NNTransformerParams option."
@@ -264,9 +264,10 @@ def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
         models).
 
     Raises:
-        TypeError: when the network was built with an NNTransformerParams
+        ValueError: when the network was built with an NNTransformerParams
             option GGUF cannot express (``causal=False``, ``qk_norm=True``,
             ``attn_gate="elementwise"`` or ``"headwise"``, ``norm="dyt"``).
+            The error is also a ``TypeError``, so ``except TypeError`` still catches it.
         TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`); call
             :func:`nnx.prune.bake_masks` on the ``NNModel`` first.
         TypeError: when the network carries a PEFT adapter, a projection
