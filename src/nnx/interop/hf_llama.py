@@ -19,14 +19,13 @@ import shutil
 import stat
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import torch
-from torch import nn
 
 from nnx import _atomic_io
 from nnx._optional import require
-from nnx.interop.gguf.tensor_name_map import map_tensors
+from nnx.interop.gguf.tensor_name_map import _feed_forward_width, map_tensors
 
 if TYPE_CHECKING:
     from nnx.nn.net.transformer_nn import TransformerNN
@@ -85,9 +84,13 @@ def write_hf_llama(
 
     Raises:
         TypeError: ``transformer_nn`` is not a ``TransformerNN``, or
-            ``map_tensors`` refuses it (the message wraps its reason).
+            ``map_tensors`` refuses it (the message wraps its reason): among
+            its refusals, a network whose number of blocks differs from
+            ``NNTransformerParams.n_layers``.
         ValueError: an unknown ``dtype``; a ``TransformerNN`` option this
-            format cannot express; a tokenizer larger than ``vocab_size``.
+            format cannot express; blocks whose feed-forward widths differ
+            (``config.json`` holds one ``intermediate_size`` for every
+            block); a tokenizer larger than ``vocab_size``.
         ImportError: ``safetensors`` is missing (the ``hub`` extra).
         Nothing is written on any refusal.
     """
@@ -118,6 +121,9 @@ def write_hf_llama(
         raise TypeError(
             f"write_hf_llama reads the weights the way write_gguf does and refuses the same networks: {error}"
         ) from error
+    # config.json holds one intermediate_size for every block: the width of the tensors that are written, and a
+    # refusal when the blocks differ, as write_gguf refuses them (FIX-215).
+    intermediate_size = _feed_forward_width(gguf_tensors, len(transformer_nn.blocks), "write_hf_llama")
     tk: Any = getattr(tokenizer, "tokenizer", tokenizer)  # the tokenizers.Tokenizer inside NNTokenizerParams
     vocab = tk.get_vocab()
     if tk.get_vocab_size() > params.vocab_size:
@@ -149,7 +155,6 @@ def write_hf_llama(
     if not params.tie_embeddings:
         state["lm_head.weight"] = tensor("output.weight")
 
-    intermediate_size = cast(nn.Linear, transformer_nn.get_submodule("blocks.0.ffn.w1")).out_features
     config = {
         "architectures": ["LlamaForCausalLM"],
         "model_type": "llama",

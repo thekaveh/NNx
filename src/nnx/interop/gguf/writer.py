@@ -202,6 +202,8 @@ def write_gguf(
         TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`, from
             ``keep_mask=True`` or :func:`nnx.prune.keep_masks`). Call :func:`nnx.prune.bake_masks`
             on the ``NNModel`` first.
+        TypeError: when the number of blocks differs from ``NNTransformerParams.n_layers`` (a block
+            removed or added by hand): GGUF's ``block_count`` is written from the params.
         TypeError: when the network carries a PEFT adapter (LoRA / DoRA /
             IA3 / prefix tuning), or a projection (``w_qkv`` / ``w_o`` /
             ``w1``–``w3`` / ``lm_head``) is not a plain ``nn.Linear`` (a

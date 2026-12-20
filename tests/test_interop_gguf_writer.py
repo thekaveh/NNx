@@ -355,6 +355,32 @@ def test_blocks_with_different_feed_forward_widths_are_refused(tmp_path):
     assert not (tmp_path / "out").exists()
 
 
+def test_a_network_whose_block_count_differs_from_n_layers_is_refused(tmp_path):
+    """FIX-215: write_gguf records block_count from NNTransformerParams.n_layers and reads the tensors from
+    net.blocks. After a block was deleted by hand it wrote block_count = 3 beside two blocks' tensors, a file
+    llama.cpp cannot load. The network is refused before anything is written."""
+    import torch
+
+    from nnx.interop.gguf import write_gguf
+    from nnx.interop.gguf.tensor_name_map import map_tensors
+
+    params = NNTransformerParams(
+        input_dim=64, output_dim=64, dropout_prob=0.0, vocab_size=64, n_layers=3, n_heads=4, d_model=32, max_seq_len=16
+    )
+    net = TransformerNN(params=params).eval()
+    del net.blocks[1]
+    assert tuple(net(torch.randint(4, 64, (1, 6))).shape) == (1, 6, 64)  # the forward runs on the 2 blocks left
+    refusal = (
+        r"^GGUF export writes block_count from NNTransformerParams\.n_layers=3, but the network has 2 blocks; "
+        r"export a TransformerNN whose blocks match its params\.$"
+    )
+    with pytest.raises(TypeError, match=refusal):
+        map_tensors(net)
+    with pytest.raises(TypeError, match=refusal):
+        write_gguf(net, _tiny_tokenizer(tmp_path), tmp_path / "out" / "m.gguf", quantization="F32")
+    assert not (tmp_path / "out").exists()
+
+
 def _resize_ffn_by_assigning_weights(block, width: int) -> None:
     """Drop feed-forward hidden units the usual way: assign narrower weight
     Parameters. The layers' ``out_features`` / ``in_features`` keep the old width."""

@@ -20632,6 +20632,8 @@ Raises:
     TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`, from
         ``keep_mask=True`` or :func:`nnx.prune.keep_masks`). Call :func:`nnx.prune.bake_masks`
         on the ``NNModel`` first.
+    TypeError: when the number of blocks differs from ``NNTransformerParams.n_layers`` (a block
+        removed or added by hand): GGUF's ``block_count`` is written from the params.
     TypeError: when the network carries a PEFT adapter (LoRA / DoRA /
         IA3 / prefix tuning), or a projection (``w_qkv`` / ``w_o`` /
         ``w1``–``w3`` / ``lm_head``) is not a plain ``nn.Linear`` (a
@@ -20708,6 +20710,8 @@ Raises:
         reads the embedding's weight (see
         :func:`nnx.interop.gguf.write_gguf`), or a ``state_dict`` entry that no
         tensor of the map carries (it would be dropped; the error names every such key).
+    TypeError: when the number of blocks differs from ``NNTransformerParams.n_layers``
+        (a block removed or added by hand): the writers record the count from the params.
 ```
 
 
@@ -20814,9 +20818,13 @@ Returns:
 
 Raises:
     TypeError: ``transformer_nn`` is not a ``TransformerNN``, or
-        ``map_tensors`` refuses it (the message wraps its reason).
+        ``map_tensors`` refuses it (the message wraps its reason): among
+        its refusals, a network whose number of blocks differs from
+        ``NNTransformerParams.n_layers``.
     ValueError: an unknown ``dtype``; a ``TransformerNN`` option this
-        format cannot express; a tokenizer larger than ``vocab_size``.
+        format cannot express; blocks whose feed-forward widths differ
+        (``config.json`` holds one ``intermediate_size`` for every
+        block); a tokenizer larger than ``vocab_size``.
     ImportError: ``safetensors`` is missing (the ``hub`` extra).
     Nothing is written on any refusal.
 ```

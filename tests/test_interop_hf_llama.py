@@ -386,3 +386,51 @@ def test_a_failed_first_export_leaves_no_directory(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="disk full"):
         write_hf_llama(_net(), tokenizer, tmp_path / "llama")
     assert sorted(p.name for p in tmp_path.iterdir()) == ["tokenizer.json"]
+
+
+def test_blocks_with_different_feed_forward_widths_are_refused(tmp_path):
+    """FIX-215: config.json holds one intermediate_size, which was read from block 0, so a network whose blocks
+    differ was written as a checkpoint transformers refuses to load. It is refused before anything is written,
+    as write_gguf refuses it (#1447)."""
+    net = _net()  # 2 blocks of SwiGLU width 85
+    block = net.blocks[1]
+    block.ffn.w1 = torch.nn.Linear(32, 64, bias=False)
+    block.ffn.w3 = torch.nn.Linear(32, 64, bias=False)
+    block.ffn.w2 = torch.nn.Linear(64, 32, bias=False)
+    with pytest.raises(
+        ValueError, match=r"^write_hf_llama: .*feed-forward widths differ \(85 in blocks\.0; 64 in blocks\.1\)"
+    ):
+        write_hf_llama(net, _tokenizer(tmp_path), tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+def test_intermediate_size_is_the_stored_tensors_width(tmp_path):
+    """FIX-215: the width in config.json is the row count of the gate tensors that are written. Blocks resized
+    by assigning new weight Parameters keep a stale nn.Linear.out_features of 85."""
+    net = _net()
+    for block in net.blocks:
+        ffn = block.ffn
+        ffn.w1.weight = torch.nn.Parameter(ffn.w1.weight[:64].detach().clone())
+        ffn.w3.weight = torch.nn.Parameter(ffn.w3.weight[:64].detach().clone())
+        ffn.w2.weight = torch.nn.Parameter(ffn.w2.weight[:, :64].detach().clone())
+    assert net.blocks[0].ffn.w1.out_features == 85
+    out = Path(write_hf_llama(net, _tokenizer(tmp_path), tmp_path / "out"))
+    assert json.loads((out / "config.json").read_text(encoding="utf-8"))["intermediate_size"] == 64
+
+
+def test_a_network_whose_block_count_differs_from_n_layers_is_refused(tmp_path):
+    """FIX-215: write_hf_llama writes num_hidden_layers from NNTransformerParams.n_layers and reads the tensors
+    from net.blocks. After a block was deleted by hand it failed with KeyError 'blk.2.attn_norm.weight'. It
+    refuses the network as write_gguf does, and writes nothing."""
+    params = NNTransformerParams(
+        input_dim=64, output_dim=64, dropout_prob=0.0, vocab_size=64, n_layers=3, n_heads=4, d_model=32, max_seq_len=16
+    )
+    net = TransformerNN(params=params).eval()
+    del net.blocks[1]
+    refusal = (
+        r"^write_hf_llama reads the weights the way write_gguf does and refuses the same networks: GGUF export "
+        r"writes block_count from NNTransformerParams\.n_layers=3, but the network has 2 blocks; "
+    )
+    with pytest.raises(TypeError, match=refusal):
+        write_hf_llama(net, _tokenizer(tmp_path), tmp_path / "out")
+    assert not (tmp_path / "out").exists()
