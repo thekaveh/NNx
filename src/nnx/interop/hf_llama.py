@@ -88,25 +88,26 @@ def write_hf_llama(
             its refusals, a network whose number of blocks differs from
             ``NNTransformerParams.n_layers``.
         ValueError: an unknown ``dtype``; a ``TransformerNN`` option this
-            format cannot express; blocks whose feed-forward widths differ
-            (``config.json`` holds one ``intermediate_size`` for every
-            block); a tokenizer larger than ``vocab_size``.
+            format cannot express (this error is also a ``TypeError``, the
+            type ``write_gguf`` documented for it); blocks whose feed-forward
+            widths differ (``config.json`` holds one ``intermediate_size``
+            for every block); a tokenizer larger than ``vocab_size``.
         ImportError: ``safetensors`` is missing (the ``hub`` extra).
         Nothing is written on any refusal.
     """
     from nnx.nn.net.transformer_nn import TransformerNN
-    from nnx.nn.params.nn_transformer_params import _unsupported_options
+    from nnx.nn.params.nn_transformer_params import UnsupportedOptionError, _unsupported_options
 
     if not isinstance(transformer_nn, TransformerNN):
         raise TypeError(f"write_hf_llama exports a TransformerNN, got {type(transformer_nn).__name__}.")
     if dtype not in _TORCH_DTYPES:
         raise ValueError(f"write_hf_llama dtype must be one of {', '.join(SUPPORTED_DTYPES)}, got {dtype!r}.")
     # The options a Llama checkpoint carries are listed in _OPTION_SUPPORT; any other is refused (FIX-204).
-    unmapped = sorted(_unsupported_options(transformer_nn.params, "hf_llama"))
-    if unmapped:
-        raise ValueError(
-            f"write_hf_llama cannot express {', '.join(unmapped)} in a Hugging Face Llama checkpoint; "
-            "export a TransformerNN that leaves these options at their defaults."
+    off = [f"{name}={value!r}" for name, value in _unsupported_options(transformer_nn.params, "hf_llama").items()]
+    if off:
+        raise UnsupportedOptionError(
+            f"write_hf_llama cannot express NNTransformerParams({', '.join(off)}) in a Hugging Face Llama "
+            "checkpoint; export a TransformerNN that leaves these options at their defaults."
         )
     safetensors_torch = require("safetensors.torch", "write_hf_llama")
 

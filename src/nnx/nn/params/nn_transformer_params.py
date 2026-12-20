@@ -337,6 +337,20 @@ _OPTION_SUPPORT: dict[str, frozenset[_Consumer]] = {
 }
 
 
+class UnsupportedOptionError(ValueError, TypeError):
+    """An ``NNTransformerParams`` option a consumer cannot express.
+
+    GGUF export (``write_gguf`` / ``map_tensors``), Hugging Face Llama export
+    (``write_hf_llama``) and ``PrefixTuner`` raise it for a network whose
+    params hold an option ``_OPTION_SUPPORT`` does not list for them. The
+    message names each such option with its value, as
+    ``NNTransformerParams(qk_norm=True)``.
+
+    It is a ``ValueError`` and a ``TypeError``, the two types these consumers
+    raised for this condition before FIX-216, so code that catches one of
+    them still catches it."""
+
+
 def _unsupported_options(params: NNTransformerParams, consumer: _Consumer) -> dict[str, object]:
     """The ``params.state()`` entries ``consumer`` cannot express, in state order."""
     return {name: value for name, value in params.state().items() if consumer not in _OPTION_SUPPORT.get(name, ())}

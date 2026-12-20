@@ -62,7 +62,7 @@ def test_an_option_without_a_support_entry_is_refused_by_every_consumer(tmp_path
         TypeError, match=r"GGUF export has no key or tensor for NNTransformerParams\(rope_scaling=2.0\)"
     ):
         map_tensors(net)
-    with pytest.raises(ValueError, match="write_hf_llama cannot express rope_scaling"):
+    with pytest.raises(ValueError, match=r"write_hf_llama cannot express NNTransformerParams\(rope_scaling=2.0\)"):
         write_hf_llama(net, _tokenizer(tmp_path), tmp_path / "out")
     with pytest.raises(ValueError, match=r"built with NNTransformerParams\(rope_scaling=2.0\)"):
         PrefixTuner(net, n_prefix=2)
@@ -83,6 +83,28 @@ def test_each_consumer_reads_the_registry(monkeypatch):
     with pytest.raises(ValueError, match=r"built with NNTransformerParams\(activation_checkpointing=True\)"):
         PrefixTuner(net, n_prefix=2)
     assert "token_embd.weight" in map_tensors(net)
+
+
+@pytest.mark.parametrize("consumer", ["gguf", "hf_llama", "prefix_tuning"])
+@pytest.mark.parametrize(("option", "value"), [("qk_norm", True), ("causal", False)])
+def test_every_consumer_raises_one_type_for_an_unsupported_option(tmp_path, consumer, option, value):
+    """FIX-216: the three consumers read one table, but GGUF export raised TypeError and the other two
+    ValueError, and write_hf_llama named the option without its value. Each raises UnsupportedOptionError,
+    which is both types, and names the option as NNTransformerParams(name=value)."""
+    from nnx.nn.params.nn_transformer_params import UnsupportedOptionError
+
+    net = TransformerNN(_params(**{option: value})).eval()
+    calls = {
+        "gguf": lambda: map_tensors(net),  # write_gguf reads the network through map_tensors
+        "hf_llama": lambda: write_hf_llama(net, _tokenizer(tmp_path), tmp_path / "out"),
+        "prefix_tuning": lambda: PrefixTuner(net, n_prefix=2),
+    }
+    with pytest.raises((ValueError, TypeError)) as refusal:
+        calls[consumer]()
+    assert type(refusal.value) is UnsupportedOptionError
+    assert isinstance(refusal.value, ValueError) and isinstance(refusal.value, TypeError)
+    assert f"NNTransformerParams({option}={value!r})" in str(refusal.value)
+    assert not (tmp_path / "out").exists()
 
 
 def _pruned_model(tmp_path: Path) -> tuple[GenerativeNNModel, TransformerNN, NNTokenizerParams]:

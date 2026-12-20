@@ -196,9 +196,9 @@ def write_gguf(
         ImportError: when ``gguf`` is not installed, or when a
             quantization is requested that requires ``llama-quantize``.
         ValueError: when an unknown quantization label is passed.
-        TypeError: when the network was built with an NNTransformerParams option GGUF cannot express
+        ValueError: when the network was built with an NNTransformerParams option GGUF cannot express
             (``causal=False``, ``qk_norm=True``, ``attn_gate="elementwise"`` or ``"headwise"``,
-            ``norm="dyt"``).
+            ``norm="dyt"``). The error is also a ``TypeError``, so ``except TypeError`` still catches it.
         TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`, from
             ``keep_mask=True`` or :func:`nnx.prune.keep_masks`). Call :func:`nnx.prune.bake_masks`
             on the ``NNModel`` first.
