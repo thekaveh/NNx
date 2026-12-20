@@ -270,7 +270,7 @@ def test_publish_staged_flushes_moves_and_keeps_modes(tmp_path, monkeypatch):
     (target / "README.md").write_bytes(b"the user's card")
     if os.name != "nt":
         os.chmod(target / "a.bin", 0o600)
-        os.chmod(staging / "a.bin", 0o644)
+        os.chmod(staging / "a.bin", 0o700)
     events: list[tuple[str, str]] = []
     real_fsync_file, real_fsync_directory, real_replace = atomic_io.fsync_file, atomic_io.fsync_directory, os.replace
 
@@ -324,7 +324,7 @@ def test_save_safetensors_gives_the_file_back_the_mode_it_had(tmp_path):
     """``safetensors.torch.save_file`` renames its own 0600 temporary file over its target."""
     path = tmp_path / "model.safetensors"
     path.write_bytes(b"")
-    os.chmod(path, 0o640)
+    os.chmod(path, 0o700)
     calls: list[tuple] = []
 
     def save_file(tensors, filename, **kwargs):
@@ -337,4 +337,4 @@ def test_save_safetensors_gives_the_file_back_the_mode_it_had(tmp_path):
     atomic_io.save_safetensors(save_file, {"w": 1}, str(path))
     atomic_io.save_safetensors(save_file, {"w": 2}, str(path), metadata={"format": "pt"})
     assert calls == [({"w": 1}, str(path), {}), ({"w": 2}, str(path), {"metadata": {"format": "pt"}})]
-    assert path.read_bytes() == b"weights" and stat.S_IMODE(path.stat().st_mode) == 0o640
+    assert path.read_bytes() == b"weights" and stat.S_IMODE(path.stat().st_mode) == 0o700

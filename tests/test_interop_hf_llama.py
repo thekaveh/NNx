@@ -286,9 +286,9 @@ def test_a_re_export_over_read_only_files_keeps_their_mode(tmp_path):
     out = Path(write_hf_llama(_net(), tokenizer, tmp_path / "llama"))
     before = _contents(out)
     for name in _EXPORTED:
-        os.chmod(out / name, 0o444)
+        os.chmod(out / name, 0o400)
     write_hf_llama(_net(tie_embeddings=False), tokenizer, out)  # other weights: the files really are replaced
-    assert _modes(out) == dict.fromkeys(_EXPORTED, 0o444)
+    assert _modes(out) == dict.fromkeys(_EXPORTED, 0o400)
     assert _contents(out)["model.safetensors"] != before["model.safetensors"]
     assert sorted(os.listdir(out)) == sorted(_EXPORTED)
 
