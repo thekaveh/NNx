@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import stat
+import tempfile
 
 import pytest
 
@@ -147,3 +148,57 @@ def test_a_resave_keeps_the_mode_of_the_files_it_replaces(tmp_path):
         os.umask(old)
     for name in names:
         assert stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o600, name
+
+
+# --- FIX-213: the save is staged inside the directory save_directory resolves to ---
+
+_HUB_FILES = ["README.md", "config.json", "model.safetensors", "nnx_hub_manifest.json"]
+
+
+@pytest.mark.parametrize(
+    "through_symlink",
+    [
+        False,
+        pytest.param(True, marks=pytest.mark.skipif(os.name == "nt", reason="creating a symlink needs a privilege")),
+    ],
+    ids=["directory", "symlink"],
+)
+def test_save_pretrained_stages_inside_the_resolved_save_directory(tmp_path, monkeypatch, through_symlink):
+    """FIX-213: the staging directory was created in save_directory's parent, and for a symlink in the link's
+    parent, so a save into a mount point, or through a link to a directory on another filesystem, failed with
+    EXDEV at the first move. It is created inside the directory the path resolves to, and every move stays there."""
+    real = tmp_path / "elsewhere" / "real"
+    if through_symlink:
+        real.mkdir(parents=True)
+        (tmp_path / "parent").mkdir()
+        save_directory = tmp_path / "parent" / "hub"
+        save_directory.symlink_to(real, target_is_directory=True)
+    else:
+        save_directory = real
+    staged_in: list[str] = []
+    renames: list[tuple[str, str]] = []
+    real_mkdtemp, real_replace = tempfile.mkdtemp, os.replace
+
+    def mkdtemp(*args, **kwargs):
+        if kwargs.get("prefix") == ".nnx-hub-":
+            staged_in.append(os.fspath(kwargs["dir"]))
+        return real_mkdtemp(*args, **kwargs)
+
+    def replace(src, dst, *args, **kwargs):
+        renames.append((os.fspath(src), os.fspath(dst)))
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "mkdtemp", mkdtemp)
+    monkeypatch.setattr(os, "replace", replace)
+    _tiny_model().save_pretrained(str(save_directory))
+    monkeypatch.undo()
+
+    inside = str(real.resolve()) + os.sep
+    assert staged_in == [str(real.resolve())]
+    moved_in = sorted(os.path.basename(dst) for _, dst in renames if os.path.dirname(dst) + os.sep == inside)
+    assert moved_in == _HUB_FILES
+    assert all(src.startswith(inside) and dst.startswith(inside) for src, dst in renames)
+    assert sorted(os.listdir(real)) == _HUB_FILES
+    if through_symlink:
+        assert save_directory.is_symlink()  # the link is kept: the files went into the directory it names
+        assert os.listdir(tmp_path / "parent") == ["hub"]

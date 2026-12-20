@@ -314,6 +314,7 @@ def test_a_failed_weights_write_leaves_the_previous_export_intact(tmp_path, monk
     with pytest.raises(OSError, match="disk full"):
         write_hf_llama(_net(rope_base=500.0), tokenizer, out)
     assert _contents(out) == previous
+    assert sorted(p.name for p in out.iterdir()) == list(_EXPORTED)  # FIX-213: no staging directory left inside
     assert sorted(p.name for p in tmp_path.iterdir()) == ["llama", "tokenizer.json"]
 
 
@@ -331,4 +332,57 @@ def test_a_failed_flush_replaces_no_file(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="I/O error"):
         write_hf_llama(_net(rope_base=500.0), tokenizer, out)
     assert _contents(out) == previous
+    assert sorted(p.name for p in out.iterdir()) == list(_EXPORTED)  # FIX-213: no staging directory left inside
     assert sorted(p.name for p in tmp_path.iterdir()) == ["llama", "tokenizer.json"]
+
+
+# --- FIX-213: the export is staged inside out_dir, so no rename leaves it ---
+
+
+def test_write_hf_llama_stages_inside_out_dir(tmp_path, monkeypatch):
+    """FIX-213: the staging directory was created in out_dir's parent, so an export into a mount point failed
+    with EXDEV at the first rename, and one into a writable directory under an unwritable parent failed at
+    mkdtemp. It is created inside out_dir, every rename stays inside out_dir, and nothing hidden is left there."""
+    tokenizer = _tokenizer(tmp_path)
+    target = tmp_path / "models" / "llama"
+    staged_in: list[str] = []
+    renames: list[tuple[str, str]] = []
+    real_mkdtemp, real_replace = hf_llama.tempfile.mkdtemp, os.replace
+
+    def mkdtemp(*args, **kwargs):
+        if kwargs.get("prefix") == ".nnx-hf-llama-":
+            staged_in.append(os.fspath(kwargs["dir"]))
+        return real_mkdtemp(*args, **kwargs)
+
+    def replace(src, dst, *args, **kwargs):
+        renames.append((os.fspath(src), os.fspath(dst)))
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(hf_llama.tempfile, "mkdtemp", mkdtemp)
+    monkeypatch.setattr(os, "replace", replace)
+    out = write_hf_llama(_net(), tokenizer, target)
+    monkeypatch.undo()
+
+    inside = str(target.resolve()) + os.sep
+    assert out == str(target.resolve())
+    assert staged_in == [str(target.resolve())]
+    moved_in = sorted(os.path.basename(dst) for _, dst in renames if os.path.dirname(dst) + os.sep == inside)
+    assert moved_in == list(_EXPORTED)
+    assert all(src.startswith(inside) and dst.startswith(inside) for src, dst in renames)
+    assert sorted(p.name for p in target.iterdir()) == list(_EXPORTED)
+
+
+def test_a_failed_first_export_leaves_no_directory(tmp_path, monkeypatch):
+    """FIX-213: out_dir is created before the files are written, to stage inside it; when this call created it
+    and the write fails, it is removed again."""
+    import safetensors.torch
+
+    tokenizer = _tokenizer(tmp_path)
+
+    def interrupted_save(tensors, path, metadata=None):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(safetensors.torch, "save_file", interrupted_save)
+    with pytest.raises(OSError, match="disk full"):
+        write_hf_llama(_net(), tokenizer, tmp_path / "llama")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["tokenizer.json"]

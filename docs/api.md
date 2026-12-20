@@ -463,17 +463,22 @@ tensors attached to the net beside an unchanged base (a JEPA
 predictor, a ``logit_scale``) are saved; ``from_pretrained`` leaves
 them out through ``exclude_submodules``.
 
-The save is staged in a hidden ``.nnx-hub-*`` directory beside
-``save_directory`` and its files move in only once it has succeeded:
-the weights (with ``tokenizer.json`` and a new ``README.md``) first,
-then ``config.json``, then ``nnx_hub_manifest.json``; a
-``tokenizer.json`` an earlier NNx save wrote and this save does not
-produce is removed last, and only if it is unchanged. A refused save,
+The save is staged in a hidden ``.nnx-hub-*`` directory inside
+``save_directory`` (inside the directory a symlink names) and its
+files move in only once it has succeeded: the weights (with
+``tokenizer.json`` and a new ``README.md``) first, then
+``config.json``, then ``nnx_hub_manifest.json``; a ``tokenizer.json``
+an earlier NNx save wrote and this save does not produce is removed
+last, and only if it is unchanged. Staging inside the directory keeps
+every move on one filesystem, so ``save_directory`` can be a mount
+point, and only that directory needs to be writable. A refused save,
 or one that fails before files move, leaves the previous artifact
-intact. One interrupted while moving leaves files of both saves
-beside the previous manifest, which ``from_pretrained`` refuses to
-load; save again to repair the directory. The moves are not one
-atomic step.
+intact, and no directory when this call created ``save_directory``.
+One interrupted while moving leaves files of both saves beside the
+previous manifest, which ``from_pretrained`` refuses to load; save
+again to repair the directory. The moves are not one atomic step. A
+save killed part-way can leave the hidden ``.nnx-hub-*`` directory
+inside ``save_directory``; remove it before uploading the directory.
 ```
 
 ##### `nnx.nn.nn_model.NNModel.push_to_hub`
@@ -20782,11 +20787,16 @@ Write a TransformerNN + tokenizer as a Hugging Face ``LlamaForCausalLM`` directo
 **Details**
 
 ```text
-The files are written into a hidden ``.nnx-hf-llama-*`` directory beside
+The files are written into a hidden ``.nnx-hf-llama-*`` directory inside
 ``out_dir`` and move in only once all are written, ``config.json`` last;
 each is flushed to stable storage before its rename, and ``out_dir``
-after the last one. A failure while writing leaves the previous export
-intact; one while moving files in can leave files of both exports.
+after the last one. Staging inside ``out_dir`` keeps every rename on one
+filesystem, so ``out_dir`` can be a mount point, and only ``out_dir``
+itself needs to be writable. A failure while writing leaves the previous
+export intact, and no directory when this call created ``out_dir``; one
+while moving files in can leave files of both exports. An export killed
+part-way can leave the hidden ``.nnx-hf-llama-*`` directory inside
+``out_dir``; remove it before uploading the directory.
 
 Args:
     transformer_nn: the network. Its query/key rows are reordered for

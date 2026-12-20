@@ -675,6 +675,7 @@ def test_push_to_hub_failure_leaves_the_target_unchanged(tmp_path, monkeypatch):
         _tiny_model().save_pretrained(str(target), push_to_hub=True, repo_id="owner/repo")
 
     api.upload_folder.assert_called_once()
+    assert sorted(os.listdir(target)) == sorted(before)  # FIX-213: no staging directory left inside the target
     assert {name: (target / name).read_bytes() for name in os.listdir(target)} == before
     assert not [name for name in os.listdir(tmp_path) if name.startswith(".nnx-hub-")]
 
@@ -823,8 +824,8 @@ def test_a_failed_save_leaves_no_staging_directory(tmp_path, monkeypatch):
     monkeypatch.setattr(safetensors.torch, "save_file", failing_save)
     with pytest.raises(OSError, match="disk full"):
         _tiny_model().save_pretrained(str(tmp_path / "artifact"))
-    assert not [name for name in os.listdir(tmp_path) if name.startswith(".nnx-hub-")]
-    assert not (tmp_path / "artifact" / "config.json").exists()
+    # FIX-213: the save is staged inside the target, which this call created: neither is left behind.
+    assert os.listdir(tmp_path) == []
 
 
 def test_an_existing_model_card_is_kept(tmp_path):
