@@ -13,7 +13,10 @@ first trained model, see the [README](../README.md#2-install) and the
 - **Supervised loop.** `NNModel` builds the network from frozen configuration
   objects and runs `train()`, `evaluate()` and `predict()`. Callbacks, early
   stopping, gradient clipping, gradient accumulation and seeded reproducibility
-  are built in.
+  are built in. `NNTrainParams(determinism=...)` chooses what a `seed` does to
+  cuDNN's flags (`"strict"`, `"seeded"` or `"fast"`), and `verbose=False` stops
+  a run printing its details table, progress bar and "Run saved to" line. See
+  [Concepts §13](concepts.md#13-reproducibility).
 - **Schedulers.** The `Schedulers` enum provides `REDUCE_LR_ON_PLATEAU`,
   `STEP`, `COSINE_ANNEALING`, `ONE_CYCLE` and `LINEAR_WARMUP_DECAY`, `WSD` (warmup-stable-decay with a linear, cosine or 1-sqrt decay) and `CONSTANT`. A
   scheduler steps once per epoch by default, or once per committed optimizer
@@ -28,7 +31,13 @@ first trained model, see the [README](../README.md#2-install) and the
   `NNModel` and `Trainer` alike. Built-in objectives: `supervised_objective`,
   `kd_objective`, `diffusion_objective`, `flow_matching_objective`,
   `siglip_objective`, `jepa_objective`, `lejepa_objective`, `dpo_objective`,
-  `kto_objective`, `grpo_objective` and `onpolicy_distill_objective`.
+  `kto_objective`, `grpo_objective` and `onpolicy_distill_objective`. An
+  objective that draws its own random numbers subclasses
+  `StochasticObjective`: its generator restarts with each run, and a resume
+  restores it. An objective whose loss scores each sample against the rest of
+  its batch sets `Objective.batch_coupled`, and gradient accumulation is then
+  refused. See
+  [Concepts §6.5](concepts.md#65-objectives-and-the-shared-update-engine).
 - **Custom steps.** The `train_step_fn` hook replaces the per-batch supervised
   step with your own function. Use it for autoencoders, VAEs, recommendation
   or other methods without changing NNx internals.
@@ -106,6 +115,11 @@ first trained model, see the [README](../README.md#2-install) and the
   verified, portable bundle. With the `hub` extra, `NNModel` supports
   `save_pretrained`, `push_to_hub` and `from_pretrained`, and checkpoints can
   be saved as safetensors. See [HuggingFace Hub](hub.md).
+- **Artifact schemas.** The repository's `schemas/` directory holds a JSON
+  Schema (Draft 2020-12) for each JSON file NNx writes for other programs to
+  read: the run-bundle manifest and state, the temperature and scaling
+  calibrators, conformal sets, an abstention policy and a decision record. See
+  [Concepts §31](concepts.md#31-artifact-schemas-and-golden-vectors).
 
 ## 3. Tasks
 
@@ -161,7 +175,11 @@ first trained model, see the [README](../README.md#2-install) and the
 - **DPO and KTO.** Preference-pair fine-tuning against a frozen reference
   policy. `dpo_objective` takes TRL's loss types (`sigmoid`, `hinge`, `ipo`,
   `robust`, `sigmoid_norm`, `simpo` and `orpo`), and `kto_objective` trains on
-  unpaired desirable and undesirable completions. See [DPO](dpo.md).
+  unpaired desirable and undesirable completions. `nnx.freeze_reference`
+  freezes the reference model, and `nnx.FrozenModel` checkpoints it once per
+  run as component state. `nnx.response_logprobs` returns each response's
+  log-probability given its prompt, as the DPO step computes it. See
+  [DPO](dpo.md).
 - **On-policy RL and distillation.** `grpo_objective` trains a
   `GenerativeNNModel` with GRPO and its DAPO, Dr. GRPO, GSPO and CISPO
   variants from sampled completions and a reward function, and
@@ -203,6 +221,11 @@ clipping.
   fine-tuning as `MaskedLinear` layers that checkpoints and Hub saves rebuild;
   `bake_masks` folds them back into plain Linears before a GGUF or Hugging
   Face Llama export.
+- **Calibration statistics.** `nnx.capture.capture(model, data, targets, stats)`
+  runs calibration batches through a model and returns, for each `nn.Linear`
+  that `targets` matches, its input rows, per-channel sum of squares and
+  `2XᵀX/n` Hessian, the inputs of GPTQ, SparseGPT and Wanda. See
+  [Concepts §16](concepts.md#16-tier-2-subpackage-deep-dives).
 - **Model surgery.** `nnx.surgery` provides `widen` and `deepen`
   (function-preserving Net2Net edits on validated topologies), `drop_layer`,
   `low_rank_factorize` (SVD) and `expand_embedding`. See
@@ -219,7 +242,8 @@ clipping.
   `NNViTParams`). The graph networks need the `graph` extra.
 - **Causal language-model task.** `nnx.lm_tasks.CausalLMTask` provides the
   next-token objective and evaluation for a `TransformerNN`, reporting token
-  NLL, perplexity and accuracy. See
+  NLL, perplexity and accuracy. `CausalLMTask(z_loss=w)` adds PaLM's z-loss
+  term, the squared `logsumexp` of the logits, with weight `w`. See
   [Quickstart recipes §3.6](quickstart-recipes.md#36-causal-language-models).
 - **Language modeling.** `TransformerNN` is a decoder-only model with
   RMSNorm, RoPE, SwiGLU, tied embeddings and a KV cache. `NNTransformerParams`
@@ -230,7 +254,8 @@ clipping.
   `GenerativeNNModel.generate()` supports greedy, top-k, top-p and
   repetition-penalty sampling, `generate_ids()` returns token ids, and
   `sample()` returns a batch of completions with their masks and
-  log-probabilities. A built-in `TransformerNN` without a `PrefixTuner`
+  log-probabilities. `nnx.sample_next_tokens` draws one token for each row
+  of a `(rows, vocab)` batch of logits. A built-in `TransformerNN` without a `PrefixTuner`
   decodes into a preallocated `nnx.StaticKVCache`. The `lm` extra adds the BPE
   tokenizer. See [Language modeling](lm.md).
 - **KV-cache scope.** A CPU regression test requires cached decoding to be at
@@ -277,8 +302,9 @@ clipping.
 ## 7. Data, evaluation and decisions
 
 - **Datasets.** `NNDataset` (torchvision, `vision` extra), `NNGraphDataset`
-  (PyTorch Geometric, `graph` extra), `NNTabularDataset` (pandas) and
-  `NNPreferenceDataset` (DPO preference triples).
+  (PyTorch Geometric, `graph` extra), `NNTabularDataset` (pandas),
+  `NNPreferenceDataset` (DPO preference triples) and
+  `NNUnpairedPreferenceDataset` (KTO's unpaired completions).
 - **Hugging Face datasets.** `nnx.interop.from_hf_dataset` builds an
   `NNTabularDataset` from one split of a Hub dataset and records its
   repository, commit, config, split and a content digest for provenance
@@ -300,9 +326,12 @@ clipping.
   after. `fit_vector_scaling` and `fit_matrix_scaling` fit a per-class scale and
   bias or a full matrix, and `adaptive_ece` scores equal-mass bins. See
   `examples/calibration_offline.py`.
-- **Abstention.** `nnx.abstention` accepts a prediction only above a
-  probability or margin threshold; `select_threshold` tunes it against a risk
-  ceiling. See `examples/abstention_offline.py`.
+- **Abstention.** `nnx.abstention` accepts a prediction at or above a
+  probability or margin threshold, or when its conformal set holds one to
+  `max_set_size` labels (`AbstentionPolicy.from_conformal`). `select_threshold`
+  tunes a probability or margin threshold against a risk ceiling, empirically
+  or with conformal risk control (`basis="conformal_risk_control"`). See
+  `examples/abstention_offline.py`.
 - **Conformal prediction sets.** `nnx.conformal.fit_conformal_sets` fits a
   split-conformal threshold (LAC or APS) on a held-out split; its sets hold
   the true label with probability at least `1 - alpha`. See

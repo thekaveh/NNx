@@ -605,13 +605,13 @@ Args:
         keeps the eager in-memory list and CSV. Never part of the
         run id.
     compile: Optional :class:`~nnx.compilation.CompileSpec`:
-        run the built-in step's FP32 forward (and the
-        fit's validation) through ``torch.compile``. The wrapper is
-        built per call beside ``model.net``, never assigned to it, so
-        checkpoints, export and optimizers see the eager module.
-        Refused, before any run is reserved, with a custom
-        ``train_step_fn`` or ``objective``, a graph or custom net, a
-        reduced precision or a topology-changing callback (QAT).
+        run the FP32 or BF16 forward of the built-in step or an
+        objective (and the fit's validation) through
+        ``torch.compile``. The wrapper is built per call beside
+        ``model.net``, never assigned to it, so checkpoints, export
+        and optimizers see the eager module. Refused, before any run
+        is reserved, with a custom ``train_step_fn``, a graph or
+        custom net, FP16, or a topology-changing callback (QAT).
         ``NNRun.compile`` records the request and what took effect.
         ``None`` (the default) trains eagerly. Never part of the run
         id.
@@ -5438,7 +5438,7 @@ str).
 
 ### 2.13. Opt-in compilation (`nnx.compilation`)
 
-`train(compile=...)` compiles the built-in FP32 forward; see Concepts §28.
+`train(compile=...)` compiles the FP32 or BF16 forward of the built-in step or an objective; see Concepts §28.
 
 #### `nnx.compilation.CompileSpec`
 

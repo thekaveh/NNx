@@ -389,7 +389,8 @@ __all__ = [
     "ResolvedPrecision",
     "PrecisionUnsupportedError",
     "precision_support",
-    # Opt-in torch.compile of the built-in FP32 forward (train(compile=...); FEAT-029)
+    # Opt-in torch.compile of the FP32 or BF16 forward of the built-in step or an objective
+    # (train(compile=...); FEAT-029, FEAT-152)
     "compilation",
     "CompileSpec",
     "CompileRecord",

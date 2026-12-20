@@ -2355,6 +2355,9 @@ def _single_input_batch(model: Any, batch: Any, *, who: str) -> tuple[torch.Tens
 
 
 _GRAPH_NETS = frozenset({Nets.GRAPH_ATT, Nets.GRAPH_CONV, Nets.GRAPH_SAGE})
+# The effective precisions a train(compile=...) fit accepts (FEAT-152). scripts/docs/check_code_facts.py reads
+# this, so the pages and docstrings that state compile='s scope cannot drift from it (FIX-236).
+_COMPILE_PRECISIONS = ("fp32", "bf16")
 
 
 def _compile_session(
@@ -2377,7 +2380,7 @@ def _compile_session(
     net = model.params.net
     if not isinstance(net, Nets) or net in _GRAPH_NETS:
         raise ValueError(f"compile= covers the built-in non-graph nets only, got {net!r}")
-    if precision.effective not in ("fp32", "bf16"):
+    if precision.effective not in _COMPILE_PRECISIONS:
         raise ValueError(
             f"compile= covers fp32 and bf16 forwards only; this run trains in {precision.effective}: train in "
             "bf16 or fp32, or without compile="
@@ -5565,13 +5568,13 @@ class NNModel(_HubMixinBase):
                 keeps the eager in-memory list and CSV. Never part of the
                 run id.
             compile: Optional :class:`~nnx.compilation.CompileSpec`:
-                run the built-in step's FP32 forward (and the
-                fit's validation) through ``torch.compile``. The wrapper is
-                built per call beside ``model.net``, never assigned to it, so
-                checkpoints, export and optimizers see the eager module.
-                Refused, before any run is reserved, with a custom
-                ``train_step_fn`` or ``objective``, a graph or custom net, a
-                reduced precision or a topology-changing callback (QAT).
+                run the FP32 or BF16 forward of the built-in step or an
+                objective (and the fit's validation) through
+                ``torch.compile``. The wrapper is built per call beside
+                ``model.net``, never assigned to it, so checkpoints, export
+                and optimizers see the eager module. Refused, before any run
+                is reserved, with a custom ``train_step_fn``, a graph or
+                custom net, FP16, or a topology-changing callback (QAT).
                 ``NNRun.compile`` records the request and what took effect.
                 ``None`` (the default) trains eagerly. Never part of the run
                 id.
