@@ -10,6 +10,8 @@ consuming the whole job budget (#433 lost 30 minutes to one)."""
 from __future__ import annotations
 
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -114,6 +116,47 @@ def test_the_mps_gpu_steps_run_under_the_owners_wrapper_and_no_job_skips_them():
     text = repo_file(".github", "workflows", "mps.yml").read_text(encoding="utf-8")
     for local in ("8188", "11434", "mac-gpu", "with_mac_gpu_lock", "NNX_MAC_GPU_LOCK"):
         assert local not in text, local
+    # FIX-237: the wrapper is the owner's own command, so the report is read whatever it returned,
+    # and CONTRIBUTING states everything the two steps need from it.
+    check = steps["Run the MPS tests (a missing device fails, never skips)"]["run"]
+    assert 'suite.get("failures"' in check and 'suite.get("errors"' in check
+    contributing = repo_file("CONTRIBUTING.md").read_text(encoding="utf-8")
+    section = " ".join(contributing.split("### 5.2. MPS tests", 1)[1].split("## 6. ", 1)[0].split())
+    assert "passing stdin through, and exits with their exit status" in section
+    assert "splits the value on whitespace" in section
+
+
+_JUNIT = (
+    '<testsuites><testsuite name="pytest" errors="{errors}" failures="{failures}" skipped="{skipped}" '
+    'tests="{tests}"/></testsuites>'
+)
+
+
+@pytest.mark.parametrize(
+    ("counts", "message"),
+    [
+        ({"tests": 22, "skipped": 0, "failures": 0, "errors": 0}, None),
+        ({"tests": 22, "skipped": 0, "failures": 1, "errors": 0}, "an MPS test failed"),
+        ({"tests": 22, "skipped": 0, "failures": 0, "errors": 1}, "an MPS test failed"),
+        ({"tests": 22, "skipped": 1, "failures": 0, "errors": 0}, "an MPS test was skipped"),
+        ({"tests": 0, "skipped": 0, "failures": 0, "errors": 0}, "no test is marked mps"),
+    ],
+    ids=["clean", "failure", "error", "skip", "no-tests"],
+)
+def test_the_mps_junit_check_fails_on_a_failed_errored_or_skipped_test(tmp_path, counts, message):
+    """FIX-237: the check after the wrapped pytest is all that stands between a failed suite and a green run
+    when the owner's wrapper returns 0. Run the step's own script on a report with each outcome."""
+    job = dict((name, job) for workflow, name, job in _jobs() if workflow == "mps.yml")["mps-evidence"]
+    steps = {step.get("name"): step for step in job["steps"]}
+    run = steps["Run the MPS tests (a missing device fails, never skips)"]["run"]
+    script = run.split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+    (tmp_path / "mps-evidence").mkdir()
+    (tmp_path / "mps-evidence" / "pytest.xml").write_text(_JUNIT.format(**counts), encoding="utf-8")
+    done = subprocess.run([sys.executable, "-c", script], cwd=tmp_path, capture_output=True, text=True, check=False)
+    if message is None:
+        assert done.returncode == 0, done.stderr
+    else:
+        assert done.returncode != 0 and message in done.stderr, (done.returncode, done.stderr)
 
 
 def test_contributing_says_a_stalled_gpu_queue_holds_the_docs_run():
