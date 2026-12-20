@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+import yaml
 
 import nnx.nn.params.nn_checkpoint as nn_checkpoint
 from nnx import ExperimentPlan, NNModelParams, NNParams, NNTrainParams
@@ -645,3 +646,74 @@ def test_a_plan_error_is_one_line(workdir, capsys):
     argv = ["fit", "experiment.yaml", "--set", f"data.train={factory}", "--set", f"data.val={factory}"]
     problem = "needs a re-iterable of batches (a DataLoader or a list); the factory returned 'not a loader'"
     assert _refused(argv, capsys) == f"nnx fit: data.train: {problem}; data.val: {problem}"
+
+
+# --- FIX-232: an unknown key inside model, net or train is refused -------------------------------
+
+
+@pytest.mark.parametrize(
+    ("overrides", "refusal"),
+    [
+        (["train.seeed=7"], "train: unknown keys ['seeed']"),
+        (["net.dropout_probz=0.5"], "net: unknown keys ['dropout_probz']"),
+        (["model.devcie=cuda"], "model: unknown keys ['devcie']"),
+        (["train.verbose=false"], "train: unknown keys ['verbose']"),  # an NNTrainParams field state() never holds
+        (
+            ["train.seeed=7", "net.dropout_probz=0.5", "model.devcie=cuda"],
+            "model: unknown keys ['devcie']; net: unknown keys ['dropout_probz']; train: unknown keys ['seeed']",
+        ),
+    ],
+    ids=["train", "net", "model", "runtime-only-field", "all-three"],
+)
+def test_unknown_keys_inside_a_section_exit_2(workdir, capsys, overrides, refusal):
+    """FIX-232: `from_state` ignores a key it does not read, so a mistyped optional key validated `ok` and the
+    fit trained without it, under the run id of the configuration without the key."""
+    options = [part for item in overrides for part in ("--set", item)]
+    assert _refused(["validate", "experiment.yaml", *options], capsys) == f"nnx validate: {refusal}"
+    assert _refused(["fit", "experiment.yaml", *options], capsys) == f"nnx fit: {refusal}"
+    assert not (workdir / "runs").exists()
+
+
+def test_a_fitted_runs_run_yaml_with_a_data_section_validates(workdir, capsys):
+    """FIX-232: every key a run's own `run.yaml` holds inside `model`, `net` and `train` stays accepted (the
+    lineage keys a resume writes among them), and so does a default written out explicitly."""
+    assert main(["fit", "experiment.yaml"]) == 0
+    first = _last_line(capsys)
+    assert main(["resume", "experiment.yaml", first, "--epochs", "additional"]) == 0
+    doc = yaml.safe_load((workdir / "runs" / _last_line(capsys) / "run.yaml").read_text())
+    assert {"data_id", "seed", "parent_run_id", "parent_checkpoint"} <= set(doc["train"])
+    doc["data"] = yaml.safe_load(CONFIG)["data"]
+    doc["train"].update(save_phase_checkpoints=True, resume_epochs="additional")  # defaults state() leaves out
+    doc["model"]["mixed_precision"] = False
+    doc["net"]["n_heads"] = None
+    (workdir / "from_run.yaml").write_text(yaml.safe_dump(doc))
+    assert main(["validate", "from_run.yaml"]) == 0
+    assert _last_line(capsys) == "ok"
+
+
+def test_a_fitted_runs_run_yaml_validates_and_fits_as_written(workdir, capsys):
+    """FIX-232: every plan fit records its attempt as a top-level `salt` in `run.yaml`, and the command refused
+    it as an unknown top-level key, so no `nnx fit` run's file was the starting point the docs promise."""
+    assert main(["fit", "experiment.yaml", "--attempt", "first"]) == 0
+    run_id = _last_line(capsys)
+    recorded = (workdir / "runs" / run_id / "run.yaml").read_text()
+    assert "\nsalt: plan-attempt:first\n" in recorded
+    data = "data: {train: cli_toy_data:train_loader, val: cli_toy_data:val_loader, identity: toy-v1}\n"
+    (workdir / "from_run.yaml").write_text(recorded + data)
+    assert main(["validate", "from_run.yaml"]) == 0
+    assert _last_line(capsys) == "ok"
+    # the recorded salt is ignored: the attempt is a new one, or the one --attempt names
+    assert main(["fit", "from_run.yaml"]) == 0
+    again = _last_line(capsys)
+    assert again != run_id and NNRun.load(again).salt != "plan-attempt:first"
+    assert main(["fit", "from_run.yaml", "--attempt", "second"]) == 0
+    assert NNRun.load(_last_line(capsys)).salt == "plan-attempt:second"
+    # the file describes the same configuration: the first attempt's id is taken
+    assert _refused(["fit", "from_run.yaml", "--attempt", "first"], capsys) == (
+        "nnx fit: attempt 'first' already has a run for this configuration"
+    )
+    # every other top-level key is still refused
+    (workdir / "extra.yaml").write_text(recorded + data + "transforms: []\n")
+    assert _refused(["validate", "extra.yaml"], capsys) == (
+        "nnx validate: extra.yaml: unknown top-level keys ['transforms']; expected model, net, train and data"
+    )

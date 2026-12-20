@@ -8,10 +8,15 @@ finished run's ``runs/<id>/run.yaml`` is a valid starting point::
     train: {n_epochs: 2, seed: 0}
     data: {train: "my_data:train_loader", val: "my_data:val_loader", identity: toy-v1}
 
+A ``run.yaml``'s own top-level ``id`` and ``salt`` are ignored, so the file
+works as written: the fit computes a new id, and ``--attempt`` names the
+attempt.
+
 The network is a built-in one (``model.net`` names an ``nnx.Nets`` value).
 ``model``, ``net`` and ``train`` hold what ``NNModelParams.state()``,
 ``NNParams.state()`` and ``NNTrainParams.state()`` write, so a sequence is
-its Python literal in quotes, as ``run.yaml`` stores it. A missing
+its Python literal in quotes, as ``run.yaml`` stores it. A key inside them
+that the parameters do not read is refused, not dropped. A missing
 ``train.optim`` or ``train.scheduler`` is taken whole from ``NNTrainParams``'
 defaults. ``data.train`` and ``data.val`` name zero-argument factories as
 ``module:attribute``, imported with the working directory on ``sys.path`` and
@@ -35,7 +40,7 @@ import os
 import pickle
 import sys
 import zipfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Optional
 
@@ -56,12 +61,41 @@ from .nn.params.nn_train_params import NNTrainParams
 from .plans import ExperimentPlan, PlanError
 
 _SECTIONS = ("model", "net", "train", "data")
-_IGNORED = frozenset({"id"})  # a run.yaml's own id; the fit computes a new one
+# What a run.yaml records about its own fit, which a new fit does not take from the file: the run id, which
+# the fit computes, and the attempt salt, which comes from --attempt (FIX-232).
+_IGNORED = frozenset({"id", "salt"})
 _DATA_KEYS = frozenset({"train", "val", "identity"})
 
 
 class ConfigError(ValueError):
     """A configuration file, an override or an argument the command cannot use."""
+
+
+class _Section(dict):
+    """A ``model``, ``net`` or ``train`` section that records which keys
+    ``from_state`` asks for (FIX-232). ``from_state`` ignores a key it does
+    not ask for, so a mistyped optional key would train without it."""
+
+    def __init__(self, values: Mapping[Any, Any]) -> None:
+        super().__init__(values)
+        self.read: set[Any] = set()
+
+    def __getitem__(self, key: Any) -> Any:
+        self.read.add(key)
+        return super().__getitem__(key)
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        self.read.add(key)
+        return super().get(key, default)
+
+    def __contains__(self, key: object) -> bool:
+        self.read.add(key)
+        return super().__contains__(key)
+
+    def unknown(self, written: Mapping[Any, Any]) -> list[Any]:
+        """The keys that ``from_state`` did not ask for and that ``state()``,
+        whose result is ``written``, does not hold."""
+        return sorted(set(self) - self.read - set(written), key=repr)
 
 
 def _yaml_problem(error: yaml.YAMLError) -> str:
@@ -83,7 +117,9 @@ def load_config(path: str, overrides: Sequence[str] = ()) -> dict[str, Any]:
     """Read the YAML file ``path`` and apply ``key.path=value`` overrides.
     A file that cannot be read, is not UTF-8, is not YAML or nests too
     deeply to parse, and an override value that is not YAML, raise
-    :class:`ConfigError`."""
+    :class:`ConfigError`. So does a top-level key other than ``model``,
+    ``net``, ``train`` and ``data``, except the ``id`` and ``salt`` a run's
+    ``run.yaml`` records, which are ignored."""
     try:
         doc = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     except OSError as error:
@@ -155,7 +191,11 @@ def _factory(spec: Any, where: str) -> Any:
 
 
 def build_plan(doc: dict[str, Any]) -> ExperimentPlan:
-    """The :class:`~nnx.plans.ExperimentPlan` a configuration describes."""
+    """The :class:`~nnx.plans.ExperimentPlan` a configuration describes.
+    Raises :class:`ConfigError` for a section that is missing or not a
+    mapping, a value the parameters cannot take, a data factory that cannot
+    be imported, and a key inside ``model``, ``net`` or ``train`` that the
+    parameters do not read."""
     for key in _SECTIONS:
         if not isinstance(doc.get(key), dict):
             raise ConfigError(f"{key}: a mapping is required")
@@ -167,18 +207,26 @@ def build_plan(doc: dict[str, Any]) -> ExperimentPlan:
     for key in ("optim", "scheduler"):  # from_state reads them as mappings (FIX-231)
         if not isinstance(train_state[key], dict):
             raise ConfigError(f"train.{key}: a mapping is required")
+    model_section, net_section, train_section = _Section(doc["model"]), _Section(doc["net"]), _Section(train_state)
     try:
-        model = NNModelParams.from_state(doc["model"])
-        net = NNParams.resolve_from_state(doc["net"]) if model.builtin else None
-        train = NNTrainParams.from_state(train_state)
+        model = NNModelParams.from_state(model_section)
+        net = NNParams.resolve_from_state(net_section) if model.builtin else None
+        train = NNTrainParams.from_state(train_section)
     except KeyError as error:
         raise ConfigError(f"model / net / train: missing key {error}") from error
     except SyntaxError as error:  # ast.literal_eval of an unclosed sequence literal such as '[16' (FIX-231)
         raise ConfigError(f"model / net / train: {error.text!r} is not a Python literal: {error.msg}") from error
     except (TypeError, ValueError) as error:
         raise ConfigError(f"model / net / train: {error}") from error
-    if not model.builtin:
+    if net is None:
         raise ConfigError("model.net: the nnx command builds built-in networks only; build other modules in Python")
+    unknown = (  # FIX-232: keys the parameters would drop without a word
+        ("model", model_section.unknown(model.state())),
+        ("net", net_section.unknown(net.state())),
+        ("train", train_section.unknown(train.state())),
+    )
+    if any(keys for _, keys in unknown):
+        raise ConfigError("; ".join(f"{name}: unknown keys {keys}" for name, keys in unknown if keys))
     plan = ExperimentPlan().with_net(net).with_model(model).with_train(train)
     plan = plan.with_data(train=_factory(data["train"], "data.train"))
     if "val" in data:

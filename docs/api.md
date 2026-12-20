@@ -11486,10 +11486,15 @@ finished run's ``runs/<id>/run.yaml`` is a valid starting point::
     train: {n_epochs: 2, seed: 0}
     data: {train: "my_data:train_loader", val: "my_data:val_loader", identity: toy-v1}
 
+A ``run.yaml``'s own top-level ``id`` and ``salt`` are ignored, so the file
+works as written: the fit computes a new id, and ``--attempt`` names the
+attempt.
+
 The network is a built-in one (``model.net`` names an ``nnx.Nets`` value).
 ``model``, ``net`` and ``train`` hold what ``NNModelParams.state()``,
 ``NNParams.state()`` and ``NNTrainParams.state()`` write, so a sequence is
-its Python literal in quotes, as ``run.yaml`` stores it. A missing
+its Python literal in quotes, as ``run.yaml`` stores it. A key inside them
+that the parameters do not read is refused, not dropped. A missing
 ``train.optim`` or ``train.scheduler`` is taken whole from ``NNTrainParams``'
 defaults. ``data.train`` and ``data.val`` name zero-argument factories as
 ``module:attribute``, imported with the working directory on ``sys.path`` and
@@ -11520,7 +11525,7 @@ Run the ``nnx`` command and return its exit status: 0 on success, 1 when ``valid
 nnx.cli.load_config(path: 'str', overrides: 'Sequence[str]' = ()) -> 'dict[str, Any]'
 ```
 
-Read the YAML file ``path`` and apply ``key.path=value`` overrides. A file that cannot be read, is not UTF-8, is not YAML or nests too deeply to parse, and an override value that is not YAML, raise `ConfigError`.
+Read the YAML file ``path`` and apply ``key.path=value`` overrides. A file that cannot be read, is not UTF-8, is not YAML or nests too deeply to parse, and an override value that is not YAML, raise `ConfigError`. So does a top-level key other than ``model``, ``net``, ``train`` and ``data``, except the ``id`` and ``salt`` a run's ``run.yaml`` records, which are ignored.
 
 
 #### `nnx.cli.build_plan`
@@ -11529,7 +11534,7 @@ Read the YAML file ``path`` and apply ``key.path=value`` overrides. A file that 
 nnx.cli.build_plan(doc: 'dict[str, Any]') -> 'ExperimentPlan'
 ```
 
-The `ExperimentPlan` a configuration describes.
+The `ExperimentPlan` a configuration describes. Raises `ConfigError` for a section that is missing or not a mapping, a value the parameters cannot take, a data factory that cannot be imported, and a key inside ``model``, ``net`` or ``train`` that the parameters do not read.
 
 
 #### `nnx.cli.ConfigError`
