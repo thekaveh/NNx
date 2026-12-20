@@ -1039,3 +1039,21 @@ def test_the_tokenizer_is_not_written_through_a_symlink(tmp_path):
     assert outside.read_text(encoding="utf-8") == "untouched"
     assert not (artifact / "tokenizer.json").is_symlink()
     assert (artifact / "tokenizer.json").read_text(encoding="utf-8") == tokenizer.tokenizer.to_str(pretty=True)
+
+
+@pytest.mark.parametrize("use_cache", [True, False], ids=["cache", "no-cache"])
+@pytest.mark.parametrize("prompt_tuned", [False, True], ids=["transformer", "prompt-tuner"])
+def test_generation_refuses_a_bidirectional_net_assigned_after_construction(tmp_path, prompt_tuned, use_cache):
+    """FIX-218: the constructor checks the net it builds; a net assigned to ``model.net`` later is checked
+    when it decodes, also through ``use_cache=False`` and a PromptTuner (neither calls forward_with_cache)."""
+    import dataclasses
+
+    from nnx import PromptTuner, TransformerNN
+
+    model = _make_model(_make_tokenizer(tmp_path))
+    net = TransformerNN(dataclasses.replace(model.net_params, causal=False))
+    model.net = PromptTuner(net, n_prompt_tokens=2) if prompt_tuned else net
+    with pytest.raises(ValueError, match="^GenerativeNNModel decodes left to right"):
+        model.generate_ids([1, 2, 3], max_new_tokens=2, seed=0, use_cache=use_cache)
+    with pytest.raises(ValueError, match="^GenerativeNNModel decodes left to right"):
+        model.generate("the", max_new_tokens=2, seed=0, use_cache=use_cache)

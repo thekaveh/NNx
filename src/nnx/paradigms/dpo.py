@@ -35,6 +35,7 @@ from typing import Optional, Union
 import torch
 import torch.nn.functional as F
 
+from .._causal import net_sees_future_tokens, require_causal_net, scoring_refusal
 from .._step_helpers import finalize_step, freeze_apart, full_precision, imperative_step, pinned_eval
 from .._validation import require_count, require_finite_real, shown
 from ..nn.nn_model import NNModel, TrainStepContext, TrainStepFn
@@ -112,9 +113,12 @@ def dpo_train_step_factory(
 
     Raises:
         ValueError: if ``beta`` is not a finite positive number, if
-            ``pad_token_id`` is not a non-negative integer, or if
-            ``prompt_packing`` is not a ``bool``. At the first
-            step, before anything is frozen or run: a reference that is
+            ``pad_token_id`` is not a non-negative integer, if
+            ``prompt_packing`` is not a ``bool``, or if ``ref_model``'s
+            net is a bidirectional ``TransformerNN``
+            (``NNTransformerParams(causal=False)``). At the first
+            step, before anything is frozen or run: a policy whose net is
+            bidirectional, and a reference that is
             the policy's net, lies inside it or shares a parameter with it
             (freezing it would freeze the policy).
             At every step, before any forward: a chosen or rejected
@@ -144,6 +148,7 @@ def dpo_train_step_factory(
         raise TypeError(
             f"dpo_train_step_factory needs an NNModel reference (a model with a net), got {type(ref_model).__name__}"
         )
+    require_causal_net(ref_model, owner="dpo_train_step_factory", role="the reference model")
     # The reference is left alone here: until a step sees the policy,
     # freezing it could freeze (part of) the policy.
 
@@ -159,8 +164,10 @@ def dpo_train_step_factory(
         _require_response_tokens(rejected_ids, pad_token_id, "rejected")
         if prompt_packing:
             _require_prompt_tokens(prompt_ids, pad_token_id)
-        # Before any mode change or forward: refuse a reference that is, lies
-        # in or shares parameters with the policy's net, then freeze it.
+        # Before any mode change or forward: refuse a bidirectional policy and
+        # a reference that is, lies in or shares parameters with the policy's
+        # net, then freeze the reference.
+        require_causal_net(m, owner="dpo_train_step_factory", role="the policy")
         freeze_apart(m.net, ref_model.net, role="DPO reference model", remedy=_REFERENCE_REMEDY)
         m.net.train()
         m.net.zero_grad()
@@ -361,7 +368,9 @@ def response_logprobs(
 
     Raises:
         TypeError: if ``net`` is not a ``torch.nn.Module``.
-        ValueError: if ``prompt_ids`` or ``response_ids`` is not a 2-D
+        ValueError: if ``net`` is a bidirectional ``TransformerNN``
+            (``NNTransformerParams(causal=False)``), also inside a
+            ``PromptTuner``; if ``prompt_ids`` or ``response_ids`` is not a 2-D
             ``torch.long`` tensor, the two hold different numbers of rows,
             ``prompt_ids`` has no column, ``pad_token_id`` is not ``None``
             or a non-negative integer, ``prompt_packing`` or ``per_token``
@@ -370,6 +379,8 @@ def response_logprobs(
     """
     if not isinstance(net, torch.nn.Module):
         raise TypeError(f"response_logprobs needs a torch.nn.Module net (a model's .net), got {type(net).__name__}")
+    if net_sees_future_tokens(net):
+        raise ValueError(scoring_refusal("response_logprobs", "net"))
     for name, ids in (("prompt_ids", prompt_ids), ("response_ids", response_ids)):
         if not torch.is_tensor(ids) or ids.ndim != 2 or ids.dtype != torch.long:
             raise ValueError(

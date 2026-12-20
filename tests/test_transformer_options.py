@@ -30,6 +30,7 @@ from nnx import (
     NNTrainParams,
     NNTransformerParams,
     PrefixTuner,
+    PromptTuner,
     TransformerNN,
     register_model_factory,
     unregister_model_factory,
@@ -581,3 +582,55 @@ def test_the_causal_lm_task_refuses_a_registered_or_hosted_bidirectional_net(bid
     causal = NNModel(module=TransformerNN(_params()), params=NNModelParams(loss=Losses.CROSS_ENTROPY))
     task.objective().check_run(causal, optimizers={}, callbacks=[])
     assert task.logits(causal, inputs, targets).shape == (1, 3, 32)
+
+
+# --- FIX-218: one check for every entry point that needs a causal LM ---
+
+
+class _Compiled(torch.nn.Module):  # the shape of torch.compile's wrapper
+    def __init__(self, module):
+        super().__init__()
+        self._orig_mod = module
+
+    def forward(self, tokens):
+        return self._orig_mod(tokens)
+
+
+def _hosted(net: torch.nn.Module) -> NNModel:
+    return NNModel(module=net, params=NNModelParams(loss=Losses.CROSS_ENTROPY))
+
+
+@pytest.mark.parametrize("wrap", [lambda tuner: tuner, _Compiled], ids=["prompt-tuner", "compiled-prompt-tuner"])
+def test_the_causal_lm_task_refuses_a_prompt_tuned_bidirectional_net(wrap):
+    from nnx.lm_tasks import CausalLMTask, LMTaskError
+
+    task = CausalLMTask(vocab_size=32)
+    inputs, targets = task.split(torch.tensor([[1, 2, 3, 4]]))[:2]
+    model = _hosted(wrap(PromptTuner(TransformerNN(_params(causal=False)), n_prompt_tokens=2)))
+    with pytest.raises(LMTaskError, match="needs a causal net"):
+        task.objective().check_run(model, optimizers={}, callbacks=[])
+    with pytest.raises(LMTaskError, match="needs a causal net"):
+        task.logits(model, inputs, targets)
+    causal = _hosted(wrap(PromptTuner(TransformerNN(_params()), n_prompt_tokens=2)))
+    task.objective().check_run(causal, optimizers={}, callbacks=[])
+    assert task.logits(causal, inputs, targets).shape == (1, 3, 32)
+
+
+def test_only_a_net_nnx_can_tell_is_read_as_bidirectional():
+    from nnx._causal import net_sees_future_tokens, sees_future_tokens
+
+    class Reranker(torch.nn.Module):  # a module of the user's that holds bidirectional encoders
+        def __init__(self):
+            super().__init__()
+            self.encoder = TransformerNN(_params(causal=False))
+            self.model = TransformerNN(_params(causal=False))  # PromptTuner's attribute name, on another class
+
+    bidirectional = TransformerNN(_params(causal=False))
+    tuned = PromptTuner(TransformerNN(_params(causal=False)), n_prompt_tokens=2)
+    for net in (bidirectional, _Compiled(bidirectional), tuned, _Compiled(tuned)):
+        assert net_sees_future_tokens(net) and sees_future_tokens(_hosted(net))
+    for net in (TransformerNN(_params()), PromptTuner(TransformerNN(_params()), n_prompt_tokens=2), Reranker()):
+        assert not net_sees_future_tokens(net) and not sees_future_tokens(_hosted(net))
+    assert sees_future_tokens(NNModel(net_params=_params(causal=False), params=_model_params()))
+    assert not sees_future_tokens(NNModel(net_params=_params(), params=_model_params()))
+    assert not net_sees_future_tokens(None) and not sees_future_tokens(object())
