@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import os
+import stat
 import sys
 
 import pytest
@@ -111,3 +112,45 @@ def test_no_module_imports_the_atomic_writer_from_nn_run_any_more():
         if "nn_run import" in line and any(name in line for name in names)
     ]
     assert hits == []
+
+
+# --- FIX-224: commit_partial over a read-only file -----------------------------------------------
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_commit_partial_flushes_the_partial_before_it_takes_the_destinations_mode(tmp_path, monkeypatch):
+    """The flush opens the partial for writing, so it comes before the chmod to the destination's bits."""
+    target = tmp_path / "model.onnx"
+    target.write_bytes(b"old")
+    target.chmod(0o640)
+    partial = atomic_io.reserve_partial(str(target))
+    os.chmod(partial, 0o600)
+    modes_when_flushed: list[int] = []
+    real = atomic_io.full_fsync
+
+    def recording_flush(fd: int) -> None:
+        modes_when_flushed.append(stat.S_IMODE(os.fstat(fd).st_mode))
+        real(fd)
+
+    monkeypatch.setattr(atomic_io, "full_fsync", recording_flush)
+    atomic_io.commit_partial(partial, str(target))
+    assert modes_when_flushed == [0o600]  # flushed while it still had its own mode
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640 and os.listdir(tmp_path) == ["model.onnx"]
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root opens a read-only file for writing; POSIX modes"
+)
+def test_commit_partial_replaces_a_read_only_file_and_keeps_its_mode(tmp_path):
+    """Over a 0444 file the partial was made read-only first, and the flush then failed with a
+    ``PermissionError`` that named the hidden partial."""
+    target = tmp_path / "model.onnx"
+    target.write_bytes(b"old")
+    target.chmod(0o444)
+    partial = atomic_io.reserve_partial(str(target))
+    with open(partial, "wb") as handle:
+        handle.write(b"new")
+    atomic_io.commit_partial(partial, str(target))
+    assert target.read_bytes() == b"new"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o444
+    assert os.listdir(tmp_path) == ["model.onnx"]
