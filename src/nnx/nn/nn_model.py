@@ -129,6 +129,7 @@ from .params.nn_checkpoint import (
     NNCheckpoint,
     NNCheckpointTransform,
     ResumePointError,
+    _refuse_non_dense_state,
     _refuse_non_tensor_state,
     _snapshot_state_dict,
     _tensor_state_dict,
@@ -5130,6 +5131,9 @@ class NNModel(_HubMixinBase):
         ``ValueError``s)."""
         self._require_portable(operation)
         state = self.net.state_dict()  # one snapshot for every check below
+        # First: the checks below read every tensor's shape, which a nested tensor does not have, and a meta
+        # tensor passes them all and fails only once the repository or the staging directory exists (FIX-223).
+        _refuse_non_dense_state(state, operation="Hugging Face Hub export")
         # A quantized tensor subclass (torchao int8 weights) has no plain
         # storage for safetensors: refuse before the directory exists.
         quantized = sorted(

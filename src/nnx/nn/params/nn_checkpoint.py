@@ -24,6 +24,7 @@ from filelock import FileLock
 from ... import _atomic_io
 from ..._artifacts import file_sha256
 from ..._optional import require
+from ..._tensors import not_dense_reason
 from ...monitors import MonitorRecord
 from ..enum.checkpoints import Checkpoints
 from ..params.nn_evaluation_data_point import NNEvaluationDataPoint
@@ -228,15 +229,34 @@ def _snapshot_state_dict(state: Any) -> Any:
     return deepcopy(state)
 
 
+def _refuse_non_dense_state(state: Any, *, operation: str) -> None:
+    """Raise ``TypeError`` naming every tensor in ``state`` that is not dense
+    (sparse, quantized, meta or nested), which a safetensors file cannot hold
+    (FIX-223). A non-tensor entry is skipped: :func:`_refuse_non_tensor_state`
+    names those. Copies nothing and reads no tensor's shape."""
+    not_dense = sorted(
+        f"{key} ({reason})"
+        for key, value in state.items()
+        if isinstance(value, torch.Tensor) and (reason := not_dense_reason(value)) is not None
+    )
+    if not_dense:
+        raise TypeError(
+            f"{operation} writes dense tensors only; these state entries are sparse, quantized, meta or nested: "
+            f"{', '.join(not_dense)}"
+        )
+
+
 def _refuse_non_tensor_state(state: Any, *, operation: str) -> None:
     """Raise ``TypeError`` if ``state`` holds a non-tensor entry (module extra
-    state), which a tensor-only export cannot store. Copies nothing."""
+    state) or a tensor that is not dense (:func:`_refuse_non_dense_state`),
+    neither of which a tensor-only export can store. Copies nothing."""
     non_tensor_keys = [key for key, value in state.items() if not isinstance(value, torch.Tensor)]
     if non_tensor_keys:
         raise TypeError(
             f"{operation} does not support non-tensor state_dict entries {non_tensor_keys}; "
             "use NNCheckpoint pickle format to preserve module extra state"
         )
+    _refuse_non_dense_state(state, operation=operation)
 
 
 def _tensor_state_dict(state: Any, *, operation: str) -> dict[str, torch.Tensor]:

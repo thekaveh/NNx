@@ -13,6 +13,7 @@ import os
 import uuid
 from collections import OrderedDict
 from dataclasses import replace
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -852,3 +853,67 @@ def test_a_safetensors_training_state_id_in_the_writers_form_round_trips(tmp_pat
     path = tmp_path / "ckpt.safetensors"
     checkpoint.to_file(str(path), format="safetensors")
     assert NNCheckpoint.from_file(str(path)).training_state_id == checkpoint.training_state_id
+
+
+# --- FIX-223: every save path names a nested or meta tensor ------------------------------------
+
+
+def _not_dense(kind: str) -> torch.Tensor:
+    if kind == "nested":  # the default (strided) layout: it has no single shape
+        return torch.nested.nested_tensor([torch.ones(2), torch.ones(3)])
+    return torch.empty(2, device="meta")  # a shape and dtype, but no data
+
+
+@pytest.mark.parametrize("kind", ["nested", "meta"])
+@pytest.mark.parametrize(
+    "writer", ["save_pretrained", "push_to_hub", "to_file", "bundle_net_state", "bundle_training_state"]
+)
+def test_safetensors_writers_name_a_nested_or_meta_tensor(writer, kind, tmp_path, monkeypatch):
+    """A nested or meta tensor in the state reached torch or safetensors, which failed with an internal error
+    that named no key ("NestedTensorImpl doesn't support sizes. Please file an issue.", "Cannot copy out of meta
+    tensor; no data!"), and ``push_to_hub`` created the repository first for a meta tensor. Every save path now
+    names the entry before it writes anything."""
+    pytest.importorskip("huggingface_hub")
+    from nnx.bundles import BundleError, export_bundle
+
+    monkeypatch.chdir(tmp_path)
+    tensor = _not_dense(kind)
+    named = rf"dense tensors only; these state entries are sparse, quantized, meta or nested: ragged \({kind}\)$"
+    model = _tiny_model()
+    if writer == "save_pretrained":
+        model.net.register_buffer("ragged", tensor)
+        with pytest.raises(TypeError, match=f"^Hugging Face Hub export writes {named}"):
+            model.save_pretrained("hub")
+    elif writer == "push_to_hub":
+        api = mock.MagicMock()
+        monkeypatch.setattr("huggingface_hub.hub_mixin.HfApi", mock.MagicMock(return_value=api))
+        model.net.register_buffer("ragged", tensor)
+        with pytest.raises(TypeError, match=f"^Hugging Face Hub export writes {named}"):
+            model.push_to_hub("owner/repo")
+        api.create_repo.assert_not_called()
+        api.upload_folder.assert_not_called()
+    elif writer == "to_file":
+        checkpoint = _build_checkpoint(model)
+        checkpoint = replace(checkpoint, net_state={**checkpoint.net_state, "ragged": tensor})
+        with pytest.raises(TypeError, match=f"^safetensors checkpoint export writes {named}"):
+            checkpoint.to_file("checkpoint.safetensors", format="safetensors")
+    else:
+        run_id = _fit_briefly(model)
+        load_resume_point = NNCheckpoint._load_resume_point
+
+        def with_the_tensor(*args, **kwargs):
+            checkpoint, training_state = load_resume_point(*args, **kwargs)
+            if writer == "bundle_net_state":
+                return replace(checkpoint, net_state={**checkpoint.net_state, "ragged": tensor}), training_state
+            return checkpoint, {**training_state, "components": {"mine": {"ragged": tensor}}}  # a component's state
+
+        monkeypatch.setattr(NNCheckpoint, "_load_resume_point", staticmethod(with_the_tensor))
+        where = (
+            "unsupported extra state 'ragged'"
+            if writer == "bundle_net_state"
+            else r"unsupported state at training_state\.components\.mine\.ragged"
+        )
+        with pytest.raises(BundleError, match=rf"^{where}: a {kind} tensor; "):
+            export_bundle(run_id, "bundle")
+    # Nothing was written: no Hub directory, checkpoint file or bundle directory (the fitted run aside).
+    assert os.listdir(tmp_path) == (["runs"] if writer.startswith("bundle") else [])
