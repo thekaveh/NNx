@@ -32,7 +32,9 @@ import argparse
 import contextlib
 import importlib
 import os
+import pickle
 import sys
+import zipfile
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any, Optional
@@ -43,6 +45,7 @@ import yaml
 from ._onnx import example_inputs
 from .components import ComponentRestoreError
 from .nn.enum.checkpoints import Checkpoints
+from .nn.net.graph_nn_base import GraphNNBase
 from .nn.net.transformer_nn import TransformerNN
 from .nn.nn_model import NNModel
 from .nn.params.nn_checkpoint import NNCheckpoint, ResumePointError, _existing_checkpoint
@@ -67,6 +70,12 @@ def _yaml_problem(error: yaml.YAMLError) -> str:
         where = "" if mark is None else f" at line {mark.line + 1}, column {mark.column + 1}"
         return f"{error.problem}{where}"
     return " ".join(str(error).split())
+
+
+def _first_line(error: BaseException) -> str:
+    """The first non-blank line of ``error``'s message, or its type name when
+    the message is empty: torch's errors can run to a C++ stack trace."""
+    return next((line.strip() for line in str(error).splitlines() if line.strip()), type(error).__name__)
 
 
 def load_config(path: str, overrides: Sequence[str] = ()) -> dict[str, Any]:
@@ -180,21 +189,39 @@ def _validate(args: argparse.Namespace) -> int:
     return 0 if report.ok else 1
 
 
-def _check_resume_source(run_id: str, checkpoint: str) -> None:
-    """Refuse a resume run id that would leave ``runs/``, or a run without
-    the ``checkpoint`` file, before any data factory runs (FIX-193)."""
+def _check_run_checkpoint(run_id: str, checkpoint: str, root: Optional[str] = None) -> str:
+    """Refuse the checkpoint ``resume`` and ``export`` read, before a data
+    factory runs or anything is unpickled: a run id that would leave
+    ``runs/``, a run without the ``checkpoint`` file (FIX-193), a checkpoint
+    its manifest refuses as torn, mixed or corrupted, and one without a
+    manifest that is not the zip archive ``torch.save`` writes (FIX-230).
+    Returns the label the refusals name it by, ``<run id>/<checkpoint>``,
+    with the run the ``runs/best`` pointer names when ``run_id`` is ``best``."""
+    kind = Checkpoints(checkpoint)
     try:
-        found = _existing_checkpoint(run_id, Checkpoints(checkpoint))
+        found = _existing_checkpoint(run_id, kind, root=root)
     except ValueError as error:
         raise ConfigError(str(error)) from error
     if found is None or not os.path.isfile(found[1]):
         raise ConfigError(f"run {run_id!r} has no {checkpoint!r} checkpoint")
+    try:
+        manifest = NNCheckpoint.verify(run_id, kind, root=root)
+    except ValueError as error:  # a ResumePointError
+        raise ConfigError(str(error)) from error
+    except OSError as error:  # FIX-212: a checkpoint file or directory this process cannot read
+        raise ConfigError(f"cannot read run {run_id!r}: {error.strerror or error}") from error
+    label = f"{found[0]}/{checkpoint}"
+    if manifest is None and not zipfile.is_zipfile(found[1]):
+        # Checkpoints written before manifests (NNx < 0.4.0), or whose manifest is gone, have no digest to
+        # check. torch.save has written a zip archive since torch 1.6, so anything else is not a checkpoint.
+        raise ConfigError(f"{label}: cannot read {checkpoint}.pt: not the zip archive torch.save writes")
+    return label
 
 
 def _fit(args: argparse.Namespace) -> int:
     plan = build_plan(load_config(args.config, args.set))
     if args.command == "resume":
-        _check_resume_source(args.run_id, args.checkpoint)
+        _check_run_checkpoint(args.run_id, args.checkpoint)
         plan = plan.resuming(args.run_id, checkpoint=args.checkpoint, mode=args.mode, epochs=args.epochs)
     try:
         result = plan.fit(attempt=args.attempt)
@@ -224,19 +251,21 @@ def _forward_problem(model: NNModel, example: torch.Tensor) -> Optional[str]:
         with torch.no_grad():
             model.net.eval()(*example_inputs(example, net=model.net, device=model.device))
     except (RuntimeError, ValueError, IndexError) as error:
-        return str(error).splitlines()[0] if str(error) else type(error).__name__
+        return _first_line(error)
     return None
 
 
 def _export(args: argparse.Namespace) -> int:
+    # FIX-193, FIX-230: a missing, torn, corrupted or non-archive checkpoint is refused as a resume refuses it
+    label = _check_run_checkpoint(args.run_id, args.checkpoint, root=args.root)
     try:
-        # FIX-193: a torn or corrupted checkpoint is refused by its manifest, as a resume refuses it
-        NNCheckpoint.verify(args.run_id, Checkpoints(args.checkpoint), root=args.root)
         checkpoint = NNCheckpoint.load(args.run_id, Checkpoints(args.checkpoint), root=args.root)
-    except ValueError as error:  # a run id that would leave runs/, or a ResumePointError
+    except ValueError as error:  # a file NNCheckpoint.from_file refuses
         raise ConfigError(str(error)) from error
-    except OSError as error:  # FIX-212: a checkpoint file or directory this process cannot read
+    except OSError as error:  # FIX-212: a checkpoint file this process cannot read
         raise ConfigError(f"cannot read run {args.run_id!r}: {error.strerror or error}") from error
+    except (RuntimeError, EOFError, pickle.UnpicklingError) as error:  # FIX-230: an archive torch cannot read
+        raise ConfigError(f"{label}: cannot read {args.checkpoint}.pt: {_first_line(error)}") from error
     if checkpoint is None:
         raise ConfigError(f"run {args.run_id!r} has no {args.checkpoint!r} checkpoint")
     if args.format == "safetensors":
@@ -259,7 +288,18 @@ def _export(args: argparse.Namespace) -> int:
             model = NNModel.from_checkpoint(checkpoint)
         except (ImportError, NotImplementedError, ValueError) as error:
             raise ConfigError(str(error)) from error
-        example = _onnx_example(model, shape)  # FIX-176 (#1427): int64 token ids for a TransformerNN
+        if isinstance(model.net, GraphNNBase):  # FIX-230: forward(X, E) takes two inputs
+            raise ConfigError(
+                "--format onnx traces one input tensor, and a graph run's network takes node features and an edge "
+                "index; export it from Python with NNModel.to_onnx(path, (x, edge_index), dynamic_batch=False)"
+            )
+        try:
+            example = _onnx_example(model, shape)  # FIX-176 (#1427): int64 token ids for a TransformerNN
+        except (RuntimeError, TypeError, OverflowError) as error:  # FIX-230: too large to allocate or to index
+            raise ConfigError(
+                f"--example-shape {args.example_shape!r}: cannot build an example of shape {shape}: "
+                f"{_first_line(error)}"
+            ) from error
         problem = _forward_problem(model, example)
         if problem is not None:
             raise ConfigError(
@@ -305,7 +345,8 @@ def _parser() -> argparse.ArgumentParser:
     export.add_argument("--checkpoint", default="best", choices=[c.value for c in Checkpoints])
     export.add_argument(
         "--example-shape",
-        help="input shape for ONNX tracing, for example 1,8 (int64 token ids for a transformer run, float32 otherwise)",
+        help="input shape for ONNX tracing, for example 1,8 (int64 token ids for a transformer run, float32 "
+        "otherwise); a shape too large to build and a graph run are refused",
     )
     export.add_argument("--root", help="directory that holds runs/ (default: the working directory)")
     return parser

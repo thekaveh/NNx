@@ -9,6 +9,7 @@ import stat
 import sys
 import textwrap
 import tomllib
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -441,3 +442,104 @@ def test_export_of_a_run_it_cannot_read_exits_2(workdir, capsys, monkeypatch):
     monkeypatch.setattr(nn_checkpoint, "FileLock", _FailingLock)
     export = ["export", run_id, "--format", "safetensors", "--out", "m.safetensors", "--checkpoint", "last"]
     assert _refused(export, capsys) == f"nnx export: cannot read run {run_id!r}: Input/output error"
+
+
+# --- FIX-230: unreadable checkpoints, unbuildable examples and graph runs exit 2 -----------------
+
+GRAPH_DATA_MODULE = """
+import torch
+from torch_geometric.data import Data
+
+
+def train_loader():
+    g = torch.Generator().manual_seed(0)
+    edge_index = torch.tensor([list(range(12)), [(i + 1) % 12 for i in range(12)]])
+    return [Data(x=torch.randn(12, 8, generator=g), edge_index=edge_index, y=torch.randint(0, 3, (12,), generator=g))]
+"""
+
+GRAPH_CONFIG = """
+model: {net: graph_conv, loss: cross_entropy, device: cpu}
+net: {input_dim: 8, output_dim: 3, hidden_dims: '[16]', dropout_prob: 0.1, activation: relu}
+train: {n_epochs: 1, seed: 0}
+data: {train: cli_graph_data:train_loader, identity: graph-v1}
+"""
+
+
+def test_a_corrupted_checkpoint_without_a_manifest_exits_2(workdir, capsys):
+    """FIX-230: a checkpoint written before manifests (NNx < 0.4.0), or whose manifest is gone, has no digest
+    to refuse it by; a torn one reached `torch.load` and ended in a `RuntimeError` traceback."""
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+    last = workdir / "runs" / run_id / "checkpoints" / "last.pt"
+    (last.parent / "last.pt.manifest.json").unlink()
+    assert main(["resume", "experiment.yaml", run_id, "--epochs", "additional"]) == 0  # intact: loads as before
+    capsys.readouterr()
+    export = ["export", run_id, "--format", "safetensors", "--out", "x.safetensors", "--checkpoint", "last"]
+    last.write_bytes(last.read_bytes()[:100])  # torn: the archive's directory is gone
+    refusal = f"{run_id}/last: cannot read last.pt: not the zip archive torch.save writes"
+    assert _refused(export, capsys) == f"nnx export: {refusal}"
+    assert _refused(["resume", "experiment.yaml", run_id], capsys) == f"nnx resume: {refusal}"
+    with zipfile.ZipFile(last, "w") as archive:  # a zip archive, but not one torch.save wrote
+        archive.writestr("notes.txt", "not a checkpoint")
+    assert _refused(export, capsys).startswith(f"nnx export: {run_id}/last: cannot read last.pt: ")
+    assert not (workdir / "x.safetensors").exists()
+
+
+def test_a_corrupted_checkpoint_is_refused_before_any_data_factory_runs(workdir, capsys):
+    """FIX-230: `nnx resume` called the data factories before training refused the checkpoint's digest."""
+    (workdir / "cli_marking_data.py").write_text(
+        "from pathlib import Path\n\nfrom cli_toy_data import train_loader as _train_loader\n\n\n"
+        "def train_loader():\n    Path('factory_ran.txt').touch()\n    return _train_loader()\n"
+    )
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+    last = workdir / "runs" / run_id / "checkpoints" / "last.pt"
+    last.write_bytes(last.read_bytes()[:100])  # the manifest stays: a digest mismatch
+    argv = ["resume", "experiment.yaml", run_id, "--set", "data.train=cli_marking_data:train_loader"]
+    refusal = f"{run_id}/last: digest mismatch in last.pt — the file changed after it was written"
+    assert _refused(argv, capsys) == f"nnx resume: {refusal}"
+    assert not (workdir / "factory_ran.txt").exists()
+
+
+def test_an_example_shape_too_large_for_a_tensor_exits_2(workdir, capsys):
+    """FIX-230: the example was built outside any `try`; a size past int64 raised torch's `TypeError`."""
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+    argv = ["export", run_id, "--format", "onnx", "--out", "m.onnx", "--checkpoint", "last"]
+    message = _refused([*argv, "--example-shape", "99999999999999999999,8"], capsys)
+    assert message.startswith(
+        "nnx export: --example-shape '99999999999999999999,8': cannot build an example of shape "
+        "(99999999999999999999, 8): "
+    )
+    assert not (workdir / "m.onnx").exists()
+
+
+def _fit_graph_run(workdir, capsys, monkeypatch) -> str:
+    pytest.importorskip("torch_geometric")
+    (workdir / "cli_graph_data.py").write_text(textwrap.dedent(GRAPH_DATA_MODULE))
+    monkeypatch.delitem(sys.modules, "cli_graph_data", raising=False)
+    (workdir / "graph.yaml").write_text(GRAPH_CONFIG)
+    assert main(["fit", "graph.yaml"]) == 0
+    return _last_line(capsys)
+
+
+def test_an_onnx_export_of_a_graph_run_exits_2(workdir, capsys, monkeypatch):
+    """FIX-230: a graph net's forward takes node features and an edge index, so the one `--example-shape`
+    tensor ended in `TypeError: GraphNNBase.forward() missing 1 required positional argument: 'E'`."""
+    run_id = _fit_graph_run(workdir, capsys, monkeypatch)
+    argv = ["export", run_id, "--format", "onnx", "--out", "g.onnx", "--checkpoint", "last", "--example-shape", "12,8"]
+    assert _refused(argv, capsys) == (
+        "nnx export: --format onnx traces one input tensor, and a graph run's network takes node features and an "
+        "edge index; export it from Python with NNModel.to_onnx(path, (x, edge_index), dynamic_batch=False)"
+    )
+    assert not (workdir / "g.onnx").exists()
+
+
+def test_a_graph_run_exports_to_onnx_from_python_as_the_refusal_says(workdir, capsys, monkeypatch):
+    """FIX-230: the call the refusal names writes the file."""
+    pytest.importorskip("onnx")
+    run_id = _fit_graph_run(workdir, capsys, monkeypatch)
+    model = NNModel.from_checkpoint(NNCheckpoint.load(run_id, Checkpoints.LAST))
+    edge_index = torch.tensor([list(range(12)), [(i + 1) % 12 for i in range(12)]])
+    model.to_onnx("g.onnx", (torch.zeros(12, 8), edge_index), dynamic_batch=False)
+    assert (workdir / "g.onnx").stat().st_size > 0
