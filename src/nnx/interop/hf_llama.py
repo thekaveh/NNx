@@ -93,6 +93,10 @@ def write_hf_llama(
             widths differ (``config.json`` holds one ``intermediate_size``
             for every block); a tokenizer larger than ``vocab_size``.
         ImportError: ``safetensors`` is missing (the ``hub`` extra).
+        OSError: one of the files' paths in ``out_dir`` holds a directory,
+            FIFO, socket or device (or a symlink to one); no file moves in.
+            A symlink to a regular file there is replaced, never written
+            through.
         Nothing is written on any refusal.
     """
     from nnx.nn.net.transformer_nn import TransformerNN
@@ -217,6 +221,8 @@ def write_hf_llama(
             ("config.json", config),
         ):
             Path(staging, name).write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        for name in os.listdir(staging):  # every destination before the first move (FIX-225)
+            _atomic_io.refuse_non_regular(target_dir / name)
         for name in sorted(os.listdir(staging), key=lambda produced: _MOVE_ORDER.get(produced, 0)):
             # Flushed, given the permission bits of the file it replaces, then renamed (FIX-183).
             _atomic_io.commit_partial(os.path.join(staging, name), str(target_dir / name))

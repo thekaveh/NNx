@@ -158,3 +158,34 @@ def test_a_real_flush_error_fails_the_save_and_keeps_the_previous_file(tmp_path,
     assert caught.value.errno == errno.EIO
     assert path.read_bytes() == previous
     assert sorted(os.listdir(tmp_path)) == ["net.pt"]  # the partial is discarded
+
+
+# --- FIX-225: NNCheckpoint.to_file onto a path that is not a regular file -------------------------
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="this platform has no FIFOs")
+@pytest.mark.parametrize("fmt", ["pickle", "safetensors"])
+def test_a_checkpoint_file_never_replaces_a_fifo(tmp_path, fmt):
+    """to_file renamed its temporary file over a FIFO at the path, in both formats."""
+    from nnx import Devices, Losses, Nets, NNCheckpoint, NNModelParams
+    from nnx.nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
+    from nnx.nn.params.nn_iteration_data_point import NNIterationDataPoint
+
+    if fmt == "safetensors":
+        pytest.importorskip("safetensors")
+    net = _feed_forward()
+    checkpoint = NNCheckpoint(
+        idp=NNIterationDataPoint(
+            lr=1e-3, iter_idx=0, epoch_idx=0, batch_idx=0, train_edp=NNEvaluationDataPoint(loss=0.5)
+        ),
+        model_params=NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
+        net_params=net.params,
+        net_state=net.state_dict(),
+    )
+    target = tmp_path / "exports" / "checkpoint.bin"
+    target.parent.mkdir()
+    os.mkfifo(target)
+    with pytest.raises(OSError, match=r"is not a regular file \(a FIFO\)") as refused:
+        checkpoint.to_file(str(target), format=fmt)
+    assert refused.value.errno == errno.EINVAL and refused.value.filename == str(target)
+    assert stat.S_ISFIFO(os.lstat(target).st_mode) and os.listdir(target.parent) == ["checkpoint.bin"]

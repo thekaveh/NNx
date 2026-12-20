@@ -295,6 +295,11 @@ to the new external data, so export again after an interrupted
 move. External data an earlier export wrote under another name is
 not removed.
 
+A symlink at ``path`` is replaced, never written through; any other
+non-regular file there (a directory, FIFO, socket or device, or a
+symlink to one) is refused with ``OSError`` before anything is
+written.
+
 Raises:
     ImportError: no ``onnx`` package, or the `torch.export`-based
         exporter (``dynamo=True``, or the default on torch>=2.9)
@@ -340,7 +345,10 @@ Args:
 Returns the path written. The network is put in eval mode for the
 capture and every module's mode is restored afterwards. The package
 is written beside ``path`` and renamed onto it only once complete,
-so a failed compile leaves an existing file untouched.
+so a failed compile leaves an existing file untouched. A symlink at
+``path`` is replaced, never written through; any other non-regular
+file there (a directory, FIFO, socket or device, or a symlink to
+one) is refused with ``OSError`` before anything is written.
 
 Compiling needs a C++ compiler (AOTInductor builds a shared library)
 and takes tens of seconds even for a small network. The package
@@ -462,6 +470,12 @@ train-end transform (the error names its index and id), as
 tensors attached to the net beside an unchanged base (a JEPA
 predictor, a ``logit_scale``) are saved; ``from_pretrained`` leaves
 them out through ``exclude_submodules``.
+
+A symlink where one of the saved files goes is replaced, never
+written through; any other non-regular file there (a directory,
+FIFO, socket or device, or a symlink to one) is refused with
+``OSError`` before any file moves in. An existing ``README.md`` is
+kept, whatever it is.
 
 The save is staged in a hidden ``.nnx-hub-*`` directory inside
 ``save_directory`` (inside the directory a symlink names) and its
@@ -12960,7 +12974,10 @@ Both formats write to a hidden temporary file beside ``path``
 (``.<name>.<random>``), flush it to disk and rename it into place,
 so an interrupted save can never leave a half-written checkpoint at
 the destination — matching the atomicity guarantee NNRun.save
-offers for YAML/CSV.
+offers for YAML/CSV. A symlink at ``path`` is replaced, never
+written through; any other non-regular file there (a directory,
+FIFO, socket or device, or a symlink to one) is refused with
+``OSError`` before anything is written.
 ```
 
 ##### `nnx.nn.params.nn_checkpoint.NNCheckpoint.save`
@@ -20669,6 +20686,10 @@ Raises:
         for a tokenizer that cannot be read (its own error propagates).
         A write that fails part-way leaves an existing file at
         ``out_path`` untouched (the file is renamed onto it only once complete).
+    OSError: when the resolved ``out_path`` is not a regular file (a
+        directory, FIFO, socket or device); nothing is written.
+        ``out_path`` is resolved first, so a symlink there is followed:
+        the file it names is replaced and the link is kept.
 ```
 
 
@@ -20829,6 +20850,10 @@ Raises:
         widths differ (``config.json`` holds one ``intermediate_size``
         for every block); a tokenizer larger than ``vocab_size``.
     ImportError: ``safetensors`` is missing (the ``hub`` extra).
+    OSError: one of the files' paths in ``out_dir`` holds a directory,
+        FIFO, socket or device (or a symlink to one); no file moves in.
+        A symlink to a regular file there is replaced, never written
+        through.
     Nothing is written on any refusal.
 ```
 
@@ -22056,7 +22081,10 @@ Export `model` to an ONNX file at `path` (optionally open Netron).
 The export is written into a hidden directory beside `path` and moved
 onto it only once complete, flushed first, so a failed export leaves an
 existing file at `path` unchanged. Replacing a file keeps its
-permission bits.
+permission bits. A symlink at `path` is replaced, never written through;
+any other non-regular file there (a directory, FIFO, socket or device,
+or a symlink to one) is refused with `OSError` before anything is
+written.
 
 Args:
     model: An `NNModel` (unwrapped to `.net`) or any `torch.nn.Module`.

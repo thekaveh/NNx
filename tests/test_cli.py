@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib
+import os
+import stat
 import sys
 import textwrap
 import tomllib
@@ -343,3 +345,26 @@ def test_sys_path_is_restored_and_factories_import_from_the_working_directory(wo
     # the factory imports a module from the working directory when the fit calls it
     assert main(["fit", "experiment.yaml", "--set", "data.train=cli_toy_lazy:train_loader"]) == 0
     assert sys.path == before
+
+
+# --- FIX-225: an --out that is not a regular file ------------------------------------------------
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="this platform has no FIFOs")
+@pytest.mark.parametrize("fmt", ["onnx", "safetensors"])
+def test_export_to_a_fifo_exits_2(workdir, capsys, fmt):
+    """The export renamed its file over a FIFO or a device node at --out, which replaced the node."""
+    pytest.importorskip(fmt)
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+    os.mkfifo("pipe.out")
+    before = sorted(os.listdir(workdir))
+    export = ["export", run_id, "--format", fmt, "--out", "pipe.out", "--checkpoint", "last"]
+    if fmt == "onnx":
+        export += ["--example-shape", "1,8"]
+    assert _refused(export, capsys) == (
+        "nnx export: cannot write pipe.out: the destination exists and is not a regular file (a FIFO); "
+        "NNx replaces only a regular file or a symlink to one"
+    )
+    assert stat.S_ISFIFO(os.lstat("pipe.out").st_mode)
+    assert sorted(os.listdir(workdir)) == before  # no partial file, staging directory or external data left

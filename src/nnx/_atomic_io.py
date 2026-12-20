@@ -215,10 +215,53 @@ def destination_mode(path: str) -> Optional[int]:
     return stat.S_IMODE(status.st_mode) if stat.S_ISREG(status.st_mode) else None
 
 
+# What a destination that is not a regular file is called in refuse_non_regular's message.
+_NOT_REGULAR_KINDS = (
+    (stat.S_ISDIR, "a directory"),
+    (stat.S_ISFIFO, "a FIFO"),
+    (stat.S_ISSOCK, "a socket"),
+    (stat.S_ISCHR, "a character device"),
+    (stat.S_ISBLK, "a block device"),
+)
+
+
+def refuse_non_regular(path: Union[str, os.PathLike[str]]) -> None:
+    """Raise ``OSError`` when ``path`` exists and NNx must not replace it
+    (FIX-225). A writer renames its finished file onto its destination, so the
+    destination may be absent, a regular file, or a symlink to a regular file
+    or to nothing: the rename replaces the link and never writes its target.
+    Anything else is refused: a directory (``IsADirectoryError``, errno
+    ``EISDIR``), a FIFO, a socket or a device node (errno ``EINVAL``), or a
+    symlink to one of these. The error's ``filename`` is ``path``."""
+    path = os.fspath(path)
+    try:
+        status = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    through_link = stat.S_ISLNK(status.st_mode)
+    if through_link:
+        try:
+            status = os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            return  # a link to nothing is replaced like a link to a regular file
+    if stat.S_ISREG(status.st_mode):
+        return
+    kind = next((name for test, name in _NOT_REGULAR_KINDS if test(status.st_mode)), "a special file")
+    raise OSError(
+        errno.EISDIR if stat.S_ISDIR(status.st_mode) else errno.EINVAL,
+        f"the destination exists and is not a regular file ({'a symlink to ' if through_link else ''}{kind}); "
+        "NNx replaces only a regular file or a symlink to one",
+        path,
+    )
+
+
 def reserve_partial(path: str) -> str:
     """An empty, uniquely named file beside ``path``, for a writer to fill
     before :func:`commit_partial` renames it onto ``path`` (the same
-    filesystem, so the rename is atomic)."""
+    filesystem, so the rename is atomic). A ``path`` that is not a regular
+    file is refused first (:func:`refuse_non_regular`), before anything is
+    created."""
+    refuse_non_regular(path)
     directory = os.path.dirname(os.path.abspath(path))
     # Created as a plain write of ``path`` creates a file: the umask in force now applies.
     raw, partial = create_exclusive(directory, f".{os.path.basename(path)}.", ".partial")
@@ -248,8 +291,11 @@ def commit_partial(partial: str, path: str) -> None:
     comes first, because it opens the partial for writing: a read-only
     ``path`` is replaced and stays read-only (FIX-224). On Windows
     ``os.replace`` cannot replace a read-only file, so that rename still
-    fails there. A failure before the rename leaves ``path`` untouched; the
+    fails there. A ``path`` that is not a regular file is refused
+    (:func:`refuse_non_regular`), also one that appeared after the partial
+    was reserved. A failure before the rename leaves ``path`` untouched; the
     caller discards ``partial`` (:func:`discard_partial`)."""
+    refuse_non_regular(path)
     fsync_file(partial)
     existing = destination_mode(path)
     if existing is not None:

@@ -280,7 +280,9 @@ def _reserve_export_dir(path: str) -> tuple[str, str]:
     writer fills inside it, ``<staging>/<name>``: a writer that names side
     files after its target (an ONNX exporter's ``<name>.data``) then names
     them after the final file. :func:`_commit_export_dir` moves the result
-    into place; :func:`_discard_export_dir` removes it."""
+    into place; :func:`_discard_export_dir` removes it. A ``path`` that is
+    not a regular file is refused before the directory is created (FIX-225)."""
+    _atomic_io.refuse_non_regular(path)
     directory = os.path.dirname(os.path.abspath(path))
     name = os.path.basename(path)
     staging = tempfile.mkdtemp(prefix=f".{name}.", suffix=".partial", dir=directory)
@@ -299,6 +301,8 @@ def _commit_export_dir(staging: str, path: str) -> None:
     entries = sorted(os.listdir(staging))
     if name not in entries:
         raise FileNotFoundError(errno.ENOENT, "the writer left no file to commit", os.path.join(staging, name))
+    for entry in entries:  # every destination, side files included, before the first move (FIX-225)
+        _atomic_io.refuse_non_regular(os.path.join(directory, entry))
     for entry in entries:
         if entry != name:
             _atomic_io.commit_partial(os.path.join(staging, entry), os.path.join(directory, entry))

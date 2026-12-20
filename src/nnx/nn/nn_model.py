@@ -4540,6 +4540,11 @@ class NNModel(_HubMixinBase):
         move. External data an earlier export wrote under another name is
         not removed.
 
+        A symlink at ``path`` is replaced, never written through; any other
+        non-regular file there (a directory, FIFO, socket or device, or a
+        symlink to one) is refused with ``OSError`` before anything is
+        written.
+
         Raises:
             ImportError: no ``onnx`` package, or the `torch.export`-based
                 exporter (``dynamo=True``, or the default on torch>=2.9)
@@ -4702,7 +4707,10 @@ class NNModel(_HubMixinBase):
         Returns the path written. The network is put in eval mode for the
         capture and every module's mode is restored afterwards. The package
         is written beside ``path`` and renamed onto it only once complete,
-        so a failed compile leaves an existing file untouched.
+        so a failed compile leaves an existing file untouched. A symlink at
+        ``path`` is replaced, never written through; any other non-regular
+        file there (a directory, FIFO, socket or device, or a symlink to
+        one) is refused with ``OSError`` before anything is written.
 
         Compiling needs a C++ compiler (AOTInductor builds a shared library)
         and takes tens of seconds even for a small network. The package
@@ -5035,6 +5043,12 @@ class NNModel(_HubMixinBase):
         predictor, a ``logit_scale``) are saved; ``from_pretrained`` leaves
         them out through ``exclude_submodules``.
 
+        A symlink where one of the saved files goes is replaced, never
+        written through; any other non-regular file there (a directory,
+        FIFO, socket or device, or a symlink to one) is refused with
+        ``OSError`` before any file moves in. An existing ``README.md`` is
+        kept, whatever it is.
+
         The save is staged in a hidden ``.nnx-hub-*`` directory inside
         ``save_directory`` (inside the directory a symlink names) and its
         files move in only once it has succeeded: the weights (with
@@ -5070,6 +5084,9 @@ class NNModel(_HubMixinBase):
         try:
             result = super().save_pretrained(staging, *args, **kwargs)
             produced = os.listdir(staging)
+            for name in produced:  # every destination before the first move, and before the manifest is read (FIX-225)
+                if name != "README.md":  # an existing model card is kept, whatever it is
+                    _atomic_io.refuse_non_regular(final / name)
             # A tokenizer.json an earlier NNx save wrote goes when this save writes none, but only once the new manifest
             # is in place (removed earlier, a failed move would leave the previous artifact without a file its manifest
             # lists), and only while the file still has the digest that manifest lists: otherwise it is the user's.

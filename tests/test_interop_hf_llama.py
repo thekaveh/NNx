@@ -453,3 +453,22 @@ def test_a_network_whose_block_count_differs_from_n_layers_is_refused(tmp_path):
     with pytest.raises(TypeError, match=refusal):
         write_hf_llama(net, _tokenizer(tmp_path), tmp_path / "out")
     assert not (tmp_path / "out").exists()
+
+
+# --- FIX-225: a file of the export that is not a regular file -------------------------------------
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="this platform has no FIFOs")
+def test_a_fifo_where_an_exported_file_goes_is_refused_before_any_file_moves(tmp_path):
+    """Each staged file was renamed over whatever was at its name: a FIFO was replaced by a regular file."""
+    tokenizer = _tokenizer(tmp_path)
+    out = Path(write_hf_llama(_net(), tokenizer, tmp_path / "llama"))
+    os.remove(out / "tokenizer.json")
+    os.mkfifo(out / "tokenizer.json")
+    kept = {name: (out / name).read_bytes() for name in _EXPORTED if name != "tokenizer.json"}
+    with pytest.raises(OSError, match=r"is not a regular file \(a FIFO\)") as refused:
+        write_hf_llama(_net(rope_base=500.0), tokenizer, out)
+    assert refused.value.filename == str(out / "tokenizer.json")
+    assert stat.S_ISFIFO(os.lstat(out / "tokenizer.json").st_mode)
+    assert {name: (out / name).read_bytes() for name in kept} == kept  # no file of the new export moved in
+    assert sorted(os.listdir(out)) == sorted(_EXPORTED)
