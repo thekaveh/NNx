@@ -231,6 +231,20 @@ def _refuse_untied_tied_weights(net: torch.nn.Module) -> None:
     )
 
 
+def _refuse_block_count_mismatch(net: TransformerNN) -> None:
+    """The writers record the block count from ``NNTransformerParams.n_layers``
+    and read the tensors from ``net.blocks``: after a block is removed or
+    added by hand the two differ, and the file's count would contradict its
+    tensors (FIX-215)."""
+    n_layers, n_blocks = net.params.n_layers, len(net.blocks)
+    if n_blocks != n_layers:
+        raise TypeError(
+            f"GGUF export writes block_count from NNTransformerParams.n_layers={n_layers}, but the network has "
+            f"{n_blocks} {'block' if n_blocks == 1 else 'blocks'}; export a TransformerNN whose blocks match its "
+            "params."
+        )
+
+
 def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
     """Walk a ``TransformerNN`` and return ``{gguf_name: numpy_array}``.
 
@@ -262,6 +276,8 @@ def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
             reads the embedding's weight (see
             :func:`nnx.interop.gguf.write_gguf`), or a ``state_dict`` entry that no
             tensor of the map carries (it would be dropped; the error names every such key).
+        TypeError: when the number of blocks differs from ``NNTransformerParams.n_layers``
+            (a block removed or added by hand): the writers record the count from the params.
     """
     _refuse_unexportable_options(net)
     _refuse_adapters(net)
@@ -270,6 +286,8 @@ def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
     _refuse_reparameterized(net)
     # A tied head that no longer reads the embedding's weight has no GGUF slot.
     _refuse_untied_tied_weights(net)
+    # The block count the writers record comes from the params, the tensors from net.blocks.
+    _refuse_block_count_mismatch(net)
     out: dict[str, np.ndarray] = {}
 
     # Every module whose weight the map reads, by path: the state_dict keys
