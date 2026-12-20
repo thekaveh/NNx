@@ -14206,7 +14206,9 @@ Wrap a pandas DataFrame as train/val/test DataLoaders.
 
 ```text
 `feature_cols` columns are stacked into the input tensor (boolean
-columns as 0 and 1, also next to numeric ones); `target_col` is the
+columns as 0 and 1, also next to numeric ones; pandas nullable and
+Arrow-backed numeric columns, such as ``convert_dtypes()`` gives, as
+their NumPy dtypes); `target_col` is the
 target column. By default, targets are coerced to int64 (long)
 and validated as contiguous integer classes 0..K-1 (classification);
 the loaders yield 1-D class-index targets `(batch,)` (the
