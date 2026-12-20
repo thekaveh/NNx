@@ -180,7 +180,9 @@ Probing a run that was never written is side-effect free.
 `NNCheckpoint.load_with_training_state(run=..., type=Checkpoints.LAST)`
 returns `(None, None)` for it and does not create the run's directory, so a
 preflight check never blocks the first fit. On an existing run, a probe takes
-the checkpoint's lock file, created when missing.
+the checkpoint's lock file, created when missing; in a run directory the
+process cannot write (a read-only mount, an archived run), it reads without
+the lock.
 
 ### 2.4. Loading a finished run
 

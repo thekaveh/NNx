@@ -235,6 +235,8 @@ def _export(args: argparse.Namespace) -> int:
         checkpoint = NNCheckpoint.load(args.run_id, Checkpoints(args.checkpoint), root=args.root)
     except ValueError as error:  # a run id that would leave runs/, or a ResumePointError
         raise ConfigError(str(error)) from error
+    except OSError as error:  # FIX-212: a checkpoint file or directory this process cannot read
+        raise ConfigError(f"cannot read run {args.run_id!r}: {error.strerror or error}") from error
     if checkpoint is None:
         raise ConfigError(f"run {args.run_id!r} has no {args.checkpoint!r} checkpoint")
     if args.format == "safetensors":

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -10,7 +11,7 @@ import tempfile
 import threading
 import uuid
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -161,6 +162,30 @@ def _existing_checkpoint(run: str, type: Checkpoints, root: Optional[str] = None
     ``runs/<id>/checkpoints/`` and reserve the run."""
     target = _read_checkpoint_path(run, type, root=root)
     return None if target is None or not _run_directory_exists(target[1]) else target
+
+
+@contextlib.contextmanager
+def _reader_lock(path: str) -> Iterator[None]:
+    """Hold the checkpoint lock file ``path`` while the block reads. When this
+    process cannot create or open the lock file (a run directory it can read
+    but not write: a read-only mount, an archived run, another user's files),
+    the block runs without the lock (FIX-212): a process that cannot write
+    the directory cannot race a writer through it. Any other error from
+    taking the lock is raised."""
+    lock = FileLock(path)
+    try:
+        lock.acquire()
+    except OSError as error:  # PermissionError is EACCES and EPERM
+        if not isinstance(error, PermissionError) and error.errno != errno.EROFS:
+            raise
+        held = False
+    else:
+        held = True
+    try:
+        yield
+    finally:
+        if held:
+            lock.release()
 
 
 def _generation_sidecar_path(checkpoint_path: str, generation: str) -> str:
@@ -940,9 +965,13 @@ class NNCheckpoint:
         is taken, created when missing): a point whose writer stopped between
         publishing the checkpoint and its live manifest is recognized by its
         staged manifest — every digest matching — and that manifest is
-        returned (the writer's next save makes it live). ``run="best"``
-        checks the run the ``runs/best`` pointer names (``None`` when no
-        run holds it), as :meth:`load` does."""
+        returned (the writer's next save makes it live). In a run directory
+        this process can read but not write (a read-only mount, an archived
+        run), the lock file cannot be created or opened: the check then runs
+        without the lock, and so do :meth:`load_training_state` and
+        :meth:`load_with_training_state`. ``run="best"`` checks the run the
+        ``runs/best`` pointer names (``None`` when no run holds it), as
+        :meth:`load` does."""
         target = _existing_checkpoint(run, type, root=root)
         if target is None:
             return None
@@ -952,7 +981,7 @@ class NNCheckpoint:
         name = os.path.basename(ckpt_path)
         if not os.path.isdir(directory):
             return None
-        with FileLock(ckpt_path + ".lock"):  # one consistent view against a concurrent writer
+        with _reader_lock(ckpt_path + ".lock"):  # one consistent view against a concurrent writer
             manifest = _read_manifest(ckpt_path)
             problem = None if manifest is None else _manifest_problem(directory, name, manifest)
             if manifest is None or problem is not None:
@@ -1004,7 +1033,7 @@ class NNCheckpoint:
         if target is None:
             return None
         checkpoint_path = target[1]
-        with FileLock(checkpoint_path + ".lock"):
+        with _reader_lock(checkpoint_path + ".lock"):
             checkpoint = NNCheckpoint.from_file(checkpoint_path, map_location=map_location)
             return NNCheckpoint._load_training_state_unlocked(checkpoint_path, checkpoint, map_location)
 
@@ -1026,7 +1055,7 @@ class NNCheckpoint:
         if target is None:
             return None, None
         checkpoint_path = target[1]
-        with FileLock(checkpoint_path + ".lock"):
+        with _reader_lock(checkpoint_path + ".lock"):
             checkpoint = NNCheckpoint.from_file(checkpoint_path, map_location=map_location)
             state = NNCheckpoint._load_training_state_unlocked(checkpoint_path, checkpoint, map_location)
             return checkpoint, state
@@ -1057,7 +1086,7 @@ class NNCheckpoint:
         label = f"{run}/{type}"
         changed = f"{label}: the resume point changed while it was being read"
         retry = "— retry once its writer has finished"
-        with FileLock(checkpoint_path + ".lock"):
+        with _reader_lock(checkpoint_path + ".lock"):
             generation = verified.get("generation")
             published = [m for m in (_read_manifest(checkpoint_path), _read_staged_manifest(checkpoint_path)) if m]
             generations = [manifest.get("generation") for manifest in published]
