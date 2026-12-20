@@ -88,7 +88,9 @@ class NNTabularDataset(NNDatasetBase):
     """Wrap a pandas DataFrame as train/val/test DataLoaders.
 
     `feature_cols` columns are stacked into the input tensor (boolean
-    columns as 0 and 1, also next to numeric ones); `target_col` is the
+    columns as 0 and 1, also next to numeric ones; pandas nullable and
+    Arrow-backed numeric columns, such as ``convert_dtypes()`` gives, as
+    their NumPy dtypes); `target_col` is the
     target column. By default, targets are coerced to int64 (long)
     and validated as contiguous integer classes 0..K-1 (classification);
     the loaders yield 1-D class-index targets `(batch,)` (the
@@ -379,8 +381,15 @@ class NNTabularDataset(NNDatasetBase):
         if not scaling:
             # FIX-194: a boolean column beside numeric ones makes the frame's array
             # ``object``, which torch.tensor refuses; as 0/1 integers it stays numeric.
-            booleans = {column: np.uint8 for column, dtype in features.dtypes.items() if dtype.kind == "b"}
-            numeric = features.astype(booleans) if booleans else features
+            # FIX-235: so do pandas nullable (Int64, Float64, boolean) and Arrow-backed
+            # numeric columns, even two of one dtype; each is read as its NumPy dtype.
+            # Missing values were refused above, so the cast meets no pd.NA.
+            numpy_dtypes = {
+                column: np.uint8 if dtype.kind == "b" else dtype.numpy_dtype
+                for column, dtype in features.dtypes.items()
+                if dtype.kind == "b" or (dtype.kind in "iuf" and hasattr(dtype, "numpy_dtype"))
+            }
+            numeric = features.astype(numpy_dtypes) if numpy_dtypes else features
             X = torch.tensor(np.ascontiguousarray(numeric.to_numpy()), dtype=self.feature_dtype)
 
         y = torch.tensor(
