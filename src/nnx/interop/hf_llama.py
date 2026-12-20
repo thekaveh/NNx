@@ -16,7 +16,6 @@ import contextlib
 import json
 import os
 import shutil
-import stat
 import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -211,9 +210,8 @@ def write_hf_llama(
         weights = os.path.join(staging, "model.safetensors")
         with open(weights, "xb"):  # created as a plain write creates a file: the umask in force now applies
             pass
-        plain_mode = stat.S_IMODE(os.stat(weights).st_mode)
-        safetensors_torch.save_file(state, weights, metadata={"format": "pt"})
-        os.chmod(weights, plain_mode)  # safetensors renames its own 0600 temporary file over it
+        # safetensors renames its own 0600 temporary file over it: the weights get their plain mode back
+        _atomic_io.save_safetensors(safetensors_torch.save_file, state, weights, metadata={"format": "pt"})
         Path(staging, "tokenizer.json").write_text(tk.to_str(pretty=True), encoding="utf-8")
         for name, payload in (
             ("tokenizer_config.json", tokenizer_config),
@@ -221,12 +219,9 @@ def write_hf_llama(
             ("config.json", config),
         ):
             Path(staging, name).write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        for name in os.listdir(staging):  # every destination before the first move (FIX-225)
-            _atomic_io.refuse_non_regular(target_dir / name)
-        for name in sorted(os.listdir(staging), key=lambda produced: _MOVE_ORDER.get(produced, 0)):
-            # Flushed, given the permission bits of the file it replaces, then renamed (FIX-183).
-            _atomic_io.commit_partial(os.path.join(staging, name), str(target_dir / name))
-        _atomic_io.fsync_directory(str(target_dir))
+        # Every destination is checked first; each file is then flushed, given the permission bits of the file
+        # it replaces and renamed, config.json last, and the directory is flushed (FIX-183, FIX-225, FIX-226).
+        _atomic_io.publish_staged(staging, str(target_dir), order=_MOVE_ORDER)
         complete = True
     finally:
         shutil.rmtree(staging, ignore_errors=True)

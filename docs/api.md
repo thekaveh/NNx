@@ -289,11 +289,12 @@ writes it leaves an existing file and its external data untouched
 and nothing behind. External data the exporter writes beside the
 file (``dynamo=True`` writes ``<name>.data``, for example
 ``model.onnx.data``) then moves first, under the name the exporter
-gave it, and the file itself last. These moves are not one atomic
-step: an interruption between them can leave the previous file next
-to the new external data, so export again after an interrupted
-move. External data an earlier export wrote under another name is
-not removed.
+gave it, and the file itself last. Each file is flushed to stable
+storage before its rename, and the directory after the last one.
+These moves are not one atomic step: an interruption between them
+can leave the previous file next to the new external data, so export
+again after an interrupted move. External data an earlier export
+wrote under another name is not removed.
 
 A symlink at ``path`` is replaced, never written through; any other
 non-regular file there (a directory, FIFO, socket or device, or a
@@ -475,7 +476,8 @@ A symlink where one of the saved files goes is replaced, never
 written through; any other non-regular file there (a directory,
 FIFO, socket or device, or a symlink to one) is refused with
 ``OSError`` before any file moves in. An existing ``README.md`` is
-kept, whatever it is.
+kept, whatever it is. Each file is flushed to stable storage before
+it moves in, and the directory after the last move.
 
 The save is staged in a hidden ``.nnx-hub-*`` directory inside
 ``save_directory`` (inside the directory a symlink names) and its

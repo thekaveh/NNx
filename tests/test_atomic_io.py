@@ -253,3 +253,88 @@ def test_a_device_or_socket_is_refused_by_its_kind(tmp_path, monkeypatch, file_t
             atomic_io.refuse_non_regular(target)
     assert refused.value.errno == errno.EINVAL and refused.value.filename == target
     assert os.listdir(tmp_path) == []
+
+
+# --- FIX-226: one staged-directory publisher and one safetensors writer ---------------------------
+
+
+def test_publish_staged_flushes_moves_and_keeps_modes(tmp_path, monkeypatch):
+    """Every staged file is flushed, takes the mode of the file it replaces and is renamed into the target,
+    in the given order; the target directory is flushed once, after the last move."""
+    target = tmp_path / "out"
+    staging = target / ".staging"
+    staging.mkdir(parents=True)
+    for name in ("b.bin", "a.bin", "config.json", "README.md", "manifest.json"):
+        (staging / name).write_bytes(name.encode())
+    (target / "a.bin").write_bytes(b"old")
+    (target / "README.md").write_bytes(b"the user's card")
+    if os.name != "nt":
+        os.chmod(target / "a.bin", 0o600)
+        os.chmod(staging / "a.bin", 0o644)
+    events: list[tuple[str, str]] = []
+    real_fsync_file, real_fsync_directory, real_replace = atomic_io.fsync_file, atomic_io.fsync_directory, os.replace
+
+    def fsync_file(path):
+        events.append(("flush", os.path.basename(path)))
+        real_fsync_file(path)
+
+    def fsync_directory(path):
+        events.append(("flush-directory", os.fspath(path)))
+        real_fsync_directory(path)
+
+    def replace(src, dst, *args, **kwargs):
+        events.append(("move", os.path.basename(dst)))
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(atomic_io, "fsync_file", fsync_file)
+    monkeypatch.setattr(atomic_io, "fsync_directory", fsync_directory)
+    monkeypatch.setattr(atomic_io.os, "replace", replace)
+    atomic_io.publish_staged(
+        str(staging), str(target), order={"config.json": 1, "manifest.json": 2}, skip={"README.md"}
+    )
+    monkeypatch.undo()
+
+    moved = ["a.bin", "b.bin", "config.json", "manifest.json"]  # by name, then the ordered ones last
+    assert events == [step for name in moved for step in (("flush", name), ("move", name))] + [
+        ("flush-directory", str(target))
+    ]
+    assert {name: (target / name).read_bytes() for name in moved} == {name: name.encode() for name in moved}
+    assert (target / "README.md").read_bytes() == b"the user's card"  # skipped: it stays in the staging directory
+    assert os.listdir(staging) == ["README.md"]
+    if os.name != "nt":
+        assert stat.S_IMODE((target / "a.bin").stat().st_mode) == 0o600  # the replaced file's mode is kept
+
+
+@_needs_fifo
+def test_publish_staged_moves_nothing_when_one_destination_is_not_a_regular_file(tmp_path):
+    target = tmp_path / "out"
+    staging = target / ".staging"
+    staging.mkdir(parents=True)
+    for name in ("a.bin", "b.bin"):
+        (staging / name).write_bytes(b"new")
+    os.mkfifo(target / "b.bin")
+    with pytest.raises(OSError, match=rf"{_NOT_REGULAR} \(a FIFO\)"):
+        atomic_io.publish_staged(str(staging), str(target))
+    assert sorted(os.listdir(target)) == [".staging", "b.bin"]  # a.bin, first in order, did not move
+    assert sorted(os.listdir(staging)) == ["a.bin", "b.bin"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_save_safetensors_gives_the_file_back_the_mode_it_had(tmp_path):
+    """``safetensors.torch.save_file`` renames its own 0600 temporary file over its target."""
+    path = tmp_path / "model.safetensors"
+    path.write_bytes(b"")
+    os.chmod(path, 0o640)
+    calls: list[tuple] = []
+
+    def save_file(tensors, filename, **kwargs):
+        calls.append((tensors, filename, kwargs))
+        temporary = f"{filename}.tmp"
+        with open(os.open(temporary, os.O_WRONLY | os.O_CREAT, 0o600), "wb") as handle:
+            handle.write(b"weights")
+        os.replace(temporary, filename)
+
+    atomic_io.save_safetensors(save_file, {"w": 1}, str(path))
+    atomic_io.save_safetensors(save_file, {"w": 2}, str(path), metadata={"format": "pt"})
+    assert calls == [({"w": 1}, str(path), {}), ({"w": 2}, str(path), {"metadata": {"format": "pt"}})]
+    assert path.read_bytes() == b"weights" and stat.S_IMODE(path.stat().st_mode) == 0o640

@@ -290,23 +290,18 @@ def _reserve_export_dir(path: str) -> tuple[str, str]:
 
 
 def _commit_export_dir(staging: str, path: str) -> None:
-    """Move what a writer left in ``staging`` beside ``path``: every side file
-    first, under the name the writer gave it, then the file at ``path``
-    itself, last, each flushed and renamed by :func:`_commit_partial`, so a
-    reader never finds the new file before the data it references. The moves
-    are not one atomic step: a failure between two renames leaves the side
-    files that already moved. Removes the emptied ``staging``."""
+    """Move what a writer left in ``staging`` beside ``path``
+    (:func:`nnx._atomic_io.publish_staged`): every side file first, under the
+    name the writer gave it, then the file at ``path`` itself, last, so a
+    reader never finds the new file before the data it references. Each is
+    flushed before its rename, and the directory after the last one. The
+    moves are not one atomic step: a failure between two renames leaves the
+    side files that already moved. Removes the emptied ``staging``."""
     name = os.path.basename(path)
     directory = os.path.dirname(os.path.abspath(path))
-    entries = sorted(os.listdir(staging))
-    if name not in entries:
+    if name not in os.listdir(staging):
         raise FileNotFoundError(errno.ENOENT, "the writer left no file to commit", os.path.join(staging, name))
-    for entry in entries:  # every destination, side files included, before the first move (FIX-225)
-        _atomic_io.refuse_non_regular(os.path.join(directory, entry))
-    for entry in entries:
-        if entry != name:
-            _atomic_io.commit_partial(os.path.join(staging, entry), os.path.join(directory, entry))
-    _atomic_io.commit_partial(os.path.join(staging, name), path)
+    _atomic_io.publish_staged(staging, directory, order={name: 1})
     os.rmdir(staging)
 
 
