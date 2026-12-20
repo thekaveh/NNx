@@ -3839,8 +3839,8 @@ and [`examples/result_boundaries.py`](https://github.com/thekaveh/NNx/blob/main/
 
 ## 28. Opt-in compilation and benchmarks (`nnx.compilation`, `nnx.benchmarking`)
 
-`model.train(params, compile=CompileSpec())` runs the built-in step's forward
-through `torch.compile`, and the fit's validation too. It is opt-in,
+`model.train(params, compile=CompileSpec())` runs the forward of the built-in
+step or an objective through `torch.compile`, and the fit's validation too. It is opt-in,
 deliberately narrow and **guarantees no speedup**:
 
 - **Scope.** Compilation requires built-in non-graph nets, the default train step or an objective (no `train_step_fn`), and FP32 or BF16 (FP16 is refused). An objective must call the net through `ctx.forward(...)`; an objective that calls `model.net` directly trains eager, and the fit warns after its first epoch. It also
