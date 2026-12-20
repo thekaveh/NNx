@@ -341,6 +341,32 @@ def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
     return out
 
 
+def _feed_forward_width(tensors: dict[str, np.ndarray], n_blocks: int, owner: str) -> int:
+    """The one feed-forward width of the blocks in ``tensors``, the output of :func:`map_tensors`.
+
+    Each block's width is the row count of its stored ``blk.<i>.ffn_gate.weight``, not the layer's
+    ``out_features``, which goes stale when a block is resized by assigning narrower weight Parameters.
+    The metadata of a GGUF file (and of a Hugging Face Llama checkpoint) holds one width for every
+    block, so blocks that differ are refused (FIX-196).
+
+    Raises:
+        ValueError: when the blocks' widths differ; the message, prefixed with ``owner``, names each
+            width and its blocks in the order of their first block.
+    """
+    blocks_by_width: dict[int, list[str]] = {}
+    for i in range(n_blocks):
+        blocks_by_width.setdefault(int(tensors[f"blk.{i}.ffn_gate.weight"].shape[0]), []).append(f"blocks.{i}")
+    if len(blocks_by_width) > 1:
+        found = "; ".join(f"{width} in {', '.join(blocks)}" for width, blocks in blocks_by_width.items())
+        raise ValueError(
+            f"{owner}: the blocks' feed-forward widths differ ({found}). GGUF stores one feed_forward_length "
+            "for every block, so the file would contradict its tensors; export a network whose blocks share one "
+            "width. Nothing was written."
+        )
+    (width,) = blocks_by_width
+    return width
+
+
 def _unread_state_keys(net: torch.nn.Module, read: set[str]) -> list[str]:
     """The ``net.state_dict()`` keys that no module in ``read`` accounts for: a
     read module's ``weight`` key, or, when that weight is parametrized, the keys
