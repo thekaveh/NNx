@@ -4,6 +4,9 @@ precisions ``train(compile=...)`` accepts and the abstention policy kinds."""
 
 from __future__ import annotations
 
+import re
+import tomllib
+
 import pytest
 
 from tests._repo_files import repo_file
@@ -60,6 +63,21 @@ def test_a_new_objective_factory_is_reported(monkeypatch):
     (found,) = code_facts.problems()
     assert found.startswith("docs/capabilities.md '- **Objectives.**' names")
     assert "new_objective" in found
+
+
+def test_every_extra_has_a_ledger_row():
+    """FIX-239: docs/external-contracts.md records the packages of every optional extra. ``mlflow`` and
+    ``flow-ot`` shipped without a row; this names any extra the ledger leaves out."""
+    extras = tomllib.loads(repo_file("pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]
+    ledger = repo_file("docs", "external-contracts.md").read_text(encoding="utf-8").replace("_", "-").lower()
+    missing = []
+    for extra, requirements in extras.items():
+        if extra in ("domains", "docs"):  # the aggregate of three extras that have rows; the docs build's tooling
+            continue
+        names = [re.split(r"[^A-Za-z0-9._-]", requirement, maxsplit=1)[0] for requirement in requirements]
+        if not any(f"`{name.replace('_', '-').lower()}" in ledger for name in names):
+            missing.append(extra)
+    assert missing == []
 
 
 def test_the_docs_build_refuses_a_stale_page_before_rendering(monkeypatch):
