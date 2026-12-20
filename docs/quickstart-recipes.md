@@ -800,7 +800,9 @@ nnx export RUN_ID --format safetensors --out model.safetensors --checkpoint last
 
 `nnx export --format onnx` traces an all-zero example of `--example-shape`:
 int64 token ids for a `transformer` run, float32 features for every other
-net.
+net. A shape too large to build is refused. So is a graph run, whose network
+takes node features and an edge index: export it from Python with
+`NNModel.to_onnx(path, (x, edge_index), dynamic_batch=False)`.
 
 Values are written the way `state()` writes them: a sequence is a quoted
 Python literal (`hidden_dims: '[16]'`, `--set net.hidden_dims=[32,16]`), and
@@ -817,10 +819,12 @@ The command exits 0 on success and 1 when `validate` finds problems. Input
 it cannot use exits 2 with one `nnx <command>: <reason>` line on stderr: a
 file that is not UTF-8 or not YAML, an `--set` value that is not YAML, a
 factory that cannot be imported, a run id that is missing or leaves `runs/`,
-a corrupted checkpoint, component state the resume cannot restore, an
-`--example-shape` the network cannot take, a missing `safetensors` package
-and an output path that cannot be written. An error raised inside a data
-factory or during training keeps its traceback.
+a corrupted checkpoint (with or without a manifest; `resume` refuses it
+before it calls a data factory), component state the resume cannot restore,
+an `--example-shape` that cannot be built or that the network cannot take,
+an ONNX export of a graph run, a missing `safetensors` package and an output
+path that cannot be written. An error raised inside a data factory or during
+training keeps its traceback.
 
 ## 3. Beyond supervised classification
 
