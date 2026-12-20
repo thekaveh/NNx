@@ -10,7 +10,6 @@ import math
 import os
 import re
 import shutil
-import stat
 import tempfile
 import uuid
 from collections import OrderedDict
@@ -130,6 +129,7 @@ from .params.nn_checkpoint import (
     NNCheckpoint,
     NNCheckpointTransform,
     ResumePointError,
+    _refuse_non_dense_state,
     _refuse_non_tensor_state,
     _snapshot_state_dict,
     _tensor_state_dict,
@@ -144,7 +144,6 @@ from .params.nn_run import (
     NNRun,
     _best_err,
     _commit_export_dir,
-    _destination_mode,
     _discard_export_dir,
     _may_name_best_pointer,
     _print_run_saved,
@@ -2356,6 +2355,9 @@ def _single_input_batch(model: Any, batch: Any, *, who: str) -> tuple[torch.Tens
 
 
 _GRAPH_NETS = frozenset({Nets.GRAPH_ATT, Nets.GRAPH_CONV, Nets.GRAPH_SAGE})
+# The effective precisions a train(compile=...) fit accepts (FEAT-152). scripts/docs/check_code_facts.py reads
+# this, so the pages and docstrings that state compile='s scope cannot drift from it (FIX-236).
+_COMPILE_PRECISIONS = ("fp32", "bf16")
 
 
 def _compile_session(
@@ -2378,7 +2380,7 @@ def _compile_session(
     net = model.params.net
     if not isinstance(net, Nets) or net in _GRAPH_NETS:
         raise ValueError(f"compile= covers the built-in non-graph nets only, got {net!r}")
-    if precision.effective not in ("fp32", "bf16"):
+    if precision.effective not in _COMPILE_PRECISIONS:
         raise ValueError(
             f"compile= covers fp32 and bf16 forwards only; this run trains in {precision.effective}: train in "
             "bf16 or fp32, or without compile="
@@ -4534,11 +4536,17 @@ class NNModel(_HubMixinBase):
         and nothing behind. External data the exporter writes beside the
         file (``dynamo=True`` writes ``<name>.data``, for example
         ``model.onnx.data``) then moves first, under the name the exporter
-        gave it, and the file itself last. These moves are not one atomic
-        step: an interruption between them can leave the previous file next
-        to the new external data, so export again after an interrupted
-        move. External data an earlier export wrote under another name is
-        not removed.
+        gave it, and the file itself last. Each file is flushed to stable
+        storage before its rename, and the directory after the last one.
+        These moves are not one atomic step: an interruption between them
+        can leave the previous file next to the new external data, so export
+        again after an interrupted move. External data an earlier export
+        wrote under another name is not removed.
+
+        A symlink at ``path`` is replaced, never written through; any other
+        non-regular file there (a directory, FIFO, socket or device, or a
+        symlink to one) is refused with ``OSError`` before anything is
+        written.
 
         Raises:
             ImportError: no ``onnx`` package, or the `torch.export`-based
@@ -4702,7 +4710,10 @@ class NNModel(_HubMixinBase):
         Returns the path written. The network is put in eval mode for the
         capture and every module's mode is restored afterwards. The package
         is written beside ``path`` and renamed onto it only once complete,
-        so a failed compile leaves an existing file untouched.
+        so a failed compile leaves an existing file untouched. A symlink at
+        ``path`` is replaced, never written through; any other non-regular
+        file there (a directory, FIFO, socket or device, or a symlink to
+        one) is refused with ``OSError`` before anything is written.
 
         Compiling needs a C++ compiler (AOTInductor builds a shared library)
         and takes tens of seconds even for a small network. The package
@@ -5035,55 +5046,77 @@ class NNModel(_HubMixinBase):
         predictor, a ``logit_scale``) are saved; ``from_pretrained`` leaves
         them out through ``exclude_submodules``.
 
-        The save is staged in a hidden ``.nnx-hub-*`` directory beside
-        ``save_directory`` and its files move in only once it has succeeded:
-        the weights (with ``tokenizer.json`` and a new ``README.md``) first,
-        then ``config.json``, then ``nnx_hub_manifest.json``; a
-        ``tokenizer.json`` an earlier NNx save wrote and this save does not
-        produce is removed last, and only if it is unchanged. A refused save,
+        A symlink where one of the saved files goes is replaced, never
+        written through; any other non-regular file there (a directory,
+        FIFO, socket or device, or a symlink to one) is refused with
+        ``OSError`` before any file moves in. An existing ``README.md`` is
+        kept, whatever it is. Each file is flushed to stable storage before
+        it moves in, and the directory after the last move.
+
+        The save is staged in a hidden ``.nnx-hub-*`` directory inside
+        ``save_directory`` (inside the directory a symlink names) and its
+        files move in only once it has succeeded: the weights (with
+        ``tokenizer.json`` and a new ``README.md``) first, then
+        ``config.json``, then ``nnx_hub_manifest.json``; a ``tokenizer.json``
+        an earlier NNx save wrote and this save does not produce is removed
+        last, and only if it is unchanged. Staging inside the directory keeps
+        every move on one filesystem, so ``save_directory`` can be a mount
+        point, and only that directory needs to be writable. A refused save,
         or one that fails before files move, leaves the previous artifact
-        intact. One interrupted while moving leaves files of both saves
-        beside the previous manifest, which ``from_pretrained`` refuses to
-        load; save again to repair the directory. The moves are not one
-        atomic step."""
+        intact, and no directory when this call created ``save_directory``.
+        One interrupted while moving leaves files of both saves beside the
+        previous manifest, which ``from_pretrained`` refuses to load; save
+        again to repair the directory. The moves are not one atomic step. A
+        save killed part-way can leave the hidden ``.nnx-hub-*`` directory
+        inside ``save_directory``; remove it before uploading the directory."""
         self._refuse_unloadable_hub_artifact("save_pretrained refused before writing anything")
         target = Path(save_directory)
-        target.parent.mkdir(parents=True, exist_ok=True)
         if kwargs.get("push_to_hub") and kwargs.get("repo_id") is None:
             # huggingface_hub names the repository after the directory it saves into: the staging one is not that.
             kwargs["repo_id"] = target.name
-        # The whole save is staged beside the target and moved in only once it has succeeded: huggingface_hub
+        created = not target.exists()
+        target.mkdir(parents=True, exist_ok=True)
+        # Every file below is staged in, and moved into, the directory the path resolves to: a symlink to a
+        # directory on another filesystem is followed first (FIX-213).
+        final = target.resolve()
+        # The whole save is staged inside the target and moved in only once it has succeeded: huggingface_hub
         # unlinks config.json before it writes the files, so a save refused or failed in place would leave the
-        # previous artifact without its config.
-        staging = tempfile.mkdtemp(prefix=".nnx-hub-", dir=str(target.parent))
+        # previous artifact without its config. Staged inside, not beside: every move stays on one filesystem (the
+        # target can be a mount point) and only the target needs to be writable (FIX-213).
+        staging = tempfile.mkdtemp(prefix=".nnx-hub-", dir=str(final))
+        complete = False
         try:
             result = super().save_pretrained(staging, *args, **kwargs)
-            target.mkdir(parents=True, exist_ok=True)
             produced = os.listdir(staging)
+            for name in produced:  # every destination before the first move, and before the manifest is read (FIX-225)
+                if name != "README.md":  # an existing model card is kept, whatever it is
+                    _atomic_io.refuse_non_regular(final / name)
             # A tokenizer.json an earlier NNx save wrote goes when this save writes none, but only once the new manifest
             # is in place (removed earlier, a failed move would leave the previous artifact without a file its manifest
             # lists), and only while the file still has the digest that manifest lists: otherwise it is the user's.
-            previous = _previous_hub_files(target)
+            previous = _previous_hub_files(final)
             stale_tokenizer = (
                 previous.get(_HUB_TOKENIZER_FILENAME)
                 if previous is not None and _HUB_TOKENIZER_FILENAME not in produced
                 else None
             )
             # config.json, then the manifest, move last: an interrupted move leaves the previous manifest beside files
-            # it no longer matches, which a load refuses rather than reading a mix of two saves.
-            for name in sorted(produced, key=lambda produced_name: _HUB_MOVE_ORDER.get(produced_name, 0)):
-                if name == "README.md" and (target / name).exists():
-                    continue  # huggingface_hub does not overwrite an existing model card
-                staged_file = os.path.join(staging, name)
-                existing = _destination_mode(str(target / name))
-                if existing is not None:  # the save replaces this file: it keeps the bits the user gave it
-                    os.chmod(staged_file, existing)
-                os.replace(staged_file, target / name)
+            # it no longer matches, which a load refuses rather than reading a mix of two saves. Each file is flushed
+            # and keeps the bits of the file it replaces; the directory is flushed after the last move (FIX-226).
+            # huggingface_hub does not overwrite an existing model card.
+            kept = {"README.md"} if (final / "README.md").exists() else set()
+            _atomic_io.publish_staged(staging, str(final), order=_HUB_MOVE_ORDER, skip=kept)
             if stale_tokenizer is not None:
-                _remove_if_unchanged(target / _HUB_TOKENIZER_FILENAME, stale_tokenizer)
+                _remove_if_unchanged(final / _HUB_TOKENIZER_FILENAME, stale_tokenizer)
+            complete = True
             return result
         finally:
             shutil.rmtree(staging, ignore_errors=True)
+            if created and not complete:
+                # A failed first save leaves no directory behind. rmdir removes only an empty one, so files that
+                # had already moved in stay.
+                with contextlib.suppress(OSError):
+                    final.rmdir()
 
     def push_to_hub(self, repo_id: str, *args: Any, **kwargs: Any) -> Any:
         """Hub upload (``huggingface_hub.PyTorchModelHubMixin.push_to_hub``):
@@ -5101,6 +5134,9 @@ class NNModel(_HubMixinBase):
         ``ValueError``s)."""
         self._require_portable(operation)
         state = self.net.state_dict()  # one snapshot for every check below
+        # First: the checks below read every tensor's shape, which a nested tensor does not have, and a meta
+        # tensor passes them all and fails only once the repository or the staging directory exists (FIX-223).
+        _refuse_non_dense_state(state, operation="Hugging Face Hub export")
         # A quantized tensor subclass (torchao int8 weights) has no plain
         # storage for safetensors: refuse before the directory exists.
         quantized = sorted(
@@ -5211,11 +5247,9 @@ class NNModel(_HubMixinBase):
         # interrupted export never leaves a truncated weights file under the final name.
         weights_path = save_dir / _HUB_MODEL_FILENAME
         with _atomic_io.partial_file(weights_path) as partial:
-            plain_mode = stat.S_IMODE(os.stat(partial).st_mode)  # reserve_partial's: what a plain write gives
-            save_file(tensors, partial)
-            # safetensors renames its own 0600 temporary file over the partial: give the weights the
-            # mode config.json and the manifest get (FIX-182)
-            os.chmod(partial, plain_mode)
+            # safetensors renames its own 0600 temporary file over the partial: the weights get the partial's mode
+            # back, the one config.json and the manifest get (FIX-182)
+            _atomic_io.save_safetensors(save_file, tensors, partial)
 
         config: dict[str, Any] = {
             "params": self.params.state(),
@@ -5534,13 +5568,13 @@ class NNModel(_HubMixinBase):
                 keeps the eager in-memory list and CSV. Never part of the
                 run id.
             compile: Optional :class:`~nnx.compilation.CompileSpec`:
-                run the built-in step's FP32 forward (and the
-                fit's validation) through ``torch.compile``. The wrapper is
-                built per call beside ``model.net``, never assigned to it, so
-                checkpoints, export and optimizers see the eager module.
-                Refused, before any run is reserved, with a custom
-                ``train_step_fn`` or ``objective``, a graph or custom net, a
-                reduced precision or a topology-changing callback (QAT).
+                run the FP32 or BF16 forward of the built-in step or an
+                objective (and the fit's validation) through
+                ``torch.compile``. The wrapper is built per call beside
+                ``model.net``, never assigned to it, so checkpoints, export
+                and optimizers see the eager module. Refused, before any run
+                is reserved, with a custom ``train_step_fn``, a graph or
+                custom net, FP16, or a topology-changing callback (QAT).
                 ``NNRun.compile`` records the request and what took effect.
                 ``None`` (the default) trains eagerly. Never part of the run
                 id.
@@ -5572,8 +5606,8 @@ class NNModel(_HubMixinBase):
                 ``'val'`` or is built on another split, a val split beyond the
                 evaluator's ``max_candidates``, or a link predictor with a
                 ``val_loader`` but without ``eval_step_fn=task.eval_step()``.
-            FileExistsError: If the content-addressed run already exists and
-                ``overwrite_existing`` is false.
+            RunExistsError: If the content-addressed run already exists and
+                ``overwrite_existing`` is false (a ``FileExistsError``).
             FloatingPointError: If the default step encounters non-finite loss.
 
         The run lease prevents another process using ``overwrite_existing``

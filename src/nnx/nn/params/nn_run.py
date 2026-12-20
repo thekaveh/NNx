@@ -5,6 +5,7 @@ import hashlib
 import html
 import io
 import json
+import ntpath
 import os
 import shutil
 import tempfile
@@ -186,23 +187,22 @@ def _validate_recorded_run_id(run_id: str) -> str:
     ``runs/``: a run bundle's ``source.run_id``. A bundle is meant to be
     portable, and Linux and macOS still read runs NNx 0.5.0 saved under an
     id Windows would read as another name (``runs/legacy.``), so a bundle
-    exported from one validates on Windows too. The Windows rule applies
-    when a read opens ``runs/<id>`` (:func:`_validate_run_id`).
+    exported from one validates on Windows too. The Windows rules (a drive
+    prefix such as ``C:x``, a trailing space or dot) apply when a read opens
+    ``runs/<id>`` (:func:`_validate_run_id`).
 
     Raises `ValueError` on any traversal-shaped input.
     """
     if not isinstance(run_id, str) or not run_id:
         raise ValueError(f"run id must be a non-empty string; got {run_id!r}")
-    # `os.path.basename` strips trailing separators and the prefix path; if
-    # the result differs from the input, the input contained a separator.
-    # The explicit ``..`` and null-byte checks catch the residual cases that
-    # basename happens to leave alone (e.g., `..` itself is its own basename).
+    # Plain string rules only, the same on every platform (FIX-229): ``os.path``
+    # is ``ntpath`` on Windows, whose ``basename("a:b")`` is ``"b"``, so a check
+    # through it refused there an id that Linux and macOS accept. Both
+    # separators, NUL, ``.`` and ``..`` are refused everywhere.
     if "/" in run_id or "\\" in run_id or "\x00" in run_id or run_id in (".", ".."):
         raise ValueError(f"run id must not contain path separators or `..`; got {run_id!r}")
     if any(character in run_id for character in "*?["):
         raise ValueError(f"run id must not contain glob metacharacters; got {run_id!r}")
-    if os.path.basename(run_id) != run_id:
-        raise ValueError(f"run id must be a single path component; got {run_id!r}")
     return run_id
 
 
@@ -220,8 +220,9 @@ def _validate_run_id(run_id: str) -> str:
 
     Accepts: any non-empty string that is its own basename (no path
     separators, no `..`, no embedded null). On Windows it also refuses an id
+    with a drive prefix (``C:x``, which names ``x`` on drive ``C``), and one
     that ends in a space or a dot, or is empty or `..` once stripped;
-    :func:`_validate_new_run_id` refuses those on every platform, and
+    :func:`_validate_new_run_id` refuses the latter on every platform, and
     :func:`_validate_recorded_run_id` (the platform-independent rules) on
     none.
 
@@ -231,6 +232,10 @@ def _validate_run_id(run_id: str) -> str:
     # A read refuses a Windows alias only on Windows, where it names another directory. Linux and macOS hold such
     # directories (NNx 0.5.0 saved them), which keep loading; a new run id is refused everywhere (_validate_new_run_id).
     if _ON_WINDOWS:
+        # FIX-229: ``runs/C:x`` is ``x`` on drive C there. ``ntpath.basename`` drops a drive prefix, so it differs
+        # from the id exactly then; Linux and macOS open ``runs/C:x`` as a directory of that name.
+        if ntpath.basename(run_id) != run_id:
+            raise ValueError(f"run id must be a single path component; got {run_id!r}")
         _refuse_windows_alias(run_id)
     return run_id
 
@@ -280,7 +285,9 @@ def _reserve_export_dir(path: str) -> tuple[str, str]:
     writer fills inside it, ``<staging>/<name>``: a writer that names side
     files after its target (an ONNX exporter's ``<name>.data``) then names
     them after the final file. :func:`_commit_export_dir` moves the result
-    into place; :func:`_discard_export_dir` removes it."""
+    into place; :func:`_discard_export_dir` removes it. A ``path`` that is
+    not a regular file is refused before the directory is created (FIX-225)."""
+    _atomic_io.refuse_non_regular(path)
     directory = os.path.dirname(os.path.abspath(path))
     name = os.path.basename(path)
     staging = tempfile.mkdtemp(prefix=f".{name}.", suffix=".partial", dir=directory)
@@ -288,21 +295,18 @@ def _reserve_export_dir(path: str) -> tuple[str, str]:
 
 
 def _commit_export_dir(staging: str, path: str) -> None:
-    """Move what a writer left in ``staging`` beside ``path``: every side file
-    first, under the name the writer gave it, then the file at ``path``
-    itself, last, each flushed and renamed by :func:`_commit_partial`, so a
-    reader never finds the new file before the data it references. The moves
-    are not one atomic step: a failure between two renames leaves the side
-    files that already moved. Removes the emptied ``staging``."""
+    """Move what a writer left in ``staging`` beside ``path``
+    (:func:`nnx._atomic_io.publish_staged`): every side file first, under the
+    name the writer gave it, then the file at ``path`` itself, last, so a
+    reader never finds the new file before the data it references. Each is
+    flushed before its rename, and the directory after the last one. The
+    moves are not one atomic step: a failure between two renames leaves the
+    side files that already moved. Removes the emptied ``staging``."""
     name = os.path.basename(path)
     directory = os.path.dirname(os.path.abspath(path))
-    entries = sorted(os.listdir(staging))
-    if name not in entries:
+    if name not in os.listdir(staging):
         raise FileNotFoundError(errno.ENOENT, "the writer left no file to commit", os.path.join(staging, name))
-    for entry in entries:
-        if entry != name:
-            _atomic_io.commit_partial(os.path.join(staging, entry), os.path.join(directory, entry))
-    _atomic_io.commit_partial(os.path.join(staging, name), path)
+    _atomic_io.publish_staged(staging, directory, order={name: 1})
     os.rmdir(staging)
 
 
@@ -456,6 +460,14 @@ def _idps_csv_text(idps: list[NNIterationDataPoint]) -> str:
 
 class _MalformedRunYaml(ValueError):
     """A ``run.yaml`` that does not hold a mapping (:func:`_read_run_yaml`)."""
+
+
+class RunExistsError(FileExistsError):
+    """The run directory ``runs/<id>`` already exists and
+    ``overwrite_existing`` is false (:meth:`NNRun.ensure_writable`, and so
+    ``NNModel.train`` and ``Trainer.train``). It is a ``FileExistsError``, so
+    code catching that still catches it; the type tells a run collision from
+    any other file that exists (FIX-231)."""
 
 
 def _read_run_yaml(run_path: str) -> dict[str, Any]:
@@ -1153,7 +1165,7 @@ class NNRun:
         os.makedirs(runs_root, exist_ok=True)
         with FileLock(os.path.join(runs_root, ".admission.lock")):
             if os.path.exists(run_path) and not overwrite:
-                raise FileExistsError(
+                raise RunExistsError(
                     f"run {self.id} already exists; set overwrite_existing=True or "
                     "provide a distinct data_id to preserve the existing history"
                 )

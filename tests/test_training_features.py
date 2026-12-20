@@ -1571,6 +1571,105 @@ def test_tabular_boolean_features_next_to_numeric_ones_build(numeric, dtype):
     assert torch.equal(X[X[:, 0].argsort()], expected[expected[:, 0].argsort()])
 
 
+# --- FIX-235: pandas nullable feature columns ----------------------------------
+
+
+def _nullable_base() -> pd.DataFrame:
+    """NumPy-dtype columns. ``convert_dtypes()`` turns x and x2 into Float64, n and n2 into Int64, and flag and
+    flag2 into boolean."""
+    return pd.DataFrame(
+        {
+            "x": [1.5, -2.0, 3.0],
+            "x2": [0.25, 0.5, -4.0],
+            "n": [1, 0, 2],
+            "n2": [7, 8, 9],
+            "flag": [True, False, True],
+            "flag2": [False, False, True],
+            "y": [0, 1, 0],
+        }
+    )
+
+
+def _feature_rows(ds: NNTabularDataset) -> tuple[torch.dtype, list[tuple]]:
+    """The feature tensor's dtype and its rows in sorted order (the train loader shuffles)."""
+    X = torch.cat([batch[0] for batch in ds.train_loader])
+    return X.dtype, sorted(map(tuple, X.tolist()))
+
+
+def test_tabular_nullable_feature_columns_build():
+    """FIX-235: Float64, Int64 and boolean columns side by side made the frame's array ``object``, which
+    torch.tensor refused. Each column is read as its NumPy dtype (a boolean as 0 and 1)."""
+    df = _nullable_base()[["x", "n", "flag", "y"]].convert_dtypes()
+    assert [str(dtype) for dtype in df.dtypes] == ["Float64", "Int64", "boolean", "Int64"]
+    dtype, rows = _feature_rows(_tabular(df, feature_cols=["x", "n", "flag"]))
+    assert dtype == torch.float32
+    assert rows == [(-2.0, 0.0, 0.0), (1.5, 1.0, 1.0), (3.0, 2.0, 1.0)]
+
+
+@pytest.mark.parametrize(
+    ("columns", "dtype"),
+    [
+        (["n", "n2"], torch.float32),  # two columns of one nullable dtype are an object array too
+        (["x", "x2"], torch.float32),
+        (["x", "n"], torch.float32),
+        (["n", "flag"], torch.float32),
+        (["x", "flag"], torch.float32),
+        (["x", "n", "flag"], torch.float32),
+        (["n", "n"], torch.float32),  # one column selected twice
+        (["x", "n", "flag"], torch.float64),
+        (["n", "n2"], torch.int64),
+        (["n", "flag"], torch.int64),
+    ],
+    ids=lambda value: "+".join(value) if isinstance(value, list) else str(value),
+)
+def test_tabular_several_nullable_columns_give_the_tensor_of_the_numpy_frame(columns, dtype):
+    """Two or more nullable feature columns, of one dtype or mixed, build the tensor the frame gives with NumPy
+    dtypes."""
+    base = _nullable_base()
+    built = _tabular(base.convert_dtypes(), feature_cols=columns, feature_dtype=dtype)
+    assert _feature_rows(built) == _feature_rows(_tabular(base, feature_cols=columns, feature_dtype=dtype))
+
+
+@pytest.mark.parametrize("columns", [["n"], ["x"], ["flag"], ["flag", "flag2"]], ids="+".join)
+def test_tabular_one_nullable_column_or_only_booleans_keep_their_tensor(columns):
+    """These built before FIX-235 on pandas 3.1 (one nullable column converts by itself, and FIX-194 covers
+    booleans): they keep the NumPy frame's tensor."""
+    base = _nullable_base()
+    built = _tabular(base.convert_dtypes(), feature_cols=columns)
+    assert _feature_rows(built) == _feature_rows(_tabular(base, feature_cols=columns))
+
+
+def test_tabular_narrow_nullable_columns_and_a_numpy_neighbour_build():
+    """Float32, Int8 and UInt16 are read as float32, int8 and uint16, and a nullable column builds beside a
+    NumPy one."""
+    base = _nullable_base()
+    df = base.astype({"x": "Float32", "n": "Int8", "n2": "UInt16"})  # x2 stays NumPy float64
+    expected = base.astype({"x": np.float32, "n": np.int8, "n2": np.uint16})
+    columns = ["x", "n", "n2", "x2"]
+    assert _feature_rows(_tabular(df, feature_cols=columns)) == _feature_rows(_tabular(expected, feature_cols=columns))
+
+
+def test_tabular_arrow_backed_columns_build():
+    pytest.importorskip("pyarrow")
+    base = _nullable_base()
+    df = base.convert_dtypes(dtype_backend="pyarrow")
+    assert [str(df[name].dtype) for name in ("x", "n", "flag")] == [
+        "double[pyarrow]",
+        "int64[pyarrow]",
+        "bool[pyarrow]",
+    ]
+    columns = ["x", "n", "flag"]
+    assert _feature_rows(_tabular(df, feature_cols=columns)) == _feature_rows(_tabular(base, feature_cols=columns))
+
+
+def test_tabular_a_missing_value_in_a_nullable_column_is_still_refused_by_name():
+    """``pd.NA`` is refused by the NaN check, before the columns are cast to NumPy dtypes."""
+    df = _nullable_base().convert_dtypes()
+    df.loc[1, "n"] = pd.NA
+    with pytest.raises(ValueError, match=r"NaN values in columns \['n'\]"):
+        _tabular(df, feature_cols=["x", "n", "flag"])
+
+
 def test_tabular_rejection_leaves_frame_and_rng_untouched(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     df = pd.DataFrame({"x": [1.0, float("inf"), 3.0], "y": [0, 1, 0]})

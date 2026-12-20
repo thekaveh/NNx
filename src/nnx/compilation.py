@@ -1,7 +1,7 @@
-"""Opt-in ``torch.compile`` for the built-in FP32 training forward.
+"""Opt-in ``torch.compile`` for the built-in step's or an objective's FP32/BF16 training forward.
 
 ``model.train(params, compile=CompileSpec())`` compiles the forward pass the
-built-in step runs (and validation inside the fit), and nothing else:
+built-in step or an objective runs (and validation inside the fit), and nothing else:
 
 - **The canonical module stays canonical.** The compiled wrapper is a
   per-run object beside ``model.net``, never assigned to it: optimizers,

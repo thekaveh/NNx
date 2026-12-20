@@ -33,16 +33,15 @@ import os
 import warnings
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, cast
+from typing import TYPE_CHECKING, Any, Optional
 
 import numpy as np
 import torch
-from torch import nn
 
 from ... import _atomic_io
 from ..._optional import require
 from ..._warnings import _warn_at_user_frame
-from .tensor_name_map import map_tensors
+from .tensor_name_map import _feed_forward_width, map_tensors
 
 if TYPE_CHECKING:
     # Type-only imports so callers see meaningful annotations without
@@ -197,12 +196,14 @@ def write_gguf(
         ImportError: when ``gguf`` is not installed, or when a
             quantization is requested that requires ``llama-quantize``.
         ValueError: when an unknown quantization label is passed.
-        TypeError: when the network was built with an NNTransformerParams option GGUF cannot express
+        ValueError: when the network was built with an NNTransformerParams option GGUF cannot express
             (``causal=False``, ``qk_norm=True``, ``attn_gate="elementwise"`` or ``"headwise"``,
-            ``norm="dyt"``).
+            ``norm="dyt"``). The error is also a ``TypeError``, so ``except TypeError`` still catches it.
         TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`, from
             ``keep_mask=True`` or :func:`nnx.prune.keep_masks`). Call :func:`nnx.prune.bake_masks`
             on the ``NNModel`` first.
+        TypeError: when the number of blocks differs from ``NNTransformerParams.n_layers`` (a block
+            removed or added by hand): GGUF's ``block_count`` is written from the params.
         TypeError: when the network carries a PEFT adapter (LoRA / DoRA /
             IA3 / prefix tuning), or a projection (``w_qkv`` / ``w_o`` /
             ``w1``–``w3`` / ``lm_head``) is not a plain ``nn.Linear`` (a
@@ -237,6 +238,10 @@ def write_gguf(
             for a tokenizer that cannot be read (its own error propagates).
             A write that fails part-way leaves an existing file at
             ``out_path`` untouched (the file is renamed onto it only once complete).
+        OSError: when the resolved ``out_path`` is not a regular file (a
+            directory, FIFO, socket or device); nothing is written.
+            ``out_path`` is resolved first, so a symlink there is followed:
+            the file it names is replaced and the link is kept.
     """
     # The label first: a misspelled or sub-F16 quantization gets its own
     # message (ValueError / the llama-quantize guidance) even without gguf.
@@ -262,22 +267,11 @@ def write_gguf(
     # spectral_norm hook, or a tied lm_head that no longer reads the
     # embedding's weight) and the tokenizer before anything touches the disk.
     tensors = map_tensors(transformer_nn)
-    # The SwiGLU hidden width, read from the network whose tensors are
-    # written (``SwiGLU`` builds it as ``int(2 * ffn_mult * d_model / 3)``),
-    # so a reader rebuilding shapes from the metadata gets the stored ones.
-    # The metadata holds one width, so blocks that differ are refused (FIX-196).
-    blocks_by_width: dict[int, list[str]] = {}
-    for i in range(len(transformer_nn.blocks)):
-        width = cast(nn.Linear, transformer_nn.get_submodule(f"blocks.{i}.ffn.w1")).out_features
-        blocks_by_width.setdefault(width, []).append(f"blocks.{i}")
-    if len(blocks_by_width) > 1:
-        found = "; ".join(f"{width} in {', '.join(blocks)}" for width, blocks in blocks_by_width.items())
-        raise ValueError(
-            f"write_gguf: the blocks' feed-forward widths differ ({found}). GGUF stores one feed_forward_length "
-            "for every block, so the file would contradict its tensors; export a network whose blocks share one "
-            "width. Nothing was written."
-        )
-    (feed_forward_length,) = blocks_by_width
+    # The SwiGLU hidden width, read from the tensors that are written
+    # (``SwiGLU`` builds it as ``int(2 * ffn_mult * d_model / 3)``), so a
+    # reader rebuilding shapes from the metadata gets the stored ones. The
+    # metadata holds one width, so blocks that differ are refused (FIX-196).
+    feed_forward_length = _feed_forward_width(tensors, len(transformer_nn.blocks), "write_gguf")
     vocab = _tokenizer_vocab(tokenizer)
     if architecture == "llama":
         vocab = _padded_vocab(vocab, params.vocab_size)

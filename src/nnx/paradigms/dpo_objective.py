@@ -44,6 +44,7 @@ from typing import Any, Literal, Optional
 import torch
 import torch.nn.functional as F
 
+from .._causal import require_causal_net
 from .._step_helpers import pinned_eval
 from .._validation import require_count, require_finite_real, shown
 from ..nn.nn_model import NNModel
@@ -237,9 +238,13 @@ class DPOObjective(Objective):
         self, model: NNModel, *, optimizers: Mapping[str, torch.optim.Optimizer], callbacks: Sequence[Any]
     ) -> None:
         """Refuse, before any run is reserved or anything is frozen, a
-        reference that is the policy's net, lies inside it or shares a
-        parameter with it; then freeze the reference."""
+        policy or a reference whose net is bidirectional
+        (``NNTransformerParams(causal=False)``) and a reference that is the
+        policy's net, lies inside it or shares a parameter with it; then
+        freeze the reference."""
+        require_causal_net(model, owner="dpo_objective", role="the policy")
         if self.ref_model is not None:
+            require_causal_net(self.ref_model, owner="dpo_objective", role="the reference model")
             freeze_reference(self.ref_model, policy=model)
 
     def __call__(self, ctx: ObjectiveContext) -> ObjectiveResult:

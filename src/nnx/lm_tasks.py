@@ -53,6 +53,7 @@ from typing import Any, Optional
 
 import torch
 
+from ._causal import sees_future_tokens
 from ._dtypes import full_precision
 from ._validation import require_integer
 from .components import ComponentSpec
@@ -95,10 +96,10 @@ _BIDIRECTIONAL_REFUSAL = (
 def _refuse_bidirectional(model: Any) -> None:
     """Refuse a model whose net sees the token it predicts (FEAT-168 (#1216)): the
     built-in net's ``net_params``, or the net's own ``params`` for a
-    registered (``ModelSpec``) or ``module=`` net, say ``causal=False`` (FIX-200)."""
-    net_params = getattr(model, "net_params", None)
-    own_params = getattr(getattr(model, "net", None), "params", None)
-    if getattr(net_params, "causal", True) is False or getattr(own_params, "causal", True) is False:
+    registered (``ModelSpec``) or ``module=`` net, say ``causal=False`` (FIX-200),
+    also when the net is wrapped in a ``PromptTuner`` (FIX-218; the check is
+    :func:`nnx._causal.sees_future_tokens`)."""
+    if sees_future_tokens(model):
         raise LMTaskError(_BIDIRECTIONAL_REFUSAL)
 
 

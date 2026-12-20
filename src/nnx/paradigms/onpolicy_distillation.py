@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Optional, cast
 import torch
 import torch.nn.functional as F
 
+from .._causal import require_causal_net
 from .._step_helpers import freeze_apart, pinned_eval
 from .._validation import require_count, require_finite_real, shown
 from ..components import ComponentSpec
@@ -107,14 +108,16 @@ class OnPolicyDistillObjective(Objective):
     def check_run(
         self, model: NNModel, *, optimizers: Mapping[str, torch.optim.Optimizer], callbacks: Sequence[Any]
     ) -> None:
-        """Refuse a model that cannot sample, and a teacher that is the
-        student's net, lies inside it or shares a parameter with it; then
-        freeze the teacher."""
+        """Refuse a model that cannot sample, a teacher whose net is
+        bidirectional (``NNTransformerParams(causal=False)``), and a teacher
+        that is the student's net, lies inside it or shares a parameter with
+        it; then freeze the teacher."""
         if not callable(getattr(model, "sample", None)):
             raise TypeError(
                 "onpolicy_distill_objective trains a GenerativeNNModel, which samples completions with sample(), got "
                 f"{type(model).__name__}"
             )
+        require_causal_net(self.teacher, owner="onpolicy_distill_objective", role="the teacher")
         freeze_apart(
             model.net,
             self.teacher.net,

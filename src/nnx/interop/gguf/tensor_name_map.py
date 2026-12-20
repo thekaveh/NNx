@@ -60,14 +60,14 @@ def _refuse_unexportable_options(net: torch.nn.Module) -> None:
     reader would silently rebuild as a different model. The options GGUF
     carries are listed in ``nnx.nn.params.nn_transformer_params._OPTION_SUPPORT``;
     an option it does not list is refused (FIX-204)."""
-    from nnx.nn.params.nn_transformer_params import NNTransformerParams, _unsupported_options
+    from nnx.nn.params.nn_transformer_params import NNTransformerParams, UnsupportedOptionError, _unsupported_options
 
     params = getattr(net, "params", None)
     if not isinstance(params, NNTransformerParams):
         return
     off = [f"{name}={value!r}" for name, value in _unsupported_options(params, "gguf").items()]
     if off:
-        raise TypeError(
+        raise UnsupportedOptionError(
             f"GGUF export has no key or tensor for NNTransformerParams({', '.join(off)}), so a GGUF reader "
             "would rebuild a different model. Save the model with NNModel.save_pretrained instead: it keeps "
             "every NNTransformerParams option."
@@ -231,6 +231,20 @@ def _refuse_untied_tied_weights(net: torch.nn.Module) -> None:
     )
 
 
+def _refuse_block_count_mismatch(net: TransformerNN) -> None:
+    """The writers record the block count from ``NNTransformerParams.n_layers``
+    and read the tensors from ``net.blocks``: after a block is removed or
+    added by hand the two differ, and the file's count would contradict its
+    tensors (FIX-215)."""
+    n_layers, n_blocks = net.params.n_layers, len(net.blocks)
+    if n_blocks != n_layers:
+        raise TypeError(
+            f"GGUF export writes block_count from NNTransformerParams.n_layers={n_layers}, but the network has "
+            f"{n_blocks} {'block' if n_blocks == 1 else 'blocks'}; export a TransformerNN whose blocks match its "
+            "params."
+        )
+
+
 def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
     """Walk a ``TransformerNN`` and return ``{gguf_name: numpy_array}``.
 
@@ -250,9 +264,10 @@ def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
         models).
 
     Raises:
-        TypeError: when the network was built with an NNTransformerParams
+        ValueError: when the network was built with an NNTransformerParams
             option GGUF cannot express (``causal=False``, ``qk_norm=True``,
             ``attn_gate="elementwise"`` or ``"headwise"``, ``norm="dyt"``).
+            The error is also a ``TypeError``, so ``except TypeError`` still catches it.
         TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`); call
             :func:`nnx.prune.bake_masks` on the ``NNModel`` first.
         TypeError: when the network carries a PEFT adapter, a projection
@@ -262,6 +277,8 @@ def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
             reads the embedding's weight (see
             :func:`nnx.interop.gguf.write_gguf`), or a ``state_dict`` entry that no
             tensor of the map carries (it would be dropped; the error names every such key).
+        TypeError: when the number of blocks differs from ``NNTransformerParams.n_layers``
+            (a block removed or added by hand): the writers record the count from the params.
     """
     _refuse_unexportable_options(net)
     _refuse_adapters(net)
@@ -270,6 +287,8 @@ def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
     _refuse_reparameterized(net)
     # A tied head that no longer reads the embedding's weight has no GGUF slot.
     _refuse_untied_tied_weights(net)
+    # The block count the writers record comes from the params, the tensors from net.blocks.
+    _refuse_block_count_mismatch(net)
     out: dict[str, np.ndarray] = {}
 
     # Every module whose weight the map reads, by path: the state_dict keys
@@ -339,6 +358,32 @@ def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
         )
 
     return out
+
+
+def _feed_forward_width(tensors: dict[str, np.ndarray], n_blocks: int, owner: str) -> int:
+    """The one feed-forward width of the blocks in ``tensors``, the output of :func:`map_tensors`.
+
+    Each block's width is the row count of its stored ``blk.<i>.ffn_gate.weight``, not the layer's
+    ``out_features``, which goes stale when a block is resized by assigning narrower weight Parameters.
+    The metadata of a GGUF file (and of a Hugging Face Llama checkpoint) holds one width for every
+    block, so blocks that differ are refused (FIX-196).
+
+    Raises:
+        ValueError: when the blocks' widths differ; the message, prefixed with ``owner``, names each
+            width and its blocks in the order of their first block.
+    """
+    blocks_by_width: dict[int, list[str]] = {}
+    for i in range(n_blocks):
+        blocks_by_width.setdefault(int(tensors[f"blk.{i}.ffn_gate.weight"].shape[0]), []).append(f"blocks.{i}")
+    if len(blocks_by_width) > 1:
+        found = "; ".join(f"{width} in {', '.join(blocks)}" for width, blocks in blocks_by_width.items())
+        raise ValueError(
+            f"{owner}: the blocks' feed-forward widths differ ({found}). GGUF stores one feed_forward_length "
+            "for every block, so the file would contradict its tensors; export a network whose blocks share one "
+            "width. Nothing was written."
+        )
+    (width,) = blocks_by_width
+    return width
 
 
 def _unread_state_keys(net: torch.nn.Module, read: set[str]) -> list[str]:

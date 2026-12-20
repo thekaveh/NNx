@@ -141,7 +141,7 @@ def test_refused_exports_write_nothing(tmp_path, monkeypatch):
         write_hf_llama(net, tokenizer, out)
     original_state = NNTransformerParams.state
     monkeypatch.setattr(NNTransformerParams, "state", lambda self: {**original_state(self), "qk_norm": True})
-    with pytest.raises(ValueError, match="write_hf_llama cannot express qk_norm"):
+    with pytest.raises(ValueError, match=r"write_hf_llama cannot express NNTransformerParams\(qk_norm=True\)"):
         write_hf_llama(_net(), tokenizer, out)
     monkeypatch.undo()
     monkeypatch.setitem(sys.modules, "safetensors", None)
@@ -220,7 +220,10 @@ _HF_REFUSED_OPTIONS = [("causal", False), ("qk_norm", True), ("attn_gate", "elem
 @pytest.mark.parametrize(("option", "value"), _HF_REFUSED_OPTIONS)
 def test_write_hf_llama_refuses_an_option_llama_cannot_express(tmp_path, option, value):
     net = TransformerNN(params=dataclasses.replace(_net().params, **{option: value}))
-    with pytest.raises(ValueError, match=f"write_hf_llama cannot express {option} in a Hugging Face Llama checkpoint"):
+    message = (
+        f"write_hf_llama cannot express NNTransformerParams({option}={value!r}) in a Hugging Face Llama checkpoint"
+    )
+    with pytest.raises(ValueError, match=re.escape(message)):
         write_hf_llama(net, _tokenizer(tmp_path), tmp_path / "out")
     assert not (tmp_path / "out").exists()
 
@@ -274,6 +277,22 @@ def test_a_re_export_keeps_the_mode_of_the_files_it_replaces(tmp_path):
     assert _modes(out) == dict.fromkeys(_EXPORTED, 0o600)
 
 
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root opens a read-only file for writing; POSIX modes"
+)
+def test_a_re_export_over_read_only_files_keeps_their_mode(tmp_path):
+    """FIX-224: a re-export over read-only files failed with ``PermissionError`` on a staged file."""
+    tokenizer = _tokenizer(tmp_path)
+    out = Path(write_hf_llama(_net(), tokenizer, tmp_path / "llama"))
+    before = _contents(out)
+    for name in _EXPORTED:
+        os.chmod(out / name, 0o400)
+    write_hf_llama(_net(tie_embeddings=False), tokenizer, out)  # other weights: the files really are replaced
+    assert _modes(out) == dict.fromkeys(_EXPORTED, 0o400)
+    assert _contents(out)["model.safetensors"] != before["model.safetensors"]
+    assert sorted(os.listdir(out)) == sorted(_EXPORTED)
+
+
 def test_every_file_is_flushed_before_it_is_renamed_and_the_directory_after(tmp_path, monkeypatch):
     import nnx._atomic_io as atomic_io
 
@@ -314,6 +333,7 @@ def test_a_failed_weights_write_leaves_the_previous_export_intact(tmp_path, monk
     with pytest.raises(OSError, match="disk full"):
         write_hf_llama(_net(rope_base=500.0), tokenizer, out)
     assert _contents(out) == previous
+    assert sorted(p.name for p in out.iterdir()) == list(_EXPORTED)  # FIX-213: no staging directory left inside
     assert sorted(p.name for p in tmp_path.iterdir()) == ["llama", "tokenizer.json"]
 
 
@@ -331,4 +351,124 @@ def test_a_failed_flush_replaces_no_file(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="I/O error"):
         write_hf_llama(_net(rope_base=500.0), tokenizer, out)
     assert _contents(out) == previous
+    assert sorted(p.name for p in out.iterdir()) == list(_EXPORTED)  # FIX-213: no staging directory left inside
     assert sorted(p.name for p in tmp_path.iterdir()) == ["llama", "tokenizer.json"]
+
+
+# --- FIX-213: the export is staged inside out_dir, so no rename leaves it ---
+
+
+def test_write_hf_llama_stages_inside_out_dir(tmp_path, monkeypatch):
+    """FIX-213: the staging directory was created in out_dir's parent, so an export into a mount point failed
+    with EXDEV at the first rename, and one into a writable directory under an unwritable parent failed at
+    mkdtemp. It is created inside out_dir, every rename stays inside out_dir, and nothing hidden is left there."""
+    tokenizer = _tokenizer(tmp_path)
+    target = tmp_path / "models" / "llama"
+    staged_in: list[str] = []
+    renames: list[tuple[str, str]] = []
+    real_mkdtemp, real_replace = hf_llama.tempfile.mkdtemp, os.replace
+
+    def mkdtemp(*args, **kwargs):
+        if kwargs.get("prefix") == ".nnx-hf-llama-":
+            staged_in.append(os.fspath(kwargs["dir"]))
+        return real_mkdtemp(*args, **kwargs)
+
+    def replace(src, dst, *args, **kwargs):
+        renames.append((os.fspath(src), os.fspath(dst)))
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(hf_llama.tempfile, "mkdtemp", mkdtemp)
+    monkeypatch.setattr(os, "replace", replace)
+    out = write_hf_llama(_net(), tokenizer, target)
+    monkeypatch.undo()
+
+    inside = str(target.resolve()) + os.sep
+    assert out == str(target.resolve())
+    assert staged_in == [str(target.resolve())]
+    moved_in = sorted(os.path.basename(dst) for _, dst in renames if os.path.dirname(dst) + os.sep == inside)
+    assert moved_in == list(_EXPORTED)
+    assert all(src.startswith(inside) and dst.startswith(inside) for src, dst in renames)
+    assert sorted(p.name for p in target.iterdir()) == list(_EXPORTED)
+
+
+def test_a_failed_first_export_leaves_no_directory(tmp_path, monkeypatch):
+    """FIX-213: out_dir is created before the files are written, to stage inside it; when this call created it
+    and the write fails, it is removed again."""
+    import safetensors.torch
+
+    tokenizer = _tokenizer(tmp_path)
+
+    def interrupted_save(tensors, path, metadata=None):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(safetensors.torch, "save_file", interrupted_save)
+    with pytest.raises(OSError, match="disk full"):
+        write_hf_llama(_net(), tokenizer, tmp_path / "llama")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["tokenizer.json"]
+
+
+def test_blocks_with_different_feed_forward_widths_are_refused(tmp_path):
+    """FIX-215: config.json holds one intermediate_size, which was read from block 0, so a network whose blocks
+    differ was written as a checkpoint transformers refuses to load. It is refused before anything is written,
+    as write_gguf refuses it (#1447)."""
+    net = _net()  # 2 blocks of SwiGLU width 85
+    block = net.blocks[1]
+    block.ffn.w1 = torch.nn.Linear(32, 64, bias=False)
+    block.ffn.w3 = torch.nn.Linear(32, 64, bias=False)
+    block.ffn.w2 = torch.nn.Linear(64, 32, bias=False)
+    with pytest.raises(
+        ValueError, match=r"^write_hf_llama: .*feed-forward widths differ \(85 in blocks\.0; 64 in blocks\.1\)"
+    ):
+        write_hf_llama(net, _tokenizer(tmp_path), tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+def test_intermediate_size_is_the_stored_tensors_width(tmp_path):
+    """FIX-215: the width in config.json is the row count of the gate tensors that are written. Blocks resized
+    by assigning new weight Parameters keep a stale nn.Linear.out_features of 85."""
+    net = _net()
+    for block in net.blocks:
+        ffn = block.ffn
+        ffn.w1.weight = torch.nn.Parameter(ffn.w1.weight[:64].detach().clone())
+        ffn.w3.weight = torch.nn.Parameter(ffn.w3.weight[:64].detach().clone())
+        ffn.w2.weight = torch.nn.Parameter(ffn.w2.weight[:, :64].detach().clone())
+    assert net.blocks[0].ffn.w1.out_features == 85
+    out = Path(write_hf_llama(net, _tokenizer(tmp_path), tmp_path / "out"))
+    assert json.loads((out / "config.json").read_text(encoding="utf-8"))["intermediate_size"] == 64
+
+
+def test_a_network_whose_block_count_differs_from_n_layers_is_refused(tmp_path):
+    """FIX-215: write_hf_llama writes num_hidden_layers from NNTransformerParams.n_layers and reads the tensors
+    from net.blocks. After a block was deleted by hand it failed with KeyError 'blk.2.attn_norm.weight'. It
+    refuses the network as write_gguf does, and writes nothing."""
+    params = NNTransformerParams(
+        input_dim=64, output_dim=64, dropout_prob=0.0, vocab_size=64, n_layers=3, n_heads=4, d_model=32, max_seq_len=16
+    )
+    net = TransformerNN(params=params).eval()
+    del net.blocks[1]
+    refusal = (
+        r"^write_hf_llama reads the weights the way write_gguf does and refuses the same networks: GGUF export "
+        r"writes block_count from NNTransformerParams\.n_layers=3, but the network has 2 blocks; "
+    )
+    with pytest.raises(TypeError, match=refusal):
+        write_hf_llama(net, _tokenizer(tmp_path), tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+# --- FIX-225: a file of the export that is not a regular file -------------------------------------
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="this platform has no FIFOs")
+def test_a_fifo_where_an_exported_file_goes_is_refused_before_any_file_moves(tmp_path):
+    """Each staged file was renamed over whatever was at its name: a FIFO was replaced by a regular file."""
+    tokenizer = _tokenizer(tmp_path)
+    out = Path(write_hf_llama(_net(), tokenizer, tmp_path / "llama"))
+    os.remove(out / "tokenizer.json")
+    os.mkfifo(out / "tokenizer.json")
+    kept = {name: (out / name).read_bytes() for name in _EXPORTED if name != "tokenizer.json"}
+    with pytest.raises(OSError, match=r"is not a regular file \(a FIFO\)") as refused:
+        write_hf_llama(_net(rope_base=500.0), tokenizer, out)
+    assert refused.value.filename == str(out / "tokenizer.json")
+    assert stat.S_ISFIFO(os.lstat(out / "tokenizer.json").st_mode)
+    assert {name: (out / name).read_bytes() for name in kept} == kept  # no file of the new export moved in
+    assert sorted(os.listdir(out)) == sorted(_EXPORTED)

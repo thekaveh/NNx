@@ -4,7 +4,9 @@ The one home of NNx's flush primitive (:func:`full_fsync`: ``F_FULLFSYNC``
 where the platform has it, else ``os.fsync``), its directory and path
 variants, the atomic text and bytes writers, and the partial-file protocol
 (:func:`reserve_partial` / :func:`commit_partial` / :func:`discard_partial`,
-or the :func:`partial_file` context manager). Tests patch
+or the :func:`partial_file` context manager), the staged-directory publisher
+(:func:`publish_staged`) and the safetensors mode reset
+(:func:`save_safetensors`). Tests patch
 ``nnx._atomic_io.full_fsync`` to see every flush except a run file's:
 :func:`atomic_write_text` without ``full_flush`` calls ``os.fsync``
 directly. Internal; not part of the public API.
@@ -19,8 +21,8 @@ import os
 import secrets
 import stat
 import tempfile
-from collections.abc import Iterator
-from typing import Optional, Union
+from collections.abc import Callable, Collection, Iterator, Mapping
+from typing import Any, Optional, Union
 
 try:
     import fcntl
@@ -215,10 +217,53 @@ def destination_mode(path: str) -> Optional[int]:
     return stat.S_IMODE(status.st_mode) if stat.S_ISREG(status.st_mode) else None
 
 
+# What a destination that is not a regular file is called in refuse_non_regular's message.
+_NOT_REGULAR_KINDS = (
+    (stat.S_ISDIR, "a directory"),
+    (stat.S_ISFIFO, "a FIFO"),
+    (stat.S_ISSOCK, "a socket"),
+    (stat.S_ISCHR, "a character device"),
+    (stat.S_ISBLK, "a block device"),
+)
+
+
+def refuse_non_regular(path: Union[str, os.PathLike[str]]) -> None:
+    """Raise ``OSError`` when ``path`` exists and NNx must not replace it
+    (FIX-225). A writer renames its finished file onto its destination, so the
+    destination may be absent, a regular file, or a symlink to a regular file
+    or to nothing: the rename replaces the link and never writes its target.
+    Anything else is refused: a directory (``IsADirectoryError``, errno
+    ``EISDIR``), a FIFO, a socket or a device node (errno ``EINVAL``), or a
+    symlink to one of these. The error's ``filename`` is ``path``."""
+    path = os.fspath(path)
+    try:
+        status = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    through_link = stat.S_ISLNK(status.st_mode)
+    if through_link:
+        try:
+            status = os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            return  # a link to nothing is replaced like a link to a regular file
+    if stat.S_ISREG(status.st_mode):
+        return
+    kind = next((name for test, name in _NOT_REGULAR_KINDS if test(status.st_mode)), "a special file")
+    raise OSError(
+        errno.EISDIR if stat.S_ISDIR(status.st_mode) else errno.EINVAL,
+        f"the destination exists and is not a regular file ({'a symlink to ' if through_link else ''}{kind}); "
+        "NNx replaces only a regular file or a symlink to one",
+        path,
+    )
+
+
 def reserve_partial(path: str) -> str:
     """An empty, uniquely named file beside ``path``, for a writer to fill
     before :func:`commit_partial` renames it onto ``path`` (the same
-    filesystem, so the rename is atomic)."""
+    filesystem, so the rename is atomic). A ``path`` that is not a regular
+    file is refused first (:func:`refuse_non_regular`), before anything is
+    created."""
+    refuse_non_regular(path)
     directory = os.path.dirname(os.path.abspath(path))
     # Created as a plain write of ``path`` creates a file: the umask in force now applies.
     raw, partial = create_exclusive(directory, f".{os.path.basename(path)}.", ".partial")
@@ -244,13 +289,19 @@ def commit_partial(partial: str, path: str) -> None:
     with the umask in force; a writer that renames its own file over the
     partial, as ``safetensors.save_file`` does, leaves that file's mode, which
     the caller resets), unless ``path`` is an existing file: then it takes
-    that file's permission bits, so a re-export never widens them. A failure
-    before the rename leaves ``path`` untouched; the caller discards
-    ``partial`` (:func:`discard_partial`)."""
+    that file's permission bits, so a re-export never widens them. The flush
+    comes first, because it opens the partial for writing: a read-only
+    ``path`` is replaced and stays read-only (FIX-224). On Windows
+    ``os.replace`` cannot replace a read-only file, so that rename still
+    fails there. A ``path`` that is not a regular file is refused
+    (:func:`refuse_non_regular`), also one that appeared after the partial
+    was reserved. A failure before the rename leaves ``path`` untouched; the
+    caller discards ``partial`` (:func:`discard_partial`)."""
+    refuse_non_regular(path)
+    fsync_file(partial)
     existing = destination_mode(path)
     if existing is not None:
         os.chmod(partial, existing)
-    fsync_file(partial)
     os.replace(partial, path)
 
 
@@ -302,3 +353,53 @@ def partial_file(path: Union[str, os.PathLike[str]]) -> Iterator[str]:
     except BaseException:
         discard_partial(partial)
         raise
+
+
+def save_safetensors(
+    save_file: Callable[..., Any],
+    tensors: Mapping[str, Any],
+    path: str,
+    metadata: Optional[Mapping[str, str]] = None,
+) -> None:
+    """Write ``tensors`` over the existing file ``path`` with ``save_file``
+    and give the result the mode ``path`` had (FIX-226). ``save_file`` is
+    ``safetensors.torch.save_file``, passed in because this module imports
+    the standard library only: it renames its own 0600 temporary file over
+    ``path``, which would leave the weights private beside files that got
+    the mode a plain write gives. The caller creates ``path`` first, as a
+    plain write does (:func:`reserve_partial`, or ``open(path, "xb")``).
+    ``metadata`` is passed on only when given."""
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    if metadata is None:
+        save_file(tensors, path)
+    else:
+        save_file(tensors, path, metadata=metadata)
+    os.chmod(path, mode)
+
+
+def publish_staged(
+    staging: str,
+    target: str,
+    *,
+    order: Optional[Mapping[str, int]] = None,
+    skip: Collection[str] = (),
+) -> None:
+    """Move every file a writer left in the directory ``staging`` into the
+    directory ``target``, under its own name (FIX-226). Names in ``skip``
+    stay in ``staging``. The files move sorted by name, then by ``order``
+    (a name it lacks counts as 0), so the names with the highest numbers
+    move last. Every destination is checked before the first move
+    (:func:`refuse_non_regular`), so nothing moves when one is refused. Each
+    file is then flushed, given the permission bits of the file it replaces
+    and renamed (:func:`commit_partial`), and ``target`` is flushed after the
+    last rename (:func:`fsync_directory`). ``staging`` must be on
+    ``target``'s filesystem. The moves are not one atomic step: a failure
+    between two renames leaves the files that already moved. ``staging``
+    itself is left for the caller to remove."""
+    ranks = order or {}
+    names = sorted((name for name in sorted(os.listdir(staging)) if name not in skip), key=lambda n: ranks.get(n, 0))
+    for name in names:
+        refuse_non_regular(os.path.join(target, name))
+    for name in names:
+        commit_partial(os.path.join(staging, name), os.path.join(target, name))
+    fsync_directory(target)

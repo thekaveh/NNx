@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
+from decimal import Decimal
+
 import numpy as np
 import pytest
+import torch
 
 from nnx.abstention import AbstentionPolicy, select_threshold
 from nnx.calibration import (
@@ -176,6 +180,40 @@ def test_construction_refuses_malformed_parameters():
         ScalingCalibrator(kind="matrix", weights=(1.0, 1.0), bias=(0.0, 0.0), **base)
     with pytest.raises(CalibrationError, match="scaling bias"):
         ScalingCalibrator(kind="vector", weights=(1.0, 1.0), bias=(0.0, float("nan")), **base)
+
+
+@pytest.mark.parametrize(
+    ("weights", "found"),
+    [
+        (torch.ones(2), "a value of type Tensor"),
+        (np.array([1.0, 1.0], dtype=object), "a NumPy array of dtype object"),
+        ([Decimal("1"), Decimal("1")], "a value of type Decimal"),
+        ([1.0, True], "a value of type bool"),
+        ([1.0, "0.5"], "a value of type str"),
+        (None, "a value of type NoneType"),
+    ],
+    ids=["tensor", "object-array", "decimal", "bool", "str", "none"],
+)
+def test_construction_names_the_type_that_is_not_a_number(weights, found):
+    """FIX-228: the refusal said "a bool or a string is not a number" for a tensor, an object array or Decimals too."""
+    base = {"labels": ("a", "b"), "model_id": "m", "split_id": "c"}
+    match = rf"vector scaling weights must be finite numbers of shape \(2,\): got {found}; pass a list or a NumPy "
+    with pytest.raises(CalibrationError, match=match):
+        ScalingCalibrator(kind="vector", weights=weights, bias=(0.0, 0.0), **base)
+
+
+@pytest.mark.parametrize("kind", [[], {}, ["vector_scaling"], {"vector_scaling": 1}])
+def test_a_non_string_scaling_kind_is_a_calibration_error(kind):
+    """FIX-228: a list or a mapping cannot be hashed, so looking it up among the kinds raised ``TypeError``, which a
+    caller's ``except CalibrationError`` around ``load`` or ``from_json`` does not catch."""
+    calibrator = ScalingCalibrator(
+        kind="vector", weights=(1.0, 1.0), bias=(0.0, 0.0), labels=("a", "b"), model_id="m", split_id="c"
+    )
+    state = {**calibrator.state(), "kind": kind}
+    with pytest.raises(CalibrationError, match="unsupported scaling calibrator kind"):
+        ScalingCalibrator.from_state(state)
+    with pytest.raises(CalibrationError, match="unsupported scaling calibrator kind"):
+        ScalingCalibrator.from_json(json.dumps(state))
 
 
 def test_transform_refuses_another_model_or_class_count():

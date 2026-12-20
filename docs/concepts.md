@@ -507,6 +507,17 @@ for a run bundle: each export writes a new generation directory and a new
 `bundle.json`, which get the umask's mode again, so keep a bundle private
 through the permissions of its directory. A run file is always rewritten 0600.
 
+**What is at the path.** An export writes a new file beside its path and
+renames it into place. A symlink at the path is replaced by a regular file,
+and the file it pointed to is never written. `write_gguf` is the exception: it
+resolves its path first, so it follows the link and replaces the file the link
+names. Anything else that is not a regular file (a directory, FIFO, socket or
+device, or a symlink to one) is refused with `OSError` before anything is
+written. This holds for `to_onnx`, `to_pt2`, `netron_export`, `write_gguf`,
+`write_hf_llama`, `save_pretrained`, `NNCheckpoint.to_file`,
+`export_state_dict`, `export_to_safetensors`, `NNTokenizerParams.of` and the
+artifact `save` methods.
+
 ### 4.3. Config vs environment
 
 `run.yaml` is the configuration; `metadata.yaml` is the environment. Two runs
@@ -1843,7 +1854,7 @@ A layer merely named `lora_A_projection` or `scaling_projection` therefore never
 
 The allowlist is built from the *destination*, and the loaded count reports only accepted adapter tensors. A wrong-shaped owned key still raises the native size-mismatch error. An adapter file is the trainable delta only, not a resumable model checkpoint. DoRA's `magnitude`, for instance, still needs the full `state_dict()`.
 
-**Merge, unmerge and disable.** `merge_lora(module)` adds each LoRA layer's `scaling · B @ A` into its base weight, so the layer runs as one `Linear`; it returns the number of layers it merged and skips layers already merged. `unmerge_lora(module)` subtracts the same product. Merge for inference; train, save and load only unmerged layers. A merged layer refuses `state_dict()` and `load_state_dict()`, so `save_lora_weights`, `load_lora_weights` and checkpointing raise until you unmerge. `merge_lora` refuses, before changing anything, a `DoRALinear` (its magnitude cannot be unmerged), a layer inside `disable_adapters`, and a base weight it cannot rewrite in place: a tied weight (`TransformerNN`'s output head shares `tok_embed.weight`, so select `"blocks.*"`, not `"*"`), a parametrized or pruned weight, or a quantized one. `NNModel.to_onnx` (under both exporters) and `NNModel.to_pt2` export a merged net: the graph holds each merged weight and bias, and no `lora_A` / `lora_B`.
+**Merge, unmerge and disable.** `merge_lora(module)` adds each LoRA layer's `scaling · B @ A` into its base weight, so the layer runs as one `Linear`; it returns the number of layers it merged and skips layers already merged. `unmerge_lora(module)` subtracts the same product. Merge for inference; train, save and load only unmerged layers. A merged layer refuses `state_dict()` and `load_state_dict()`, so `save_lora_weights`, `load_lora_weights` and checkpointing raise until you unmerge. `merge_lora` refuses, before changing anything, a `DoRALinear` (its magnitude cannot be unmerged), a layer inside `disable_adapters`, and a base weight it cannot rewrite in place: a tied weight (`TransformerNN`'s output head shares `tok_embed.weight`, so select `"blocks.*"`, not `"*"`), a parametrized or pruned weight, or a quantized one. `NNModel.to_onnx` (under both exporters), `NNModel.to_pt2` and `nnx.viz.netron_export` export a merged net: the graph holds each merged weight and bias, and no `lora_A` / `lora_B`.
 
 `with disable_adapters(module):` runs every LoRA and DoRA layer as its base layer, so the block computes the model as it was before the adapters were applied. A layer wrapped with `init="pissa"` adds back the principal part that PiSSA moved out of its base weight, from the initial factors it keeps in the buffers `pissa_A` and `pissa_B`, so it too computes its output from before `apply_lora_to`, up to float rounding. No weight changes, so a graph built before the block still backpropagates. Use it for a reference model in preference or RL training without keeping a second copy. Blocks nest, and every layer's flag comes back on exit, also after an exception.
 
@@ -2219,7 +2230,7 @@ reference = freeze_reference(copy.deepcopy(policy), policy=policy)
 policy.train(params=..., components=[FrozenModel(reference)])
 ```
 
-One `FrozenModel`, or one objective that owns one, can serve several runs with the reference changed between them: iterative DPO sets the reference to the trained policy before each new round. Each run records the weights it trained against, because the cached digest is recomputed as soon as a tensor of the reference is written in place or replaced. Do not change the reference during a run. Change it with `load_state_dict` or an in-place operation, not through `.data`, which the cache does not see.
+One `FrozenModel`, or one objective that owns one, can serve several runs with the reference changed between them: iterative DPO sets the reference to the trained policy before each new round. Each run records the weights it trained against, because the cached digest is recomputed as soon as a tensor of the reference is written in place or replaced, and a net assigned to the reference model's `net` is followed. Do not change the reference during a run. The cache does not see a write through `.data`, which is how TRL's `SyncRefModelCallback` syncs a reference. With `save="once"` such a write between runs is still recorded, because each run's weights file is hashed in full when it is written. With `save="every"` or `"never"`, change the weights with `load_state_dict` or an in-place operation.
 
 An object that is not a component itself, such as an objective, lists the components it owns in a `__nnx_components__` tuple (`nnx.components.NESTED_COMPONENTS`). `train` registers them right after the object. `dpo_objective` (every loss type but the reference-free `simpo` and `orpo`), `kto_objective` and `grpo_objective` (with a `ref_model`) register their reference this way, as the components `dpo.reference`, `kto.reference` and `grpo.reference`; `onpolicy_distill_objective` registers its teacher as `onpolicy_distill.teacher`.
 
@@ -2716,11 +2727,12 @@ held-out logits ──► calibrator.transform(..., labels=..., model_id=...) �
       bins are kept with count 0 and no means.
     - `expected_calibration_error`.
     - `adaptive_ece(probabilities, targets, n_bins=15)`: the ECE over
-      equal-mass bins. Rows are sorted by confidence and split into
-      `n_bins` groups whose sizes differ by at most one, so no bin is
-      nearly empty when confidences cluster near 1. Rows of equal confidence
-      always share a bin: a cut inside a run of ties moves to the end of the
-      run, so the value does not depend on row order.
+      equal-mass bins. Rows are sorted by confidence and cut at the
+      positions that give `n_bins` groups of equal size, to within one row,
+      so no bin is nearly empty when confidences cluster near 1. Rows of
+      equal confidence always share a bin: a cut inside a run of ties moves
+      to the end of the run, so a group can come out larger or empty, and
+      the value does not depend on row order.
 - **Reports.** `calibrator.report(logits, targets, split_id="test", ...)`
   puts held-out NLL, Brier, ECE and bins before and after calibration side by
   side. `outcome` is `"improved"` only when neither NLL nor Brier got worse
@@ -3827,8 +3839,8 @@ and [`examples/result_boundaries.py`](https://github.com/thekaveh/NNx/blob/main/
 
 ## 28. Opt-in compilation and benchmarks (`nnx.compilation`, `nnx.benchmarking`)
 
-`model.train(params, compile=CompileSpec())` runs the built-in step's forward
-through `torch.compile`, and the fit's validation too. It is opt-in,
+`model.train(params, compile=CompileSpec())` runs the forward of the built-in
+step or an objective through `torch.compile`, and the fit's validation too. It is opt-in,
 deliberately narrow and **guarantees no speedup**:
 
 - **Scope.** Compilation requires built-in non-graph nets, the default train step or an objective (no `train_step_fn`), and FP32 or BF16 (FP16 is refused). An objective must call the net through `ctx.forward(...)`; an objective that calls `model.net` directly trains eager, and the fit warns after its first epoch. It also
@@ -4078,7 +4090,13 @@ new probabilities ──► sets.predict(..., labels=..., model_id=...) ──�
   of the labels ranked above it plus a uniform share of its own (Romano,
   Sesia & Candès 2020): sets grow on hard rows and shrink on easy ones, and
   can be empty. APS draws its uniform number from `(seed, sample id)`, so a
-  row gets the same set in any batch; pass stable `sample_ids=`. `seed` is an integer in `[0, 2**64)`; any other value raises `ConformalError`.
+  row gets the same set in any batch; pass stable `sample_ids=`. `seed` is
+  an integer in `[0, 2**64)`; any other value raises `ConformalError`. A
+  program in another language parses a saved seed as an exact integer,
+  never as a double, which holds 53 bits. It computes an APS score in
+  float64 as `max(c - p, 0) + u * p`, one rounded operation at a time,
+  where `p` is the label's probability, `c` the running sum of the ranked
+  probabilities through that label and `u` the row's draw (§31).
 - **The threshold.** `qhat` is the `k`-th smallest calibration score, with
   `k = ceil((n + 1)(1 - alpha))` computed exactly. The expected coverage is
   `k / (n + 1)` (`ConformalSets.expected_coverage`), between `1 - alpha`
@@ -4130,13 +4148,26 @@ reproduce.
   answered record has a distribution or a `p_true`, never both). Each schema's
   `description` lists what the NNx reader checks beyond it, such as payload
   digests, split ids that must differ and a distribution that sums to 1. A
-  file that passes its schema can still be refused by NNx.
+  file that passes its schema can still be refused by NNx. Every NNx reader
+  also refuses what JSON parsers differ on: `NaN` or `Infinity`, a number
+  that overflows a float64 (`1e400`), an object that names a key twice, and
+  nesting past 256 levels (64 in a run bundle's files).
 - **Ids.** A calibrator's, conformal sets' or policy's id is `sha256:` and the
-  SHA-256 of its canonical JSON: keys sorted, separators `,` and `:`, non-ASCII
-  characters as UTF-8, and numbers as Python writes them (`100.0` keeps its
-  `.0`, and `1e-07` its two-digit exponent). The saved file is indented and
-  escapes non-ASCII characters, so hash the canonical form, never the file's
-  bytes.
+  SHA-256 of the canonical JSON of its state as NNx reads it back: keys
+  sorted, separators `,` and `:`, non-ASCII characters as UTF-8, and numbers
+  as Python writes them (`100.0` keeps its `.0`, and `1e-07` its two-digit
+  exponent). The saved file is indented and escapes non-ASCII characters, so
+  hash the canonical form, never the file's bytes. A file NNx wrote already
+  holds that state. A file from another writer can pass its schema and still
+  differ from it, so bring it to this form before hashing:
+    - a temperature, every weight and bias, `alpha`, `qhat` and a threshold
+      are float64 values, so a `1` in the file is hashed as `1.0`. That
+      holds for a set_size threshold too, and a `qhat` of `-0.0` is hashed
+      as `0.0`;
+    - every key is present: an absent `split.train` or `split.test` is
+      `null`, an absent `split.disjointness` is `"unverified"`, and a
+      temperature calibrator's absent `fit`, `fit.config` or `fit.result`
+      is `{}` (`fit` always holds both).
 - **Golden vectors.** Probabilities and conformal scores agree to `1e-12`
   relative and logits to float32 rounding; ids, APS draws, predictions, sets,
   abstention scores and decisions are exact.
@@ -4152,7 +4183,10 @@ reproduce.
       sets and their sizes. Two rows hold a label scored exactly `qhat` (one
       for LAC, one for APS), and sample id `-1` wraps to `2**64 - 1`. A
       set_size policy from `AbstentionPolicy.from_conformal` adds its id and
-      decisions.
+      decisions. Parse the APS seed as an exact integer: a parser that reads
+      numbers as doubles turns it into `2**64` and draws other uniforms. The
+      schema's description gives the float64 steps of an APS score; a set
+      whose label scores exactly `qhat` depends on the score's last bit.
     - `abstention-policy.v1.json`: two policies, their ids, and each row's
       prediction, score, acceptance and reason. The margin policy holds
       `0.7 - 0.2 = 0.49999999999999994`, which abstains at threshold 0.5.

@@ -72,6 +72,8 @@ jobs:
           NNX_REQUIRE_MPS: "1"
           NNX_TQDM_DISABLE: "1"
           NNX_MPS_GPU_WRAPPER: ${{ vars.NNX_MPS_GPU_WRAPPER }}
+        # FIX-237: the report is checked for failures and errors too, so a wrapper that
+        # returns 0 after a failed pytest cannot turn the run green.
         run: |
           mkdir -p mps-evidence
           $NNX_MPS_GPU_WRAPPER uv run --frozen --no-sync pytest tests -m mps -p no:cacheprovider -rs -q --junitxml=mps-evidence/pytest.xml
@@ -79,9 +81,11 @@ jobs:
           import xml.etree.ElementTree as ET
           suite = ET.parse("mps-evidence/pytest.xml").getroot().find("testsuite")
           tests, skipped = int(suite.get("tests", 0)), int(suite.get("skipped", 0))
-          print("tests:", tests, "skipped:", skipped)
+          failures, errors = int(suite.get("failures", 0)), int(suite.get("errors", 0))
+          print("tests:", tests, "skipped:", skipped, "failures:", failures, "errors:", errors)
           assert tests > 0, "no test is marked mps"
           assert skipped == 0, "an MPS test was skipped"
+          assert failures == 0 and errors == 0, "an MPS test failed"
           PY
 
       - name: Keep the MPS evidence
