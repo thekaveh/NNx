@@ -20811,8 +20811,8 @@ Args:
         with at most ``vocab_size`` tokens. ``<bos>``, ``<eos>``,
         ``<unk>`` and ``<pad>`` become the special tokens when present.
     out_dir: the checkpoint directory. Existing files of the same names
-        are replaced; other files are kept.
-
+        are replaced and keep their permission bits; other files are
+        kept. New files get the mode a plain ``open(path, "w")`` gives.
     dtype: ``"float32"``, ``"float16"`` or ``"bfloat16"`` weights.
 
 Returns:

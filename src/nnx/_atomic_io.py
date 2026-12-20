@@ -244,13 +244,16 @@ def commit_partial(partial: str, path: str) -> None:
     with the umask in force; a writer that renames its own file over the
     partial, as ``safetensors.save_file`` does, leaves that file's mode, which
     the caller resets), unless ``path`` is an existing file: then it takes
-    that file's permission bits, so a re-export never widens them. A failure
-    before the rename leaves ``path`` untouched; the caller discards
-    ``partial`` (:func:`discard_partial`)."""
+    that file's permission bits, so a re-export never widens them. The flush
+    comes first, because it opens the partial for writing: a read-only
+    ``path`` is replaced and stays read-only (FIX-224). On Windows
+    ``os.replace`` cannot replace a read-only file, so that rename still
+    fails there. A failure before the rename leaves ``path`` untouched; the
+    caller discards ``partial`` (:func:`discard_partial`)."""
+    fsync_file(partial)
     existing = destination_mode(path)
     if existing is not None:
         os.chmod(partial, existing)
-    fsync_file(partial)
     os.replace(partial, path)
 
 

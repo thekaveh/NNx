@@ -277,6 +277,22 @@ def test_a_re_export_keeps_the_mode_of_the_files_it_replaces(tmp_path):
     assert _modes(out) == dict.fromkeys(_EXPORTED, 0o600)
 
 
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root opens a read-only file for writing; POSIX modes"
+)
+def test_a_re_export_over_read_only_files_keeps_their_mode(tmp_path):
+    """FIX-224: a re-export over read-only files failed with ``PermissionError`` on a staged file."""
+    tokenizer = _tokenizer(tmp_path)
+    out = Path(write_hf_llama(_net(), tokenizer, tmp_path / "llama"))
+    before = _contents(out)
+    for name in _EXPORTED:
+        os.chmod(out / name, 0o444)
+    write_hf_llama(_net(tie_embeddings=False), tokenizer, out)  # other weights: the files really are replaced
+    assert _modes(out) == dict.fromkeys(_EXPORTED, 0o444)
+    assert _contents(out)["model.safetensors"] != before["model.safetensors"]
+    assert sorted(os.listdir(out)) == sorted(_EXPORTED)
+
+
 def test_every_file_is_flushed_before_it_is_renamed_and_the_directory_after(tmp_path, monkeypatch):
     import nnx._atomic_io as atomic_io
 
