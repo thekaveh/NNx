@@ -275,20 +275,23 @@ def _check_run_checkpoint(run_id: str, checkpoint: str, root: Optional[str] = No
 
 
 def _fit(args: argparse.Namespace) -> int:
-    plan = build_plan(load_config(args.config, args.set))
-    if args.command == "resume":
-        _check_run_checkpoint(args.run_id, args.checkpoint)
-        plan = plan.resuming(args.run_id, checkpoint=args.checkpoint, mode=args.mode, epochs=args.epochs)
-    try:
-        result = plan.fit(attempt=args.attempt)
-    except RunExistsError as error:  # its message names overwrite_existing, which a plan never sets
-        if args.attempt is None:
-            raise ConfigError("a run for this configuration already exists") from error
-        raise ConfigError(f"attempt {args.attempt!r} already has a run for this configuration") from error
-    except ComponentRestoreError as error:  # one line: the problems, not the error's bulleted list
-        raise ConfigError(f"cannot restore component state: {'; '.join(error.problems)}") from error
-    except ResumePointError as error:
-        raise ConfigError(str(error)) from error
+    # FIX-233: stdout holds the run id and nothing else, so RUN_ID=$(nnx fit ...) works. What the data module
+    # prints when it is imported or called, the run table and the "Run saved to" line go to stderr.
+    with contextlib.redirect_stdout(sys.stderr):
+        plan = build_plan(load_config(args.config, args.set))
+        if args.command == "resume":
+            _check_run_checkpoint(args.run_id, args.checkpoint)
+            plan = plan.resuming(args.run_id, checkpoint=args.checkpoint, mode=args.mode, epochs=args.epochs)
+        try:
+            result = plan.fit(attempt=args.attempt)
+        except RunExistsError as error:  # its message names overwrite_existing, which a plan never sets
+            if args.attempt is None:
+                raise ConfigError("a run for this configuration already exists") from error
+            raise ConfigError(f"attempt {args.attempt!r} already has a run for this configuration") from error
+        except ComponentRestoreError as error:  # one line: the problems, not the error's bulleted list
+            raise ConfigError(f"cannot restore component state: {'; '.join(error.problems)}") from error
+        except ResumePointError as error:
+            raise ConfigError(str(error)) from error
     print(result.run.id)
     return 0
 
