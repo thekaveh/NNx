@@ -717,3 +717,26 @@ def test_a_fitted_runs_run_yaml_validates_and_fits_as_written(workdir, capsys):
     assert _refused(["validate", "extra.yaml"], capsys) == (
         "nnx validate: extra.yaml: unknown top-level keys ['transforms']; expected model, net, train and data"
     )
+
+
+# --- FIX-233: fit and resume print the run id, and only it, on stdout ----------------------------
+
+
+def test_fit_and_resume_print_only_the_run_id_on_stdout(workdir, capsys):
+    """FIX-233: stdout also held the "Run Details..." table and the "Run saved to" line, so
+    `RUN_ID=$(nnx fit experiment.yaml)` captured 29 lines."""
+    (workdir / "cli_printing_data.py").write_text(
+        "from cli_toy_data import train_loader as _train_loader\n\nprint('importing the data module')\n\n\n"
+        "def train_loader():\n    print('building the loader')\n    return _train_loader()\n"
+    )
+    assert main(["fit", "experiment.yaml", "--set", "data.train=cli_printing_data:train_loader"]) == 0
+    fit = capsys.readouterr()
+    (run_id,) = fit.out.splitlines()
+    assert NNRun.load(run_id).id == run_id
+    for line in ("importing the data module", "building the loader", "Run Details...", f"Run saved to runs/{run_id}"):
+        assert line in fit.err
+    assert main(["resume", "experiment.yaml", run_id, "--epochs", "additional"]) == 0
+    resume = capsys.readouterr()
+    (resumed,) = resume.out.splitlines()
+    assert resumed != run_id and NNRun.load(resumed).train.parent_run_id == run_id
+    assert "Run Details..." in resume.err

@@ -830,6 +830,11 @@ network cannot take, an ONNX export of a graph run, a missing `safetensors`
 package and an output path that cannot be written. An error raised inside a
 data factory or during training keeps its traceback.
 
+`fit` and `resume` print the run id, and nothing else, on stdout, so
+`RUN_ID=$(nnx fit experiment.yaml)` captures it. The run table, the progress
+bar, the `Run saved to` line and anything the data module prints go to
+stderr.
+
 ## 3. Beyond supervised classification
 
 For tasks where loss isn't `loss_fn(net(X), Y)` — autoencoder reconstruction, VAE composite loss, recommendation pairwise loss, diffusion noise prediction — pass `train_step_fn=` to `train()`. Link prediction with negative sampling is built in (§3.9). See [Concepts → Custom training paradigms](concepts.md#6-custom-training-paradigms).
