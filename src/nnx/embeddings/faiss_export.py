@@ -28,6 +28,7 @@ import torch
 
 from .. import _atomic_io
 from .._optional import require
+from .._tensors import not_dense_reason as _not_dense_reason  # moved to nnx._tensors (FIX-223)
 from ..bundles import _CODES, _save_tensors
 from .contrastive_trainer import embed_texts
 
@@ -157,20 +158,6 @@ def export_to_faiss(
     out_path = str(out_path)
     faiss.write_index(index, out_path)
     return out_path
-
-
-def _not_dense_reason(tensor: torch.Tensor) -> Optional[str]:
-    """Why a safetensors file cannot hold ``tensor``, shown after its key, or ``None`` for a dense tensor.
-    A nested tensor with the default (strided) layout has no single shape for the header (FIX-185)."""
-    if tensor.is_quantized:
-        return "quantized"
-    if tensor.is_meta:
-        return "meta"
-    if tensor.layout is not torch.strided:
-        return str(tensor.layout)
-    if tensor.is_nested:
-        return "nested"
-    return None
 
 
 def export_to_safetensors(backbone: Any, out_path: Union[str, Path]) -> str:

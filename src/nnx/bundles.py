@@ -76,6 +76,7 @@ from . import _atomic_io
 from ._artifacts import parse_json
 from ._config import _freeze_config
 from ._json_depth import too_deep
+from ._tensors import not_dense_reason
 from ._validation import is_sha256_hex
 from .calibration import _FINGERPRINT_SEED, TemperatureCalibrator, _fingerprint_header, _state_fingerprint
 from .components import ComponentRegistry, ComponentRestoreError
@@ -323,10 +324,9 @@ def _encode(value: Any, tensors: Optional[dict[str, torch.Tensor]], path: str) -
     if isinstance(value, torch.Tensor):
         if tensors is None:
             raise BundleError(f"unsupported state at {path}: a tensor where the bundle holds primitive state only")
-        if value.layout is not torch.strided or value.is_quantized:
-            raise BundleError(
-                f"unsupported state at {path}: a {value.layout} tensor; a run bundle holds dense tensors only"
-            )
+        reason = not_dense_reason(value)  # sparse, quantized, meta or nested (FIX-223)
+        if reason is not None:
+            raise BundleError(f"unsupported state at {path}: a {reason} tensor; a run bundle holds dense tensors only")
         if value.dtype not in _CODES:
             raise BundleError(f"unsupported state at {path}: a {value.dtype} tensor has no safetensors dtype")
         key = f"t{len(tensors)}"
@@ -1232,9 +1232,9 @@ def export_bundle(
         )
     net_tensors: dict[str, torch.Tensor] = {}
     for key, value in ckpt.net_state.items():
-        if value.layout is not torch.strided or value.is_quantized:
-            kind = "quantized" if value.is_quantized else str(value.layout)
-            raise BundleError(f"unsupported extra state {key!r}: a {kind} tensor; bundles hold dense tensors")
+        reason = not_dense_reason(value)  # sparse, quantized, meta or nested (FIX-223)
+        if reason is not None:
+            raise BundleError(f"unsupported extra state {key!r}: a {reason} tensor; bundles hold dense tensors")
         if value.dtype not in _CODES:
             raise BundleError(f"unsupported extra state {key!r}: a {value.dtype} tensor has no safetensors dtype")
         net_tensors[key] = value.detach().to("cpu").contiguous().clone()
