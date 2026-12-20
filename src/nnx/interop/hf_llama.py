@@ -12,6 +12,7 @@ and feed-forward weights are copied unchanged.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -57,11 +58,16 @@ def write_hf_llama(
 ) -> str:
     """Write a TransformerNN + tokenizer as a Hugging Face ``LlamaForCausalLM`` directory.
 
-    The files are written into a hidden ``.nnx-hf-llama-*`` directory beside
+    The files are written into a hidden ``.nnx-hf-llama-*`` directory inside
     ``out_dir`` and move in only once all are written, ``config.json`` last;
     each is flushed to stable storage before its rename, and ``out_dir``
-    after the last one. A failure while writing leaves the previous export
-    intact; one while moving files in can leave files of both exports.
+    after the last one. Staging inside ``out_dir`` keeps every rename on one
+    filesystem, so ``out_dir`` can be a mount point, and only ``out_dir``
+    itself needs to be writable. A failure while writing leaves the previous
+    export intact, and no directory when this call created ``out_dir``; one
+    while moving files in can leave files of both exports. An export killed
+    part-way can leave the hidden ``.nnx-hf-llama-*`` directory inside
+    ``out_dir``; remove it before uploading the directory.
 
     Args:
         transformer_nn: the network. Its query/key rows are reordered for
@@ -185,8 +191,12 @@ def write_hf_llama(
     }
 
     target_dir = Path(out_dir).expanduser().resolve()
-    target_dir.parent.mkdir(parents=True, exist_ok=True)
-    staging = tempfile.mkdtemp(prefix=".nnx-hf-llama-", dir=str(target_dir.parent))
+    created = not target_dir.exists()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    # Staged inside the target, not beside it: every rename stays on one filesystem (the target can be a mount
+    # point) and only the target needs to be writable (FIX-213).
+    staging = tempfile.mkdtemp(prefix=".nnx-hf-llama-", dir=str(target_dir))
+    complete = False
     try:
         weights = os.path.join(staging, "model.safetensors")
         with open(weights, "xb"):  # created as a plain write creates a file: the umask in force now applies
@@ -201,11 +211,16 @@ def write_hf_llama(
             ("config.json", config),
         ):
             Path(staging, name).write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        target_dir.mkdir(parents=True, exist_ok=True)
         for name in sorted(os.listdir(staging), key=lambda produced: _MOVE_ORDER.get(produced, 0)):
             # Flushed, given the permission bits of the file it replaces, then renamed (FIX-183).
             _atomic_io.commit_partial(os.path.join(staging, name), str(target_dir / name))
         _atomic_io.fsync_directory(str(target_dir))
+        complete = True
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+        if created and not complete:
+            # A failed first export leaves no directory behind. rmdir removes only an empty one, so files that
+            # had already moved in stay.
+            with contextlib.suppress(OSError):
+                target_dir.rmdir()
     return str(target_dir)

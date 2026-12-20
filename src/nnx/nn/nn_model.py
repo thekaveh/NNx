@@ -5035,35 +5035,45 @@ class NNModel(_HubMixinBase):
         predictor, a ``logit_scale``) are saved; ``from_pretrained`` leaves
         them out through ``exclude_submodules``.
 
-        The save is staged in a hidden ``.nnx-hub-*`` directory beside
-        ``save_directory`` and its files move in only once it has succeeded:
-        the weights (with ``tokenizer.json`` and a new ``README.md``) first,
-        then ``config.json``, then ``nnx_hub_manifest.json``; a
-        ``tokenizer.json`` an earlier NNx save wrote and this save does not
-        produce is removed last, and only if it is unchanged. A refused save,
+        The save is staged in a hidden ``.nnx-hub-*`` directory inside
+        ``save_directory`` (inside the directory a symlink names) and its
+        files move in only once it has succeeded: the weights (with
+        ``tokenizer.json`` and a new ``README.md``) first, then
+        ``config.json``, then ``nnx_hub_manifest.json``; a ``tokenizer.json``
+        an earlier NNx save wrote and this save does not produce is removed
+        last, and only if it is unchanged. Staging inside the directory keeps
+        every move on one filesystem, so ``save_directory`` can be a mount
+        point, and only that directory needs to be writable. A refused save,
         or one that fails before files move, leaves the previous artifact
-        intact. One interrupted while moving leaves files of both saves
-        beside the previous manifest, which ``from_pretrained`` refuses to
-        load; save again to repair the directory. The moves are not one
-        atomic step."""
+        intact, and no directory when this call created ``save_directory``.
+        One interrupted while moving leaves files of both saves beside the
+        previous manifest, which ``from_pretrained`` refuses to load; save
+        again to repair the directory. The moves are not one atomic step. A
+        save killed part-way can leave the hidden ``.nnx-hub-*`` directory
+        inside ``save_directory``; remove it before uploading the directory."""
         self._refuse_unloadable_hub_artifact("save_pretrained refused before writing anything")
         target = Path(save_directory)
-        target.parent.mkdir(parents=True, exist_ok=True)
         if kwargs.get("push_to_hub") and kwargs.get("repo_id") is None:
             # huggingface_hub names the repository after the directory it saves into: the staging one is not that.
             kwargs["repo_id"] = target.name
-        # The whole save is staged beside the target and moved in only once it has succeeded: huggingface_hub
+        created = not target.exists()
+        target.mkdir(parents=True, exist_ok=True)
+        # Every file below is staged in, and moved into, the directory the path resolves to: a symlink to a
+        # directory on another filesystem is followed first (FIX-213).
+        final = target.resolve()
+        # The whole save is staged inside the target and moved in only once it has succeeded: huggingface_hub
         # unlinks config.json before it writes the files, so a save refused or failed in place would leave the
-        # previous artifact without its config.
-        staging = tempfile.mkdtemp(prefix=".nnx-hub-", dir=str(target.parent))
+        # previous artifact without its config. Staged inside, not beside: every move stays on one filesystem (the
+        # target can be a mount point) and only the target needs to be writable (FIX-213).
+        staging = tempfile.mkdtemp(prefix=".nnx-hub-", dir=str(final))
+        complete = False
         try:
             result = super().save_pretrained(staging, *args, **kwargs)
-            target.mkdir(parents=True, exist_ok=True)
             produced = os.listdir(staging)
             # A tokenizer.json an earlier NNx save wrote goes when this save writes none, but only once the new manifest
             # is in place (removed earlier, a failed move would leave the previous artifact without a file its manifest
             # lists), and only while the file still has the digest that manifest lists: otherwise it is the user's.
-            previous = _previous_hub_files(target)
+            previous = _previous_hub_files(final)
             stale_tokenizer = (
                 previous.get(_HUB_TOKENIZER_FILENAME)
                 if previous is not None and _HUB_TOKENIZER_FILENAME not in produced
@@ -5072,18 +5082,24 @@ class NNModel(_HubMixinBase):
             # config.json, then the manifest, move last: an interrupted move leaves the previous manifest beside files
             # it no longer matches, which a load refuses rather than reading a mix of two saves.
             for name in sorted(produced, key=lambda produced_name: _HUB_MOVE_ORDER.get(produced_name, 0)):
-                if name == "README.md" and (target / name).exists():
+                if name == "README.md" and (final / name).exists():
                     continue  # huggingface_hub does not overwrite an existing model card
                 staged_file = os.path.join(staging, name)
-                existing = _destination_mode(str(target / name))
+                existing = _destination_mode(str(final / name))
                 if existing is not None:  # the save replaces this file: it keeps the bits the user gave it
                     os.chmod(staged_file, existing)
-                os.replace(staged_file, target / name)
+                os.replace(staged_file, final / name)
             if stale_tokenizer is not None:
-                _remove_if_unchanged(target / _HUB_TOKENIZER_FILENAME, stale_tokenizer)
+                _remove_if_unchanged(final / _HUB_TOKENIZER_FILENAME, stale_tokenizer)
+            complete = True
             return result
         finally:
             shutil.rmtree(staging, ignore_errors=True)
+            if created and not complete:
+                # A failed first save leaves no directory behind. rmdir removes only an empty one, so files that
+                # had already moved in stay.
+                with contextlib.suppress(OSError):
+                    final.rmdir()
 
     def push_to_hub(self, repo_id: str, *args: Any, **kwargs: Any) -> Any:
         """Hub upload (``huggingface_hub.PyTorchModelHubMixin.push_to_hub``):
