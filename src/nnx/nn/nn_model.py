@@ -5599,8 +5599,8 @@ class NNModel(_HubMixinBase):
                 ``'val'`` or is built on another split, a val split beyond the
                 evaluator's ``max_candidates``, or a link predictor with a
                 ``val_loader`` but without ``eval_step_fn=task.eval_step()``.
-            FileExistsError: If the content-addressed run already exists and
-                ``overwrite_existing`` is false.
+            RunExistsError: If the content-addressed run already exists and
+                ``overwrite_existing`` is false (a ``FileExistsError``).
             FloatingPointError: If the default step encounters non-finite loss.
 
         The run lease prevents another process using ``overwrite_existing``
