@@ -384,6 +384,8 @@ def write_pretrained(model: NNModel, save_directory: Any) -> None:
         "params": model.params.state(),
         "transforms": [transform.state() for transform in model._topology_transforms],
     }
+    if model.merge_record is not None:
+        config["merge"] = model.merge_record.state()
     if model.net_params is not None:
         # A registered ModelSpec is fully described by `params.net`.
         config["net_params"] = model.net_params.state()
@@ -528,6 +530,12 @@ def from_pretrained(
         params = replace(params, precision=precision, mixed_precision=False)
 
     transforms = tuple(NNCheckpointTransform.from_state(item) for item in config.get("transforms", []))
+    # FEAT-200: a merged model's record, checked before anything is built.
+    merge_record = None
+    if config.get("merge") is not None:
+        from ..merge import MergeRecord
+
+        merge_record = MergeRecord.from_state(config["merge"])
     excluded = _excluded_names(exclude_submodules)
     call = "NNModel.from_pretrained(model_id, exclude_submodules={names!r})"
     # The declared shapes are checked against the weights' header before the network is allocated.
@@ -538,6 +546,7 @@ def from_pretrained(
     model = cls(net_params=net_params, params=params, **reconstruction_kwargs)
     _replay_transforms(model, transforms)
     model._topology_transforms = _canonical_transforms(transforms)
+    model.merge_record = merge_record
     state_dict = _without_submodules(load_file(weights_path, device=str(torch_load_device)), excluded)
     _load_hub_state(
         model.net,

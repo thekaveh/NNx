@@ -6206,7 +6206,7 @@ nnx.provenance.ExperimentManifest.fingerprint(self) -> 'str'
 nnx.provenance.ExperimentManifest.for_model(model: 'Any', *, train: 'Any' = None, data: 'Optional[Mapping[str, Any]]' = None, splits: 'Optional[Mapping[str, Any]]' = None, objective: 'Optional[Mapping[str, Any]]' = None, config: 'Optional[Mapping[str, Any]]' = None, preprocessing: 'Any' = None) -> 'ExperimentManifest'
 ```
 
-A manifest from an existing model's declarations: its task and label order, its model descriptor and built-in net params, its recorded transformation recipe when it has one, and — when given — the training configuration (``NNTrainParams.state()`` without ``n_epochs``, ``resume_epochs`` and the resume lineage, which describe an attempt; loaders are never read) and a fitted ``nnx.preprocessing.Standardizer``, recorded as ``config["preprocessing"]``: its schema, frozen statistics and fit-membership identity, never recomputed. Builds no model and iterates no loader.
+A manifest from an existing model's declarations: its task and label order, its model descriptor and built-in net params, its recorded transformation recipe when it has one, the merge record of a model `nnx.merge.merge` built (``model["merge"]``), and — when given — the training configuration (``NNTrainParams.state()`` without ``n_epochs``, ``resume_epochs`` and the resume lineage, which describe an attempt; loaders are never read) and a fitted ``nnx.preprocessing.Standardizer``, recorded as ``config["preprocessing"]``: its schema, frozen statistics and fit-membership identity, never recomputed. Builds no model and iterates no loader.
 
 
 #### `nnx.provenance.IdentityRef`
@@ -17339,6 +17339,109 @@ Raises:
         which would stay on the source table. Raised before the new table
         is allocated; ``emb`` and its hooks are left unchanged.
 ```
+
+
+### 11.2. Model merging (`nnx.merge`)
+
+Task arithmetic, TIES and DARE over models fine-tuned from one base. The merged model carries a `MergeRecord`, which `ExperimentManifest.for_model` and `save_pretrained` record.
+
+#### `nnx.merge.merge`
+
+```python
+nnx.merge.merge(base: '_M', finetuned: 'Sequence[NNModel]', *, method: 'str' = 'task_arithmetic', weights: 'Sequence[float]', density: 'float' = 1.0, seed: 'int' = 0) -> '_M'
+```
+
+Merge models fine-tuned from ``base`` into one model.
+
+**Details**
+
+```text
+A fine-tune's *task vector* is its weights minus the base's weights
+(Ilharco et al., 2023). Each task vector is multiplied by its entry of
+``weights``, and the scaled vectors are combined:
+
+- ``"task_arithmetic"`` sums them;
+- ``"magnitude"`` keeps each vector's ``density`` fraction of
+  largest-magnitude entries, then sums;
+- ``"ties"`` keeps the largest-magnitude entries as ``"magnitude"``
+  does, elects one sign per entry and averages the entries that agree
+  with it (TIES-Merging, Yadav et al., 2023);
+- ``"dare_linear"`` keeps each entry with probability ``density``,
+  rescaled by ``1 / density``, then sums (DARE, Yu et al., 2024);
+- ``"dare_ties"`` drops entries as ``"dare_linear"`` does, then elects
+  signs as ``"ties"`` does.
+
+The merged weights are the base's plus the combined vector. ``weights``
+scale the task vectors before they are combined, as ``peft``'s
+``add_weighted_adapter`` applies them. ``"ties"`` and ``"dare_ties"``
+average the agreeing entries after that scaling, so weights of ``1``
+merge copies of one fine-tune back into that fine-tune, and weights of
+``1/n`` shrink the result ``n`` times. The other methods sum, so
+weights of ``1/n`` give the uniform average of the fine-tunes (a model
+soup).
+
+``finetuned`` holds one or more models of ``base``'s class, descriptor,
+``net_params``, task and state names and shapes; where both carry a
+tokenizer, it must match too. ``weights`` holds one finite number per
+fine-tune. ``density`` in ``(0, 1]`` is the fraction of each task
+vector that ``"magnitude"``, ``"ties"`` and the DARE methods keep
+(``"task_arithmetic"`` takes only ``1.0``). ``seed`` seeds the DARE
+methods' draws, which are made on the CPU so a seed gives the same
+merge on every device; the other methods draw nothing.
+
+Returns a copy of ``base`` (same class, same ``params``, its tokenizer)
+whose net is a deep copy holding the merged weights, with
+``merge_record`` set to a :class:`MergeRecord`.
+:meth:`nnx.provenance.ExperimentManifest.for_model` and
+``save_pretrained`` carry the record, and ``from_pretrained`` restores
+it. Floating-point tensors are merged in float32 and stored in the
+base's dtype; other tensors keep the base's values. A tied weight is
+merged once. The inputs are never modified.
+
+Raises ``TypeError`` for a base or fine-tune that is not an
+:class:`~nnx.NNModel`, a ``finetuned`` that is not a sequence, or a
+fine-tune of another class, and ``ValueError`` for an empty
+``finetuned``, a bad ``method``, ``weights``, ``density`` or ``seed``, a
+model that carries recorded transforms (``nnx.transforms`` recipes, a
+QAT conversion), or a fine-tune whose descriptor, ``net_params``, task,
+state names and shapes or tokenizer differ from the base's. Nothing is
+built before every check has passed.
+```
+
+
+#### `nnx.merge.MergeRecord`
+
+```python
+class nnx.merge.MergeRecord(method: 'str', weights: 'tuple[float, ...]', density: 'float', seed: 'Optional[int]', base: 'str', parents: 'tuple[str, ...]') -> 'None'
+```
+
+How `merge` built a model's weights.
+
+**Details**
+
+```text
+``method``, ``weights`` and ``density`` are the call's arguments;
+``seed`` is the call's seed for the DARE methods and ``None`` for the
+others, which draw nothing. ``base`` and ``parents`` are the SHA-256
+digests (``"sha256:<hex>"``) of the base's and each fine-tune's weights
+before the merge, in the order they were passed.
+```
+
+##### `nnx.merge.MergeRecord.state`
+
+```python
+nnx.merge.MergeRecord.state(self) -> 'dict[str, Any]'
+```
+
+The record as JSON-like data (``config.json``'s ``"merge"``).
+
+##### `nnx.merge.MergeRecord.from_state`
+
+```python
+nnx.merge.MergeRecord.from_state(state: 'Any') -> 'MergeRecord'
+```
+
+The record `state` wrote. Anything else raises ``ValueError``.
 
 
 ## 12. Quantization (`nnx.quantize`)

@@ -421,7 +421,8 @@ class ExperimentManifest:
     ) -> ExperimentManifest:
         """A manifest from an existing model's declarations: its task and
         label order, its model descriptor and built-in net params, its
-        recorded transformation recipe when it has one, and — when given — the training configuration
+        recorded transformation recipe when it has one, the merge record of a model
+        :func:`nnx.merge.merge` built (``model["merge"]``), and — when given — the training configuration
         (``NNTrainParams.state()`` without ``n_epochs``, ``resume_epochs``
         and the resume lineage, which describe an attempt; loaders are never read) and a
         fitted ``nnx.preprocessing.Standardizer``, recorded as
@@ -441,6 +442,10 @@ class ExperimentManifest:
         if recipe:
             # FEAT-016: the recorded transformation recipe is part of the model.
             model_state["transforms"] = [transform.state() for transform in recipe]
+        merge_record = getattr(model, "merge_record", None)
+        if merge_record is not None:
+            # FEAT-200: how nnx.merge.merge built the weights is part of the model.
+            model_state["merge"] = merge_record.state()
         merged = dict(config or {})
         if train is not None:
             train_state = dict(train.state() if hasattr(train, "state") else train)

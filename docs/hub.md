@@ -143,7 +143,10 @@ This writes these files into `./my-model/`:
 - `config.json` — `{"net_params": <state>, "params": <state>}`, using
   the same public `state()` form NNRun hashes for `run.id` grouping. A
   model built from a registered factory (§2.6) has no `net_params`; its
-  `params.net` is the `ModelSpec` descriptor.
+  `params.net` is the `ModelSpec` descriptor. A model `nnx.merge.merge`
+  built also writes `"merge"`, its merge record (the method, its arguments
+  and the weight digests of the base and each fine-tune), and
+  `from_pretrained` restores it as `merge_record`.
 
     A recorded recipe (`nnx.transforms`, see
     [Surgery §8](surgery.md#8-recorded-recipes-surgery-that-checkpoints-can-rebuild))
