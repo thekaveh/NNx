@@ -709,3 +709,29 @@ def test_transform_replay_lives_in_nnx_transforms_and_stays_importable_from_nn_m
     ):
         assert getattr(nn_model, name) is getattr(transforms, name), name
     assert transforms._replay_transforms.__module__ == "nnx.transforms"
+
+
+def test_the_resume_machinery_lives_in_nnx_nn_resume_and_stays_importable_from_nn_model():
+    """FEAT-074: nn_model re-exports the moved names; nothing in _resume imports nn_model at module top."""
+    import ast
+    import pathlib
+
+    import nnx.nn._resume as resume
+    import nnx.nn.nn_model as nn_model
+
+    for name in (
+        "_resume_fit",
+        "_ResumeWindow",
+        "_Optimization",
+        "_SavedCheckpoints",
+        "_check_resume_horizons",
+        "_resume_hyperparameters",
+        "_check_resume_precision",
+        "_check_distributed_resume",
+        "_load_verified_resume_point",
+        "_resume_checkpoint_type",
+        "_IN_MEMORY_RESUME",
+    ):
+        assert getattr(nn_model, name) is getattr(resume, name), name
+    tree = ast.parse(pathlib.Path(resume.__file__).read_text(encoding="utf-8"))
+    assert not [n for n in tree.body if isinstance(n, ast.ImportFrom) and (n.module or "").endswith("nn_model")]

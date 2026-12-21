@@ -418,7 +418,7 @@ def test_weights_only_and_stateful_modes_are_reported_and_enforced(tmp_path, mon
 
 @pytest.mark.parametrize("mode", ["auto", "weights_only"])
 def test_a_failure_right_after_the_resume_restore_hands_the_model_back(tmp_path, monkeypatch, mode):
-    import nnx.nn.nn_model as nn_model_module
+    import nnx.nn._resume as resume_module
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
@@ -431,14 +431,14 @@ def test_a_failure_right_after_the_resume_restore_hands_the_model_back(tmp_path,
     torch.manual_seed(5)
     rng_before = torch.get_rng_state()
 
-    real = nn_model_module.ResumeStatus
+    real = resume_module.ResumeStatus
 
     def refuse(**fields):  # stands in for a warnings-as-errors filter after the restore
         if fields.get("mode") in ("stateful", "weights_only"):
             raise RuntimeError("after the restore")
         return real(**fields)
 
-    monkeypatch.setattr(nn_model_module, "ResumeStatus", refuse)
+    monkeypatch.setattr(resume_module, "ResumeStatus", refuse)
     with pytest.raises(RuntimeError, match="after the restore"):
         model.train(params=_params(2, resume_from_run_id=first.id, resume_mode=mode))
     assert all(torch.equal(before[name], value) for name, value in model.net.state_dict().items())
@@ -499,12 +499,12 @@ def test_an_unowned_warning_raised_as_an_error_on_the_first_resumed_epoch_hands_
 def test_the_worker_rng_warning_raised_as_an_error_hands_the_model_back(tmp_path, monkeypatch):
     import warnings
 
-    import nnx.nn.nn_model as nn_model_module
+    import nnx.nn._resume as resume_module
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
     first = _tiny_supervised().train(params=_params(1))
-    monkeypatch.setattr(nn_model_module, "_loader_num_workers", lambda _loader: 1)
+    monkeypatch.setattr(resume_module, "_loader_num_workers", lambda _loader: 1)
     model = _tiny_supervised()
     with torch.no_grad():
         for parameter in model.net.parameters():

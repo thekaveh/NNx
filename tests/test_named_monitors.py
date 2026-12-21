@@ -761,7 +761,7 @@ def test_an_unfed_monitor_warns_again_on_a_second_run_in_the_same_session(tmp_pa
 
 @pytest.mark.parametrize("mode", ["stateful", "weights_only"])
 def test_a_trainer_failure_right_after_the_resume_restore_hands_the_model_back(tmp_path, monkeypatch, mode):
-    import nnx.nn.nn_model as resume_module  # the Trainer resumes through NNModel's shared resume (#536)
+    import nnx.nn._resume as resume_module  # the Trainer resumes through NNModel's shared resume (#536)
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
@@ -810,7 +810,7 @@ def test_a_trainer_resume_failing_before_the_first_batch_hands_the_model_back(tm
 
         monkeypatch.setattr(trainer_module, "warn_unowned_trainables", warn)
     if fault == "worker_rng_warning":
-        import nnx.nn.nn_model as resume_module  # the Trainer resumes through NNModel's shared resume (#536)
+        import nnx.nn._resume as resume_module  # the Trainer resumes through NNModel's shared resume (#536)
 
         monkeypatch.setattr(resume_module, "_loader_num_workers", lambda _loader: 1)
     model = _model(seed=3)

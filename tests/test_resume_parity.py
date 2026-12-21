@@ -23,6 +23,7 @@ import pytest
 import torch
 from torch.utils.data import DataLoader, Dataset, TensorDataset
 
+import nnx.nn._resume as resume_module
 import nnx.nn.nn_model as nn_model
 import nnx.trainer.trainer as trainer_module
 from nnx import (
@@ -395,13 +396,13 @@ def test_a_named_save_walks_each_optimizer_topology_once(monkeypatch):
         hyperparameters={},
     )
     walked: list[int] = []
-    real_topology = nn_model._optimizer_topology
+    real_topology = resume_module._optimizer_topology
 
     def counting_topology(optimizer: torch.optim.Optimizer, module: torch.nn.Module) -> Any:
         walked.append(id(optimizer))
         return real_topology(optimizer, module)
 
-    monkeypatch.setattr(nn_model, "_optimizer_topology", counting_topology)
+    monkeypatch.setattr(resume_module, "_optimizer_topology", counting_topology)
     state = optimization.save_state(net)
     assert sorted(walked) == sorted(id(opt) for opt in optimizers.values())
     assert state.topologies == {name: real_topology(opt, net) for name, opt in optimizers.items()}
