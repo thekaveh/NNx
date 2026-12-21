@@ -20,6 +20,7 @@ from torch.optim import lr_scheduler
 from .._scheduler_clock import HORIZON_KINDS, uses_update_clock
 from .._warnings import _warn_at_user_frame, _warn_while_failing
 from ..components import _BUNDLE_ATTEMPT_PREFIX, ComponentRegistry, ComponentRestoreError, ResumeStatus
+from ..distributed import DistributedFailure, rng_restore
 from ..models import _qualified
 from ..monitors import MonitorSpec
 from ..optimizers import _canonical_factory_state
@@ -290,8 +291,6 @@ def _verified_resume_point(run_id: str, ckpt_type: Any, ddp: Any) -> Optional[di
     every rank (the same parameters), so every rank reaches the gather."""
     if ddp is None:
         return NNCheckpoint.verify(run=run_id, type=ckpt_type)
-    from ..distributed import DistributedFailure
-
     _checkpoint_path(run_id, ckpt_type)  # an invalid run id fails alike on every rank, as itself
     refusal: Optional[BaseException] = None
     verdict: Any = None
@@ -327,8 +326,6 @@ def _resume_source_id(run_id: str, ddp: Any) -> Optional[str]:
     rank, as itself."""
     if ddp is None or not _may_name_best_pointer(_validate_run_id(run_id)):
         return _resolve_run_id(run_id, None)
-    from ..distributed import DistributedFailure
-
     failure: Optional[BaseException] = None
     verdict: Any = None
     if ddp.writer:
@@ -901,8 +898,6 @@ def _check_resume_precision(
 def _check_distributed_resume(training_state: Mapping[str, Any], ddp: Any, train_loader: Any) -> Mapping[str, Any]:
     """A DDP resume needs the same world size and train partition (FEAT-030),
     checked before anything is restored; returns this rank's RNG state."""
-    from ..distributed import rng_restore
-
     saved = training_state.get("distributed")
     if saved is None:
         raise ValueError(
