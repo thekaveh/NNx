@@ -1002,6 +1002,14 @@ Walkthrough at [Model surgery](surgery.md). Every primitive returns a fresh modu
 
 @api nnx.surgery.embedding.expand_embedding
 
+### 11.2. Model merging (`nnx.merge`)
+
+Task arithmetic, TIES and DARE over models fine-tuned from one base. The merged model carries a `MergeRecord`, which `ExperimentManifest.for_model` and `save_pretrained` record.
+
+@api nnx.merge.merge
+
+@api nnx.merge.MergeRecord
+
 ## 12. Quantization (`nnx.quantize`)
 
 ### 12.1. Quantization

@@ -48,6 +48,7 @@ from . import (
     link_tasks,
     lm_tasks,
     loggers,
+    merge,
     models,
     monitors,
     objectives,
@@ -668,6 +669,8 @@ __all__ = [
     "QATLifecycleCallback",
     # Pruning (magnitude unstructured + 2:4 semi-structured)
     "prune",
+    # Model merging: task arithmetic, TIES and DARE (FEAT-200)
+    "merge",
     # Surgery (Net2Net + drop + low-rank + embedding)
     "surgery",
     "widen",

@@ -567,7 +567,8 @@ run.provenance.fingerprint, run.provenance.attempt.attempt_id, run.provenance.at
   never hashed through their `repr`. A manifest copies what it is given into
   immutable form, and equality follows the canonical bytes.
 - **`ExperimentManifest.for_model(...)`** collects the model's task and labels
-  (§6.3) and its model descriptor (§3.2). When given the training
+  (§6.3), its model descriptor (§3.2) and, for a model `nnx.merge.merge`
+  built, its merge record (`model["merge"]`, §16). When given the training
   configuration, it records it without `n_epochs`, `resume_epochs` and the resume lineage,
   which describe an attempt. So a resume of the same plan keeps the
   fingerprint. It builds no model and reads no loader.
@@ -2538,7 +2539,7 @@ Downstream of the LM path, four follow-ons compose on top of it:
 
 ## 16. Tier-2 subpackage deep-dives
 
-Four Tier-2 subpackages are large enough to warrant a dedicated section but small enough that the canonical write-up lives elsewhere. This catalog is the pointer index; open the linked page for the full walkthrough.
+Four Tier-2 subpackages and the `nnx.merge` module are large enough to warrant a dedicated section but small enough that the canonical write-up lives elsewhere. This catalog is the pointer index; open the linked page for the full walkthrough.
 
 **`nnx.quantize`** provides PTQ INT8 weight-only (`quantize_int8(model)`) and QAT 8da4w (`qat_train_step_factory` + `QATLifecycleCallback`), both built on `torchao`. Opt-in via `pip install "thekaveh-nnx[quantize]"`. `QuantizedLinear` needs no extra: it stores a linear layer's weight as 2-, 3-, 4- or 8-bit codes with a float32 scale and zero point per group of input columns, all as plain buffers. The recipe operation `nnx.transforms.quant_linear(*targets, bits=4, group_size=128)` quantizes `nn.Linear` targets by round-to-nearest and is recorded, so run checkpoints, `save_pretrained` and ONNX export keep the quantized model and `from_checkpoint` / `from_pretrained` rebuild it bit-exactly. `QuantizedLinear.from_codes` stores codes another method computed. The layer has no parameters: training such a model trains the other layers only.
 
@@ -2575,6 +2576,11 @@ In either bake mode, `magnitude_prune` refuses every matched Linear whose `weigh
 - `deepen` is ReLU-only and validates the effective per-layer activation at the insertion site. It keeps a `FeedFwdNN`'s immutable `params` (hidden dims, activation and dropout overrides) aligned with the deeper `layers`, as `widen` does with the wider ones.
 - Every primitive returns a fresh module and composes with `NNModel.train()` for the "load checkpoint → surgery → refine" loop.
 - Some primitives replace existing Linear weights: `widen`'s target and downstream layers, and `low_rank_factorize`'s two factors. The replacements keep the replaced tensors' `requires_grad` flags and the replaced modules' train/eval modes. Frozen content therefore stays frozen through surgery.
+
+**`nnx.merge`** provides `merge(base, finetuned, *, method, weights, density=1.0, seed=0)`: task arithmetic, magnitude trimming, TIES and DARE over models fine-tuned from one base. It returns a copy of the base that holds the merged weights. It refuses a fine-tune of another class, architecture, task or tokenizer, and any model that carries recorded transforms.
+
+- `weights` scale each task vector (fine-tune minus base) before the method combines them, as `peft`'s `add_weighted_adapter` does. `ties` and `dare_ties` average the entries that agree in sign after that scaling, so weights of `1` keep the fine-tunes' scale and weights of `1/n` shrink the merge `n` times. The other methods sum, so weights of `1/n` give the uniform average (a model soup).
+- The merged model's `merge_record` names the method, its arguments and the weight digests of the base and each fine-tune. `ExperimentManifest.for_model` records it as `model["merge"]`, and `save_pretrained` writes it to `config.json`. See [API §11.2](api.md#112-model-merging-nnxmerge).
 
 **`nnx.embeddings`** is the one RAG-adjacent surface NNx ships. `train_contrastive` reuses the existing NT-Xent machinery for domain-specific text embedders. `export_to_faiss` writes the trained model's outputs to a FAISS index (Flat / HNSW). Any retrieval framework (LangChain / LlamaIndex / Haystack / raw FAISS) can consume that index. The chunker, reranker, and vector-DB client are deliberately out of scope. See [`docs/embeddings.md`](embeddings.md) for the full when-to-use guide; `examples/13_train_domain_embedder.py` is the runnable demo.
 

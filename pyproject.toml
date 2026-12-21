@@ -64,6 +64,8 @@ keywords = [
     "link-prediction", "graph-classification", "streaming-metrics",
     "provenance", "preprocessing", "data-splitting",
     "multi-seed-comparison", "experiment-tracking",
+    # FEAT-200: nnx.merge (task arithmetic, TIES and DARE).
+    "model-merging",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",

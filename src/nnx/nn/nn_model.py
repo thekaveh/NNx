@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Siz
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, NamedTuple, NoReturn, Optional, Self, Union, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, Optional, Self, Union, cast
 
 import numpy as np
 import torch
@@ -243,6 +243,10 @@ from .params.nn_run import (
     _runs_root,
 )
 from .params.nn_train_params import NNTrainParams
+
+if TYPE_CHECKING:
+    from ..merge import MergeRecord
+
 
 # HuggingFace Hub integration — the mixin is OPTIONAL. We only import it
 # at module load when the `thekaveh-nnx[hub]` extra is installed; otherwise we use
@@ -2522,6 +2526,9 @@ class NNModel(_HubMixinBase):
     # FEAT-030: the current fit's DDP session (wrapper and collectives),
     # beside ``net``; set only while ``train(distributed=...)`` runs.
     _ddp_session: Optional[Any] = None
+    # FEAT-200: how nnx.merge.merge built this model's weights; None for a
+    # model it did not build. save_pretrained writes it to config.json.
+    merge_record: Optional[MergeRecord] = None
 
     def __init__(
         self,

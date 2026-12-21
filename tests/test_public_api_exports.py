@@ -86,6 +86,7 @@ def test_specialized_public_facades_are_available_from_top_level():
         "link_tasks",
         "lm_tasks",
         "loggers",
+        "merge",
         "optimizers",
         "paradigms",
         "plans",
