@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Siz
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, Optional, Self, Union, cast
+from typing import Any, NamedTuple, NoReturn, Optional, Self, Union, cast
 
 import numpy as np
 import torch
@@ -41,6 +41,7 @@ from .._scheduler_clock import (
     planned_updates,
     recorded_lr,
     refuse_optimizer_name,
+    step_scheduler,
     uses_update_clock,
 )
 from .._update_engine import UpdateEvent, gradients_finite, scale_in_place, scaler_step, warn_unowned_trainables
@@ -48,6 +49,8 @@ from .._validation import is_sha256_hex
 from .._warnings import _warn_at_user_frame, _warn_while_failing
 from ..compilation import CompileSpec, _CompileHolder, _CompileSession
 from ..components import _BUNDLE_ATTEMPT_PREFIX, ComponentRegistry, ComponentRestoreError, ResumeStatus
+from ..finetune.freezing import freeze as _freeze
+from ..finetune.freezing import unfreeze as _unfreeze
 from ..history import (
     HistoryJournal,
     _check_history,
@@ -56,6 +59,7 @@ from ..history import (
     _ReplicaHistory,
     _training_history,
 )
+from ..link_tasks import _link_eval_preflight
 from ..models import _LAZY_RELOAD as _LAZY_RELOAD
 from ..models import _LAZY_RULE as _LAZY_RULE
 from ..models import (
@@ -79,6 +83,7 @@ from ..models import (
     build_module,
     check_state_schema,
     default_batch_adapter,
+    resolve_model_factory,
 )
 from ..models import _descriptor_mismatch as _descriptor_mismatch
 from ..models import _fits_state as _fits_state
@@ -98,22 +103,51 @@ from ..monitors import (
     _not_ignored,
     _TrainEpochSummary,
 )
+from ..objectives import (
+    Objective,
+    ObjectiveContext,
+    ObjectiveResult,
+    _check_objective_run,
+    _check_update_owner,
+    _objective_identity,
+)
+from ..optimizers import _canonical_factory_state, _OptimizerModes, optimizer_factory_state
 from ..peft.lora import _merged_state_as_base
 from ..precision import EVALUATE as _PRECISION_EVALUATE
 from ..precision import FULL_PRECISION_ONLY as _FULL_PRECISION_ONLY
 from ..precision import PREDICT as _PRECISION_PREDICT
 from ..precision import TRAIN as _PRECISION_TRAIN
 from ..precision import PrecisionPolicy, PrecisionUnsupportedError, ResolvedPrecision, resolve_precision
-from ..provenance import ExperimentManifest
-from ..seeding import _capture_rng_state, _restore_rng_state  # the loop's checkpointed RNG streams
+from ..prediction import PredictionResult, ProbabilitySpec, _check_spec_fits, prediction_from_logits
+from ..provenance import ExperimentManifest, _AttemptRecorder
+from ..seeding import (  # the loop's checkpointed RNG streams
+    _capture_rng_state,
+    _global_rng_kept,
+    _restore_rng_state,
+    _set_seed,
+)
+from ..streaming import (
+    PredictionBatch,
+    PredictionStream,
+    _as_probability_spec,
+    _bounded_accumulator,
+    _check_stream_source,
+    _streaming_preflight,
+    streaming_eval_step,
+)
 from ..tasks import TaskAdapter, _bounded_extra_metrics_error, _CategoricalAdapter, _check_step_task, task_adapter
 from ..transforms import (
+    TransformOp,
     _canonical_transforms,
+    _expected_state,
+    _expected_types,
+    _module_type_problems,
     _module_types,
     _recipe_transforms,
     _replayable,
     _snapshot_transforms,
     _state_shapes,
+    _topology_problems,
     _unportable_transform,
 )
 from ..transforms import _check_trained_recipe as _check_trained_recipe
@@ -128,6 +162,7 @@ from ..transforms import _replay_transforms as _replay_transforms
 from ..transforms import _replay_transforms_on as _replay_transforms_on
 from ..transforms import _topology_preflight as _topology_preflight
 from ..utils import Utils, _capture_training_modes, _restore_training_modes, _writable
+from .callbacks import Callback, _changes_topology, _hooks_batches, _hooks_updates, _LegacyCallback, _WriterOwned
 from .enum.checkpoints import Checkpoints, phase_tag
 from .enum.devices import Devices
 from .enum.nets import Nets
@@ -137,6 +172,7 @@ from .params.nn_checkpoint import (
     NNCheckpoint,
     NNCheckpointTransform,
     ResumePointError,
+    _checkpoint_path,
     _refuse_non_dense_state,
     _refuse_non_tensor_state,
     _snapshot_state_dict,
@@ -163,12 +199,6 @@ from .params.nn_run import (
     _validate_run_id,
 )
 from .params.nn_train_params import NNTrainParams
-
-if TYPE_CHECKING:
-    from ..prediction import PredictionResult, ProbabilitySpec
-    from ..streaming import PredictionStream
-    from .callbacks import Callback
-
 
 # HuggingFace Hub integration — the mixin is OPTIONAL. We only import it
 # at module load when the `thekaveh-nnx[hub]` extra is installed; otherwise we use
@@ -484,7 +514,6 @@ def _verified_resume_point(run_id: str, ckpt_type: Any, ddp: Any) -> Optional[di
     if ddp is None:
         return NNCheckpoint.verify(run=run_id, type=ckpt_type)
     from ..distributed import DistributedFailure
-    from .params.nn_checkpoint import _checkpoint_path
 
     _checkpoint_path(run_id, ckpt_type)  # an invalid run id fails alike on every rank, as itself
     refusal: Optional[BaseException] = None
@@ -955,8 +984,6 @@ def _resume_fit(
             status = ResumeStatus(mode="weights_only", fresh_components=registry.names, **lineage)
         return _Resumed(start_epoch=start_epoch, session_epochs=session_epochs, status=status)
 
-    from ..optimizers import _canonical_factory_state
-
     saved = optimization.saved(training_state)
     if optimization.named:
         for kind in ("optimizer", "scheduler"):
@@ -1161,8 +1188,6 @@ def _declared_module(
     (``ModelSpec``), which is never run twice, and when the constructor or a
     transform cannot run on meta: the load then builds the network once and
     checks it after the build, before any weight loads."""
-    from ..seeding import _global_rng_kept
-
     if isinstance(params.net, Nets) and net_params is not None:
 
         def build() -> torch.nn.Module:
@@ -2260,8 +2285,6 @@ def _compile_session(
             f"compile= covers fp32 and bf16 forwards only; this run trains in {precision.effective}: train in "
             "bf16 or fp32, or without compile="
         )
-    from .callbacks import _changes_topology
-
     changing = [type(cb).__name__ for cb in callbacks or () if _changes_topology(cb)]
     if changing:
         raise ValueError(
@@ -2305,8 +2328,6 @@ def _writer_owned_callbacks(callbacks: Optional[list[Any]]) -> Optional[list[Any
     """Without DDP, ``nnx.distributed.writer_only`` callbacks are simply built."""
     if not callbacks:
         return callbacks
-    from .callbacks import _WriterOwned
-
     return [callback.build() if isinstance(callback, _WriterOwned) else callback for callback in callbacks]
 
 
@@ -2326,7 +2347,6 @@ def _distributed_scope(
     """What DDP covers (FEAT-030), checked on each rank: the callbacks this
     rank runs, or a ValueError."""
     from ..distributed import ShardedLoader, classify_callbacks
-    from .callbacks import _changes_topology
 
     if objective is not None or train_step_fn not in (None, default_train_step) or eval_step_fn is not None:
         raise ValueError(
@@ -2608,8 +2628,6 @@ def _with_attempt(
     recorder = None
     with starting():
         if provenance is not None:
-            from ..provenance import _AttemptRecorder
-
             recorder = _AttemptRecorder(
                 run,
                 provenance,
@@ -2880,8 +2898,6 @@ def _named_metric_set(
     _check_metric_inputs(metrics, domain, where=where, n_classes=n_classes)
     if not bounded:
         return _MetricSet(metrics, domain, ignore_index, threshold)
-    from ..streaming import _bounded_accumulator
-
     return _MetricSet(metrics, domain, ignore_index, threshold, accumulator=_bounded_accumulator)
 
 
@@ -3161,8 +3177,6 @@ def _objective_microbatch(
     one update. The terms also feed the whole-epoch summary (FEAT-003), so
     the epoch's training loss uses the objective's own denominators.
     Returns the microbatch's record."""
-    from ..objectives import ObjectiveContext, ObjectiveResult
-
     with engine.autocast():
         result = objective(
             ObjectiveContext(
@@ -3367,8 +3381,8 @@ def _objective_engine(
     """The update engine for an objective run, in the run's precision
     (FEAT-028): autocast around the objective, the scaler for an fp16
     update."""
+    # imported here: tests patch nnx._update_engine.UpdateEngine
     from .._update_engine import UpdateEngine
-    from ..objectives import Objective
 
     if precision.uses_scaler and scaler is None:
         # As in default_train_step: an unscaled float16 backward underflows.
@@ -3793,8 +3807,6 @@ def _is_streaming_eval_step(eval_step_fn: Any) -> bool:
     validation batch."""
     if eval_step_fn is None:
         return False
-    from ..streaming import streaming_eval_step
-
     while isinstance(eval_step_fn, functools.partial):
         eval_step_fn = eval_step_fn.func
     return eval_step_fn is streaming_eval_step
@@ -4181,8 +4193,6 @@ class NNModel(_HubMixinBase):
                 recorded = dict.fromkeys(legacy_keys)
                 self._reference_names_only = True  # shapes, lazy layers included, are unknown
             elif isinstance(net, Nets) and net_params is not None:
-                from ..seeding import _global_rng_kept
-
                 with _global_rng_kept():
                     recorded = _state_shapes(net(params=net_params).state_dict())
             else:
@@ -4208,8 +4218,6 @@ class NNModel(_HubMixinBase):
         base_state = self._base_state()
         if base_state is None:
             return None
-        from ..transforms import _topology_problems
-
         problems = _topology_problems(self.net, base_state, tuple(self._topology_transforms))
         if not problems:
             return None
@@ -4230,8 +4238,6 @@ class NNModel(_HubMixinBase):
             net, net_params = self.params.net, getattr(self, "net_params", None)
             if not isinstance(net, Nets) or net_params is None:
                 return None
-            from ..seeding import _global_rng_kept
-
             with _global_rng_kept():
                 recorded = _module_types(net(params=net_params))
             self._reference_types = recorded
@@ -4250,8 +4256,6 @@ class NNModel(_HubMixinBase):
         base_types, base_state = self._base_types(), self._base_state()
         if base_types is None or base_state is None:
             return None
-        from ..transforms import TransformOp, _expected_state, _expected_types, _module_type_problems
-
         operations = [TransformOp.from_checkpoint_transform(t) for t in transforms]
         expected = _expected_types(base_types, operations)
         live = _module_types(self.net)
@@ -5354,8 +5358,6 @@ class NNModel(_HubMixinBase):
             )
         if isinstance(params.net, ModelSpec):
             # Fail before anything is built when the factory is unknown.
-            from ..models import resolve_model_factory
-
             resolve_model_factory(params.net)
         else:
             # resolve_from_state dispatches transformer configs to
@@ -5406,15 +5408,11 @@ class NNModel(_HubMixinBase):
         — use the standalone function when freezing a module that isn't
         ``self.net`` (e.g., a custom decoder hanging off this model).
         """
-        from ..finetune.freezing import freeze as _freeze
-
         return _freeze(self.net, *patterns)
 
     def unfreeze(self, *patterns: str) -> int:
         """Mirror of :meth:`freeze` — set ``requires_grad=True`` on
         matching parameters."""
-        from ..finetune.freezing import unfreeze as _unfreeze
-
         return _unfreeze(self.net, *patterns)
 
     def export_state_dict(self, path: str) -> str:
@@ -5540,8 +5538,6 @@ class NNModel(_HubMixinBase):
         The run lease prevents another process using ``overwrite_existing``
         from deleting or interleaving artifacts until final persistence ends.
         """
-        from ..objectives import _check_objective_run, _check_update_owner, _objective_identity
-
         # Checked before anything else: one owner per optimizer update.
         _check_update_owner(train_step_fn, objective)
         if distributed is None:
@@ -5576,12 +5572,8 @@ class NNModel(_HubMixinBase):
         # NNx's own eval steps (nnx.streaming.streaming_eval_step) check what
         # they can compute before any run is reserved or loader read.
         if params.val_loader is not None and _is_streaming_eval_step(eval_step_fn):
-            from ..streaming import _streaming_preflight
-
             _streaming_preflight(self, params)
         if params.val_loader is not None:
-            from ..link_tasks import _link_eval_preflight
-
             # ... as does a link task's evaluator (task.eval_step()): its role,
             # split and max_candidates refusals, and a link predictor's
             # default evaluate path, which refuses every batch (#548).
@@ -5608,10 +5600,9 @@ class NNModel(_HubMixinBase):
                 "fresh run)"
             )
         if params.seed is not None:
-            from ..seeding import _set_seed
-
             _set_seed(params.seed, determinism=params.determinism)
 
+        # imported here: tests patch nnx.optimizers.build_optimizer
         from ..optimizers import build_optimizer
 
         # Build the optimizer before any run directory exists: a registered
@@ -5788,8 +5779,6 @@ class NNModel(_HubMixinBase):
         compile_session = self._compile_session  # FEAT-029: None for an eager fit
         ddp = self._ddp_session  # FEAT-030: None for a single-process fit
         writes = ddp is None or ddp.writer  # only the writer rank persists anything
-        from ..optimizers import optimizer_factory_state
-
         # FEAT-005: checkpointable components — callbacks, the step functions
         # and explicit ones — are registered (names checked for uniqueness)
         # before anything is restored or trained.
@@ -5916,8 +5905,6 @@ class NNModel(_HubMixinBase):
 
             ctx = _CallbackContext(model=self, run=run, optimizer=optimizer)
             ctx.scheduler = scheduler  # read-only view for callbacks (#394)
-            from ..optimizers import _OptimizerModes
-
             optimizer_modes = _OptimizerModes([optimizer])
             ctx.history_retention = history.retention if history is not None else None
             ctx.history_records = records
@@ -5941,11 +5928,7 @@ class NNModel(_HubMixinBase):
 
             # FEAT-153: the callbacks that override on_optimizer_update hear
             # every committed update, not only an objective's.
-            from .callbacks import _hooks_updates
-
             hooked = any(_hooks_updates(cb) for cb in normalized_callbacks)
-            from .callbacks import _hooks_batches
-
             batch_hooked = any(_hooks_batches(cb) for cb in normalized_callbacks)
 
             update_reporter = _ReportUpdate(clock_report, resume_window, ctx, announcer, hooked=hooked)
@@ -6453,9 +6436,6 @@ class NNModel(_HubMixinBase):
         :class:`~nnx.prediction.PredictionValidationError` for a categorical
         output with fewer than 2 classes.
         """
-        from ..prediction import _check_spec_fits, prediction_from_logits
-        from ..streaming import PredictionBatch, PredictionStream, _as_probability_spec, _check_stream_source
-
         _check_stream_source(X)
         explicit = _as_probability_spec(spec)
         adapter = getattr(self, "task_adapter", None)
@@ -6532,8 +6512,6 @@ class NNModel(_HubMixinBase):
         with fewer than 2 classes, or for non-finite logits. Parameters and
         gradients are never touched.
         """
-        from ..prediction import _check_spec_fits, prediction_from_logits
-
         if spec is None:
             adapter = getattr(self, "task_adapter", None)
             if adapter is None:
@@ -7153,8 +7131,6 @@ class NNModel(_HubMixinBase):
                 return
             scheduler.step(metric)
         else:
-            from .._scheduler_clock import step_scheduler
-
             step_scheduler(scheduler)
 
     def _update_tqdm_postfix(
@@ -7186,8 +7162,6 @@ class NNModel(_HubMixinBase):
         callbacks: Optional[list[CallbackLike]],
     ) -> list[Callback]:
         # Lazy import to keep nn_model.py importable before callbacks module exists.
-        from .callbacks import Callback, _LegacyCallback
-
         if callbacks is None:
             return []
         out: list[Callback] = []
