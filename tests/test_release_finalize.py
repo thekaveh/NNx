@@ -261,22 +261,78 @@ def test_an_entry_edited_after_the_release_is_refused_rather_than_misfiled():
         finalize(edited, _SHIPPED)
 
 
+def _entries_listed_twice(text: str) -> list[tuple[str, list[str]]]:
+    """``(section heading, repeated entries)`` for each section of the
+    *finalized* ``text`` that lists an entry twice. A release PR's raw
+    CHANGELOG always repeats subjects: main and develop take merge commits
+    only, a merge commit's body is the pull request's title, and
+    release-please lists the merge commit and the branch commit (FIX-208).
+    The generated list never ships, so the text that ships is checked: on
+    develop ``finalize`` returns the text unchanged, and on a release PR it
+    puts the curated notes under the version heading in place of the list."""
+    import collections
+
+    found: list[tuple[str, list[str]]] = []
+    for section in re.split(r"\n## ", finalize(text)):
+        titles = re.findall(r"^- \*\*(.+?)\*\*", section, flags=re.M)
+        # A title ending in ":" is a category label ("Critical:"), repeated by design.
+        repeated = [t for t, count in collections.Counter(titles).items() if count > 1 and not t.endswith(":")]
+        subjects = re.findall(r"^\* (.+?) \(\[", section, flags=re.M)
+        repeated += [s for s, count in collections.Counter(subjects).items() if count > 1]
+        if repeated:
+            found.append((section.splitlines()[0], repeated))
+    return found
+
+
 def test_no_changelog_section_lists_one_entry_twice():
     """merge=union keeps both sides of an edited line: two entries with one
     bold title in a section are a union-merge duplicate, not two changes. A
     release-please ``* `` bullet whose subject repeats is one change listed
     once per develop and main commit (#418)."""
-    import collections
+    assert _entries_listed_twice((ROOT / "CHANGELOG.md").read_text(encoding="utf-8")) == []
 
-    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    for section in re.split(r"\n## ", text):
-        titles = re.findall(r"^- \*\*(.+?)\*\*", section, flags=re.M)
-        # A title ending in ":" is a category label ("Critical:"), repeated by design.
-        repeated = [t for t, count in collections.Counter(titles).items() if count > 1 and not t.endswith(":")]
-        assert not repeated, (section.splitlines()[0], repeated)
-        subjects = re.findall(r"^\* (.+?) \(\[", section, flags=re.M)
-        repeated = [s for s, count in collections.Counter(subjects).items() if count > 1]
-        assert not repeated, (section.splitlines()[0], repeated)
+
+_RELEASE_PR = """# Changelog
+
+## [0.9.0](https://example.invalid/compare) (2030-01-01)
+
+
+### Features
+
+* add a thing ([1111111](https://example.invalid/c/1111111))
+* add a thing ([2222222](https://example.invalid/c/2222222)), closes [#7](https://example.invalid/i/7)
+
+## [Unreleased]
+
+### Added
+
+- **Twice.** One.
+- **Twice.** Two.
+
+## [0.8.0]
+
+- old
+"""
+
+
+def test_a_release_pr_changelog_passes_the_duplicate_check():
+    """FIX-208: main takes merge commits only, and a merge commit's body repeats the pull request's title, so
+    release-please lists every change twice in a release PR's generated section (133 subjects on #1463). That
+    list never ships: the curated notes replace it. The check reads the finalized text."""
+    before = (FIXTURES / "before.md").read_text(encoding="utf-8")
+    generated = before.split("\n## [Unreleased]", 1)[0]
+    subjects = re.findall(r"^\* (.+?) \(\[", generated, flags=re.M)
+    assert len(subjects) > len(set(subjects))  # the fixture repeats subjects, as every release PR does
+    assert _entries_listed_twice(before) == []
+    assert _entries_listed_twice((FIXTURES / "after.md").read_text(encoding="utf-8")) == []
+
+
+def test_the_duplicate_check_still_names_a_repeated_curated_entry():
+    """FIX-208: a title repeated in the curated notes is still found, on develop under ``[Unreleased]`` and on a
+    release PR under the version heading the notes ship under."""
+    on_develop = _SHIPPED + "- **Twice.** One.\n- **Twice.** Two.\n"
+    assert _entries_listed_twice(on_develop) == [("[Unreleased]", ["Twice."])]
+    assert _entries_listed_twice(_RELEASE_PR) == [("[0.9.0](https://example.invalid/compare) (2030-01-01)", ["Twice."])]
 
 
 def test_every_unreleased_entry_ends_its_last_sentence():

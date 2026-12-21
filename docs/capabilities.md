@@ -124,7 +124,8 @@ first trained model, see the [README](../README.md#2-install) and the
 ## 3. Tasks
 
 - **Task adapters.** `NNModelParams(task=TaskSpec.regression(n))`,
-  `.multilabel(n, threshold=...)` or `.categorical(n, ignore_index=...)`
+  `.multilabel(n, threshold=...)`, `.categorical(n, ignore_index=...)` or
+  `.quantile(levels)` (pinball loss, `predict_quantiles`)
   validates batches before any update and masks NaN or ignored targets out of
   the loss and metrics. The loss is averaged over valid targets. See
   `examples/regression_task.py`.
@@ -211,7 +212,10 @@ clipping.
   torchao's recommended inductor settings, call
   `torchao.quantization.utils.recommended_inductor_config_setter()`
   directly. QAT 8da4w uses
-  `qat_train_step_factory` with `QATLifecycleCallback`.
+  `qat_train_step_factory` with `QATLifecycleCallback`. Without any extra,
+  `nnx.quantize.QuantizedLinear` stores low-bit integer weights that save and
+  reload, and `nnx.quantize.quantize(model, targets, data=...)` fills it by
+  GPTQ (or `method="rtn"`, round-to-nearest) and returns a quantized copy.
 - **Pruning.** `nnx.prune.magnitude_prune` applies unstructured masks,
   baked into checkpoint-safe weights by default; `semi_structured_24` applies 2:4 sparsity through
   torchao. `nnx.prune.prune(model, sparsity, targets, method="wanda", data=...)`
@@ -282,7 +286,8 @@ clipping.
   into one `.pt2` package that Python (`torch._inductor.aoti_load_package`)
   and C++ (`torch::inductor::AOTIModelPackageLoader`) load without NNx.
   `NNModel.load_pt2(path)` loads it as a callable that checks every call's
-  input dtypes and shapes against those recorded at export; AOTInductor's own
+  input dtypes and shapes against those recorded at export, and that the
+  inputs of a dynamic-batch package share one batch size; AOTInductor's own
   loaders check them only when the process sets `AOTI_RUNTIME_CHECK_INPUTS=1`
   (torch ≥ 2.7).
   Compiling needs a C++ compiler. `tests/test_to_pt2.py` matches every logit

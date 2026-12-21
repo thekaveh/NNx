@@ -178,6 +178,22 @@ def test_contributing_says_a_stalled_gpu_queue_holds_the_docs_run():
     assert "Unset `NNX_GPU_RUNNER` while the runner is offline" in note
 
 
+def test_contributing_7_4_syncs_a_release_merge_with_a_real_merge():
+    """FIX-211: after a release merge, develop takes main through a real
+    merge and the CHANGELOG is finalized against the released one, as §7
+    item 1 says and the 0.5.0 sync did (#843). ``git merge -s ours`` keeps
+    develop's tree: it would drop the release commit's version bump and
+    release section, and the next promotion would set main back to the
+    previous version. A promotion may be a pull request from ``develop``."""
+    contributing = repo_file("CONTRIBUTING.md").read_text(encoding="utf-8")
+    section = " ".join(contributing.split("### 7.4.", 1)[1].split("\n## ", 1)[0].split())
+    assert "every release merge" not in section
+    assert "run `git merge origin/main`" in section and "Never pass `-s ours`" in section
+    assert "finalize_changelog.py" in section and "--released" in section
+    assert "pull request from `develop` into `main`" in section
+    assert "(§7.4)" in contributing.split("### 7.1.", 1)[0]  # §7 item 1 points at the procedure
+
+
 def test_every_apt_step_has_its_own_short_timeout():
     apt_steps = [
         (workflow, job_name, step)
@@ -198,6 +214,26 @@ def test_no_step_writes_under_tmp():
     for workflow, job_name, job in _jobs():
         for step in job.get("steps") or []:
             assert "/tmp" not in str(step.get("run", "")), (workflow, job_name, step.get("name"))
+
+
+def test_release_artifact_profiles_match_ci_installed_profiles():
+    """FIX-209: ``release.yml``'s ``artifact-profiles`` job smoke-tests the
+    released wheel over the same profile and torch-pair matrix, with the same
+    install command, as ``ci.yml``'s ``installed-profiles`` job, so a release
+    cannot stop on a lane that no pull request ran (#1503 pinned only
+    ``ci.yml``). The ``current`` pair pins nothing: each profile installs the
+    newest torch its own requirements allow, so a torch that an extra cannot
+    use yet is held back by that extra's requirement in ``pyproject.toml``,
+    and every other profile runs on the newest torch."""
+    jobs = {(workflow, name): job for workflow, name, job in _jobs()}
+    ci = jobs[("ci.yml", "installed-profiles")]
+    release = jobs[("release.yml", "artifact-profiles")]
+    assert ci["strategy"]["matrix"] == release["strategy"]["matrix"]
+    install = "Install the profile into a clean environment outside the checkout"
+    ci_step, release_step = ({step.get("name"): step for step in job["steps"]}[install] for job in (ci, release))
+    assert ci_step["run"] == release_step["run"] and ci_step["env"] == release_step["env"]
+    (current,) = [entry for entry in ci["strategy"]["matrix"]["include"] if entry["pair"] == "current"]
+    assert current == {"pair": "current", "python": "3.12", "torch": "", "torchvision": ""}
 
 
 def test_the_no_mps_gate_job_fails_every_mps_test_on_a_runner_without_mps():

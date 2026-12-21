@@ -439,7 +439,11 @@ class StreamingMetrics:
         """Accumulators for a model's :class:`~nnx.TaskSpec`: categorical
         (with the task's ``ignore_index``), multilabel (bernoulli at the
         task's threshold) or regression (continuous), with the task's labels."""
-        semantics = {"categorical": "categorical", "multilabel": "bernoulli", "regression": "continuous"}[task.kind]
+        semantics = {"categorical": "categorical", "multilabel": "bernoulli", "regression": "continuous"}.get(task.kind)
+        if semantics is None:
+            raise ValueError(
+                f"streaming metrics score categorical, multilabel and regression tasks, not a {task.kind} task"
+            )
         return cls(
             metrics,
             semantics,

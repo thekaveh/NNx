@@ -11,7 +11,8 @@ record carries accuracy / f1 / recall / precision. A :class:`TaskSpec` on
 The task's adapter then owns, for the default step, ``evaluate()``,
 ``predict()`` and ``predict_proba()`` (and for the hard-label term of the
 built-in KD, feature-KD, Mixup, CutMix and MoE steps and ``kd_objective``,
-which train categorical and multilabel tasks and refuse a regression one):
+which train categorical and multilabel tasks and refuse a regression or
+quantile one):
 
 * **validation** — each batch's outputs and targets are checked for the
   declared shape, dtype and value range *before* any backward pass or
@@ -29,7 +30,7 @@ which train categorical and multilabel tasks and refuse a regression one):
   continuous values with MSE / MAE and no classification fields
   (``regression``).
 
-Three kinds exist; the kind is always declared, never inferred:
+Four kinds exist; the kind is always declared, never inferred:
 
 * ``"categorical"`` — mutually exclusive classes along axis 1 of the
   output (``(N, C)`` or ``(N, C, ...)``); integer targets shaped like the
@@ -42,6 +43,10 @@ Three kinds exist; the kind is always declared, never inferred:
   ``(N,)`` target is accepted for an ``(N, 1)`` output; NaN = masked).
   Needs a regression loss (``Losses.MEAN_SQUARED_ERROR``, or any
   non-classification loss module assigned to ``model.loss_fn``).
+* ``"quantile"`` — predictions at declared quantile levels along axis 1
+  (``(N, Q)`` or ``(N, Q, ...)``); float targets shaped like the output
+  without that axis (NaN = masked). Needs ``Losses.PINBALL``; records carry
+  ``pinball``, ``wql``, ``coverage``, ``crossing_rate`` and ``mae_median``.
 
 Language-model, ranking, link-prediction and structured-prediction tasks
 are out of scope; ``Nets.TRANSFORMER`` and ``Nets.VIT`` models are rejected. Models without
@@ -54,6 +59,7 @@ import math
 import numbers
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from typing import Any, ClassVar, Optional
 
 import numpy as np
@@ -84,14 +90,41 @@ __all__ = [
 ]
 
 TASK_SPEC_VERSION = 1
-TASK_KINDS = ("categorical", "multilabel", "regression")
+TASK_KINDS = ("categorical", "multilabel", "regression", "quantile")
 _DEFAULT_THRESHOLD = 0.5
-_STATE_KEYS = frozenset({"version", "kind", "num_outputs", "ignore_index", "threshold", "labels"})
+_STATE_KEYS = frozenset({"version", "kind", "num_outputs", "ignore_index", "threshold", "labels", "quantiles"})
 
 
 class TaskValidationError(ValueError):
     """An invalid :class:`TaskSpec`, a model the task cannot drive, or a
     batch whose outputs / targets do not satisfy the declared task."""
+
+
+def _levels(value: Any) -> tuple[float, ...]:
+    """Quantile levels: a non-empty, strictly increasing sequence of numbers in (0, 1)."""
+    if value is None:
+        raise TaskValidationError("a quantile TaskSpec needs quantiles=(...): its levels, each in (0, 1)")
+    if isinstance(value, (str, bytes, Mapping)) or not hasattr(value, "__len__") or not hasattr(value, "__iter__"):
+        raise TaskValidationError(f"TaskSpec quantiles must be a sequence of numbers in (0, 1), got {value!r}")
+    levels = tuple(
+        checked(
+            require_finite_real,
+            level,
+            f"quantiles[{index}]",
+            owner="TaskSpec",
+            error=TaskValidationError,
+            minimum=0.0,
+            maximum=1.0,
+            exclusive_min=True,
+            exclusive_max=True,
+        )
+        for index, level in enumerate(value)
+    )
+    if not levels:
+        raise TaskValidationError("a quantile TaskSpec needs at least one quantile level")
+    if any(high <= low for low, high in pairwise(levels)):
+        raise TaskValidationError(f"TaskSpec quantiles must be strictly increasing, got {list(levels)}")
+    return levels
 
 
 def _count(value: Any, name: str, *, minimum: int) -> int:
@@ -105,11 +138,12 @@ def _count(value: Any, name: str, *, minimum: int) -> int:
 class TaskSpec:
     """Declaration of a supervised task (see the module docstring).
 
-    Prefer the constructors :meth:`categorical`, :meth:`multilabel` and
-    :meth:`regression`.
+    Prefer the constructors :meth:`categorical`, :meth:`multilabel`,
+    :meth:`regression` and :meth:`quantile`.
 
     Args:
-        kind: ``"categorical"``, ``"multilabel"`` or ``"regression"``.
+        kind: ``"categorical"``, ``"multilabel"``, ``"regression"`` or
+            ``"quantile"``.
         num_outputs: classes / labels / targets along output axis 1, or
             ``None`` to accept the net's width. When set, a model whose
             ``output_dim`` differs is rejected at construction.
@@ -121,6 +155,10 @@ class TaskSpec:
             strings in a sequence, NumPy array or pandas ``Index`` (stored
             as a tuple of ``str``). A string, mapping, set or iterator (a
             generator) is refused.
+        quantiles: quantile only, and required there — the strictly
+            increasing levels in (0, 1), one per output along axis 1
+            (stored as a tuple of ``float``). ``num_outputs`` is their
+            count, and a quantile task takes no ``labels``.
 
     Serializes with :meth:`state` / :meth:`from_state` as a versioned
     mapping (``version`` = :data:`TASK_SPEC_VERSION`).
@@ -131,6 +169,7 @@ class TaskSpec:
     ignore_index: Optional[int] = None
     threshold: float = _DEFAULT_THRESHOLD
     labels: Optional[tuple[str, ...]] = None
+    quantiles: Optional[tuple[float, ...]] = None
 
     def __post_init__(self) -> None:
         if self.kind not in TASK_KINDS:
@@ -141,6 +180,20 @@ class TaskSpec:
         minimum = 2 if self.kind == "categorical" else 1
         if self.num_outputs is not None:
             object.__setattr__(self, "num_outputs", _count(self.num_outputs, "num_outputs", minimum=minimum))
+        if self.kind == "quantile":
+            levels = _levels(self.quantiles)
+            object.__setattr__(self, "quantiles", levels)
+            if self.num_outputs is not None and self.num_outputs != len(levels):
+                raise TaskValidationError(
+                    f"TaskSpec has {len(levels)} quantile level(s) but num_outputs={self.num_outputs}"
+                )
+            object.__setattr__(self, "num_outputs", len(levels))
+            if self.labels is not None:
+                raise TaskValidationError(
+                    "a quantile TaskSpec takes no labels: output axis 1 holds its quantile levels"
+                )
+        elif self.quantiles is not None:
+            raise TaskValidationError(f"TaskSpec quantiles apply to quantile tasks only, not {self.kind}")
         if self.ignore_index is not None:
             if self.kind != "categorical":
                 raise TaskValidationError(f"TaskSpec ignore_index applies to categorical tasks only, not {self.kind}")
@@ -200,6 +253,11 @@ class TaskSpec:
         """Continuous targets shaped like the output."""
         return cls("regression", num_targets, labels=_labels(labels))
 
+    @classmethod
+    def quantile(cls, quantiles: Sequence[float]) -> TaskSpec:
+        """Predictions at ``quantiles`` along output axis 1; targets are the output without that axis."""
+        return cls("quantile", quantiles=_levels(quantiles))
+
     # ---------- serialization ----------
 
     def state(self) -> dict[str, Any]:
@@ -213,6 +271,8 @@ class TaskSpec:
             d["threshold"] = self.threshold
         if self.labels is not None:
             d["labels"] = list(self.labels)
+        if self.quantiles is not None:
+            d["quantiles"] = list(self.quantiles)
         return d
 
     @staticmethod
@@ -236,13 +296,14 @@ class TaskSpec:
             ignore_index=state.get("ignore_index"),
             threshold=state.get("threshold", _DEFAULT_THRESHOLD),
             labels=_labels(state.get("labels")),
+            quantiles=state.get("quantiles"),
         )
 
     def probability_spec(self) -> Optional[ProbabilitySpec]:
         """The :class:`~nnx.prediction.ProbabilitySpec` this task implies:
         categorical softmax or multilabel (bernoulli) sigmoid over axis 1,
-        or ``None`` for regression (no probabilities)."""
-        if self.kind == "regression":
+        or ``None`` for regression and quantile tasks (no probabilities)."""
+        if self.kind in ("regression", "quantile"):
             return None
         kind = "categorical" if self.kind == "categorical" else "bernoulli"
         return ProbabilitySpec(kind=kind, class_axis=1, labels=self.labels)
@@ -897,10 +958,118 @@ class _RegressionAccumulator(TaskMetricAccumulator):
         )
 
 
+class _QuantileAdapter(TaskAdapter):
+    kind = "quantile"
+    _enum_losses = (Losses.PINBALL,)
+
+    def check_loss_fn(self, loss_fn):
+        from .losses import PinballLoss
+
+        if not isinstance(loss_fn, PinballLoss):
+            raise TaskValidationError(f"a quantile task needs a PinballLoss loss_fn, got {type(loss_fn).__name__}")
+        if loss_fn.quantiles is not None and loss_fn.quantiles != self.spec.quantiles:
+            raise TaskValidationError(
+                f"the PinballLoss levels {list(loss_fn.quantiles)} differ from the task's {list(self.spec.quantiles or ())}"
+            )
+
+    def prepare(self, output, target):
+        _require_float_output(self.kind, output)
+        self._check_width(int(output.size(1)), "quantile levels")
+        if not target.is_floating_point():
+            raise TaskValidationError(f"quantile targets must be floating point, got {target.dtype}")
+        expected = (output.size(0), *output.shape[2:])
+        if tuple(target.shape) != tuple(expected):
+            raise TaskValidationError(
+                f"quantile targets must have shape {tuple(expected)} (the output without its quantile axis), "
+                f"got {tuple(target.shape)}"
+            )
+        if bool(torch.isinf(target).any()):
+            raise TaskValidationError("quantile targets must be finite (NaN marks a masked target; ±inf is rejected)")
+        return output, target, ~torch.isnan(target)
+
+    def loss_terms(self, loss_fn, output, target, valid):
+        from .losses import _pinball_terms
+
+        n_valid = int(valid.sum())
+        if n_valid == 0:
+            zero = output.reshape(-1)[:0].sum()
+            return zero + float("nan"), zero, 0.0
+        assert self.spec.quantiles is not None
+        filled = torch.where(valid, target, torch.zeros_like(target))
+        terms = _pinball_terms(output, filled, self.spec.quantiles)
+        numerator = torch.where(valid, terms, torch.zeros_like(terms)).sum()
+        return numerator / n_valid, numerator, float(n_valid)
+
+    def decode(self, output):
+        return output
+
+    def decode_array(self, logits):
+        return np.array(logits, copy=True)  # the quantile values, never an argmax over the levels
+
+    def accumulator(self, *, keep_arrays=False, bounded=False):
+        return _QuantileAccumulator(self, keep_arrays=keep_arrays, bounded=bounded)
+
+    def prediction(self, logits, sample_ids):
+        raise TypeError("a quantile task's outputs are quantiles, not probabilities: call NNModel.predict_quantiles(X)")
+
+
+class _QuantileAccumulator(TaskMetricAccumulator):
+    def __init__(self, adapter, *, keep_arrays=False, bounded=False):
+        super().__init__(adapter, keep_arrays=keep_arrays, bounded=bounded)
+        levels = adapter.spec.quantiles
+        assert levels is not None  # a quantile TaskSpec always carries its levels
+        self._levels: tuple[float, ...] = levels
+        self._median = levels.index(0.5) if 0.5 in levels else None
+        self._pinball = 0.0
+        self._abs_target = 0.0
+        self._covered = 0
+        self._crossed = 0
+        self._median_error = 0.0
+
+    def update(self, output, target, valid):
+        from .losses import _pinball_terms
+
+        # float64 on the CPU, as the regression record: MPS has no float64.
+        values = output.detach().cpu().to(dtype=torch.float64)
+        truth = target.detach().cpu().to(dtype=torch.float64)
+        mask = valid.cpu()
+        n_valid = int(mask.sum())
+        if not n_valid:
+            return
+        filled = torch.where(mask, truth, torch.zeros_like(truth))
+        terms = _pinball_terms(values, filled, self._levels)[mask]
+        per_level = values.movedim(1, -1)[mask]  # (n_valid, Q)
+        y = truth[mask]
+        self._pinball += float(terms.sum())
+        self._abs_target += float(y.abs().sum())
+        if len(self._levels) >= 2:
+            self._covered += int(((y >= per_level[:, 0]) & (y <= per_level[:, -1])).sum())
+            self._crossed += int((per_level[:, 1:] < per_level[:, :-1]).any(dim=1).sum())
+        if self._median is not None:
+            self._median_error += float((per_level[:, self._median] - y).abs().sum())
+        self.count += n_valid
+        self._keep(y.numpy(), per_level.numpy())
+
+    def result(self, *, loss, extra_metrics=None):
+        self._refuse_bounded_extras(extra_metrics)
+        if not self.count:
+            return self._record(loss=None)
+        metrics = {"pinball": self._pinball / self.count}
+        if self._abs_target > 0.0:
+            metrics["wql"] = self._pinball / (len(self._levels) * self._abs_target)
+        if len(self._levels) >= 2:
+            metrics["coverage"] = self._covered / self.count
+            metrics["crossing_rate"] = self._crossed / self.count
+        if self._median is not None:
+            metrics["mae_median"] = self._median_error / self.count
+        return self._record(loss=loss, metrics=metrics, extra=self._extras(extra_metrics))
+
+
 _ADAPTERS: dict[str, type[TaskAdapter]] = {
     "categorical": _CategoricalAdapter,
     "multilabel": _MultilabelAdapter,
     "regression": _RegressionAdapter,
+    "quantile": _QuantileAdapter,
 }
 
 

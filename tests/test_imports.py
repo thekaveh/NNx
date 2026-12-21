@@ -687,3 +687,111 @@ def test_the_lazy_module_descriptor_lives_in_nnx_models_and_stays_importable_fro
         "_LAZY_RULE",
     ):
         assert getattr(nn_model, name) is getattr(models, name), name
+
+
+def test_transform_replay_lives_in_nnx_transforms_and_stays_importable_from_nn_model():
+    """FEAT-075: nn_model re-exports the replay helpers nnx.transforms now owns."""
+    import nnx.nn.nn_model as nn_model
+    import nnx.transforms as transforms
+
+    for name in (
+        "_topology_preflight",
+        "_collect_checkpoint_transforms",
+        "_replay_checkpoint_transform",
+        "_replay_transforms_on",
+        "_replay_transforms",
+        "_parametrized_prefix",
+        "_reparameterizing_hooks",
+        "_replaced_layers",
+        "_check_trained_recipe",
+        "_final_transforms",
+        "_refuse_unrecorded_recipe_state",
+    ):
+        assert getattr(nn_model, name) is getattr(transforms, name), name
+    assert transforms._replay_transforms.__module__ == "nnx.transforms"
+
+
+def test_the_resume_machinery_lives_in_nnx_nn_resume_and_stays_importable_from_nn_model():
+    """FEAT-074: nn_model re-exports the moved names; nothing in _resume imports nn_model at module top."""
+    import ast
+    import pathlib
+
+    import nnx.nn._resume as resume
+    import nnx.nn.nn_model as nn_model
+
+    for name in (
+        "_resume_fit",
+        "_ResumeWindow",
+        "_Optimization",
+        "_SavedCheckpoints",
+        "_check_resume_horizons",
+        "_resume_hyperparameters",
+        "_check_resume_precision",
+        "_check_distributed_resume",
+        "_load_verified_resume_point",
+        "_resume_checkpoint_type",
+        "_IN_MEMORY_RESUME",
+    ):
+        assert getattr(nn_model, name) is getattr(resume, name), name
+    tree = ast.parse(pathlib.Path(resume.__file__).read_text(encoding="utf-8"))
+    assert not [n for n in tree.body if isinstance(n, ast.ImportFrom) and (n.module or "").endswith("nn_model")]
+
+
+def test_hub_io_lives_in_nnx_nn_hub_and_stays_importable_from_nn_model():
+    """FEAT-076: NNModel's Hub methods delegate to nnx.nn._hub; nn_model re-exports its names."""
+    import ast
+    import inspect
+    import pathlib
+    import textwrap
+
+    import nnx.nn._hub as hub
+    import nnx.nn.nn_model as nn_model
+
+    for name in (
+        "_HUB_MODEL_FILENAME",
+        "_HUB_CONFIG_FILENAME",
+        "_HUB_TOKENIZER_FILENAME",
+        "_HUB_MANIFEST_FILENAME",
+        "_write_hub_manifest",
+        "_verify_hub_manifest",
+        "_refuse_shapes_before_build",
+        "_safetensors_shapes",
+    ):
+        assert getattr(nn_model, name) is getattr(hub, name), name
+    for method in ("save_pretrained", "_save_pretrained", "_from_pretrained"):
+        source = textwrap.dedent(inspect.getsource(getattr(nn_model.NNModel, method)))
+        body = ast.parse(source).body[0].body
+        assert len(body) == 2, method  # the docstring and the one delegating statement
+    tree = ast.parse(pathlib.Path(hub.__file__).read_text(encoding="utf-8"))
+    assert not [n for n in tree.body if isinstance(n, ast.ImportFrom) and (n.module or "").endswith("nn_model")]
+
+
+def test_no_core_module_imports_nnx_distributed_inside_a_function():
+    """FEAT-077: nnx.distributed has no cycle back into nnx.nn, so nn_model,
+    _resume and _ddp_fit import it at module level only."""
+    import ast
+    import pathlib
+
+    import nnx.nn as nn_package
+    import nnx.nn._ddp_fit as ddp_fit
+    import nnx.nn.nn_model as nn_model
+
+    for name in (
+        "_distributed_scope",
+        "_distributed_session",
+        "_distributing",
+        "_distributed_state",
+        "_collectively",
+        "_writer_owned_callbacks",
+        "_GRAPH_NETS",
+    ):
+        assert getattr(nn_model, name) is getattr(ddp_fit, name), name
+    root = pathlib.Path(nn_package.__file__).parent
+    local = []
+    for module in ("nn_model.py", "_resume.py", "_ddp_fit.py"):
+        tree = ast.parse((root / module).read_text(encoding="utf-8"))
+        for function in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+            for node in ast.walk(function):
+                if isinstance(node, ast.ImportFrom) and node.level == 2 and node.module == "distributed":
+                    local.append(f"{module}:{node.lineno}")
+    assert local == []

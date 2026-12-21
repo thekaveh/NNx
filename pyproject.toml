@@ -64,6 +64,10 @@ keywords = [
     "link-prediction", "graph-classification", "streaming-metrics",
     "provenance", "preprocessing", "data-splitting",
     "multi-seed-comparison", "experiment-tracking",
+    # FEAT-200: nnx.merge (task arithmetic, TIES and DARE).
+    "model-merging",
+    # FEAT-205: nnx.losses (the pinball loss) and quantile tasks.
+    "quantile-regression",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -106,7 +110,10 @@ dependencies = [
 # FIX-011's pairing of one torchvision minor per torch minor (torch 2.4 <->
 # torchvision 0.19). `domains` installs all three — the pre-0.4 core.
 vision = ["torchvision>=0.19"]   # NNDataset (torchvision datasets)
-graph = ["torch_geometric>=2.4"] # graph nets, NNGraphDataset, nnx.graph_tasks, nnx.link_tasks
+# torch 2.16.0 has no `torch.jit.script`, which torch_geometric 2.8.1 (the newest
+# release) calls at import. The `graph` extra, and `domains` through it, hold
+# torch below 2.16 until torch_geometric supports it (#1507 removes the cap).
+graph = ["torch_geometric>=2.4", "torch<2.16"] # graph nets, NNGraphDataset, nnx.graph_tasks, nnx.link_tasks
 plots = ["plotly>=5.18"]         # VisUtils, nnx.lr_finder, the NNRun chart
 domains = ["thekaveh-nnx[vision,graph,plots]"]
 dev = [
