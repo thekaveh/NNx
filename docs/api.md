@@ -338,7 +338,8 @@ Args:
         Floating inputs take the network's dtype; tensors move to
         the model's device, which the package is compiled for.
     dynamic_batch: when True (default), dimension 0 of every input
-        is dynamic, so the package accepts any batch size; the
+        is dynamic, so the package accepts any batch size, the same
+        for every input (the inputs share one batch dimension); the
         example then needs a batch of 2 or more (``torch.export``
         fixes a batch of 1 as a constant). When False, the package
         accepts only the example's shapes.
@@ -382,7 +383,8 @@ Load a ``.pt2`` package `to_pt2` wrote, as a callable that checks every call's i
 ```text
 Each call must pass as many tensors as the network takes, each with
 the dtype and shape of :meth:`to_pt2`'s example; dimension 0 takes
-any size when the package was compiled with ``dynamic_batch=True``.
+any size, the same for every input, when the package was compiled
+with ``dynamic_batch=True``.
 The callable passes each tensor in contiguous layout, which the
 package was compiled for, and returns the package's output. A
 package loaded with ``torch._inductor.aoti_load_package`` reads each
@@ -392,10 +394,15 @@ the process sets ``AOTI_RUNTIME_CHECK_INPUTS=1`` (torch>=2.7).
 Raises:
     RuntimeError: torch older than 2.6 (no
         ``torch._inductor.aoti_load_package``).
-    ValueError: the package has no input record (:meth:`to_pt2`
-        did not write it, or wrote it before the record existed).
+    FileNotFoundError: ``path`` is not an existing file.
+    ValueError: ``path`` is a file AOTInductor cannot load as a
+        package (the message carries its reason); or the package
+        has no input record (:meth:`to_pt2` did not write it, or
+        wrote it before the record existed).
         The returned callable raises ``ValueError`` when a call's
-        input count, dtype or shape differs from the record.
+        input count, dtype or shape differs from the record, or
+        when the inputs of a ``dynamic_batch=True`` package differ
+        in batch size.
 ```
 
 ##### `nnx.nn.nn_model.NNModel.from_checkpoint`
