@@ -43,6 +43,7 @@ from ..._validation import require_batch_sizes, require_count
 from ...data_splits import SplitIndices, SplitManifest
 from ...preprocessing import PreprocessingError, Standardizer, check_frame, dtype_name
 from ...provenance import IdentityRef
+from ..params._pickling import pickle_with_trailing_defaults
 from .nn_dataset_base import NNDatasetBase, _loader_options, _loader_state
 
 
@@ -567,3 +568,8 @@ class NNTabularDataset(NNDatasetBase):
                 raise ValueError(f"id_col {self.id_col!r} names {column.shape[1]} DataFrame columns; it must name one")
             ids = column.tolist()
         return self.split.resolve(ids, source=self.source_identity)  # raises on an empty train split
+
+
+# A pickle stores the fields by position: one written before n_workers, pin_memory
+# and persistent_workers existed (NNx 0.5.0) restores them with their defaults (FIX-222).
+pickle_with_trailing_defaults(NNTabularDataset)

@@ -18,7 +18,10 @@ fields 0.2.3 had, exactly what its generated ``__getstate__`` wrote.
 (FIX-181): the fields added since 0.5.0 come after the fields 0.5.0 had, and
 a 0.5.0 pickle restores the missing ones with their defaults. The 0.5.0
 layout is reproduced by name, from the field order 0.5.0 had.
-```
+
+The dataset classes pickled by NNx 0.5.0 restore whole as well (FIX-222),
+with the loader options added since at their defaults. Every release's field
+order is pinned in a ``_FIELDS_<version>`` snapshot (CONTRIBUTING §7).
 """
 
 from __future__ import annotations
@@ -30,9 +33,11 @@ import os
 import pickle
 from unittest import mock
 
+import pandas as pd
 import pytest
 import torch
 from torch.utils.data import DataLoader, TensorDataset
+from torchvision.datasets import VisionDataset
 
 import nnx.nn.params.nn_run as nn_run
 from nnx import (
@@ -42,6 +47,7 @@ from nnx import (
     Losses,
     Nets,
     NNConvParams,
+    NNDataset,
     NNModel,
     NNModelParams,
     NNMoEParams,
@@ -49,8 +55,10 @@ from nnx import (
     NNOptimParams,
     NNParamGroupSpec,
     NNParams,
+    NNPreferenceDataset,
     NNRun,
     NNSchedulerParams,
+    NNTabularDataset,
     NNTrainerParams,
     NNTrainParams,
     NNTransformerParams,
@@ -188,9 +196,13 @@ def test_checkpoint_classes_only_ever_append_fields(cls):
     assert names[: len(_FIELDS_0_2_3[cls])] == _FIELDS_0_2_3[cls]
 
 
+# The fields every NNx dataset class starts with (NNDatasetBase), unchanged since 0.5.0.
+_DATASET_BASE = ("name", "input_dim", "output_dim", "train_loader", "val_loader", "test_loader", "_state")
+
 # The fields each frozen ``slots`` class a pickled NNRun or checkpoint holds
-# had in NNx 0.5.0, in order (FIX-181). Pickles restore by position, so a
-# field may only be appended: add new fields after the last one.
+# had in NNx 0.5.0, in order (FIX-181), and those of the dataset classes
+# (FIX-222). Pickles restore by position, so a field may only be appended:
+# add new fields after the last one.
 _FIELDS_0_5_0 = {
     NNRun: (
         "net",
@@ -313,6 +325,51 @@ _FIELDS_0_5_0 = {
     NNCheckpointTransform: _FIELDS_0_2_3[NNCheckpointTransform],
     NNIterationDataPoint: (*_FIELDS_0_2_3[NNIterationDataPoint], "train_summary", "selection", "update_count"),
     NNEvaluationDataPoint: (*_FIELDS_0_2_3[NNEvaluationDataPoint], "kind", "count", "status", "metrics"),
+    NNDataset: (
+        *_DATASET_BASE,
+        "ds_class",
+        "root_dir",
+        "download",
+        "transform",
+        "batch_sizes",
+        "val_proportion",
+        "seed",
+        "train_transform",
+        "eval_transform",
+    ),
+    NNPreferenceDataset: (
+        *_DATASET_BASE,
+        "prompts",
+        "chosen",
+        "rejected",
+        "tokenizer",
+        "max_prompt_len",
+        "max_response_len",
+        "pad_token_id",
+        "batch_sizes",
+        "val_proportion",
+        "test_proportion",
+        "name_override",
+        "seed",
+    ),
+    NNTabularDataset: (
+        *_DATASET_BASE,
+        "df",
+        "feature_cols",
+        "target_col",
+        "batch_sizes",
+        "val_proportion",
+        "test_proportion",
+        "name_override",
+        "feature_dtype",
+        "target_dtype",
+        "seed",
+        "split",
+        "id_col",
+        "source_identity",
+        "standardize",
+        "standardizer",
+    ),
 }
 
 
@@ -320,6 +377,42 @@ _FIELDS_0_5_0 = {
 def test_frozen_slots_classes_only_ever_append_fields_after_0_5_0(cls):
     names = tuple(spec.name for spec in dataclasses.fields(cls))
     assert names[: len(_FIELDS_0_5_0[cls])] == _FIELDS_0_5_0[cls]
+
+
+# The loader options the three dataset classes appended after 0.5.0 (FEAT-148).
+_LOADER_OPTIONS = ("n_workers", "pin_memory", "persistent_workers")
+
+# The same classes' fields in NNx 0.6.0, in order (FIX-222): the 0.5.0 fields,
+# then the fields 0.6.0 appended. A class 0.6.0 did not change keeps its 0.5.0
+# entry. Read from the commit the release was cut from (CONTRIBUTING §7); a
+# later release adds its own ``_FIELDS_<version>`` and guard, and never edits
+# this one.
+_FIELDS_0_6_0 = {
+    **_FIELDS_0_5_0,
+    NNRun: (*_FIELDS_0_5_0[NNRun], "fused_optimizers", "determinism", "objective"),
+    NNTrainParams: (*_FIELDS_0_5_0[NNTrainParams], "determinism", "verbose"),
+    NNTrainerParams: (*_FIELDS_0_5_0[NNTrainerParams], "determinism", "verbose"),
+    NNSchedulerParams: (*_FIELDS_0_5_0[NNSchedulerParams], "decay_fraction", "decay_shape"),
+    NNParamGroupSpec: (*_FIELDS_0_5_0[NNParamGroupSpec], "options"),
+    NNTransformerParams: (
+        *_FIELDS_0_5_0[NNTransformerParams],
+        "causal",
+        "qk_norm",
+        "attn_gate",
+        "n_kv_heads",
+        "norm",
+        "activation_checkpointing",
+    ),
+    NNDataset: (*_FIELDS_0_5_0[NNDataset], *_LOADER_OPTIONS),
+    NNPreferenceDataset: (*_FIELDS_0_5_0[NNPreferenceDataset], *_LOADER_OPTIONS),
+    NNTabularDataset: (*_FIELDS_0_5_0[NNTabularDataset], *_LOADER_OPTIONS),
+}
+
+
+@pytest.mark.parametrize("cls", list(_FIELDS_0_6_0), ids=lambda cls: cls.__name__)
+def test_frozen_slots_classes_only_ever_append_fields_after_0_6_0(cls):
+    names = tuple(spec.name for spec in dataclasses.fields(cls))
+    assert names[: len(_FIELDS_0_6_0[cls])] == _FIELDS_0_6_0[cls]
 
 
 # The classes a 0.5.0 pickle restored shifted or half-built before FIX-181.
@@ -495,3 +588,92 @@ def test_a_checkpoint_written_by_0_2_3_exports_again(tmp_path, monkeypatch):
 
     export_bundle(run_id, tmp_path / "bundle")
     assert validate_bundle(tmp_path / "bundle").verified
+
+
+# --- FIX-222: the dataset classes pickled by 0.5.0 -----------------------------------------------
+
+
+class _TinyVision(VisionDataset):
+    """30 train / 12 test samples of shape (1, 4, 4) in 3 classes, built in memory."""
+
+    classes = ["a", "b", "c"]
+
+    def __init__(self, root, train=True, download=False, transform=None):
+        super().__init__(root, transform=transform)
+        n = 30 if train else 12
+        self.data = torch.randn(n, 1, 4, 4, generator=torch.Generator().manual_seed(0 if train else 1))
+        self.targets = torch.arange(n) % 3
+
+    def __len__(self):
+        return len(self.data)
+
+    def __getitem__(self, idx):
+        return self.data[idx], int(self.targets[idx])
+
+
+class _CharTokenizer:
+    vocab_size = 16
+
+    def encode(self, text: str) -> list[int]:
+        return [2 + (ord(ch) % 13) for ch in text]
+
+
+def _vision_dataset(root, **loader_options) -> NNDataset:
+    return NNDataset(
+        ds_class=_TinyVision, root_dir=str(root), download=False, batch_sizes=(4, 4, 4), seed=1, **loader_options
+    )
+
+
+def _preference_dataset(root, **loader_options) -> NNPreferenceDataset:
+    return NNPreferenceDataset(
+        prompts=["the cat"] * 10,
+        chosen=["is warm"] * 10,
+        rejected=["sat on"] * 10,
+        tokenizer=_CharTokenizer(),
+        max_prompt_len=8,
+        max_response_len=8,
+        batch_sizes=(4, 4, 4),
+        seed=0,
+        **loader_options,
+    )
+
+
+def _tabular_dataset(root, **loader_options) -> NNTabularDataset:
+    frame = pd.DataFrame({"f1": [float(i) for i in range(20)], "label": [i % 2 for i in range(20)]})
+    return NNTabularDataset(
+        df=frame, feature_cols=["f1"], target_col="label", batch_sizes=(4, 4, 4), seed=1, **loader_options
+    )
+
+
+_DATASET_SAMPLES = {
+    NNDataset: _vision_dataset,
+    NNPreferenceDataset: _preference_dataset,
+    NNTabularDataset: _tabular_dataset,
+}
+
+
+@pytest.mark.parametrize("cls", list(_DATASET_SAMPLES), ids=lambda cls: cls.__name__)
+def test_a_0_5_0_dataset_pickle_restores_the_loader_options_with_defaults(cls, tmp_path):
+    original = _DATASET_SAMPLES[cls](tmp_path)
+    names = _FIELDS_0_5_0[cls]  # what 0.5.0's generated __getstate__ wrote: its own fields, in its order
+    with mock.patch.object(cls, "__getstate__", lambda self: [getattr(self, name) for name in names]):
+        blob = pickle.dumps(original)
+    restored = pickle.loads(blob)
+
+    assert [getattr(restored, name) for name in _LOADER_OPTIONS] == [0, False, False]
+    assert restored.state() == original.state()
+    assert "n_workers=0, pin_memory=False, persistent_workers=False" in repr(restored)  # raised on a half-built one
+    assert len(restored.train_loader) == len(original.train_loader)
+    again = pickle.loads(pickle.dumps(restored))
+    assert again.state() == original.state()
+    rebuilt = dataclasses.replace(restored)  # reads every init field, then builds the loaders again
+    assert rebuilt.state() == original.state()
+
+
+@pytest.mark.parametrize("cls", list(_DATASET_SAMPLES), ids=lambda cls: cls.__name__)
+def test_a_current_dataset_pickle_keeps_its_loader_options(cls, tmp_path):
+    original = _DATASET_SAMPLES[cls](tmp_path, n_workers=2, pin_memory=True, persistent_workers=True)
+    restored = pickle.loads(pickle.dumps(original))
+
+    assert [getattr(restored, name) for name in _LOADER_OPTIONS] == [2, True, True]
+    assert restored.state() == original.state()

@@ -251,6 +251,15 @@ The end-to-end flow:
 
     It moves the shipped curated notes under the new version heading in place of the generated list. Entries added on `develop` after the release stay in `[Unreleased]`. A shipped entry edited on `develop` after the release is refused, to be fixed by hand. That includes an item appended to a grouped entry such as "Smaller fixes", so start a new entry for a later change. Keep `[Unreleased]` curated: it becomes the release notes.
 
+    The same sync pins the pickled field order the release shipped. A pickle stores the fields of a frozen `slots` class by position, so a later release may only append fields. `tests/test_legacy_record_pickles.py` holds one `_FIELDS_<version>` snapshot per release (`_FIELDS_0_6_0` for 0.6.0) and a guard test for each, which fails when a field is inserted before or between the fields that release had. A snapshot must equal the field order of the tagged commit. Check it against the tag, with `vX.Y.Z` and `X_Y_Z` replaced:
+
+    ```bash
+    released="$(mktemp -d)" && git archive vX.Y.Z src | tar -x -C "$released"
+    PYTHONPATH="$released/src" uv run python -c 'import dataclasses, sys; import tests.test_legacy_record_pickles as pins; wrong = {c.__name__: n for c, p in pins._FIELDS_X_Y_Z.items() if (n := tuple(s.name for s in dataclasses.fields(c))) != p}; print(wrong or "the snapshot is the released field order"); sys.exit(bool(wrong))'
+    ```
+
+    The check prints each class whose released order differs from the snapshot, with the released order. A release without a snapshot gets one in the sync: `_FIELDS_X_Y_Z = {**_FIELDS_<previous version>, ...}` listing the classes that gained fields, plus its guard test. Correct the new snapshot until the check prints `the snapshot is the released field order`. Never edit the snapshot of an earlier release.
+
     Some changes to `[Unreleased]` reach `main` only through hidden commit types (`docs:`, `chore:`, `test:`). Such a change does not refresh the Release PR until the next visible one.
 
 2. A maintainer reviews and merges the Release PR when ready to ship. Release Please then creates the tag and draft release. It dispatches the top-level `release.yml` workflow with the immutable release commit and tag, even when an earlier step of its run failed. It publishes no release notes itself.
