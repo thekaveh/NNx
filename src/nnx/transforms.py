@@ -13,19 +13,25 @@ operations on explicit ``nn.Linear`` targets of ``model.net``:
   :class:`~nnx.quantize.QuantizedLinear` holding its weight as integer codes
   with a scale and zero point per group of input columns.
 
+:func:`register_transform_op` adds an operation of your own: a function
+that replaces one ``nn.Linear`` target, registered under an id and a
+version, which a recipe then records and a reload replays like the
+built-in ones.
+
 Each operation records its ``id``, ``version``, ``targets`` and ``config``
-and their order. A recipe needs a model NNx can rebuild — built-in
-``Nets`` or a registered ``ModelSpec``; a runtime-only ``module=`` is
-refused. :meth:`TransformRecipe.validate` checks a model against
-the whole recipe — every target present, an ``nn.Linear``, registered once,
-no target inside another operation's subtree, no hook of its own on a
-``low_rank``, ``prune_mask`` or ``quant_linear`` target (the replacement would drop it; a LoRA wrapper calls its
-base, so a ``lora`` target keeps its hooks), no version this NNx does not
-know, no optimizer holding a parameter the recipe replaces — and mutates
-nothing; :meth:`TransformRecipe.materialize` then either changes the given
-model in place (``materialization="in_place"``, the default) or builds a
-fresh, randomly initialized registered base from its descriptor
-(``"fresh"``), and records the operations on the model it returns.
+and their order. A recipe needs a model NNx can rebuild — built-in ``Nets``
+or a registered ``ModelSpec``; a runtime-only ``module=`` is refused.
+:meth:`TransformRecipe.validate` checks a model against the whole recipe —
+every target present, an ``nn.Linear``, registered once, no target inside
+another operation's subtree, no hook of its own on the target of any
+operation but ``lora``, a registered one included (the replacement would
+drop it; a LoRA wrapper calls its base, so a ``lora`` target keeps its
+hooks), no version this NNx does not know, no optimizer holding a parameter
+the recipe replaces — and mutates nothing;
+:meth:`TransformRecipe.materialize` then either changes the given model in
+place (``materialization="in_place"``, the default) or builds a fresh,
+randomly initialized registered base from its descriptor (``"fresh"``), and
+records the operations on the model it returns.
 
 Recorded operations travel with every checkpoint (pickle and safetensors),
 Hub save and run bundle (``nnx.bundles``, whose export refuses any other
@@ -54,7 +60,7 @@ from __future__ import annotations
 import math
 import numbers
 import weakref
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
@@ -66,7 +72,8 @@ from torch.nn.utils import parametrize
 from ._frozen import thaw_json
 from ._module_paths import WEIGHT_READING_PARENTS, registrations
 from ._reparameterization import UNNAMED, legacy_reparameterized_paths, qualified_name
-from .models import ModelSpec, RuntimeModule, _UnpackBatch
+from ._validation import require_count
+from .models import ModelSpec, RuntimeModule, _require_id, _UnpackBatch
 from .nn.enum.devices import Devices
 from .nn.params.nn_checkpoint import NNCheckpointTransform
 from .peft.ia3 import IA3Linear
@@ -90,6 +97,9 @@ __all__ = [
     "low_rank",
     "prune_mask",
     "quant_linear",
+    "register_transform_op",
+    "registered_transform_ops",
+    "unregister_transform_op",
 ]
 
 LORA = "lora"
@@ -108,6 +118,41 @@ _CONFIG_KEYS = {
 # operation, but replayed by NNModel.from_checkpoint / from_pretrained as well.
 QAT_TRANSFORM = ("torchao_qat", 1)
 _GLOB_CHARACTERS = set("*?[]")
+
+
+@dataclass(frozen=True)
+class _RegisteredOp:
+    apply_fn: Callable[..., nn.Module]
+    check_config: Optional[Callable[[Mapping[str, Any]], Iterable[str]]]
+
+
+# Operations registered in this process (FEAT-196), by (id, version).
+_REGISTERED: dict[tuple[str, int], _RegisteredOp] = {}
+
+
+def _versions(op_id: Any) -> tuple[int, ...]:
+    """The versions of ``op_id`` this process replays: a built-in
+    operation's, or the registered ones; empty for an unknown id."""
+    if op_id in _VERSIONS:
+        return _VERSIONS[op_id]
+    return tuple(sorted(version for registered, version in _REGISTERED if registered == op_id))
+
+
+def _known_operations() -> list[str]:
+    return sorted({*_VERSIONS, *(op_id for op_id, _ in _REGISTERED)})
+
+
+def _registration(op: TransformOp) -> _RegisteredOp:
+    """The registration of a recorded operation that is not a built-in one."""
+    registered = _REGISTERED.get((op.id, op.version))
+    if registered is None:
+        raise ValueError(
+            f"recipe operation {op.id}@v{op.version} is not registered in this process; register it with "
+            "nnx.transforms.register_transform_op"
+        )
+    return registered
+
+
 _Problem = tuple[Optional[int], str, Optional[str], str]
 _Shape = tuple[Optional[int], ...]
 # Per model, the parameters its recipe made stale for an optimizer: the
@@ -172,6 +217,21 @@ def _frozen(value: Any) -> Any:
     return value
 
 
+def _python_numbers(value: Any) -> Any:
+    """``value`` with every NumPy (or other non-builtin) integer as the plain
+    ``int`` and every other real as the plain ``float``, in lists and
+    mappings too, so a registered operation's config records as JSON."""
+    if isinstance(value, Mapping):
+        return {key: _python_numbers(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_python_numbers(item) for item in value]
+    if isinstance(value, numbers.Integral) and not isinstance(value, (bool, int)):
+        return int(value)
+    if isinstance(value, numbers.Real) and not isinstance(value, (numbers.Integral, float)):
+        return float(value)
+    return value
+
+
 _plain = thaw_json
 
 
@@ -181,7 +241,8 @@ class TransformOp:
     ``"prune_mask"`` or ``"quant_linear"``), ``version``, the explicit
     ``targets`` (dotted paths under ``model.net``) and an immutable
     ``config``. Build one with :func:`lora`, :func:`low_rank`,
-    :func:`prune_mask` or :func:`quant_linear`."""
+    :func:`prune_mask` or :func:`quant_linear`, or with the id and version
+    of an operation :func:`register_transform_op` registered."""
 
     id: str
     targets: tuple[str, ...]
@@ -198,6 +259,9 @@ class TransformOp:
             value = config.get(key)
             if isinstance(value, numbers.Integral) and not isinstance(value, bool):
                 config[key] = int(value)
+        if not isinstance(self.id, str) or self.id not in _VERSIONS:
+            # A registered operation's config: NumPy numbers (a grid value) as the plain int or float.
+            config = {key: _python_numbers(value) for key, value in config.items()}
         if self.id == LORA:
             # alpha=4 and alpha=4.0 are one recipe, with one run id; a NumPy
             # real (a grid value) is the plain float.
@@ -267,6 +331,88 @@ def quant_linear(*targets: str, bits: int = 4, group_size: int = 128) -> Transfo
     return TransformOp(id=QUANT_LINEAR, targets=tuple(targets), config={"bits": bits, "group_size": group_size})
 
 
+def register_transform_op(
+    id: str,
+    version: int,
+    apply_fn: Callable[..., nn.Module],
+    *,
+    check_config: Optional[Callable[[Mapping[str, Any]], Iterable[str]]] = None,
+    replace: bool = False,
+) -> None:
+    """Register a recipe operation under ``(id, version)`` for this process,
+    so ``TransformOp(id=id, targets=..., config=..., version=version)``
+    validates, materializes, records and replays like a built-in one.
+
+    ``apply_fn(linear, config, *, allocate_only)`` returns the module that
+    replaces one ``nn.Linear`` target. With ``allocate_only=False``
+    (:meth:`TransformRecipe.materialize`) it applies the operation to the
+    target's current weights, without changing ``linear`` itself (a failed
+    materialization puts it back). With ``allocate_only=True`` (a reload, and
+    NNx's own topology checks) it builds the same submodules with the same
+    tensor names and shapes, whose values the saved tensors then replace:
+    it must not read the weight's values, since the target may be on the
+    meta device; build new tensors on ``linear.weight.device``. ``config`` is
+    the operation's read-only config: JSON-like values under string keys
+    (lists arrive as tuples), ``"targets"`` excepted.
+    ``check_config(config)`` returns the config's problems as messages (none
+    when it is valid). A target with a hook of its own is refused, since the
+    replacement would drop it. Registering an existing ``(id, version)``
+    raises unless ``replace=True``; register a new version when the module
+    ``apply_fn`` builds changes, so saved weights are never loaded into a
+    different topology. A checkpoint or Hub artifact that records the
+    operation reloads only in a process that registered it."""
+    owner = "register_transform_op"
+    op_id = _require_id(id, owner=owner)  # the rule model factory ids follow
+    if op_id in _VERSIONS or op_id == QAT_TRANSFORM[0]:
+        raise ValueError(f"{owner}: {op_id!r} is a built-in operation of nnx.transforms; register another id")
+    key = (op_id, require_count(version, "version", owner=owner, minimum=1))
+    if not callable(apply_fn):
+        raise TypeError(f"{owner} requires a callable apply_fn, got {type(apply_fn).__name__}")
+    if check_config is not None and not callable(check_config):
+        raise TypeError(f"{owner} requires check_config to be callable or None, got {type(check_config).__name__}")
+    if key in _REGISTERED and not replace:
+        raise ValueError(
+            f"transform operation {key[0]}@v{key[1]} is already registered; pass replace=True to override it, "
+            "or register a new version"
+        )
+    _REGISTERED[key] = _RegisteredOp(apply_fn, check_config)
+
+
+def unregister_transform_op(id: str, version: int) -> bool:
+    """Remove ``(id, version)``; returns whether it was registered. Models
+    that already carry the operation keep it; only validating, materializing
+    and reloading it need the registration."""
+    return _REGISTERED.pop((id, version), None) is not None
+
+
+def registered_transform_ops() -> tuple[tuple[str, int], ...]:
+    """Sorted ``(id, version)`` pairs registered in this process (the
+    built-in ``lora``, ``low_rank``, ``prune_mask`` and ``quant_linear`` are not listed)."""
+    return tuple(sorted(_REGISTERED))
+
+
+def _json_problem(value: Any, where: str) -> Optional[str]:
+    """Why ``value`` is not JSON-like (strings, finite numbers, booleans,
+    ``None``, and lists or string-keyed mappings of them), or ``None``."""
+    if value is None or isinstance(value, (str, bool)):
+        return None
+    if isinstance(value, numbers.Real):
+        return None if _finite(value) else f"{where} is not a finite number: {value!r}"
+    if isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            problem = _json_problem(item, f"{where}[{index}]")
+            if problem is not None:
+                return problem
+        return None
+    if isinstance(value, Mapping):  # keys are strings: _FrozenConfig stores them so
+        for key, item in value.items():
+            problem = _json_problem(item, f"{where}[{key!r}]")
+            if problem is not None:
+                return problem
+        return None
+    return f"{where} is a {type(value).__name__}, which a checkpoint cannot record"
+
+
 def _finite(number: Any) -> bool:
     """A finite real a float can hold (a huge int cannot)."""
     try:
@@ -282,11 +428,14 @@ def _config_problems(index: Optional[int], op: TransformOp) -> list[_Problem]:
     def problem(reason: str, target: Optional[str] = None) -> None:
         problems.append((index, op.id, target, reason))
 
-    if op.id not in _VERSIONS:
-        problem(f"unknown operation; this NNx replays {sorted(_VERSIONS)}")
+    if not _versions(op.id):
+        problem(
+            f"unknown operation; this NNx replays {_known_operations()} (register another with "
+            "nnx.transforms.register_transform_op)"
+        )
         return problems
-    if isinstance(op.version, bool) or op.version not in _VERSIONS[op.id]:
-        problem(f"unknown version {op.version!r}; this NNx replays versions {list(_VERSIONS[op.id])}")
+    if isinstance(op.version, bool) or op.version not in _versions(op.id):
+        problem(f"unknown version {op.version!r}; this NNx replays versions {list(_versions(op.id))}")
         return problems
     if not op.targets:
         problem("names no target")
@@ -298,6 +447,17 @@ def _config_problems(index: Optional[int], op: TransformOp) -> list[_Problem]:
     paths = [target for target in op.targets if isinstance(target, str)]
     if len(set(paths)) != len(paths):
         problem("names a target twice")
+    if op.id not in _VERSIONS:  # a registered operation: the version check above found it
+        registered = _registration(op)
+        if "targets" in op.config:
+            problem("config must not have a 'targets' key: a checkpoint records the targets under it")
+        json_problem = _json_problem(_plain(op.config), "config")
+        if json_problem is not None:
+            problem(json_problem)
+        elif registered.check_config is not None:
+            for reason in registered.check_config(op.config):
+                problem(str(reason))
+        return problems
     expected = _CONFIG_KEYS[op.id]
     if set(op.config) != expected:
         problem(f"config must have exactly {sorted(expected)}, got {sorted(op.config)}")
@@ -357,7 +517,7 @@ class TransformRecipe:
                         index,
                         type(op).__name__,
                         None,
-                        "is not a TransformOp (build one with lora/low_rank/prune_mask/quant_linear)",
+                        "is not a TransformOp (build one with lora/low_rank/prune_mask/quant_linear, or a registered id)",
                     )
                 )
             else:
@@ -471,7 +631,7 @@ def _recorded_operations(model: Any) -> tuple[TransformOp, ...]:
 def _recorded_operations_in(transforms: Iterable[NNCheckpointTransform]) -> tuple[TransformOp, ...]:
     """:func:`_recorded_operations` of the recorded ``transforms`` themselves."""
     recorded = tuple(transforms)
-    foreign = [t for t in recorded if t.name not in _VERSIONS]
+    foreign = [t for t in recorded if not _versions(t.name)]
     if foreign:
         reason = (
             f"the model already carries the topology transform {foreign[0].name!r}; apply recipes to a model before "
@@ -602,12 +762,12 @@ def _validate(
             if len(aliases) > 1:
                 problems.append((index, op.id, path, f"the same nn.Linear is registered under {aliases}"))
             # A LoRA wrapper calls its base, so its hooks still run.
-            if op.id in (LOW_RANK, PRUNE_MASK, QUANT_LINEAR) and not replay:
+            if op.id != LORA and not replay:
                 replacement = {
                     LOW_RANK: "the materialized factors",
                     PRUNE_MASK: "the MaskedLinear",
                     QUANT_LINEAR: "the QuantizedLinear",
-                }[op.id]
+                }.get(op.id, "the module the registered operation builds")
                 try:
                     refuse_parametrized(module, "the nn.Linear")
                     refuse_hooked(module, "the nn.Linear", replacement)
@@ -623,6 +783,13 @@ def _validate(
                 weight = module.weight
                 if not replay and weight.device.type != "meta" and not bool(weight.detach().isfinite().all()):
                     problems.append((index, op.id, path, "has non-finite weights, which cannot be quantized"))
+            if op.id not in _VERSIONS and not _config_problems(index, op):
+                # A dry run on the meta device: what apply_fn refuses for this
+                # shape is reported before anything is replaced.
+                try:
+                    _registered_layout(op, tuple(module.weight.shape), module.bias is not None)
+                except (TypeError, ValueError) as refused:
+                    problems.append((index, op.id, path, f"{op.id}@v{op.version} refuses it: {refused}"))
             if op.id == LOW_RANK and isinstance(op.config.get("rank"), int):
                 limit = min(module.in_features, module.out_features)
                 if op.config["rank"] > limit:
@@ -651,6 +818,21 @@ def _build(op: TransformOp, linear: nn.Module, *, allocate_only: bool) -> nn.Mod
     rebuilding a saved model whose tensors are loaded next — just the
     recorded topology (no SVD, no meaningful values)."""
     assert isinstance(linear, nn.Linear)  # validated: only nn.Linear targets
+
+    if op.id not in _VERSIONS:
+        registered = _registration(op)
+        if allocate_only:
+            # The values are overwritten by the saved ones, so a rebuild leaves the global random streams alone.
+            with _global_rng_kept():
+                built = registered.apply_fn(linear, op.config, allocate_only=True)
+        else:
+            built = registered.apply_fn(linear, op.config, allocate_only=False)
+        if not isinstance(built, nn.Module):
+            raise TypeError(
+                f"transform operation {op.id}@v{op.version}: apply_fn returned a {type(built).__name__}, "
+                "not an nn.Module"
+            )
+        return built
 
     if op.id == QUANT_LINEAR:
         from .quantize.qlinear import QuantizedLinear  # cycle: nnx.quantize
@@ -695,7 +877,9 @@ def _build(op: TransformOp, linear: nn.Module, *, allocate_only: bool) -> nn.Mod
 
 
 def _replayable(transform: NNCheckpointTransform) -> bool:
-    return transform.name in _VERSIONS
+    """Whether ``transform`` is a recipe operation this process replays: a
+    built-in one, or one registered with :func:`register_transform_op`."""
+    return bool(_versions(transform.name))
 
 
 def _is_qat_conversion(transform: NNCheckpointTransform) -> bool:
@@ -712,14 +896,17 @@ def _unportable_transform(transforms: Sequence[NNCheckpointTransform]) -> Option
     for index, transform in enumerate(transforms):
         where = f"topology transform {index} ({transform.name!r} version {transform.version})"
         if _replayable(transform):
-            if transform.version not in _VERSIONS[transform.name]:
+            if transform.version not in _versions(transform.name):
                 return f"{where} has a version this NNx does not know"
             try:
                 TransformOp.from_checkpoint_transform(transform)
             except RecipeError as error:
                 return f"{where} has malformed options: {error}"
         elif not _is_qat_conversion(transform):
-            return f"{where} is not an operation NNx can replay; only its producer can rebuild it"
+            return (
+                f"{where} is not an operation NNx can replay; only its producer can rebuild it (a recipe "
+                "operation of your own must be registered with nnx.transforms.register_transform_op in this process)"
+            )
     return None
 
 
@@ -768,6 +955,19 @@ def _canonical_transforms(transforms: Iterable[NNCheckpointTransform]) -> tuple[
     )
 
 
+def _registered_layout(op: TransformOp, weight: Optional[_Shape], has_bias: bool) -> Optional[nn.Module]:
+    """The module a registered operation puts at an ``nn.Linear`` target of
+    this weight shape, built on the meta device (no memory, no random
+    draws); ``None`` when the base does not give the shape."""
+    if weight is None or len(weight) != 2 or None in weight:
+        return None
+    out_features, in_features = weight
+    assert out_features is not None and in_features is not None
+    with _global_rng_kept():
+        linear = nn.Linear(in_features, out_features, bias=has_bias, device="meta")
+    return _build(op, linear, allocate_only=True)
+
+
 def _expected_state(
     base: Mapping[str, Any], operations: Sequence[TransformOp]
 ) -> tuple[dict[str, Optional[_Shape]], list[str]]:
@@ -788,7 +988,14 @@ def _expected_state(
             has_bias = f"{path}.bias" in state
             bias = state.pop(f"{path}.bias", None)
             out_features, in_features = weight if weight is not None else (None, None)
-            if op.id == PRUNE_MASK:
+            if op.id not in _VERSIONS:
+                layout = _registered_layout(op, weight, has_bias)
+                if layout is None:
+                    absent.append(f"{op.id} target {path!r} has no known shape in the base")
+                    continue
+                for key, shape in _state_shapes(layout.state_dict()).items():
+                    state[f"{path}.{key}"] = shape
+            elif op.id == PRUNE_MASK:
                 state[f"{path}.weight"] = weight
                 if has_bias:
                     state[f"{path}.bias"] = bias
@@ -848,9 +1055,13 @@ def _module_types(root: nn.Module) -> dict[str, type]:
     return types
 
 
-def _replacement_types(op: TransformOp, base: type) -> dict[str, type]:
+def _replacement_types(op: TransformOp, base: type, layout: Optional[nn.Module] = None) -> dict[str, type]:
     """``{sub-path: class}`` of the module a replay of ``op`` puts at one of
-    its targets (``""`` is the target itself), whose base class is ``base``."""
+    its targets (``""`` is the target itself), whose base class is ``base``;
+    ``layout`` is that module for a registered operation."""
+    if layout is not None:
+        # Every name, as _module_types reads the live net: a submodule registered twice is two paths.
+        return {path: type(module) for path, module in layout.named_modules(remove_duplicate=False)}
     if op.id == LORA:
         dropout = nn.Dropout if op.config["dropout"] > 0 else nn.Identity
         return {"": LoRALinear, "base": base, "lora_dropout": dropout}
@@ -865,9 +1076,12 @@ def _replacement_types(op: TransformOp, base: type) -> dict[str, type]:
     raise ValueError(f"no module classes are known for recipe operation {op.id!r}")  # every replayable op has a branch
 
 
-def _expected_types(base: Mapping[str, type], operations: Sequence[TransformOp]) -> dict[str, type]:
+def _expected_types(
+    base: Mapping[str, type], operations: Sequence[TransformOp], shapes: Mapping[str, Optional[_Shape]]
+) -> dict[str, type]:
     """``{registration path: class}`` of a freshly built base after the
-    recorded recipe ``operations``."""
+    recorded recipe ``operations``; ``shapes`` are the base's tensor shapes,
+    which a registered operation's module is built from."""
     types = dict(base)
     for op in operations:
         for path in op.targets:
@@ -876,7 +1090,12 @@ def _expected_types(base: Mapping[str, type], operations: Sequence[TransformOp])
                 continue  # _topology_problems reports a target the base does not have
             for stale in [key for key in types if key.startswith(f"{path}.")]:
                 del types[stale]
-            for sub, cls in _replacement_types(op, layer).items():
+            layout = None
+            if op.id not in _VERSIONS:
+                layout = _registered_layout(op, shapes.get(f"{path}.weight"), f"{path}.bias" in shapes)
+                if layout is None:
+                    continue  # _topology_problems reports a target whose shape the base does not give
+            for sub, cls in _replacement_types(op, layer, layout).items():
                 types[f"{path}.{sub}" if sub else path] = cls
     return types
 
@@ -961,6 +1180,13 @@ def _topology_problems(
                     False,
                 ):
                     problems.append(f"{path} is not the LoRA wrapper its recipe records ({dict(op.config)})")
+            elif op.id not in _VERSIONS:
+                layout = _registered_layout(op, base_state.get(f"{path}.weight"), f"{path}.bias" in base_state)
+                if layout is not None and type(module) is not type(layout):
+                    problems.append(
+                        f"{path} is a {type(module).__name__}, but its registered operation {op.id}@v{op.version} "
+                        f"builds a {type(layout).__name__}"
+                    )
             elif op.id == PRUNE_MASK:
                 if type(module) is not MaskedLinear:
                     problems.append(f"{path} is not the MaskedLinear its recipe records")
@@ -1070,9 +1296,10 @@ def _replay_checkpoint_transform(
         return None
 
     raise ValueError(
-        f"unsupported checkpoint transform {transform.name!r} version {transform.version}: either an operation of a "
-        "newer NNx (upgrade NNx, or load it with the producer's compatible version) or a callback's own transform, "
-        "which only its producer can rebuild"
+        f"unsupported checkpoint transform {transform.name!r} version {transform.version}: an operation of a "
+        "newer NNx (upgrade NNx, or load it with the producer's compatible version), a recipe operation of your own "
+        "that this process has not registered (call nnx.transforms.register_transform_op first), or a callback's "
+        "own transform, which only its producer can rebuild"
     )
 
 

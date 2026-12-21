@@ -9331,7 +9331,7 @@ Validate the whole recipe (as `validate`), then apply it — to ``model`` itself
 class nnx.transforms.TransformOp(id: 'str', targets: 'tuple[str, ...]', config: 'Mapping[str, Any]' = <factory>, version: 'int' = 1) -> 'None'
 ```
 
-One recorded operation: ``id`` (``"lora"``, ``"low_rank"``, ``"prune_mask"`` or ``"quant_linear"``), ``version``, the explicit ``targets`` (dotted paths under ``model.net``) and an immutable ``config``. Build one with `lora`, `low_rank`, `prune_mask` or `quant_linear`.
+One recorded operation: ``id`` (``"lora"``, ``"low_rank"``, ``"prune_mask"`` or ``"quant_linear"``), ``version``, the explicit ``targets`` (dotted paths under ``model.net``) and an immutable ``config``. Build one with `lora`, `low_rank`, `prune_mask` or `quant_linear`, or with the id and version of an operation `register_transform_op` registered.
 
 ##### `nnx.transforms.TransformOp.state`
 
@@ -9401,6 +9401,56 @@ nnx.transforms.check_optimizer(model: 'NNModel', optimizer: 'torch.optim.Optimiz
 ```
 
 Refuse an optimizer built before the model's recipe: one holding parameters the recipe replaced (a low-rank operation's layers, or the model a fresh materialization started from), or holding a LoRA target's frozen base weights but none of the adapter built around them — whenever it was built, since the adapter would never train. An optimizer built afterwards over the trainable parameters — all, a subset, with parameters outside ``model.net``, or BitFit-style over unfrozen base tensors — passes.
+
+
+#### `nnx.transforms.register_transform_op`
+
+```python
+nnx.transforms.register_transform_op(id: 'str', version: 'int', apply_fn: 'Callable[..., nn.Module]', *, check_config: 'Optional[Callable[[Mapping[str, Any]], Iterable[str]]]' = None, replace: 'bool' = False) -> 'None'
+```
+
+Register a recipe operation under ``(id, version)`` for this process, so ``TransformOp(id=id, targets=..., config=..., version=version)`` validates, materializes, records and replays like a built-in one.
+
+**Details**
+
+```text
+``apply_fn(linear, config, *, allocate_only)`` returns the module that
+replaces one ``nn.Linear`` target. With ``allocate_only=False``
+(:meth:`TransformRecipe.materialize`) it applies the operation to the
+target's current weights, without changing ``linear`` itself (a failed
+materialization puts it back). With ``allocate_only=True`` (a reload, and
+NNx's own topology checks) it builds the same submodules with the same
+tensor names and shapes, whose values the saved tensors then replace:
+it must not read the weight's values, since the target may be on the
+meta device; build new tensors on ``linear.weight.device``. ``config`` is
+the operation's read-only config: JSON-like values under string keys
+(lists arrive as tuples), ``"targets"`` excepted.
+``check_config(config)`` returns the config's problems as messages (none
+when it is valid). A target with a hook of its own is refused, since the
+replacement would drop it. Registering an existing ``(id, version)``
+raises unless ``replace=True``; register a new version when the module
+``apply_fn`` builds changes, so saved weights are never loaded into a
+different topology. A checkpoint or Hub artifact that records the
+operation reloads only in a process that registered it.
+```
+
+
+#### `nnx.transforms.unregister_transform_op`
+
+```python
+nnx.transforms.unregister_transform_op(id: 'str', version: 'int') -> 'bool'
+```
+
+Remove ``(id, version)``; returns whether it was registered. Models that already carry the operation keep it; only validating, materializing and reloading it need the registration.
+
+
+#### `nnx.transforms.registered_transform_ops`
+
+```python
+nnx.transforms.registered_transform_ops() -> 'tuple[tuple[str, int], ...]'
+```
+
+Sorted ``(id, version)`` pairs registered in this process (the built-in ``lora``, ``low_rank``, ``prune_mask`` and ``quant_linear`` are not listed).
 
 
 #### `nnx.transforms.RecipeError`

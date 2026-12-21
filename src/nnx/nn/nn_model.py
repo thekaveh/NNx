@@ -2817,7 +2817,7 @@ class NNModel(_HubMixinBase):
         if base_types is None or base_state is None:
             return None
         operations = [TransformOp.from_checkpoint_transform(t) for t in transforms]
-        expected = _expected_types(base_types, operations)
+        expected = _expected_types(base_types, operations, base_state)
         live = _module_types(self.net)
         if live.get("") is not expected.get(""):
             # model.net = OtherNet(...) (the GAN composite idiom): a different

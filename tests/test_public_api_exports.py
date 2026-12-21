@@ -199,6 +199,9 @@ def test_transforms_api_is_public_and_complete():
         "low_rank",
         "prune_mask",
         "quant_linear",
+        "register_transform_op",
+        "registered_transform_ops",
+        "unregister_transform_op",
     }
     assert set(transforms.__all__) == expected
     assert all(getattr(transforms, name, None) is not None for name in transforms.__all__)

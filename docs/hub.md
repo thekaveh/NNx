@@ -185,8 +185,11 @@ Before it builds anything, `from_pretrained` verifies `nnx_hub_manifest.json`: e
 
 An unknown
 operation or version is refused before any tensor is loaded. The error names
-both possible causes: an operation of a newer NNx, or a callback's own
-transform that only its producer can rebuild. Tensors round-trip bit-exactly.
+the three possible causes: an operation of a newer NNx, a recipe operation of
+your own that this process has not registered (call
+`nnx.transforms.register_transform_op` before `from_pretrained`), or a
+callback's own transform that only its producer can rebuild. Tensors
+round-trip bit-exactly.
 
 The params' `state()` round-trips too. `from_pretrained` replaces `NNModelParams.device`
 with its `map_location` (default `"cpu"`), so a GPU or MPS model reloads on the CPU
