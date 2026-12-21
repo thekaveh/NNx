@@ -4918,6 +4918,7 @@ docs = [
 ]
 domains = [
     { name = "plotly" },
+    { name = "torch" },
     { name = "torch-geometric" },
     { name = "torchvision" },
 ]
@@ -4933,6 +4934,7 @@ gguf-write = [
     { name = "gguf" },
 ]
 graph = [
+    { name = "torch" },
     { name = "torch-geometric" },
 ]
 hub = [
@@ -5052,6 +5054,7 @@ requires-dist = [
     { name = "thekaveh-nnx", extras = ["vision", "graph", "plots"], marker = "extra == 'domains'" },
     { name = "tokenizers", marker = "extra == 'lm'", specifier = ">=0.20" },
     { name = "torch", specifier = ">=2.4" },
+    { name = "torch", marker = "extra == 'graph'", specifier = "<2.16" },
     { name = "torch-geometric", marker = "extra == 'graph'", specifier = ">=2.4" },
     { name = "torchao", marker = "extra == 'quantize'", specifier = ">=0.17" },
     { name = "torchinfo", marker = "extra == 'viz'", specifier = ">=1.8.0" },

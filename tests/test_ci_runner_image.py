@@ -200,6 +200,26 @@ def test_no_step_writes_under_tmp():
             assert "/tmp" not in str(step.get("run", "")), (workflow, job_name, step.get("name"))
 
 
+def test_release_artifact_profiles_match_ci_installed_profiles():
+    """FIX-209: ``release.yml``'s ``artifact-profiles`` job smoke-tests the
+    released wheel over the same profile and torch-pair matrix, with the same
+    install command, as ``ci.yml``'s ``installed-profiles`` job, so a release
+    cannot stop on a lane that no pull request ran (#1503 pinned only
+    ``ci.yml``). The ``current`` pair pins nothing: each profile installs the
+    newest torch its own requirements allow, so a torch that an extra cannot
+    use yet is held back by that extra's requirement in ``pyproject.toml``,
+    and every other profile runs on the newest torch."""
+    jobs = {(workflow, name): job for workflow, name, job in _jobs()}
+    ci = jobs[("ci.yml", "installed-profiles")]
+    release = jobs[("release.yml", "artifact-profiles")]
+    assert ci["strategy"]["matrix"] == release["strategy"]["matrix"]
+    install = "Install the profile into a clean environment outside the checkout"
+    ci_step, release_step = ({step.get("name"): step for step in job["steps"]}[install] for job in (ci, release))
+    assert ci_step["run"] == release_step["run"] and ci_step["env"] == release_step["env"]
+    (current,) = [entry for entry in ci["strategy"]["matrix"]["include"] if entry["pair"] == "current"]
+    assert current == {"pair": "current", "python": "3.12", "torch": "", "torchvision": ""}
+
+
 def test_the_no_mps_gate_job_fails_every_mps_test_on_a_runner_without_mps():
     """FEAT-050 (#572): the hosted-Linux twin proves the gate without MPS: its
     probe must fail, and every ``mps`` test must fail with the gate message."""
