@@ -27,8 +27,9 @@ dequantized for the matmul, so accuracy loss is small for most networks.
 
 This module is PTQ INT8 weight-only only. QAT (the standard 8da4w
 recipe — int8 dynamic per-token activations, int4 grouped per-channel
-weights) lives in the sibling :mod:`nnx.quantize.qat`. PTQ INT4
-weight-only and per-tensor activation quantization are not yet shipped.
+weights) lives in the sibling :mod:`nnx.quantize.qat`, and calibrated
+2-, 3-, 4- or 8-bit weight-only PTQ (GPTQ) in :mod:`nnx.quantize.gptq`.
+Per-tensor activation quantization is not yet shipped.
 """
 
 from __future__ import annotations

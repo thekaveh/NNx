@@ -1014,6 +1014,8 @@ A plain-tensor `QuantizedLinear` (no extra needed), plus PTQ INT8 weight-only an
 
 @api nnx.quantize.qat.QATLifecycleCallback
 
+@api nnx.quantize.gptq.quantize
+
 @api nnx.quantize.qlinear.QuantizedLinear
 
 ### 12.2. Calibration capture (`nnx.capture`)
