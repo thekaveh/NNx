@@ -588,6 +588,12 @@ Through Optuna (extra `optuna`); see Concepts §29.
 
 @api nnx.transforms.check_optimizer
 
+@api nnx.transforms.register_transform_op
+
+@api nnx.transforms.unregister_transform_op
+
+@api nnx.transforms.registered_transform_ops
+
 @api nnx.transforms.RecipeError
 
 ### 2.26. Execution precision (`nnx.precision`)
