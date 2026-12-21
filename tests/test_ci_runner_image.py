@@ -178,6 +178,22 @@ def test_contributing_says_a_stalled_gpu_queue_holds_the_docs_run():
     assert "Unset `NNX_GPU_RUNNER` while the runner is offline" in note
 
 
+def test_contributing_7_4_syncs_a_release_merge_with_a_real_merge():
+    """FIX-211: after a release merge, develop takes main through a real
+    merge and the CHANGELOG is finalized against the released one, as §7
+    item 1 says and the 0.5.0 sync did (#843). ``git merge -s ours`` keeps
+    develop's tree: it would drop the release commit's version bump and
+    release section, and the next promotion would set main back to the
+    previous version. A promotion may be a pull request from ``develop``."""
+    contributing = repo_file("CONTRIBUTING.md").read_text(encoding="utf-8")
+    section = " ".join(contributing.split("### 7.4.", 1)[1].split("\n## ", 1)[0].split())
+    assert "every release merge" not in section
+    assert "run `git merge origin/main`" in section and "Never pass `-s ours`" in section
+    assert "finalize_changelog.py" in section and "--released" in section
+    assert "pull request from `develop` into `main`" in section
+    assert "(§7.4)" in contributing.split("### 7.1.", 1)[0]  # §7 item 1 points at the procedure
+
+
 def test_every_apt_step_has_its_own_short_timeout():
     apt_steps = [
         (workflow, job_name, step)
