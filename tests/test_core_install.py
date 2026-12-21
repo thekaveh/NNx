@@ -58,7 +58,8 @@ def test_the_core_dependencies_exclude_the_domain_stacks():
         assert package not in core
     extras = project["optional-dependencies"]
     assert extras["vision"] == ["torchvision>=0.19"]
-    assert extras["graph"] == ["torch_geometric>=2.4"]
+    # FIX-209: torch 2.16.0 has no torch.jit.script, which torch_geometric 2.8.1 calls at import (#1507 removes the cap).
+    assert extras["graph"] == ["torch_geometric>=2.4", "torch<2.16"]
     assert extras["plots"] == ["plotly>=5.18"]
     assert extras["domains"] == ["thekaveh-nnx[vision,graph,plots]"]
     assert any(req.startswith("plotly") for req in extras["viz"])  # the viz figures keep working

@@ -313,14 +313,15 @@ jobs:
             python: "3.11"
             torch: "2.4.1"
             torchvision: "0.19.1"
-          # torch 2.16.0 has no torch.jit.script, which torch_geometric calls at
-          # import (the graph profile), so this pair stays on 2.15.0, the version
-          # that passed on develop until 2.16.0 shipped. Unpin when torch_geometric
-          # supports the newer torch.
+          # No pin: each profile installs the newest torch its requirements allow.
+          # The graph extra holds torch below 2.16 (pyproject.toml), so the graph and
+          # domains profiles resolve torch 2.15 and the other three the newest torch.
+          # release.yml's artifact-profiles matrix must stay equal to this one
+          # (tests/test_ci_runner_image.py).
           - pair: current
             python: "3.12"
-            torch: "2.15.0"
-            torchvision: "0.29.2"
+            torch: ""
+            torchvision: ""
     env:
       PYTHON_VERSION: ${{ matrix.python }}
       DIST_DIR: dist
