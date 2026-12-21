@@ -735,3 +735,32 @@ def test_the_resume_machinery_lives_in_nnx_nn_resume_and_stays_importable_from_n
         assert getattr(nn_model, name) is getattr(resume, name), name
     tree = ast.parse(pathlib.Path(resume.__file__).read_text(encoding="utf-8"))
     assert not [n for n in tree.body if isinstance(n, ast.ImportFrom) and (n.module or "").endswith("nn_model")]
+
+
+def test_hub_io_lives_in_nnx_nn_hub_and_stays_importable_from_nn_model():
+    """FEAT-076: NNModel's Hub methods delegate to nnx.nn._hub; nn_model re-exports its names."""
+    import ast
+    import inspect
+    import pathlib
+    import textwrap
+
+    import nnx.nn._hub as hub
+    import nnx.nn.nn_model as nn_model
+
+    for name in (
+        "_HUB_MODEL_FILENAME",
+        "_HUB_CONFIG_FILENAME",
+        "_HUB_TOKENIZER_FILENAME",
+        "_HUB_MANIFEST_FILENAME",
+        "_write_hub_manifest",
+        "_verify_hub_manifest",
+        "_refuse_shapes_before_build",
+        "_safetensors_shapes",
+    ):
+        assert getattr(nn_model, name) is getattr(hub, name), name
+    for method in ("save_pretrained", "_save_pretrained", "_from_pretrained"):
+        source = textwrap.dedent(inspect.getsource(getattr(nn_model.NNModel, method)))
+        body = ast.parse(source).body[0].body
+        assert len(body) == 2, method  # the docstring and the one delegating statement
+    tree = ast.parse(pathlib.Path(hub.__file__).read_text(encoding="utf-8"))
+    assert not [n for n in tree.body if isinstance(n, ast.ImportFrom) and (n.module or "").endswith("nn_model")]
