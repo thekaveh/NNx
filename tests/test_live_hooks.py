@@ -75,6 +75,8 @@ def test_train_warns_about_forward_hooks_of_every_flavour(tmp_path):
 
 
 def test_hooks_the_factory_registers_are_rebuilt_and_allowed(tmp_path):
+    pytest.importorskip("huggingface_hub")  # the floor-deps lane installs no hub extra
+
     def factory(config):
         net = nn.Sequential(nn.Linear(6, 8), nn.ReLU(), nn.Linear(8, 3))
         net[2].register_forward_pre_hook(hadamard_pre_hook)
@@ -117,6 +119,7 @@ def test_a_patched_forward_is_refused(tmp_path):
 
 
 def test_a_removed_hook_neither_warns_nor_refuses(tmp_path):
+    pytest.importorskip("huggingface_hub")  # the floor-deps lane installs no hub extra
     model = _model()
     handle = model.net.layers[1].register_forward_pre_hook(hadamard_pre_hook)
     handle.remove()

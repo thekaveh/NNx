@@ -168,6 +168,7 @@ def test_the_original_is_untouched_and_the_copy_keeps_its_class():
 
 
 def test_a_quantized_model_saves_and_reloads(tmp_path):
+    pytest.importorskip("huggingface_hub")  # the floor-deps lane installs no hub extra
     model, X = _mlp(), _inputs()
     quantized = quantize(model, "layers.*", data=X[:256], group_size=32)
     quantized.save_pretrained(str(tmp_path / "hub"))

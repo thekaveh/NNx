@@ -108,6 +108,7 @@ def _train(model: NNModel):
 
 
 def test_a_registered_operation_materializes_trains_and_reloads_bit_exactly(registered, tmp_path):
+    pytest.importorskip("huggingface_hub")  # the floor-deps lane installs no hub extra
     model = _model()
     x = torch.randn(5, 32)
     model.net.eval()
@@ -145,6 +146,7 @@ def test_a_run_bundle_carries_a_registered_operation(registered):
 
 
 def test_a_replay_draws_nothing_from_the_global_random_streams(registered, tmp_path):
+    pytest.importorskip("huggingface_hub")  # the floor-deps lane installs no hub extra
     _model().save_pretrained(str(tmp_path / "plain"))
     TransformRecipe([hadamard_op("layers.0")]).materialize(_model()).save_pretrained(str(tmp_path / "hadamard"))
     torch.manual_seed(7)
@@ -156,6 +158,7 @@ def test_a_replay_draws_nothing_from_the_global_random_streams(registered, tmp_p
 
 
 def test_a_process_that_has_not_registered_the_operation_refuses_it(registered, tmp_path):
+    pytest.importorskip("huggingface_hub")  # the floor-deps lane installs no hub extra
     model = TransformRecipe([hadamard_op("layers.0")]).materialize(_model())
     run = _train(model)
     model.save_pretrained(str(tmp_path / "hub"))
@@ -171,6 +174,7 @@ def test_a_process_that_has_not_registered_the_operation_refuses_it(registered, 
 
 
 def test_a_version_this_process_has_not_registered_is_refused(registered, tmp_path):
+    pytest.importorskip("huggingface_hub")  # the floor-deps lane installs no hub extra
     register_transform_op("online_hadamard", 2, online_hadamard, check_config=seed_problems)
     model = TransformRecipe([hadamard_op("layers.0", version=2)]).materialize(_model())
     model.save_pretrained(str(tmp_path / "hub"))
@@ -279,6 +283,7 @@ def test_a_registered_module_with_an_aliased_submodule_saves_and_reloads(tmp_pat
     """The expected module classes of a registered operation count every name of a
     submodule, as the live check does; counting one name refused the save as an
     unrecorded layer swap."""
+    pytest.importorskip("huggingface_hub")  # the floor-deps lane installs no hub extra
     register_transform_op("aliased_copy", 1, aliased_copy)
     try:
         model = TransformRecipe([TransformOp(id="aliased_copy", targets=("layers.0",), config={})]).materialize(

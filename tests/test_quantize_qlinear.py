@@ -178,6 +178,7 @@ def _train(model: NNModel):
 
 
 def test_a_quantized_model_reloads_bit_exactly_from_its_checkpoints_and_the_hub_format(tmp_path):
+    pytest.importorskip("huggingface_hub")  # the floor-deps lane installs no hub extra
     model = TransformRecipe([quant_linear("layers.0", bits=4, group_size=16)]).materialize(_model())
     assert type(model.net.layers[0]) is QuantizedLinear
     codes = model.net.layers[0].codes.clone()
