@@ -33,7 +33,6 @@ from .._json_depth import MAX_JSON_DEPTH
 from .._metrics import _resolve_metric_with_provenance, _resolve_scheduler_metric, classification_edp
 from .._onnx import example_inputs, export_accepts_dynamo, export_default_is_dynamo, export_kwargs
 from .._optional import require, require_onnx, require_onnxscript
-from .._reparameterization import UNNAMED, legacy_reparameterized_paths, qualified_name
 from .._scheduler_clock import (
     HORIZON_KINDS,
     NO_UPDATE_REPORTER,
@@ -110,15 +109,24 @@ from ..seeding import _capture_rng_state, _restore_rng_state  # the loop's check
 from ..tasks import TaskAdapter, _bounded_extra_metrics_error, _CategoricalAdapter, _check_step_task, task_adapter
 from ..transforms import (
     _canonical_transforms,
-    _is_qat_conversion,
     _module_types,
     _recipe_transforms,
-    _replay_on,
     _replayable,
     _snapshot_transforms,
     _state_shapes,
     _unportable_transform,
 )
+from ..transforms import _check_trained_recipe as _check_trained_recipe
+from ..transforms import _collect_checkpoint_transforms as _collect_checkpoint_transforms
+from ..transforms import _final_transforms as _final_transforms
+from ..transforms import _parametrized_prefix as _parametrized_prefix
+from ..transforms import _refuse_unrecorded_recipe_state as _refuse_unrecorded_recipe_state
+from ..transforms import _reparameterizing_hooks as _reparameterizing_hooks
+from ..transforms import _replaced_layers as _replaced_layers
+from ..transforms import _replay_checkpoint_transform as _replay_checkpoint_transform
+from ..transforms import _replay_transforms as _replay_transforms
+from ..transforms import _replay_transforms_on as _replay_transforms_on
+from ..transforms import _topology_preflight as _topology_preflight
 from ..utils import Utils, _capture_training_modes, _restore_training_modes, _writable
 from .enum.checkpoints import Checkpoints, phase_tag
 from .enum.devices import Devices
@@ -1062,83 +1070,6 @@ def _resume_fit(
     )
 
 
-def _topology_preflight(model: Any, *, nnx_updates: bool) -> None:
-    """The reconstructible-topology preflight of both ``train()`` methods
-    (#508, #536), before any run is reserved: when NNx owns the update
-    (``NNModel.train``'s default step, or an objective in either loop) or
-    the model carries a recipe (FEAT-016), the run's checkpoints must be
-    reconstructible from the params and recorded recipe. A custom step
-    owns its topology."""
-    if nnx_updates or _recipe_transforms(model._topology_transforms):
-        model._assert_reconstructible_topology()
-        model._warn_live_hooks()  # FIX-160: the checkpoints will not store them
-
-
-def _collect_checkpoint_transforms(callbacks: list[Callback]) -> tuple[NNCheckpointTransform, ...]:
-    # on_train_end runs in reverse callback order, so persist transforms in
-    # that same order for deterministic topology replay during reconstruction.
-    return tuple(transform for callback in reversed(callbacks) for transform in callback.checkpoint_transforms())
-
-
-def _replay_checkpoint_transform(
-    net: torch.nn.Module, transform: NNCheckpointTransform, recorded: Sequence[NNCheckpointTransform]
-) -> Optional[NNCheckpointTransform]:
-    """Rebuild one recorded transform's topology on ``net``, after the
-    transforms ``recorded`` (already replayed on it): a recipe operation
-    (FEAT-016), whose canonical form is returned for the caller to record,
-    or the torchao QAT conversion, which records nothing here (``None``)."""
-    if _replayable(transform):
-        # FEAT-016: a recorded recipe operation — its topology is rebuilt
-        # (low-rank factors allocated, never re-factorized) before the
-        # saved tensors are loaded.
-        return _replay_on(net, transform, recorded)
-    if _is_qat_conversion(transform):
-        from ..quantize.qat import _replay_conversion
-
-        try:
-            qat_config = transform.options["qat_config"]
-            groupsize = transform.options["groupsize"]
-        except KeyError as error:
-            raise ValueError(f"invalid torchao_qat checkpoint transform: missing option {error.args[0]!r}") from error
-        _replay_conversion(net, qat_config, groupsize)
-        return None
-
-    raise ValueError(
-        f"unsupported checkpoint transform {transform.name!r} version {transform.version}: either an operation of a "
-        "newer NNx (upgrade NNx, or load it with the producer's compatible version) or a callback's own transform, "
-        "which only its producer can rebuild"
-    )
-
-
-def _replay_transforms_on(
-    net: torch.nn.Module,
-    transforms: Sequence[NNCheckpointTransform],
-    recorded: Sequence[NNCheckpointTransform] = (),
-) -> tuple[NNCheckpointTransform, ...]:
-    """Replay a checkpoint's recorded transforms on ``net`` in order — before
-    any saved tensor is loaded — naming the transform that cannot be replayed;
-    return ``recorded`` followed by the recipe operations replayed, in
-    canonical form."""
-    replayed = tuple(recorded)
-    for index, transform in enumerate(transforms):
-        try:
-            canonical = _replay_checkpoint_transform(net, transform, replayed)
-        except (TypeError, ValueError) as error:
-            raise ValueError(
-                f"topology transform {index} ({transform.name!r} version {transform.version}) cannot be replayed: "
-                f"{error}"
-            ) from error
-        if canonical is not None:
-            replayed = (*replayed, canonical)
-    return replayed
-
-
-def _replay_transforms(model: NNModel, transforms: Sequence[NNCheckpointTransform]) -> None:
-    """Replay a checkpoint's recorded transforms on ``model.net`` (see
-    :func:`_replay_transforms_on`) and record the recipe operations."""
-    model._topology_transforms = _replay_transforms_on(model.net, transforms, model._topology_transforms)
-
-
 def _is_batch_list(X: Any) -> bool:
     """A list of graph batches (``NNGraphDataset(sampler="full")``'s loaders),
     not rows: every item is a PyG-style batch with node features and edges."""
@@ -1147,94 +1078,6 @@ def _is_batch_list(X: Any) -> bool:
         and len(X) > 0
         and all(hasattr(item, "x") and hasattr(item, "edge_index") for item in X)
     )
-
-
-def _parametrized_prefix(key: str) -> str:
-    """Where a parametrization moves ``key`` (``X.name`` ->
-    ``X.parametrizations.name.original*``; a top-level ``name`` has no ``X.``)."""
-    head, _, name = key.rpartition(".")
-    return f"{head}.parametrizations.{name}.original" if head else f"parametrizations.{name}.original"
-
-
-def _reparameterizing_hooks(net: torch.nn.Module, base_keys: set[str]) -> tuple[set[str], set[str]]:
-    """The tensors (``X.base.weight``) an unbaked prune mask and a legacy
-    ``weight_norm`` / ``spectral_norm`` recompute in a forward pre-hook,
-    found by hook type wherever they sit (below a PEFT wrapper too), unless
-    the descriptor's own net carries that reparameterization."""
-    masked: set[str] = set()
-    normed: set[str] = set()
-    masked_at, normed_at = legacy_reparameterized_paths(net)
-    for pairs, found, own in ((masked_at, masked, ("_mask",)), (normed_at, normed, ("_g", "_orig"))):
-        for path, name in pairs:
-            if name == UNNAMED:
-                continue
-            key = qualified_name(path, name)
-            if not any(f"{key}{suffix}" in base_keys for suffix in own):
-                found.add(key)
-    return masked, normed
-
-
-def _replaced_layers(state_keys: Iterable[str], base_keys: Iterable[str]) -> tuple[list[str], list[str]]:
-    """The base layers ``X`` a state holds as LoRA wrappers (``X.base.weight``
-    or ``X.lora_A``) and as low-rank factors (``X.0.weight`` and
-    ``X.1.weight``) instead of ``X.weight`` — the topology an nnx.transforms
-    recipe (FEAT-016) records and unrecorded surgery leaves behind."""
-    keys = set(state_keys)
-    lora_layers: list[str] = []
-    low_rank_layers: list[str] = []
-    for key in base_keys:
-        if not key.endswith(".weight") or key in keys:
-            continue
-        layer = key[: -len(".weight")]
-        if f"{layer}.lora_A" in keys or f"{layer}.base.weight" in keys:
-            lora_layers.append(layer)
-        if f"{layer}.0.weight" in keys and f"{layer}.1.weight" in keys:
-            low_rank_layers.append(layer)
-    return lora_layers, low_rank_layers
-
-
-def _check_trained_recipe(
-    model: NNModel,
-    trained_recipe: Sequence[NNCheckpointTransform],
-    declared: Sequence[NNCheckpointTransform] = (),
-) -> None:
-    """Refuse, before a checkpoint is written, a model whose topology no
-    checkpoint of this run could rebuild (FEAT-016): recipe operations a
-    callback applied or declared during training (a recipe is materialized
-    before training — the one the run id records), or unrecorded surgery
-    on a recipe model. A train-end transform callbacks declared (QAT)
-    rebuilds its own topology, so drift is not checked against it."""
-    live = _recipe_transforms(model._topology_transforms)
-    late = [t for t in declared if _replayable(t)]
-    if live != tuple(trained_recipe) or late:
-        added = live[len(trained_recipe) :] if live[: len(trained_recipe)] == tuple(trained_recipe) else live
-        raise ValueError(
-            "a transformation recipe is materialized before training, but recipe operations "
-            f"{[t.state() for t in (*added, *late)]} were applied or declared during it, which no checkpoint could "
-            "resume — materialize the nnx.transforms.TransformRecipe before calling train() (refused before this "
-            "checkpoint was written; the run's earlier checkpoints are kept)"
-        )
-    if trained_recipe and all(_replayable(t) for t in declared):
-        drift = model._topology_drift()
-        if drift is not None:
-            raise ValueError(
-                f"{drift}; refused before the checkpoint is written (the run's earlier checkpoints are kept) — apply "
-                "topology changes through nnx.transforms.TransformRecipe before training"
-            )
-
-
-def _final_transforms(
-    model: NNModel, callbacks: list[Callback], trained_recipe: Sequence[NNCheckpointTransform]
-) -> tuple[tuple[NNCheckpointTransform, ...], bool]:
-    """The transforms the final LAST records — the model's own followed by
-    those its callbacks applied at train end — and whether that LAST keeps
-    the pre-transform state for resuming. A recipe recorded before training
-    (FEAT-016) is the live topology already, so it alone keeps none; the
-    model is checked first (:func:`_check_trained_recipe`)."""
-    declared = _collect_checkpoint_transforms(callbacks)
-    _check_trained_recipe(model, trained_recipe, declared)
-    final = (*model._topology_transforms, *declared)
-    return final, any(not _replayable(t) for t in final)
 
 
 def _hook_ids(net: torch.nn.Module) -> frozenset[int]:
@@ -1275,15 +1118,6 @@ def _live_hooks(net: torch.nn.Module, reference: frozenset[int]) -> list[str]:
         if "forward" in module.__dict__:
             found.append(f"{name} has an instance-level forward (a patched method, as nnx.peft.PrefixTuner installs)")
     return found
-
-
-def _refuse_unrecorded_recipe_state(net_state: Mapping[str, Any], base_state: Mapping[str, Any]) -> None:
-    if any(_replaced_layers(net_state, base_state)):
-        raise ValueError(
-            "the weights come from a transformed topology (LoRA wrappers or low-rank factors) but record no "
-            "transformation recipe: a raw state dict or an adapter-only export cannot rebuild the topology alone — "
-            "materialize the same nnx.transforms.TransformRecipe on a fresh model, then load the weights into it"
-        )
 
 
 _SAFETENSORS_MAX_HEADER_BYTES = 100 * 1024 * 1024  # the limit safetensors itself enforces on its header
