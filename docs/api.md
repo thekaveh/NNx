@@ -17404,7 +17404,7 @@ Raises:
 
 ### 12.1. Quantization
 
-A plain-tensor `QuantizedLinear` (no extra needed), plus PTQ INT8 weight-only and QAT 8da4w via [`torchao`](https://github.com/pytorch/ao) (the replacement for the removed `torch.ao.quantization`). Opt-in via `pip install "thekaveh-nnx[quantize]"`.
+A plain-tensor `QuantizedLinear` and GPTQ weight quantization into it (`nnx.quantize.quantize`; no extra needed), plus PTQ INT8 weight-only and QAT 8da4w via [`torchao`](https://github.com/pytorch/ao) (the replacement for the removed `torch.ao.quantization`). Opt-in via `pip install "thekaveh-nnx[quantize]"`.
 
 #### `nnx.quantize.ptq.quantize_int8`
 
@@ -17625,6 +17625,75 @@ nnx.quantize.qat.QATLifecycleCallback.checkpoint_transforms(self) -> 'tuple[NNCh
 ```
 
 Describe the completed conversion so checkpoint loaders can replay it.
+
+
+#### `nnx.quantize.gptq.quantize`
+
+```python
+nnx.quantize.gptq.quantize(model: '_M', targets: 'Union[str, Sequence[str]]', *, method: 'str' = 'gptq', data: 'Any' = None, bits: 'int' = 4, group_size: 'int' = 128, percdamp: 'float' = 0.01, sequential: 'bool' = True, max_batches: 'Optional[int]' = None) -> '_M'
+```
+
+Return a copy of ``model`` whose matched Linears are `QuantizedLinear`.
+
+**Details**
+
+```text
+Args:
+    model: an :class:`~nnx.NNModel` or an ``nn.Module``; not modified.
+    targets: fnmatch globs against the dotted paths of the net, as
+        :func:`nnx.capture.capture` and :func:`nnx.prune.magnitude_prune`
+        take them; one string is one glob.
+    method: ``"gptq"`` (needs ``data``) or ``"rtn"`` (round-to-nearest,
+        reads no data).
+    data: calibration batches for ``"gptq"``: a tensor, a list of batches
+        or a ``DataLoader``, read as :func:`nnx.capture.capture` reads
+        them. Not a one-shot iterator, since ``sequential`` reads it once
+        per Linear.
+    bits: code width: 2, 3, 4 or 8, the widths
+        :class:`~nnx.quantize.QuantizedLinear` stores.
+    group_size: inputs per scale and zero point; it must divide the
+        ``in_features`` of every target.
+    percdamp: GPTQ adds ``percdamp`` times the mean of the Hessian's
+        diagonal to that diagonal before inverting it, in ``(0, 1]``.
+    sequential: when ``True`` (default), GPTQ quantizes one Linear at a
+        time in registration order, each calibrated on what the already
+        quantized Linears before it feed it (one pass over ``data`` per
+        Linear). When ``False``, one pass calibrates every target on the
+        float net.
+    max_batches: read at most this many batches per pass.
+
+Returns:
+    For an ``NNModel``, a new instance of ``type(model)`` (a shallow
+    copy, as :func:`~nnx.quantize_int8` returns) whose ``net`` is a
+    quantized deep copy; the swap is recorded as a ``quant_linear``
+    transform operation, so ``save_pretrained`` / ``from_pretrained``
+    and checkpoints rebuild it. For an ``nn.Module``, its quantized deep
+    copy.
+
+Raises:
+    TypeError: ``model`` is neither; ``targets`` is not a glob string or
+        a sequence of them; ``sequential`` is not a bool; ``data`` is a
+        one-shot iterator; anything :func:`nnx.capture.capture` raises
+        as ``TypeError``.
+    ValueError: an unknown ``method``; ``"gptq"`` without ``data``;
+        ``"rtn"`` with ``data`` or ``max_batches``; ``bits``,
+        ``group_size``, ``percdamp`` or ``max_batches`` out of range; no
+        Linear matches; a target with a computed weight (a
+        parametrization, a legacy ``weight_norm`` / ``spectral_norm`` or an
+        unbaked prune mask), an already quantized weight, a weight shared
+        with another module (tied embeddings) or ``in_features`` that
+        ``group_size`` does not divide; a damped Hessian that is not
+        positive definite; anything :func:`nnx.capture.capture` raises as
+        ``ValueError``.
+    nnx.transforms.RecipeError: for an ``NNModel``, everything the
+        ``quant_linear`` operation refuses (a hooked target, a model that
+        already records a train-end transform, ...).
+
+    Every check except the Hessian's runs before any quantization; with
+    ``sequential=True``, an error capturing a later Linear's inputs can come
+    after earlier Linears of the copy were quantized. ``model`` itself is
+    never modified.
+```
 
 
 #### `nnx.quantize.qlinear.QuantizedLinear`

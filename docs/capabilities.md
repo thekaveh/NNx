@@ -211,7 +211,10 @@ clipping.
   torchao's recommended inductor settings, call
   `torchao.quantization.utils.recommended_inductor_config_setter()`
   directly. QAT 8da4w uses
-  `qat_train_step_factory` with `QATLifecycleCallback`.
+  `qat_train_step_factory` with `QATLifecycleCallback`. Without any extra,
+  `nnx.quantize.QuantizedLinear` stores low-bit integer weights that save and
+  reload, and `nnx.quantize.quantize(model, targets, data=...)` fills it by
+  GPTQ (or `method="rtn"`, round-to-nearest) and returns a quantized copy.
 - **Pruning.** `nnx.prune.magnitude_prune` applies unstructured masks,
   baked into checkpoint-safe weights by default; `semi_structured_24` applies 2:4 sparsity through
   torchao. `nnx.prune.prune(model, sparsity, targets, method="wanda", data=...)`

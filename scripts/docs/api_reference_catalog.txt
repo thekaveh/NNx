@@ -1006,13 +1006,15 @@ Walkthrough at [Model surgery](surgery.md). Every primitive returns a fresh modu
 
 ### 12.1. Quantization
 
-A plain-tensor `QuantizedLinear` (no extra needed), plus PTQ INT8 weight-only and QAT 8da4w via [`torchao`](https://github.com/pytorch/ao) (the replacement for the removed `torch.ao.quantization`). Opt-in via `pip install "thekaveh-nnx[quantize]"`.
+A plain-tensor `QuantizedLinear` and GPTQ weight quantization into it (`nnx.quantize.quantize`; no extra needed), plus PTQ INT8 weight-only and QAT 8da4w via [`torchao`](https://github.com/pytorch/ao) (the replacement for the removed `torch.ao.quantization`). Opt-in via `pip install "thekaveh-nnx[quantize]"`.
 
 @api nnx.quantize.ptq.quantize_int8
 
 @api nnx.quantize.qat.qat_train_step_factory
 
 @api nnx.quantize.qat.QATLifecycleCallback
+
+@api nnx.quantize.gptq.quantize
 
 @api nnx.quantize.qlinear.QuantizedLinear
 
