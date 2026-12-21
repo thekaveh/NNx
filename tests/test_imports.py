@@ -764,3 +764,34 @@ def test_hub_io_lives_in_nnx_nn_hub_and_stays_importable_from_nn_model():
         assert len(body) == 2, method  # the docstring and the one delegating statement
     tree = ast.parse(pathlib.Path(hub.__file__).read_text(encoding="utf-8"))
     assert not [n for n in tree.body if isinstance(n, ast.ImportFrom) and (n.module or "").endswith("nn_model")]
+
+
+def test_no_core_module_imports_nnx_distributed_inside_a_function():
+    """FEAT-077: nnx.distributed has no cycle back into nnx.nn, so nn_model,
+    _resume and _ddp_fit import it at module level only."""
+    import ast
+    import pathlib
+
+    import nnx.nn as nn_package
+    import nnx.nn._ddp_fit as ddp_fit
+    import nnx.nn.nn_model as nn_model
+
+    for name in (
+        "_distributed_scope",
+        "_distributed_session",
+        "_distributing",
+        "_distributed_state",
+        "_collectively",
+        "_writer_owned_callbacks",
+        "_GRAPH_NETS",
+    ):
+        assert getattr(nn_model, name) is getattr(ddp_fit, name), name
+    root = pathlib.Path(nn_package.__file__).parent
+    local = []
+    for module in ("nn_model.py", "_resume.py", "_ddp_fit.py"):
+        tree = ast.parse((root / module).read_text(encoding="utf-8"))
+        for function in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+            for node in ast.walk(function):
+                if isinstance(node, ast.ImportFrom) and node.level == 2 and node.module == "distributed":
+                    local.append(f"{module}:{node.lineno}")
+    assert local == []
