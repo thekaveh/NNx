@@ -687,3 +687,25 @@ def test_the_lazy_module_descriptor_lives_in_nnx_models_and_stays_importable_fro
         "_LAZY_RULE",
     ):
         assert getattr(nn_model, name) is getattr(models, name), name
+
+
+def test_transform_replay_lives_in_nnx_transforms_and_stays_importable_from_nn_model():
+    """FEAT-075: nn_model re-exports the replay helpers nnx.transforms now owns."""
+    import nnx.nn.nn_model as nn_model
+    import nnx.transforms as transforms
+
+    for name in (
+        "_topology_preflight",
+        "_collect_checkpoint_transforms",
+        "_replay_checkpoint_transform",
+        "_replay_transforms_on",
+        "_replay_transforms",
+        "_parametrized_prefix",
+        "_reparameterizing_hooks",
+        "_replaced_layers",
+        "_check_trained_recipe",
+        "_final_transforms",
+        "_refuse_unrecorded_recipe_state",
+    ):
+        assert getattr(nn_model, name) is getattr(transforms, name), name
+    assert transforms._replay_transforms.__module__ == "nnx.transforms"
