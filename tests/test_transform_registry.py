@@ -249,3 +249,50 @@ def test_an_operation_that_does_not_build_a_module_is_refused(registered):
             TransformRecipe([TransformOp(id="broken", targets=("layers.0",), config={})]).validate(_model())
     finally:
         unregister_transform_op("broken", 1)
+
+
+class _Aliased(nn.Module):
+    """One inner layer registered under two names, as a module that ties two paths does."""
+
+    def __init__(self, inner: nn.Linear) -> None:
+        super().__init__()
+        self.linear = inner
+        self.alias = inner
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.linear(x)
+
+
+def aliased_copy(linear: nn.Linear, config: Mapping[str, Any], *, allocate_only: bool) -> nn.Module:
+    inner = nn.Linear(
+        linear.in_features, linear.out_features, bias=linear.bias is not None, device=linear.weight.device
+    )
+    if not allocate_only:
+        with torch.no_grad():
+            inner.weight.copy_(linear.weight)
+            if linear.bias is not None:
+                inner.bias.copy_(linear.bias)
+    return _Aliased(inner)
+
+
+def test_a_registered_module_with_an_aliased_submodule_saves_and_reloads(tmp_path):
+    """The expected module classes of a registered operation count every name of a
+    submodule, as the live check does; counting one name refused the save as an
+    unrecorded layer swap."""
+    register_transform_op("aliased_copy", 1, aliased_copy)
+    try:
+        model = TransformRecipe([TransformOp(id="aliased_copy", targets=("layers.0",), config={})]).materialize(
+            _model()
+        )
+        assert model._module_type_drift() is None
+        x = torch.randn(4, 32)
+        model.net.eval()
+        expected = model.net(x)
+        model.save_pretrained(str(tmp_path / "hub"))
+        reloaded = NNModel.from_pretrained(str(tmp_path / "hub"))
+        reloaded.net.eval()
+        assert type(reloaded.net.layers[0]) is _Aliased
+        assert reloaded.net.layers[0].alias is reloaded.net.layers[0].linear
+        assert torch.equal(reloaded.net(x), expected)
+    finally:
+        unregister_transform_op("aliased_copy", 1)

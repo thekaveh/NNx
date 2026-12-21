@@ -19,18 +19,19 @@ version, which a recipe then records and a reload replays like the
 built-in ones.
 
 Each operation records its ``id``, ``version``, ``targets`` and ``config``
-and their order. A recipe needs a model NNx can rebuild — built-in
-``Nets`` or a registered ``ModelSpec``; a runtime-only ``module=`` is
-refused. :meth:`TransformRecipe.validate` checks a model against
-the whole recipe — every target present, an ``nn.Linear``, registered once,
-no target inside another operation's subtree, no hook of its own on a
-``low_rank``, ``prune_mask`` or ``quant_linear`` target (the replacement would drop it; a LoRA wrapper calls its
-base, so a ``lora`` target keeps its hooks), no version this NNx does not
-know, no optimizer holding a parameter the recipe replaces — and mutates
-nothing; :meth:`TransformRecipe.materialize` then either changes the given
-model in place (``materialization="in_place"``, the default) or builds a
-fresh, randomly initialized registered base from its descriptor
-(``"fresh"``), and records the operations on the model it returns.
+and their order. A recipe needs a model NNx can rebuild — built-in ``Nets``
+or a registered ``ModelSpec``; a runtime-only ``module=`` is refused.
+:meth:`TransformRecipe.validate` checks a model against the whole recipe —
+every target present, an ``nn.Linear``, registered once, no target inside
+another operation's subtree, no hook of its own on the target of any
+operation but ``lora``, a registered one included (the replacement would
+drop it; a LoRA wrapper calls its base, so a ``lora`` target keeps its
+hooks), no version this NNx does not know, no optimizer holding a parameter
+the recipe replaces — and mutates nothing;
+:meth:`TransformRecipe.materialize` then either changes the given model in
+place (``materialization="in_place"``, the default) or builds a fresh,
+randomly initialized registered base from its descriptor (``"fresh"``), and
+records the operations on the model it returns.
 
 Recorded operations travel with every checkpoint (pickle and safetensors),
 Hub save and run bundle (``nnx.bundles``, whose export refuses any other
@@ -1059,7 +1060,8 @@ def _replacement_types(op: TransformOp, base: type, layout: Optional[nn.Module] 
     its targets (``""`` is the target itself), whose base class is ``base``;
     ``layout`` is that module for a registered operation."""
     if layout is not None:
-        return {path: type(module) for path, module in layout.named_modules()}
+        # Every name, as _module_types reads the live net: a submodule registered twice is two paths.
+        return {path: type(module) for path, module in layout.named_modules(remove_duplicate=False)}
     if op.id == LORA:
         dropout = nn.Dropout if op.config["dropout"] > 0 else nn.Identity
         return {"": LoRALinear, "base": base, "lora_dropout": dropout}
