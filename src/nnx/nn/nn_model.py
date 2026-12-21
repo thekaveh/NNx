@@ -2823,7 +2823,8 @@ def _unread_state_keys(net: torch.nn.Module, example_input: tuple[torch.Tensor, 
 
 
 # The metadata entry to_pt2 writes into a .pt2 package (FIX-177): a JSON list with one {"dtype", "shape"} per input,
-# where a null size is the dynamic batch. NNModel.load_pt2 checks each call against it.
+# where a null size is the dynamic batch, one size shared by every input (FIX-214). NNModel.load_pt2 checks each
+# call against it.
 _PT2_INPUTS_KEY = "nnx.inputs"
 
 
@@ -4702,7 +4703,8 @@ class NNModel(_HubMixinBase):
                 Floating inputs take the network's dtype; tensors move to
                 the model's device, which the package is compiled for.
             dynamic_batch: when True (default), dimension 0 of every input
-                is dynamic, so the package accepts any batch size; the
+                is dynamic, so the package accepts any batch size, the same
+                for every input (the inputs share one batch dimension); the
                 example then needs a batch of 2 or more (``torch.export``
                 fixes a batch of 1 as a constant). When False, the package
                 accepts only the example's shapes.
@@ -4794,7 +4796,8 @@ class NNModel(_HubMixinBase):
 
         Each call must pass as many tensors as the network takes, each with
         the dtype and shape of :meth:`to_pt2`'s example; dimension 0 takes
-        any size when the package was compiled with ``dynamic_batch=True``.
+        any size, the same for every input, when the package was compiled
+        with ``dynamic_batch=True``.
         The callable passes each tensor in contiguous layout, which the
         package was compiled for, and returns the package's output. A
         package loaded with ``torch._inductor.aoti_load_package`` reads each
@@ -4804,10 +4807,15 @@ class NNModel(_HubMixinBase):
         Raises:
             RuntimeError: torch older than 2.6 (no
                 ``torch._inductor.aoti_load_package``).
-            ValueError: the package has no input record (:meth:`to_pt2`
-                did not write it, or wrote it before the record existed).
+            FileNotFoundError: ``path`` is not an existing file.
+            ValueError: ``path`` is a file AOTInductor cannot load as a
+                package (the message carries its reason); or the package
+                has no input record (:meth:`to_pt2` did not write it, or
+                wrote it before the record existed).
                 The returned callable raises ``ValueError`` when a call's
-                input count, dtype or shape differs from the record.
+                input count, dtype or shape differs from the record, or
+                when the inputs of a ``dynamic_batch=True`` package differ
+                in batch size.
         """
         import torch._inductor  # not loaded by `import torch` on every version
 
@@ -4817,7 +4825,13 @@ class NNModel(_HubMixinBase):
                 f"load_pt2() requires torch>=2.6 (torch._inductor.aoti_load_package); this is torch {torch.__version__}"
             )
         target = os.fspath(path)
-        runner = load_package(target)
+        # torch's own errors for these name no path: "Failed to initialize zip archive: file open failed" (FIX-214).
+        if not os.path.isfile(target):
+            raise FileNotFoundError(f"load_pt2(): no .pt2 package at {target}")
+        try:
+            runner = load_package(target)
+        except RuntimeError as error:
+            raise ValueError(f"{target} is not a .pt2 package that AOTInductor can load: {error}") from error
         record = runner.get_metadata().get(_PT2_INPUTS_KEY)
         if record is None:
             raise ValueError(
@@ -4843,6 +4857,11 @@ class NNModel(_HubMixinBase):
                         else type(tensor).__name__
                     )
                     raise ValueError(f"input {index} of {target} must be a {dtype} tensor of shape {wanted}; got {got}")
+            # to_pt2 gives every input the same Dim("batch"): the package reads each with input 0's batch size (FIX-214).
+            batches = [t.shape[0] for t, (_, shape) in zip(inputs, expected, strict=True) if shape and shape[0] is None]
+            if len(set(batches)) > 1:
+                sizes = ", ".join(str(size) for size in batches)
+                raise ValueError(f"the inputs of {target} share one batch dimension; got batch sizes {sizes}")
             return runner(*(tensor.contiguous() for tensor in inputs))
 
         return run

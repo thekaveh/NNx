@@ -10,7 +10,7 @@ import pytest
 import torch
 import torch._inductor
 
-from nnx import NNModel
+from nnx import Devices, Losses, NNModel, NNModelParams
 from nnx.export_conformance import CONV_MODEL, MODEL, TRANSFORMER_MODEL, build_model
 
 needs_aoti = pytest.mark.skipif(
@@ -143,8 +143,70 @@ def test_load_pt2_refuses_a_package_without_an_input_record(tmp_path, monkeypatc
             return {"AOTI_DEVICE_KEY": "cpu"}
 
     monkeypatch.setattr(torch._inductor, "aoti_load_package", lambda path: _Unrecorded(), raising=False)
+    (tmp_path / "other.pt2").write_bytes(b"")  # FIX-214: load_pt2 refuses a missing file before it loads anything
     with pytest.raises(ValueError, match=r"other\.pt2 has no input record from NNModel\.to_pt2"):
         NNModel.load_pt2(tmp_path / "other.pt2")
     monkeypatch.delattr(torch._inductor, "aoti_load_package")
     with pytest.raises(RuntimeError, match=r"load_pt2\(\) requires torch>=2\.6"):
         NNModel.load_pt2(tmp_path / "other.pt2")
+
+
+# --- FIX-214: one batch size for every input, the contiguous compile, and a missing or unreadable package ---
+
+
+class _TwoInputs(torch.nn.Module):
+    """Two inputs that share the batch: ``a`` is (batch, 4) and ``b`` is (batch, 3); the output is (batch, 2)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        torch.manual_seed(0)
+        self.a, self.b = torch.nn.Linear(4, 2), torch.nn.Linear(3, 2)
+
+    def forward(self, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+        return self.a(a) + self.b(b)
+
+
+@needs_aoti
+def test_load_pt2_refuses_inputs_whose_batch_sizes_differ(tmp_path):
+    """FIX-214: to_pt2(dynamic_batch=True) gives every input the same symbolic batch, so the package reads every
+    input with the first one's batch size. A shorter second input was read past its end and a longer one was
+    truncated, both without an error. The load_pt2 callable refuses inputs whose batch sizes differ."""
+    model = NNModel(module=_TwoInputs(), params=NNModelParams(device=Devices.CPU, loss=Losses.MEAN_SQUARED_ERROR))
+    path = model.to_pt2(tmp_path / "two.pt2", (torch.randn(2, 4), torch.randn(2, 3)))
+    runner = NNModel.load_pt2(path)
+    a, b = torch.randn(3, 4), torch.randn(3, 3)
+    with torch.no_grad():
+        np.testing.assert_allclose(runner(a, b).numpy(), model.net(a, b).numpy(), rtol=1e-5, atol=1e-6)
+    for rows_a, rows_b in ((5, 3), (3, 5)):
+        message = rf"^the inputs of .*two\.pt2 share one batch dimension; got batch sizes {rows_a}, {rows_b}$"
+        with pytest.raises(ValueError, match=message):
+            runner(torch.randn(rows_a, 4), torch.randn(rows_b, 3))
+
+
+@needs_aoti
+def test_a_package_compiled_from_a_transposed_example_runs_contiguous_rows(tmp_path):
+    """FIX-214, pinning the contiguous compile of #1428: to_pt2 compiles for contiguous inputs whatever the
+    example's layout, so a package compiled from a transposed view computes the network's logits on ordinary
+    rows, through load_pt2 and through AOTInductor's own loader."""
+    model = build_model(CONV_MODEL)
+    example = torch.randn(64, 2, generator=torch.Generator().manual_seed(7)).T  # (2, 64) with strides (1, 2)
+    assert not example.is_contiguous()
+    path = model.to_pt2(tmp_path / "conv.pt2", example)
+    x = _inputs(CONV_MODEL, 3, 1003)
+    expected = np.asarray(model.predict(x).logits)
+    for runner in (NNModel.load_pt2(path), torch._inductor.aoti_load_package(path)):
+        np.testing.assert_allclose(runner(x).detach().numpy(), expected, rtol=1e-4, atol=1e-5)
+
+
+@needs_aoti
+def test_load_pt2_names_a_missing_or_unreadable_package(tmp_path):
+    """FIX-214: a wrong path, or a file that is not a package, raised torch's "Failed to initialize zip
+    archive" RuntimeError, which names no path. Neither case compiles anything."""
+    with pytest.raises(FileNotFoundError, match=r"^load_pt2\(\): no \.pt2 package at .*missing\.pt2$"):
+        NNModel.load_pt2(tmp_path / "missing.pt2")
+    (tmp_path / "folder.pt2").mkdir()
+    with pytest.raises(FileNotFoundError, match=r"^load_pt2\(\): no \.pt2 package at .*folder\.pt2$"):
+        NNModel.load_pt2(tmp_path / "folder.pt2")
+    (tmp_path / "model.pt2").write_bytes(b"not a zip")
+    with pytest.raises(ValueError, match=r"model\.pt2 is not a \.pt2 package that AOTInductor can load: \S"):
+        NNModel.load_pt2(tmp_path / "model.pt2")
