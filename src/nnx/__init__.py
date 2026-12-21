@@ -419,13 +419,13 @@ __all__ = [
     "TaskMetricAccumulator",
     "TaskValidationError",
     "task_adapter",
-    # Pinball loss for quantile tasks (FEAT-205)
-    "losses",
     "TrainStepContext",
     "TrainStepFn",
     "EvalStepContext",
     "EvalStepFn",
     "default_train_step",
+    # Pinball loss for quantile tasks (FEAT-205)
+    "losses",
     # Callbacks
     "Callback",
     "EarlyStopping",
