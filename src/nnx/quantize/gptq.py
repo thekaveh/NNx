@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from copy import copy, deepcopy
-from typing import TYPE_CHECKING, Any, Optional, TypeVar, Union, cast
+from typing import Any, Optional, TypeVar, Union, cast
 
 import torch
 from torch import nn
@@ -27,10 +27,12 @@ from torch import nn
 from .._module_paths import registrations as _registrations
 from .._reparameterization import legacy_reparameterizations, weight_reparameterization
 from .._validation import require_count, require_finite_real, shown
+from ..capture import capture
+from ..nn.nn_model import NNModel
 from ..prune._select import _matched_linears
-
-if TYPE_CHECKING:
-    from ..nn.nn_model import NNModel
+from ..surgery._utils import set_module
+from ..transforms import TransformRecipe, quant_linear
+from .qlinear import _BITS, QuantizedLinear
 
 __all__ = ["METHODS", "quantize"]
 
@@ -213,15 +215,11 @@ def quantize(
             ``quant_linear`` operation refuses (a hooked target, a model that
             already records a train-end transform, ...).
 
-        Every check except the Hessian's runs before any quantization, and
-        ``model`` is never modified.
+        Every check except the Hessian's runs before any quantization; with
+        ``sequential=True``, an error capturing a later Linear's inputs can come
+        after earlier Linears of the copy were quantized. ``model`` itself is
+        never modified.
     """
-    from ..capture import capture
-    from ..nn.nn_model import NNModel
-    from ..surgery._utils import set_module
-    from ..transforms import TransformRecipe, quant_linear
-    from .qlinear import _BITS, QuantizedLinear
-
     if method not in METHODS:
         raise ValueError(f"{_OWNER}: method must be one of {list(METHODS)}, got {method!r}")
     bits = require_count(bits, "bits", owner=_OWNER, minimum=2, maximum=8)

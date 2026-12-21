@@ -17404,7 +17404,7 @@ Raises:
 
 ### 12.1. Quantization
 
-A plain-tensor `QuantizedLinear` (no extra needed), plus PTQ INT8 weight-only and QAT 8da4w via [`torchao`](https://github.com/pytorch/ao) (the replacement for the removed `torch.ao.quantization`). Opt-in via `pip install "thekaveh-nnx[quantize]"`.
+A plain-tensor `QuantizedLinear` and GPTQ weight quantization into it (`nnx.quantize.quantize`; no extra needed), plus PTQ INT8 weight-only and QAT 8da4w via [`torchao`](https://github.com/pytorch/ao) (the replacement for the removed `torch.ao.quantization`). Opt-in via `pip install "thekaveh-nnx[quantize]"`.
 
 #### `nnx.quantize.ptq.quantize_int8`
 
@@ -17689,8 +17689,10 @@ Raises:
         ``quant_linear`` operation refuses (a hooked target, a model that
         already records a train-end transform, ...).
 
-    Every check except the Hessian's runs before any quantization, and
-    ``model`` is never modified.
+    Every check except the Hessian's runs before any quantization; with
+    ``sequential=True``, an error capturing a later Linear's inputs can come
+    after earlier Linears of the copy were quantized. ``model`` itself is
+    never modified.
 ```
 
 
