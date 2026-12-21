@@ -584,6 +584,8 @@ Through Optuna (extra `optuna`); see Concepts §29.
 
 @api nnx.transforms.prune_mask
 
+@api nnx.transforms.quant_linear
+
 @api nnx.transforms.check_optimizer
 
 @api nnx.transforms.RecipeError
@@ -998,13 +1000,15 @@ Walkthrough at [Model surgery](surgery.md). Every primitive returns a fresh modu
 
 ### 12.1. Quantization
 
-PTQ INT8 weight-only + QAT 8da4w via [`torchao`](https://github.com/pytorch/ao) (the replacement for the removed `torch.ao.quantization`). Opt-in via `pip install "thekaveh-nnx[quantize]"`.
+A plain-tensor `QuantizedLinear` (no extra needed), plus PTQ INT8 weight-only and QAT 8da4w via [`torchao`](https://github.com/pytorch/ao) (the replacement for the removed `torch.ao.quantization`). Opt-in via `pip install "thekaveh-nnx[quantize]"`.
 
 @api nnx.quantize.ptq.quantize_int8
 
 @api nnx.quantize.qat.qat_train_step_factory
 
 @api nnx.quantize.qat.QATLifecycleCallback
+
+@api nnx.quantize.qlinear.QuantizedLinear
 
 ### 12.2. Calibration capture (`nnx.capture`)
 

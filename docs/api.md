@@ -9331,7 +9331,7 @@ Validate the whole recipe (as `validate`), then apply it — to ``model`` itself
 class nnx.transforms.TransformOp(id: 'str', targets: 'tuple[str, ...]', config: 'Mapping[str, Any]' = <factory>, version: 'int' = 1) -> 'None'
 ```
 
-One recorded operation: ``id`` (``"lora"`` or ``"low_rank"``), ``version``, the explicit ``targets`` (dotted paths under ``model.net``) and an immutable ``config``. Build one with `lora` or `low_rank`.
+One recorded operation: ``id`` (``"lora"``, ``"low_rank"``, ``"prune_mask"`` or ``"quant_linear"``), ``version``, the explicit ``targets`` (dotted paths under ``model.net``) and an immutable ``config``. Build one with `lora`, `low_rank`, `prune_mask` or `quant_linear`.
 
 ##### `nnx.transforms.TransformOp.state`
 
@@ -9383,6 +9383,15 @@ nnx.transforms.prune_mask(*targets: 'str') -> 'TransformOp'
 ```
 
 Replace each ``nn.Linear`` at ``targets`` by a `MaskedLinear` that keeps its weight's current zeros: the mask is ``weight != 0`` when the operation is materialized, and a reload restores the saved mask. Targets are explicit module paths, not globs; `nnx.prune.keep_masks` builds this operation from globs. A target with a hook of its own, an unbaked prune mask or a parametrization is refused, as for `low_rank`.
+
+
+#### `nnx.transforms.quant_linear`
+
+```python
+nnx.transforms.quant_linear(*targets: 'str', bits: 'int' = 4, group_size: 'int' = 128) -> 'TransformOp'
+```
+
+Replace each ``nn.Linear`` at ``targets`` by a `QuantizedLinear` holding its weight as ``bits``-bit round-to-nearest codes (``bits`` in 2, 3, 4, 8) with a scale and zero point per ``group_size`` input columns. Targets are explicit module paths, not globs. A target whose ``in_features`` is not a multiple of ``group_size``, or with a hook of its own, is refused.
 
 
 #### `nnx.transforms.check_optimizer`
@@ -17345,7 +17354,7 @@ Raises:
 
 ### 12.1. Quantization
 
-PTQ INT8 weight-only + QAT 8da4w via [`torchao`](https://github.com/pytorch/ao) (the replacement for the removed `torch.ao.quantization`). Opt-in via `pip install "thekaveh-nnx[quantize]"`.
+A plain-tensor `QuantizedLinear` (no extra needed), plus PTQ INT8 weight-only and QAT 8da4w via [`torchao`](https://github.com/pytorch/ao) (the replacement for the removed `torch.ao.quantization`). Opt-in via `pip install "thekaveh-nnx[quantize]"`.
 
 #### `nnx.quantize.ptq.quantize_int8`
 
@@ -17566,6 +17575,70 @@ nnx.quantize.qat.QATLifecycleCallback.checkpoint_transforms(self) -> 'tuple[NNCh
 ```
 
 Describe the completed conversion so checkpoint loaders can replay it.
+
+
+#### `nnx.quantize.qlinear.QuantizedLinear`
+
+```python
+class nnx.quantize.qlinear.QuantizedLinear(in_features: 'int', out_features: 'int', *, bits: 'int' = 4, group_size: 'int' = 128, bias: 'bool' = True, device: 'Optional[torch.device]' = None) -> 'None'
+```
+
+An ``nn.Linear`` whose weight is stored as ``bits``-bit integer codes with a float32 scale and zero point per group of ``group_size`` input columns; ``forward`` applies the dequantized weight ``(codes - zeros) * scales``.
+
+**Details**
+
+```text
+The buffers are ``codes`` (uint8, ``(out_features, in_features // per_byte)``,
+where ``per_byte`` is 4 for 2-bit, 2 for 4-bit and 1 for 3- and 8-bit
+codes), ``scales`` and ``zeros`` (float32, ``(out_features, in_features //
+group_size)``) and ``bias`` (float32, ``(out_features,)``, or ``None``).
+The layer has no parameters, so training a model that contains it
+leaves the codes unchanged.
+
+The constructor builds an all-zero layer of the given layout, for a
+checkpoint to load into. Build a working layer with :meth:`from_float`
+(round-to-nearest) or :meth:`from_codes` (codes another method computed).
+```
+
+##### `nnx.quantize.qlinear.QuantizedLinear.from_float`
+
+```python
+nnx.quantize.qlinear.QuantizedLinear.from_float(linear: 'nn.Linear', *, bits: 'int' = 4, group_size: 'int' = 128) -> 'QuantizedLinear'
+```
+
+Quantize ``linear``'s weight by round-to-nearest. Per group of ``group_size`` input columns of each output row, with ``lo = min(w, 0)``, ``hi = max(w, 0)`` and ``maxq = 2**bits - 1``: ``scale = max((hi - lo) / maxq, 1e-8)``, ``zero = round(-lo / scale)`` and ``code = clamp(round(w / scale) + zero, 0, maxq)``. The bias is copied.
+
+##### `nnx.quantize.qlinear.QuantizedLinear.from_codes`
+
+```python
+nnx.quantize.qlinear.QuantizedLinear.from_codes(codes: 'torch.Tensor', scales: 'torch.Tensor', zeros: 'torch.Tensor', *, bits: 'int', group_size: 'int', bias: 'Optional[torch.Tensor]' = None) -> 'QuantizedLinear'
+```
+
+A layer from integer ``codes`` of shape ``(out_features, in_features)``, whole numbers in ``[0, 2**bits - 1]`` of any real dtype, and float ``scales`` / ``zeros`` of shape ``(out_features, in_features // group_size)``: its weight is ``(codes - zeros) * scales`` per group, the form GPTQ and round-to-nearest produce. ``bias`` of shape ``(out_features,)`` is copied.
+
+##### `nnx.quantize.qlinear.QuantizedLinear.dequantize`
+
+```python
+nnx.quantize.qlinear.QuantizedLinear.dequantize(self) -> 'torch.Tensor'
+```
+
+The float32 weight ``(codes - zeros) * scales``, shape ``(out_features, in_features)``.
+
+##### `nnx.quantize.qlinear.QuantizedLinear.forward`
+
+```python
+nnx.quantize.qlinear.QuantizedLinear.forward(self, x: 'torch.Tensor') -> 'torch.Tensor'
+```
+
+No public description is currently available.
+
+##### `nnx.quantize.qlinear.QuantizedLinear.extra_repr`
+
+```python
+nnx.quantize.qlinear.QuantizedLinear.extra_repr(self) -> 'str'
+```
+
+No public description is currently available.
 
 
 ### 12.2. Calibration capture (`nnx.capture`)

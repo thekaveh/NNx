@@ -8,7 +8,10 @@ operations on explicit ``nn.Linear`` targets of ``model.net``:
 - :func:`low_rank` — replace each target by its rank-``k`` SVD factors
   ``nn.Sequential(Linear(in, k, bias=False), Linear(k, out))``;
 - :func:`prune_mask` — replace each target by a :class:`~nnx.prune.MaskedLinear` that keeps
-  its weight's current zeros through training.
+  its weight's current zeros through training;
+- :func:`quant_linear` — replace each target by a
+  :class:`~nnx.quantize.QuantizedLinear` holding its weight as integer codes
+  with a scale and zero point per group of input columns.
 
 Each operation records its ``id``, ``version``, ``targets`` and ``config``
 and their order. A recipe needs a model NNx can rebuild — built-in
@@ -16,7 +19,7 @@ and their order. A recipe needs a model NNx can rebuild — built-in
 refused. :meth:`TransformRecipe.validate` checks a model against
 the whole recipe — every target present, an ``nn.Linear``, registered once,
 no target inside another operation's subtree, no hook of its own on a
-``low_rank`` or ``prune_mask`` target (the replacement would drop it; a LoRA wrapper calls its
+``low_rank``, ``prune_mask`` or ``quant_linear`` target (the replacement would drop it; a LoRA wrapper calls its
 base, so a ``lora`` target keeps its hooks), no version this NNx does not
 know, no optimizer holding a parameter the recipe replaces — and mutates
 nothing; :meth:`TransformRecipe.materialize` then either changes the given
@@ -86,14 +89,21 @@ __all__ = [
     "lora",
     "low_rank",
     "prune_mask",
+    "quant_linear",
 ]
 
 LORA = "lora"
 LOW_RANK = "low_rank"
 PRUNE_MASK = "prune_mask"
-_VERSIONS = {LORA: (1,), LOW_RANK: (1,), PRUNE_MASK: (1,)}
+QUANT_LINEAR = "quant_linear"
+_VERSIONS = {LORA: (1,), LOW_RANK: (1,), PRUNE_MASK: (1,), QUANT_LINEAR: (1,)}
 # The config keys each operation records.
-_CONFIG_KEYS = {LORA: {"r", "alpha", "dropout"}, LOW_RANK: {"rank", "method"}, PRUNE_MASK: set()}
+_CONFIG_KEYS = {
+    LORA: {"r", "alpha", "dropout"},
+    LOW_RANK: {"rank", "method"},
+    PRUNE_MASK: set(),
+    QUANT_LINEAR: {"bits", "group_size"},
+}
 # The torchao QAT conversion QATLifecycleCallback records (nnx.quantize.qat): not a recipe
 # operation, but replayed by NNModel.from_checkpoint / from_pretrained as well.
 QAT_TRANSFORM = ("torchao_qat", 1)
@@ -167,10 +177,11 @@ _plain = thaw_json
 
 @dataclass(frozen=True)
 class TransformOp:
-    """One recorded operation: ``id`` (``"lora"`` or ``"low_rank"``),
-    ``version``, the explicit ``targets`` (dotted paths under ``model.net``)
-    and an immutable ``config``. Build one with :func:`lora` or
-    :func:`low_rank`."""
+    """One recorded operation: ``id`` (``"lora"``, ``"low_rank"``,
+    ``"prune_mask"`` or ``"quant_linear"``), ``version``, the explicit
+    ``targets`` (dotted paths under ``model.net``) and an immutable
+    ``config``. Build one with :func:`lora`, :func:`low_rank`,
+    :func:`prune_mask` or :func:`quant_linear`."""
 
     id: str
     targets: tuple[str, ...]
@@ -183,7 +194,7 @@ class TransformOp:
         object.__setattr__(self, "targets", tuple(self.targets))
         config = dict(self.config)
         # A NumPy integer count (a grid over np.arange) is the plain int.
-        for key in ("r", "rank"):
+        for key in ("r", "rank", "bits", "group_size"):
             value = config.get(key)
             if isinstance(value, numbers.Integral) and not isinstance(value, bool):
                 config[key] = int(value)
@@ -246,6 +257,16 @@ def prune_mask(*targets: str) -> TransformOp:
     return TransformOp(id=PRUNE_MASK, targets=tuple(targets), config={})
 
 
+def quant_linear(*targets: str, bits: int = 4, group_size: int = 128) -> TransformOp:
+    """Replace each ``nn.Linear`` at ``targets`` by a
+    :class:`~nnx.quantize.QuantizedLinear` holding its weight as
+    ``bits``-bit round-to-nearest codes (``bits`` in 2, 3, 4, 8) with a scale
+    and zero point per ``group_size`` input columns. Targets are explicit
+    module paths, not globs. A target whose ``in_features`` is not a
+    multiple of ``group_size``, or with a hook of its own, is refused."""
+    return TransformOp(id=QUANT_LINEAR, targets=tuple(targets), config={"bits": bits, "group_size": group_size})
+
+
 def _finite(number: Any) -> bool:
     """A finite real a float can hold (a huge int cannot)."""
     try:
@@ -295,6 +316,14 @@ def _config_problems(index: Optional[int], op: TransformOp) -> list[_Problem]:
             problem(f"rank must be a positive integer, got {rank!r}")
         if method != "svd":
             problem(f"method must be 'svd', got {method!r}")
+    elif op.id == QUANT_LINEAR:
+        from .quantize.qlinear import _BITS  # cycle: nnx.quantize
+
+        bits, group_size = op.config["bits"], op.config["group_size"]
+        if isinstance(bits, bool) or not isinstance(bits, int) or bits not in _BITS:
+            problem(f"bits must be one of {list(_BITS)}, got {bits!r}")
+        if isinstance(group_size, bool) or not isinstance(group_size, int) or group_size < 1:
+            problem(f"group_size must be a positive integer, got {group_size!r}")
     return problems
 
 
@@ -324,7 +353,12 @@ class TransformRecipe:
         for index, op in enumerate(operations):
             if not isinstance(op, TransformOp):
                 problems.append(
-                    (index, type(op).__name__, None, "is not a TransformOp (build one with lora/low_rank/prune_mask)")
+                    (
+                        index,
+                        type(op).__name__,
+                        None,
+                        "is not a TransformOp (build one with lora/low_rank/prune_mask/quant_linear)",
+                    )
                 )
             else:
                 problems.extend(_config_problems(index, op))
@@ -567,13 +601,28 @@ def _validate(
             aliases = paths.get(id(module), [])
             if len(aliases) > 1:
                 problems.append((index, op.id, path, f"the same nn.Linear is registered under {aliases}"))
-            if op.id in (LOW_RANK, PRUNE_MASK) and not replay:  # a LoRA wrapper calls its base, so its hooks still run
-                replacement = "the materialized factors" if op.id == LOW_RANK else "the MaskedLinear"
+            # A LoRA wrapper calls its base, so its hooks still run.
+            if op.id in (LOW_RANK, PRUNE_MASK, QUANT_LINEAR) and not replay:
+                replacement = {
+                    LOW_RANK: "the materialized factors",
+                    PRUNE_MASK: "the MaskedLinear",
+                    QUANT_LINEAR: "the QuantizedLinear",
+                }[op.id]
                 try:
                     refuse_parametrized(module, "the nn.Linear")
                     refuse_hooked(module, "the nn.Linear", replacement)
                 except ValueError as refused:
                     problems.append((index, op.id, path, str(refused)))
+            if op.id == QUANT_LINEAR and not _config_problems(index, op):
+                from .quantize.qlinear import _check_layout  # cycle: nnx.quantize
+
+                try:
+                    _check_layout(module.in_features, op.config["bits"], op.config["group_size"])
+                except ValueError as refused:
+                    problems.append((index, op.id, path, str(refused)))
+                weight = module.weight
+                if not replay and weight.device.type != "meta" and not bool(weight.detach().isfinite().all()):
+                    problems.append((index, op.id, path, "has non-finite weights, which cannot be quantized"))
             if op.id == LOW_RANK and isinstance(op.config.get("rank"), int):
                 limit = min(module.in_features, module.out_features)
                 if op.config["rank"] > limit:
@@ -602,6 +651,22 @@ def _build(op: TransformOp, linear: nn.Module, *, allocate_only: bool) -> nn.Mod
     rebuilding a saved model whose tensors are loaded next — just the
     recorded topology (no SVD, no meaningful values)."""
     assert isinstance(linear, nn.Linear)  # validated: only nn.Linear targets
+
+    if op.id == QUANT_LINEAR:
+        from .quantize.qlinear import QuantizedLinear  # cycle: nnx.quantize
+
+        bits, group_size = op.config["bits"], op.config["group_size"]
+        if not allocate_only:
+            return QuantizedLinear.from_float(linear, bits=bits, group_size=group_size)
+        # All-zero buffers of the recorded layout; the saved codes, scales and zeros are loaded next.
+        return QuantizedLinear(
+            linear.in_features,
+            linear.out_features,
+            bits=bits,
+            group_size=group_size,
+            bias=linear.bias is not None,
+            device=linear.weight.device,
+        )
 
     if op.id == PRUNE_MASK:
         # The mask is the weight's zeros; on a rebuild the saved mask is loaded next.
@@ -728,6 +793,16 @@ def _expected_state(
                 if has_bias:
                     state[f"{path}.bias"] = bias
                 state[f"{path}.mask"] = weight
+            elif op.id == QUANT_LINEAR:
+                from .quantize.qlinear import _per_byte  # cycle: nnx.quantize
+
+                bits, group_size = op.config["bits"], op.config["group_size"]
+                groups = None if in_features is None else in_features // group_size
+                state[f"{path}.codes"] = (out_features, None if in_features is None else in_features // _per_byte(bits))
+                state[f"{path}.scales"] = (out_features, groups)
+                state[f"{path}.zeros"] = (out_features, groups)
+                if has_bias:
+                    state[f"{path}.bias"] = bias
             elif op.id == LORA:
                 r = op.config["r"]
                 state[f"{path}.lora_A"] = (r, in_features)
@@ -783,6 +858,10 @@ def _replacement_types(op: TransformOp, base: type) -> dict[str, type]:
         return {"": nn.Sequential, "0": nn.Linear, "1": nn.Linear}
     if op.id == PRUNE_MASK:
         return {"": MaskedLinear}
+    if op.id == QUANT_LINEAR:
+        from .quantize.qlinear import QuantizedLinear  # cycle: nnx.quantize
+
+        return {"": QuantizedLinear}
     raise ValueError(f"no module classes are known for recipe operation {op.id!r}")  # every replayable op has a branch
 
 
@@ -885,6 +964,14 @@ def _topology_problems(
             elif op.id == PRUNE_MASK:
                 if type(module) is not MaskedLinear:
                     problems.append(f"{path} is not the MaskedLinear its recipe records")
+            elif op.id == QUANT_LINEAR:
+                from .quantize.qlinear import QuantizedLinear  # cycle: nnx.quantize
+
+                if type(module) is not QuantizedLinear or (module.bits, module.group_size) != (
+                    op.config["bits"],
+                    op.config["group_size"],
+                ):
+                    problems.append(f"{path} is not the QuantizedLinear its recipe records ({dict(op.config)})")
             elif not (isinstance(module, nn.Sequential) and len(module) == 2):
                 problems.append(f"{path} is not the low-rank factor pair its recipe records")
     return problems
