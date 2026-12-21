@@ -242,7 +242,7 @@ The end-to-end flow:
 
     Each time the workflow creates or updates the Release PR, it dispatches the required CI and security checks on the release branch. The CHANGELOG on the release commit is not finalized: release-please's generated list sits above the curated `[Unreleased]` notes. `release.yml` publishes the curated notes as the release body (`scripts/release/finalize_changelog.py --release-notes`). It folds them from the CHANGELOG of the commit the tag names, so `[Unreleased]` entries that reach `main` after the release commit are never published with it.
 
-    The post-release sync of `main` into `develop` finalizes the CHANGELOG against the one the release shipped:
+    The post-release sync of `main` into `develop` (§7.4) finalizes the CHANGELOG against the one the release shipped:
 
     ```bash
     git show vX.Y.Z:CHANGELOG.md > /tmp/released-changelog.md
@@ -320,13 +320,19 @@ describes. Otherwise record the numbers in a comment on #1258 and keep the names
 
 ### 7.4. Promoting develop to main
 
-A promotion keeps develop's tree, so main never gets back the older copies of code that develop has since moved or changed. A plain merge of main into develop conflicts in those places.
+A promotion makes main's tree equal to develop's. A release merge is the only step that puts content on main first, so develop takes that content back before the next promotion.
 
-1. Branch from `origin/develop` and run `git merge -s ours origin/main`. The merge keeps develop's tree and records main as merged.
-2. Open the PR into `main` and merge it with a merge commit.
-3. Branch from `origin/develop` again, run `git merge -s ours origin/main` and open a PR into `develop`. Main then becomes an ancestor of develop.
+**Promotion.** Open a pull request from `develop` into `main` and merge it with a merge commit. The head branch may be `develop` itself: the branch ruleset keeps it from being deleted on merge. Afterwards `git diff --quiet origin/main origin/develop` exits 0, until develop moves again. The promotion's merge commit exists only on main and changes no file, so it needs no pull request back into develop. The next post-release sync carries it.
 
-Do step 3 after every promotion and every release merge. `git diff --quiet origin/main origin/develop` exits 0 once the trees match.
+**After a release merge: the post-release sync.** The release commit on main holds the version bump and the new release section of the CHANGELOG. Develop takes both before the next promotion:
+
+1. Branch from `origin/develop` and run `git merge origin/main`. This is a real merge. Never pass `-s ours` here: it keeps develop's tree and drops the release commit's changes, and the next promotion would then set main back to the previous version.
+2. Finalize the CHANGELOG with the two commands of §7 item 1, which end in `python3 scripts/release/finalize_changelog.py CHANGELOG.md --released <the changelog the release shipped>`. Commit the result.
+3. Open the pull request into `develop` and merge it with a merge commit.
+
+Then check develop. `pyproject.toml` and `.release-please-manifest.json` name the released version. `python3 scripts/release/finalize_changelog.py CHANGELOG.md --check` exits 0. `git merge-base --is-ancestor origin/main origin/develop` exits 0, so main is an ancestor of develop.
+
+**When GitHub will not merge a promotion pull request,** because main holds a commit that develop lacks, do steps 1 and 3 first and open the promotion again. Do step 2 as well when that commit is a release. If step 1 conflicts in code that develop has since moved or changed, keep develop's side of that code.
 
 ## 8. Things we won't merge
 
