@@ -124,7 +124,8 @@ first trained model, see the [README](../README.md#2-install) and the
 ## 3. Tasks
 
 - **Task adapters.** `NNModelParams(task=TaskSpec.regression(n))`,
-  `.multilabel(n, threshold=...)` or `.categorical(n, ignore_index=...)`
+  `.multilabel(n, threshold=...)`, `.categorical(n, ignore_index=...)` or
+  `.quantile(levels)` (pinball loss, `predict_quantiles`)
   validates batches before any update and masks NaN or ignored targets out of
   the loss and metrics. The loss is averaged over valid targets. See
   `examples/regression_task.py`.

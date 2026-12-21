@@ -107,7 +107,7 @@ from ..precision import FULL_PRECISION_ONLY as _FULL_PRECISION_ONLY
 from ..precision import PREDICT as _PRECISION_PREDICT
 from ..precision import TRAIN as _PRECISION_TRAIN
 from ..precision import PrecisionPolicy, PrecisionUnsupportedError, ResolvedPrecision, resolve_precision
-from ..prediction import PredictionResult, ProbabilitySpec, _check_spec_fits, prediction_from_logits
+from ..prediction import PredictionResult, ProbabilitySpec, QuantilePrediction, _check_spec_fits, prediction_from_logits
 from ..provenance import ExperimentManifest, _AttemptRecorder
 from ..seeding import (  # the loop's checkpointed RNG streams
     _capture_rng_state,
@@ -4697,8 +4697,8 @@ class NNModel(_HubMixinBase):
 
     def predict(self, X) -> PredictResult:
         """Run the network in eval mode and return raw logits and decoded predictions
-        (argmax classes; continuous values for a regression task; 0/1
-        indicators for a bernoulli / BCE output).
+        (argmax classes; continuous values for a regression or quantile task;
+        0/1 indicators for a bernoulli / BCE output).
 
         Accepts any of:
 
@@ -4763,7 +4763,8 @@ class NNModel(_HubMixinBase):
         item is a :class:`~nnx.streaming.PredictionBatch` of ``logits``,
         ``classes`` and ``sample_ids``, or, with a ``spec`` (or ``rich=True``
         for a model with a task), a :class:`~nnx.prediction.PredictionResult`
-        as :meth:`predict_proba` builds it. The batches follow loader order,
+        as :meth:`predict_proba` builds it; ``rich=True`` without a spec
+        raises ``TypeError`` for a quantile task. The batches follow loader order,
         and concatenated they are exactly the eager result for the same
         ``DataLoader`` (the eager calls read other iterables, except a list of
         graph batches, as one in-memory input): ``predict(X)``'s logits and classes and ``predict_proba(X)``'s
@@ -4791,6 +4792,11 @@ class NNModel(_HubMixinBase):
             raise TypeError(
                 "iter_predict(rich=True) needs a ProbabilitySpec for a model without a task "
                 "(or declare NNModelParams(task=TaskSpec...))"
+            )
+        if explicit is None and rich and adapter is not None and adapter.spec.kind == "quantile":
+            raise TypeError(
+                "iter_predict(rich=True) builds probability results; a quantile task's outputs are quantiles: "
+                "iterate the plain batches (rich=False) or call predict_quantiles(X)"
             )
 
         warn_as = "iter_predict()" if _shuffles(X) else None  # every batch carries sample_ids
@@ -4822,6 +4828,25 @@ class NNModel(_HubMixinBase):
 
         return PredictionStream(batches())
 
+    def predict_quantiles(self, X) -> QuantilePrediction:
+        """Quantile predictions of a model declared with ``TaskSpec.quantile(...)``.
+
+        Accepts the same inputs as :meth:`predict` and returns a
+        :class:`~nnx.prediction.QuantilePrediction` whose ``values`` are
+        ``predict(X).logits`` and whose ``sample_ids`` follow
+        :meth:`predict_proba`'s rules. A model without a quantile task raises
+        ``TypeError`` before any batch is read.
+        """
+        adapter = getattr(self, "task_adapter", None)
+        if adapter is None or adapter.spec.kind != "quantile":
+            raise TypeError(
+                "predict_quantiles() needs a model declared with NNModelParams(task=TaskSpec.quantile(...))"
+            )
+        logits, sample_ids = self._predict_logits(
+            X, caller="predict_quantiles()", check_first=adapter.check_logits, warn_positional=True
+        )
+        return QuantilePrediction(values=logits, quantiles=adapter.spec.quantiles, sample_ids=sample_ids)
+
     def predict_proba(self, X, spec: Optional[ProbabilitySpec] = None) -> PredictionResult:
         """Probability-aware prediction declared by an explicit ``spec``.
 
@@ -4830,7 +4855,9 @@ class NNModel(_HubMixinBase):
         decoded at the task's ``threshold`` for ``multilabel`` — and a
         ``regression`` task returns its continuous values with
         ``probabilities=None`` and ``spec=None`` (``decoded`` holds the
-        values). An explicit ``spec`` always wins.
+        values). A ``quantile`` task has no probabilities and raises
+        ``TypeError`` before any batch is read: use
+        :meth:`predict_quantiles`. An explicit ``spec`` always wins.
 
         Accepts the same inputs as :meth:`predict` (arrays, tensors, tuples
         and ``DataLoader``s, including graph loaders whose rows are sliced
@@ -4867,6 +4894,8 @@ class NNModel(_HubMixinBase):
                     "predict_proba() needs a ProbabilitySpec for a model without a task "
                     "(or declare NNModelParams(task=TaskSpec...))"
                 )
+            if adapter.spec.kind == "quantile":
+                raise TypeError("a quantile task's outputs are quantiles, not probabilities: call predict_quantiles(X)")
             logits, sample_ids = self._predict_logits(
                 X, caller="predict_proba()", check_first=adapter.check_logits, warn_positional=True
             )

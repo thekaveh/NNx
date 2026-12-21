@@ -695,7 +695,7 @@ nothing to average).
 nnx.nn.nn_model.NNModel.predict(self, X) -> 'PredictResult'
 ```
 
-Run the network in eval mode and return raw logits and decoded predictions (argmax classes; continuous values for a regression task; 0/1 indicators for a bernoulli / BCE output).
+Run the network in eval mode and return raw logits and decoded predictions (argmax classes; continuous values for a regression or quantile task; 0/1 indicators for a bernoulli / BCE output).
 
 **Details**
 
@@ -749,7 +749,8 @@ batches (in-memory arrays and tensors go to :meth:`predict`). Each
 item is a :class:`~nnx.streaming.PredictionBatch` of ``logits``,
 ``classes`` and ``sample_ids``, or, with a ``spec`` (or ``rich=True``
 for a model with a task), a :class:`~nnx.prediction.PredictionResult`
-as :meth:`predict_proba` builds it. The batches follow loader order,
+as :meth:`predict_proba` builds it; ``rich=True`` without a spec
+raises ``TypeError`` for a quantile task. The batches follow loader order,
 and concatenated they are exactly the eager result for the same
 ``DataLoader`` (the eager calls read other iterables, except a list of
 graph batches, as one in-memory input): ``predict(X)``'s logits and classes and ``predict_proba(X)``'s
@@ -771,6 +772,24 @@ for an output without axis 1 or of another width,
 output with fewer than 2 classes.
 ```
 
+##### `nnx.nn.nn_model.NNModel.predict_quantiles`
+
+```python
+nnx.nn.nn_model.NNModel.predict_quantiles(self, X) -> 'QuantilePrediction'
+```
+
+Quantile predictions of a model declared with ``TaskSpec.quantile(...)``.
+
+**Details**
+
+```text
+Accepts the same inputs as :meth:`predict` and returns a
+:class:`~nnx.prediction.QuantilePrediction` whose ``values`` are
+``predict(X).logits`` and whose ``sample_ids`` follow
+:meth:`predict_proba`'s rules. A model without a quantile task raises
+``TypeError`` before any batch is read.
+```
+
 ##### `nnx.nn.nn_model.NNModel.predict_proba`
 
 ```python
@@ -787,7 +806,9 @@ supplies it — softmax over axis 1 for ``categorical``, sigmoid
 decoded at the task's ``threshold`` for ``multilabel`` — and a
 ``regression`` task returns its continuous values with
 ``probabilities=None`` and ``spec=None`` (``decoded`` holds the
-values). An explicit ``spec`` always wins.
+values). A ``quantile`` task has no probabilities and raises
+``TypeError`` before any batch is read: use
+:meth:`predict_quantiles`. An explicit ``spec`` always wins.
 
 Accepts the same inputs as :meth:`predict` (arrays, tensors, tuples
 and ``DataLoader``s, including graph loaders whose rows are sliced
@@ -1726,6 +1747,48 @@ nnx.prediction.PredictionResult.decoded_labels(self) -> 'np.ndarray'
 Decoded class names (categorical results with ``spec.labels``).
 
 
+#### `nnx.prediction.QuantilePrediction`
+
+```python
+class nnx.prediction.QuantilePrediction(values: 'np.ndarray', quantiles: 'tuple[float, ...]', sample_ids: 'np.ndarray') -> 'None'
+```
+
+Quantile predictions for ``N`` samples: ``values[:, j]`` is the prediction at level ``quantiles[j]``.
+
+**Details**
+
+```text
+Attributes:
+    values: ``(N, Q, *rest)`` float predictions, exactly ``predict().logits``.
+    quantiles: the ``Q`` strictly increasing levels in ``(0, 1)``, as the task declares them.
+    sample_ids: ``int64[N]`` identity of each row, as :class:`PredictionResult` has them.
+```
+
+##### `nnx.prediction.QuantilePrediction.at`
+
+```python
+nnx.prediction.QuantilePrediction.at(self, level: 'float') -> 'np.ndarray'
+```
+
+The ``(N, *rest)`` predictions at one declared quantile level.
+
+##### `nnx.prediction.QuantilePrediction.median`
+
+```python
+nnx.prediction.QuantilePrediction.median(self) -> 'np.ndarray'
+```
+
+The predictions at level 0.5 (which the task must declare).
+
+##### `nnx.prediction.QuantilePrediction.interval`
+
+```python
+nnx.prediction.QuantilePrediction.interval(self, lower: 'float', upper: 'float') -> 'tuple[np.ndarray, np.ndarray]'
+```
+
+The predictions at two declared levels ``lower < upper``: a central interval when they are symmetric.
+
+
 #### `nnx.prediction.prediction_from_logits`
 
 ```python
@@ -1933,7 +1996,8 @@ record carries accuracy / f1 / recall / precision. A :class:`TaskSpec` on
 The task's adapter then owns, for the default step, ``evaluate()``,
 ``predict()`` and ``predict_proba()`` (and for the hard-label term of the
 built-in KD, feature-KD, Mixup, CutMix and MoE steps and ``kd_objective``,
-which train categorical and multilabel tasks and refuse a regression one):
+which train categorical and multilabel tasks and refuse a regression or
+quantile one):
 
 * **validation** — each batch's outputs and targets are checked for the
   declared shape, dtype and value range *before* any backward pass or
@@ -1951,7 +2015,7 @@ which train categorical and multilabel tasks and refuse a regression one):
   continuous values with MSE / MAE and no classification fields
   (``regression``).
 
-Three kinds exist; the kind is always declared, never inferred:
+Four kinds exist; the kind is always declared, never inferred:
 
 * ``"categorical"`` — mutually exclusive classes along axis 1 of the
   output (``(N, C)`` or ``(N, C, ...)``); integer targets shaped like the
@@ -1964,6 +2028,10 @@ Three kinds exist; the kind is always declared, never inferred:
   ``(N,)`` target is accepted for an ``(N, 1)`` output; NaN = masked).
   Needs a regression loss (``Losses.MEAN_SQUARED_ERROR``, or any
   non-classification loss module assigned to ``model.loss_fn``).
+* ``"quantile"`` — predictions at declared quantile levels along axis 1
+  (``(N, Q)`` or ``(N, Q, ...)``); float targets shaped like the output
+  without that axis (NaN = masked). Needs ``Losses.PINBALL``; records carry
+  ``pinball``, ``wql``, ``coverage``, ``crossing_rate`` and ``mae_median``.
 
 Language-model, ranking, link-prediction and structured-prediction tasks
 are out of scope; ``Nets.TRANSFORMER`` and ``Nets.VIT`` models are rejected. Models without
@@ -1974,7 +2042,7 @@ a task keep the legacy classification behaviour and serialization.
 #### `nnx.tasks.TaskSpec`
 
 ```python
-class nnx.tasks.TaskSpec(kind: 'str', num_outputs: 'Optional[int]' = None, ignore_index: 'Optional[int]' = None, threshold: 'float' = 0.5, labels: 'Optional[tuple[str, ...]]' = None) -> 'None'
+class nnx.tasks.TaskSpec(kind: 'str', num_outputs: 'Optional[int]' = None, ignore_index: 'Optional[int]' = None, threshold: 'float' = 0.5, labels: 'Optional[tuple[str, ...]]' = None, quantiles: 'Optional[tuple[float, ...]]' = None) -> 'None'
 ```
 
 Declaration of a supervised task (see the module docstring).
@@ -1982,11 +2050,12 @@ Declaration of a supervised task (see the module docstring).
 **Details**
 
 ```text
-Prefer the constructors :meth:`categorical`, :meth:`multilabel` and
-:meth:`regression`.
+Prefer the constructors :meth:`categorical`, :meth:`multilabel`,
+:meth:`regression` and :meth:`quantile`.
 
 Args:
-    kind: ``"categorical"``, ``"multilabel"`` or ``"regression"``.
+    kind: ``"categorical"``, ``"multilabel"``, ``"regression"`` or
+        ``"quantile"``.
     num_outputs: classes / labels / targets along output axis 1, or
         ``None`` to accept the net's width. When set, a model whose
         ``output_dim`` differs is rejected at construction.
@@ -1998,6 +2067,10 @@ Args:
         strings in a sequence, NumPy array or pandas ``Index`` (stored
         as a tuple of ``str``). A string, mapping, set or iterator (a
         generator) is refused.
+    quantiles: quantile only, and required there — the strictly
+        increasing levels in (0, 1), one per output along axis 1
+        (stored as a tuple of ``float``). ``num_outputs`` is their
+        count, and a quantile task takes no ``labels``.
 
 Serializes with :meth:`state` / :meth:`from_state` as a versioned
 mapping (``version`` = :data:`TASK_SPEC_VERSION`).
@@ -2027,6 +2100,14 @@ nnx.tasks.TaskSpec.regression(num_targets: 'Optional[int]' = None, *, labels: 'O
 
 Continuous targets shaped like the output.
 
+##### `nnx.tasks.TaskSpec.quantile`
+
+```python
+nnx.tasks.TaskSpec.quantile(quantiles: 'Sequence[float]') -> 'TaskSpec'
+```
+
+Predictions at ``quantiles`` along output axis 1; targets are the output without that axis.
+
 ##### `nnx.tasks.TaskSpec.state`
 
 ```python
@@ -2049,7 +2130,7 @@ Rebuild a spec from `state`, rejecting an unknown version or key.
 nnx.tasks.TaskSpec.probability_spec(self) -> 'Optional[ProbabilitySpec]'
 ```
 
-The `ProbabilitySpec` this task implies: categorical softmax or multilabel (bernoulli) sigmoid over axis 1, or ``None`` for regression (no probabilities).
+The `ProbabilitySpec` this task implies: categorical softmax or multilabel (bernoulli) sigmoid over axis 1, or ``None`` for regression and quantile tasks (no probabilities).
 
 
 #### `nnx.tasks.TaskAdapter`
@@ -2193,6 +2274,56 @@ nnx.tasks.task_adapter(spec: 'TaskSpec') -> 'TaskAdapter'
 ```
 
 Return the adapter that drives ``spec``.
+
+
+#### `nnx.losses.pinball_loss`
+
+```python
+nnx.losses.pinball_loss(output: 'torch.Tensor', target: 'torch.Tensor', quantiles: 'Sequence[float]', *, valid: 'Optional[torch.Tensor]' = None) -> 'torch.Tensor'
+```
+
+The pinball loss summed over quantile levels and averaged over the valid target cells.
+
+**Details**
+
+```text
+``output`` is ``(N, Q, *rest)`` with the predictions at level
+``quantiles[j]`` in ``output[:, j]``, and ``target`` is ``(N, *rest)``. A
+target cell contributes ``sum_j 2 * max(tau_j * u_j, (tau_j - 1) * u_j)``
+with ``u_j = target - output[:, j]``. The result is the mean over the cells
+where ``valid`` is true (every cell when it is ``None``; NaN when none is).
+The factor 2 makes the loss at the single level 0.5 the absolute error.
+
+Raises:
+    ValueError: ``output`` has no axis 1 of length ``len(quantiles)``,
+        ``target`` is not ``output`` without that axis, or ``valid`` is not
+        a boolean mask of the target's shape.
+```
+
+
+#### `nnx.losses.PinballLoss`
+
+```python
+class nnx.losses.PinballLoss(quantiles: 'Optional[Sequence[float]]' = None) -> 'None'
+```
+
+The pinball loss as a module: ``pinball_loss(output, target, quantiles)``.
+
+##### `nnx.losses.PinballLoss.forward`
+
+```python
+nnx.losses.PinballLoss.forward(self, output: 'torch.Tensor', target: 'torch.Tensor') -> 'torch.Tensor'
+```
+
+``pinball_loss(output, target, self.quantiles)``; ``ValueError`` when the module has no levels.
+
+##### `nnx.losses.PinballLoss.extra_repr`
+
+```python
+nnx.losses.PinballLoss.extra_repr(self) -> 'str'
+```
+
+The levels, as ``print(module)`` shows them.
 
 
 ### 2.7. Checkpointable component state (`nnx.components`)
@@ -13304,7 +13435,7 @@ pre-extra runs hash to the same run.id and pre-extra YAML loads cleanly).
 
 **Task records.** A model with a ``TaskSpec`` writes records
 that also carry the task `kind` (``"categorical"`` / ``"multilabel"`` /
-``"regression"``), the `count` of valid (unmasked) targets they
+``"regression"`` / ``"quantile"``), the `count` of valid (unmasked) targets they
 summarize, a `status` (``"ok"``, or ``"empty"`` when every target was
 masked) and the task's own `metrics` (``mse`` / ``mae`` for regression,
 ``subset_accuracy`` / ``element_accuracy`` for multilabel). A
@@ -14569,7 +14700,7 @@ Convenience: auto-detect and return the corresponding torch.device directly. Equ
 class nnx.nn.enum.losses.Losses(Enum)
 ```
 
-Enum values: `CROSS_ENTROPY`, `MEAN_SQUARED_ERROR`, `BINARY_CROSS_ENTROPY`, `NEGATIVE_LOG_LIKELIHOOD`.
+Enum values: `CROSS_ENTROPY`, `MEAN_SQUARED_ERROR`, `BINARY_CROSS_ENTROPY`, `NEGATIVE_LOG_LIKELIHOOD`, `PINBALL`.
 
 ##### `nnx.nn.enum.losses.Losses.CROSS_ENTROPY`
 
@@ -14602,6 +14733,14 @@ nnx.nn.enum.losses.Losses.NEGATIVE_LOG_LIKELIHOOD = 'negative_log_likelihood'
 ```
 
 Enum value `negative_log_likelihood`.
+
+##### `nnx.nn.enum.losses.Losses.PINBALL`
+
+```python
+nnx.nn.enum.losses.Losses.PINBALL = 'pinball'
+```
+
+Enum value `pinball`.
 
 
 #### `nnx.nn.enum.nets.Nets`
