@@ -358,10 +358,10 @@ class FixedHeadProvider:
         _refuse_hinge(self.model.loss_fn)
         if kind is None:
             kind = _taskless_head_kind(self.model.loss_fn)
-        if kind == "regression":
+        if kind in ("regression", "quantile"):
             # A regression loss without a task still trains a regression head:
             # a softmax of its outputs is no probability distribution.
-            raise UnsupportedCapability("a regression head justifies no decision primitive")
+            raise UnsupportedCapability(f"a {kind} head justifies no decision primitive")
         task_labels = getattr(spec, "labels", None)
         # The shared rule: a string is one name, not its characters, and a
         # set's order — the label-to-column binding — can change between processes.

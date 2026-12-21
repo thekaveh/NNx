@@ -48,6 +48,8 @@ Generated from runtime signatures and source docstrings as portable Markdown so 
 
 @api nnx.prediction.PredictionResult
 
+@api nnx.prediction.QuantilePrediction
+
 @api nnx.prediction.prediction_from_logits
 
 @api nnx.prediction.PredictionValidationError
@@ -85,6 +87,10 @@ Generated from runtime signatures and source docstrings as portable Markdown so 
 @api nnx.tasks.TaskValidationError
 
 @api nnx.tasks.task_adapter
+
+@api nnx.losses.pinball_loss
+
+@api nnx.losses.PinballLoss
 
 ### 2.7. Checkpointable component state (`nnx.components`)
 

@@ -66,6 +66,8 @@ keywords = [
     "multi-seed-comparison", "experiment-tracking",
     # FEAT-200: nnx.merge (task arithmetic, TIES and DARE).
     "model-merging",
+    # FEAT-205: nnx.losses (the pinball loss) and quantile tasks.
+    "quantile-regression",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",

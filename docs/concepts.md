@@ -874,6 +874,7 @@ from nnx import Losses, Nets, NNModelParams, TaskSpec
 NNModelParams(net=Nets.FEED_FWD, loss=Losses.MEAN_SQUARED_ERROR, task=TaskSpec.regression(2))
 NNModelParams(net=Nets.FEED_FWD, loss=Losses.BINARY_CROSS_ENTROPY, task=TaskSpec.multilabel(5, threshold=0.4))
 NNModelParams(net=Nets.FEED_FWD, loss=Losses.CROSS_ENTROPY, task=TaskSpec.categorical(3, ignore_index=-100))
+NNModelParams(net=Nets.FEED_FWD, loss=Losses.PINBALL, task=TaskSpec.quantile((0.1, 0.5, 0.9)))
 ```
 
 The task's adapter (`model.task_adapter`) then owns these concerns for the
@@ -939,6 +940,26 @@ below):
   `edp.metrics`. Regression records carry `mse` / `mae` in `edp.metrics` and
   leave the classification fields and `error` as `None`. So BEST selection,
   `ReduceLROnPlateau` and `EarlyStopping` track the loss.
+- **Quantile tasks.** `TaskSpec.quantile((0.1, 0.5, 0.9))` declares
+  strictly increasing levels in (0, 1); `num_outputs` is their count and
+  the loss is `Losses.PINBALL`. Axis 1 of the output holds the
+  predictions at each level, `(N, Q)` or `(N, Q, ...)`, and the floating
+  targets are the output without that axis (NaN = masked, ±inf
+  refused). The loss is the pinball loss `2 * max(tau * u, (tau - 1) * u)`
+  with `u = target - prediction`, summed over the levels and averaged
+  over the valid target cells (`nnx.losses.pinball_loss`). Records carry
+  `pinball` (that mean), `wql` (the pinball sum over `Q` times the sum of
+  `|target|`, omitted when every target is 0), and with two or more
+  levels `coverage` (the share of targets between the lowest and highest
+  level) and `crossing_rate` (the share whose predictions decrease
+  somewhere across the levels); `mae_median` is added when 0.5 is a
+  level. User `extra_metrics` receive the unmasked targets (1-D) and
+  their `(n, Q)` predictions. `predict().classes` holds the values, never
+  an argmax, and `predict_quantiles(X)` returns a `QuantilePrediction`
+  with `at(level)`, `median()` and `interval(lower, upper)`.
+  `predict_proba()` without a spec, `iter_predict(rich=True)`,
+  `StreamingMetrics.for_task`, declared metrics (`metrics=`) and decision
+  providers refuse a quantile task.
 - **Paradigm steps.** `kd_train_step_factory`,
   `feature_kd_train_step_factory`, `moe_train_step_factory`,
   `mixup_train_step_factory`, `cutmix_train_step_factory` and `kd_objective`
@@ -951,7 +972,7 @@ below):
 
     A batch with nothing to learn from (every target masked and
   every other term of weight 0) takes no update and records
-  `status="empty"`. A regression task is refused with `TaskValidationError`
+  `status="empty"`. A regression or quantile task is refused with `TaskValidationError`
   before any run is reserved: by `NNModel.train`, `Trainer.train`,
   `ExperimentPlan.validate()` and, before generation 0, `born_again_train`.
   `kd_objective(alpha=1)` scores no labels, so placeholder labels train as

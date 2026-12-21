@@ -48,6 +48,7 @@ from . import (
     link_tasks,
     lm_tasks,
     loggers,
+    losses,
     merge,
     models,
     monitors,
@@ -281,7 +282,13 @@ from .peft import (
 )
 from .plans import ExperimentPlan, FitResult
 from .precision import PrecisionPolicy, PrecisionUnsupportedError, ResolvedPrecision, precision_support
-from .prediction import PredictionResult, PredictionValidationError, ProbabilitySpec, prediction_from_logits
+from .prediction import (
+    PredictionResult,
+    PredictionValidationError,
+    ProbabilitySpec,
+    QuantilePrediction,
+    prediction_from_logits,
+)
 from .quantize import QATLifecycleCallback, qat_train_step_factory, quantize_int8
 from .reference_models import FrozenModel, freeze_reference
 from .seeding import dataloader_worker_init_fn, env_snapshot, set_seed
@@ -352,6 +359,7 @@ __all__ = [
     "ProbabilitySpec",
     "PredictionResult",
     "PredictionValidationError",
+    "QuantilePrediction",
     "prediction_from_logits",
     # Checkpointable component state and resume status (FEAT-005)
     "components",
@@ -416,6 +424,8 @@ __all__ = [
     "EvalStepContext",
     "EvalStepFn",
     "default_train_step",
+    # Pinball loss for quantile tasks (FEAT-205)
+    "losses",
     # Callbacks
     "Callback",
     "EarlyStopping",

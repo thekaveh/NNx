@@ -41,6 +41,7 @@ __all__ = [
     "PredictionValidationError",
     "NonFiniteLogitsError",
     "ProbabilitySpec",
+    "QuantilePrediction",
     "prediction_from_logits",
 ]
 
@@ -203,6 +204,52 @@ class PredictionResult:
         if labels is None:
             raise PredictionValidationError("decoded_labels() needs ProbabilitySpec.labels")
         return np.asarray(labels, dtype=object)[self.class_indices]
+
+
+@dataclass(frozen=True, eq=False)
+class QuantilePrediction:
+    """Quantile predictions for ``N`` samples: ``values[:, j]`` is the prediction at level ``quantiles[j]``.
+
+    Attributes:
+        values: ``(N, Q, *rest)`` float predictions, exactly ``predict().logits``.
+        quantiles: the ``Q`` strictly increasing levels in ``(0, 1)``, as the task declares them.
+        sample_ids: ``int64[N]`` identity of each row, as :class:`PredictionResult` has them.
+    """
+
+    values: np.ndarray
+    quantiles: tuple[float, ...]
+    sample_ids: np.ndarray
+
+    def __post_init__(self) -> None:
+        values = read_array(self.values, copy=False, error=PredictionValidationError)
+        if values.dtype.kind != "f" or values.ndim < 2 or values.shape[1] != len(self.quantiles):
+            raise PredictionValidationError(
+                f"quantile values must be floating point with the {len(self.quantiles)} levels along axis 1, "
+                f"got dtype {values.dtype} and shape {values.shape}"
+            )
+        object.__setattr__(self, "values", values)
+        object.__setattr__(self, "quantiles", tuple(float(q) for q in self.quantiles))
+        object.__setattr__(
+            self, "sample_ids", row_ids(self.sample_ids, values.shape[0], error=PredictionValidationError)
+        )
+
+    def at(self, level: float) -> np.ndarray:
+        """The ``(N, *rest)`` predictions at one declared quantile level."""
+        if level not in self.quantiles:
+            raise PredictionValidationError(
+                f"level {level!r} is not one of the declared quantiles {list(self.quantiles)}"
+            )
+        return self.values[:, self.quantiles.index(level)]
+
+    def median(self) -> np.ndarray:
+        """The predictions at level 0.5 (which the task must declare)."""
+        return self.at(0.5)
+
+    def interval(self, lower: float, upper: float) -> tuple[np.ndarray, np.ndarray]:
+        """The predictions at two declared levels ``lower < upper``: a central interval when they are symmetric."""
+        if not lower < upper:
+            raise PredictionValidationError(f"interval() needs lower < upper, got {lower!r} and {upper!r}")
+        return self.at(lower), self.at(upper)
 
 
 def _as_array(logits: Any) -> np.ndarray:

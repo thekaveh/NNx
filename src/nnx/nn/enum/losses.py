@@ -10,6 +10,7 @@ class Losses(Enum):
     MEAN_SQUARED_ERROR = "mean_squared_error"
     BINARY_CROSS_ENTROPY = "binary_cross_entropy"
     NEGATIVE_LOG_LIKELIHOOD = "negative_log_likelihood"
+    PINBALL = "pinball"
 
     def __str__(self) -> str:
         return self.value
@@ -27,3 +28,7 @@ class Losses(Enum):
                 return nn.BCEWithLogitsLoss()
             case Losses.NEGATIVE_LOG_LIKELIHOOD:
                 return nn.NLLLoss()
+            case Losses.PINBALL:
+                from ...losses import PinballLoss
+
+                return PinballLoss()  # the levels come from the TaskSpec.quantile(...) task

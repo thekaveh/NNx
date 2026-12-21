@@ -105,7 +105,7 @@ class NNEvaluationDataPoint:
 
     **Task records.** A model with a ``TaskSpec`` writes records
     that also carry the task `kind` (``"categorical"`` / ``"multilabel"`` /
-    ``"regression"``), the `count` of valid (unmasked) targets they
+    ``"regression"`` / ``"quantile"``), the `count` of valid (unmasked) targets they
     summarize, a `status` (``"ok"``, or ``"empty"`` when every target was
     masked) and the task's own `metrics` (``mse`` / ``mae`` for regression,
     ``subset_accuracy`` / ``element_accuracy`` for multilabel). A
