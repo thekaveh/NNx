@@ -52,21 +52,31 @@ import math
 import numbers
 import weakref
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
+import torch
 from torch import nn
+from torch.nn.parameter import UninitializedBuffer, UninitializedParameter
+from torch.nn.utils import parametrize
 
 from ._frozen import thaw_json
 from ._module_paths import WEIGHT_READING_PARENTS, registrations
 from ._reparameterization import UNNAMED, legacy_reparameterized_paths, qualified_name
+from .models import ModelSpec, RuntimeModule, _UnpackBatch
+from .nn.enum.devices import Devices
+from .nn.params.nn_checkpoint import NNCheckpointTransform
+from .peft.ia3 import IA3Linear
+from .peft.lora import LoRALinear
+from .prune.masked import MaskedLinear
+from .seeding import _global_rng_kept, _global_rng_state, _restore_rng_state
+from .surgery._utils import get_module, refuse_hooked, refuse_parametrized, set_module
+from .surgery.low_rank import _allocate_factors, low_rank_factorize
+from .utils import _capture_training_modes, _restore_training_modes
 
 if TYPE_CHECKING:
-    import torch
-
     from .nn.callbacks import Callback
     from .nn.nn_model import NNModel
-    from .nn.params.nn_checkpoint import NNCheckpointTransform
 
 __all__ = [
     "RecipeError",
@@ -193,8 +203,6 @@ class TransformOp:
         return {"targets": list(self.targets), **_plain(self.config)}
 
     def checkpoint_transform(self) -> NNCheckpointTransform:
-        from .nn.params.nn_checkpoint import NNCheckpointTransform
-
         return NNCheckpointTransform(name=self.id, version=self.version, options=self.state())
 
     @staticmethod
@@ -338,7 +346,6 @@ class TransformRecipe:
         (a fresh base's parameters belong to no existing optimizer)."""
         if self.materialization == "fresh":
             _check_source(model, fresh=True)
-            from .seeding import _global_rng_kept
 
             # Checked against the base materialize would build — built here
             # and discarded, leaving the global random streams untouched.
@@ -370,10 +377,6 @@ class TransformRecipe:
         Transactional: a failure leaves the model — and the global random
         streams a fresh base or a LoRA initialization draws from — as they
         were."""
-        from .seeding import _global_rng_state, _restore_rng_state
-        from .surgery._utils import get_module, set_module
-        from .utils import _capture_training_modes, _restore_training_modes
-
         streams = _global_rng_state()
         replaced: list[tuple[str, nn.Module]] = []
         try:
@@ -447,8 +450,7 @@ def _recorded_operations_in(transforms: Iterable[NNCheckpointTransform]) -> tupl
 def _check_source(model: NNModel, *, fresh: bool) -> None:
     """A recipe needs a model NNx can rebuild; a fresh materialization
     builds a plain ``NNModel`` from the descriptor of an untransformed one."""
-    from .models import RuntimeModule
-    from .nn.nn_model import NNModel
+    from .nn.nn_model import NNModel  # cycle: nnx.nn.nn_model
 
     if isinstance(model.params.net, RuntimeModule):
         # Its descriptor pins the untransformed module and nothing can
@@ -482,11 +484,7 @@ def _fresh_base(model: NNModel, *, dry_run: bool = False) -> NNModel:
     """The plain ``NNModel`` a fresh materialization transforms; a
     ``dry_run`` (``validate``) builds it on the CPU — the topology is
     device-independent — so a check never allocates on an accelerator."""
-    from dataclasses import replace
-
-    from .models import ModelSpec, _UnpackBatch
-    from .nn.enum.devices import Devices
-    from .nn.nn_model import NNModel
+    from .nn.nn_model import NNModel  # cycle: nnx.nn.nn_model
 
     params = replace(model.params, device=Devices.CPU) if dry_run else model.params
     adapter = getattr(model, "_batch_adapter", None)
@@ -570,8 +568,6 @@ def _validate(
             if len(aliases) > 1:
                 problems.append((index, op.id, path, f"the same nn.Linear is registered under {aliases}"))
             if op.id in (LOW_RANK, PRUNE_MASK) and not replay:  # a LoRA wrapper calls its base, so its hooks still run
-                from .surgery._utils import refuse_hooked, refuse_parametrized
-
                 replacement = "the materialized factors" if op.id == LOW_RANK else "the MaskedLinear"
                 try:
                     refuse_parametrized(module, "the nn.Linear")
@@ -608,32 +604,23 @@ def _build(op: TransformOp, linear: nn.Module, *, allocate_only: bool) -> nn.Mod
     assert isinstance(linear, nn.Linear)  # validated: only nn.Linear targets
 
     if op.id == PRUNE_MASK:
-        from .prune.masked import MaskedLinear
-
         # The mask is the weight's zeros; on a rebuild the saved mask is loaded next.
         return MaskedLinear.from_linear(linear)
 
     if op.id == LORA:
-        from .peft.lora import LoRALinear
 
         def wrap() -> nn.Module:
             return LoRALinear(linear, r=op.config["r"], alpha=op.config["alpha"], dropout=op.config["dropout"])
 
         if not allocate_only:
             return wrap()
-        from .seeding import _global_rng_kept
 
         # The adapter's initial values are overwritten by the saved ones, so
         # a rebuild leaves the global random streams where they were.
         with _global_rng_kept():
             return wrap()
     if not allocate_only:
-        from .surgery.low_rank import low_rank_factorize
-
         return low_rank_factorize(linear, rank=op.config["rank"], method=op.config["method"])
-    import torch
-
-    from .surgery.low_rank import _allocate_factors
 
     factors = _allocate_factors(linear, op.config["rank"])
     with torch.no_grad():  # defined values (zeros) where a non-strict load leaves a factor out
@@ -692,8 +679,6 @@ def _replay_on(
     base, with the transforms ``recorded`` replayed on it already) before its
     saved tensors are loaded; return the operation's canonical transform for
     the caller to record."""
-    from .surgery._utils import get_module, set_module
-
     op = TransformOp.from_checkpoint_transform(transform)
     _validate(net, (op,), _recorded_operations_in(recorded), (), indexed=False, replay=True)
     for path in op.targets:
@@ -764,9 +749,6 @@ def _expected_state(
 def _state_shapes(state: Mapping[str, Any]) -> dict[str, Optional[tuple[int, ...]]]:
     """``{key: shape}`` of a state's tensors; ``None`` for an uninitialized
     lazy parameter or buffer, whose shape is not known yet."""
-    import torch
-    from torch.nn.parameter import UninitializedBuffer, UninitializedParameter
-
     return {
         key: None if isinstance(value, (UninitializedParameter, UninitializedBuffer)) else tuple(value.shape)
         for key, value in state.items()
@@ -779,8 +761,6 @@ def _module_types(root: nn.Module) -> dict[str, type]:
     is ``""``): a pending lazy module counts as the class it becomes, a
     parametrized module as its class before parametrization, and the modules
     a parametrization adds are left out."""
-    from torch.nn.utils import parametrize
-
     types: dict[str, type] = {}
     hidden: list[str] = []
     for path, module in root.named_modules(remove_duplicate=False):
@@ -797,15 +777,11 @@ def _replacement_types(op: TransformOp, base: type) -> dict[str, type]:
     """``{sub-path: class}`` of the module a replay of ``op`` puts at one of
     its targets (``""`` is the target itself), whose base class is ``base``."""
     if op.id == LORA:
-        from .peft.lora import LoRALinear
-
         dropout = nn.Dropout if op.config["dropout"] > 0 else nn.Identity
         return {"": LoRALinear, "base": base, "lora_dropout": dropout}
     if op.id == LOW_RANK:
         return {"": nn.Sequential, "0": nn.Linear, "1": nn.Linear}
     if op.id == PRUNE_MASK:
-        from .prune.masked import MaskedLinear
-
         return {"": MaskedLinear}
     raise ValueError(f"no module classes are known for recipe operation {op.id!r}")  # every replayable op has a branch
 
@@ -836,9 +812,6 @@ def _module_type_problems(
     ``untracked_peft``, neither is an NNx LoRA, DoRA or IA3 wrapper around
     a layer of the expected class: loading its checkpoint is refused by
     tensor name (``_refuse_unrecorded_recipe_state``)."""
-    from .peft.ia3 import IA3Linear
-    from .peft.lora import LoRALinear
-
     wrapped = [
         path
         for path, cls in live.items()
@@ -875,9 +848,6 @@ def _topology_problems(
     """How ``net`` differs from its base plus the recorded recipe: tensor
     names, the shapes the recipe and the base fix, and each target's
     module and configuration."""
-    from .peft.lora import LoRALinear
-    from .prune.masked import MaskedLinear
-
     if not all(_replayable(t) for t in transforms):
         return []  # a train-end transform (QAT) rebuilds its own topology
     operations = [TransformOp.from_checkpoint_transform(t) for t in transforms]
@@ -929,8 +899,6 @@ def check_optimizer(model: NNModel, optimizer: torch.optim.Optimizer) -> None:
     optimizer built afterwards over the trainable parameters — all, a
     subset, with parameters outside ``model.net``, or BitFit-style over
     unfrozen base tensors — passes."""
-    from .surgery._utils import get_module
-
     held = [p for group in optimizer.param_groups for p in group["params"]]
     held_ids = {id(p) for p in held}
     record = _SUPERSEDED.get(model, {})
@@ -1004,7 +972,7 @@ def _replay_checkpoint_transform(
         # saved tensors are loaded.
         return _replay_on(net, transform, recorded)
     if _is_qat_conversion(transform):
-        from .quantize.qat import _replay_conversion
+        from .quantize.qat import _replay_conversion  # cycle: nnx.quantize.qat
 
         try:
             qat_config = transform.options["qat_config"]
