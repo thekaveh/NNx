@@ -338,7 +338,8 @@ Args:
         Floating inputs take the network's dtype; tensors move to
         the model's device, which the package is compiled for.
     dynamic_batch: when True (default), dimension 0 of every input
-        is dynamic, so the package accepts any batch size; the
+        is dynamic, so the package accepts any batch size, the same
+        for every input (the inputs share one batch dimension); the
         example then needs a batch of 2 or more (``torch.export``
         fixes a batch of 1 as a constant). When False, the package
         accepts only the example's shapes.
@@ -382,7 +383,8 @@ Load a ``.pt2`` package `to_pt2` wrote, as a callable that checks every call's i
 ```text
 Each call must pass as many tensors as the network takes, each with
 the dtype and shape of :meth:`to_pt2`'s example; dimension 0 takes
-any size when the package was compiled with ``dynamic_batch=True``.
+any size, the same for every input, when the package was compiled
+with ``dynamic_batch=True``.
 The callable passes each tensor in contiguous layout, which the
 package was compiled for, and returns the package's output. A
 package loaded with ``torch._inductor.aoti_load_package`` reads each
@@ -392,10 +394,15 @@ the process sets ``AOTI_RUNTIME_CHECK_INPUTS=1`` (torch>=2.7).
 Raises:
     RuntimeError: torch older than 2.6 (no
         ``torch._inductor.aoti_load_package``).
-    ValueError: the package has no input record (:meth:`to_pt2`
-        did not write it, or wrote it before the record existed).
+    FileNotFoundError: ``path`` is not an existing file.
+    ValueError: ``path`` is a file AOTInductor cannot load as a
+        package (the message carries its reason); or the package
+        has no input record (:meth:`to_pt2` did not write it, or
+        wrote it before the record existed).
         The returned callable raises ``ValueError`` when a call's
-        input count, dtype or shape differs from the record.
+        input count, dtype or shape differs from the record, or
+        when the inputs of a ``dynamic_batch=True`` package differ
+        in batch size.
 ```
 
 ##### `nnx.nn.nn_model.NNModel.from_checkpoint`
@@ -688,7 +695,7 @@ nothing to average).
 nnx.nn.nn_model.NNModel.predict(self, X) -> 'PredictResult'
 ```
 
-Run the network in eval mode and return raw logits and decoded predictions (argmax classes; continuous values for a regression task; 0/1 indicators for a bernoulli / BCE output).
+Run the network in eval mode and return raw logits and decoded predictions (argmax classes; continuous values for a regression or quantile task; 0/1 indicators for a bernoulli / BCE output).
 
 **Details**
 
@@ -742,7 +749,8 @@ batches (in-memory arrays and tensors go to :meth:`predict`). Each
 item is a :class:`~nnx.streaming.PredictionBatch` of ``logits``,
 ``classes`` and ``sample_ids``, or, with a ``spec`` (or ``rich=True``
 for a model with a task), a :class:`~nnx.prediction.PredictionResult`
-as :meth:`predict_proba` builds it. The batches follow loader order,
+as :meth:`predict_proba` builds it; ``rich=True`` without a spec
+raises ``TypeError`` for a quantile task. The batches follow loader order,
 and concatenated they are exactly the eager result for the same
 ``DataLoader`` (the eager calls read other iterables, except a list of
 graph batches, as one in-memory input): ``predict(X)``'s logits and classes and ``predict_proba(X)``'s
@@ -764,6 +772,24 @@ for an output without axis 1 or of another width,
 output with fewer than 2 classes.
 ```
 
+##### `nnx.nn.nn_model.NNModel.predict_quantiles`
+
+```python
+nnx.nn.nn_model.NNModel.predict_quantiles(self, X) -> 'QuantilePrediction'
+```
+
+Quantile predictions of a model declared with ``TaskSpec.quantile(...)``.
+
+**Details**
+
+```text
+Accepts the same inputs as :meth:`predict` and returns a
+:class:`~nnx.prediction.QuantilePrediction` whose ``values`` are
+``predict(X).logits`` and whose ``sample_ids`` follow
+:meth:`predict_proba`'s rules. A model without a quantile task raises
+``TypeError`` before any batch is read.
+```
+
 ##### `nnx.nn.nn_model.NNModel.predict_proba`
 
 ```python
@@ -780,7 +806,9 @@ supplies it — softmax over axis 1 for ``categorical``, sigmoid
 decoded at the task's ``threshold`` for ``multilabel`` — and a
 ``regression`` task returns its continuous values with
 ``probabilities=None`` and ``spec=None`` (``decoded`` holds the
-values). An explicit ``spec`` always wins.
+values). A ``quantile`` task has no probabilities and raises
+``TypeError`` before any batch is read: use
+:meth:`predict_quantiles`. An explicit ``spec`` always wins.
 
 Accepts the same inputs as :meth:`predict` (arrays, tensors, tuples
 and ``DataLoader``s, including graph loaders whose rows are sliced
@@ -1719,6 +1747,48 @@ nnx.prediction.PredictionResult.decoded_labels(self) -> 'np.ndarray'
 Decoded class names (categorical results with ``spec.labels``).
 
 
+#### `nnx.prediction.QuantilePrediction`
+
+```python
+class nnx.prediction.QuantilePrediction(values: 'np.ndarray', quantiles: 'tuple[float, ...]', sample_ids: 'np.ndarray') -> 'None'
+```
+
+Quantile predictions for ``N`` samples: ``values[:, j]`` is the prediction at level ``quantiles[j]``.
+
+**Details**
+
+```text
+Attributes:
+    values: ``(N, Q, *rest)`` float predictions, exactly ``predict().logits``.
+    quantiles: the ``Q`` strictly increasing levels in ``(0, 1)``, as the task declares them.
+    sample_ids: ``int64[N]`` identity of each row, as :class:`PredictionResult` has them.
+```
+
+##### `nnx.prediction.QuantilePrediction.at`
+
+```python
+nnx.prediction.QuantilePrediction.at(self, level: 'float') -> 'np.ndarray'
+```
+
+The ``(N, *rest)`` predictions at one declared quantile level.
+
+##### `nnx.prediction.QuantilePrediction.median`
+
+```python
+nnx.prediction.QuantilePrediction.median(self) -> 'np.ndarray'
+```
+
+The predictions at level 0.5 (which the task must declare).
+
+##### `nnx.prediction.QuantilePrediction.interval`
+
+```python
+nnx.prediction.QuantilePrediction.interval(self, lower: 'float', upper: 'float') -> 'tuple[np.ndarray, np.ndarray]'
+```
+
+The predictions at two declared levels ``lower < upper``: a central interval when they are symmetric.
+
+
 #### `nnx.prediction.prediction_from_logits`
 
 ```python
@@ -1926,7 +1996,8 @@ record carries accuracy / f1 / recall / precision. A :class:`TaskSpec` on
 The task's adapter then owns, for the default step, ``evaluate()``,
 ``predict()`` and ``predict_proba()`` (and for the hard-label term of the
 built-in KD, feature-KD, Mixup, CutMix and MoE steps and ``kd_objective``,
-which train categorical and multilabel tasks and refuse a regression one):
+which train categorical and multilabel tasks and refuse a regression or
+quantile one):
 
 * **validation** — each batch's outputs and targets are checked for the
   declared shape, dtype and value range *before* any backward pass or
@@ -1944,7 +2015,7 @@ which train categorical and multilabel tasks and refuse a regression one):
   continuous values with MSE / MAE and no classification fields
   (``regression``).
 
-Three kinds exist; the kind is always declared, never inferred:
+Four kinds exist; the kind is always declared, never inferred:
 
 * ``"categorical"`` — mutually exclusive classes along axis 1 of the
   output (``(N, C)`` or ``(N, C, ...)``); integer targets shaped like the
@@ -1957,6 +2028,10 @@ Three kinds exist; the kind is always declared, never inferred:
   ``(N,)`` target is accepted for an ``(N, 1)`` output; NaN = masked).
   Needs a regression loss (``Losses.MEAN_SQUARED_ERROR``, or any
   non-classification loss module assigned to ``model.loss_fn``).
+* ``"quantile"`` — predictions at declared quantile levels along axis 1
+  (``(N, Q)`` or ``(N, Q, ...)``); float targets shaped like the output
+  without that axis (NaN = masked). Needs ``Losses.PINBALL``; records carry
+  ``pinball``, ``wql``, ``coverage``, ``crossing_rate`` and ``mae_median``.
 
 Language-model, ranking, link-prediction and structured-prediction tasks
 are out of scope; ``Nets.TRANSFORMER`` and ``Nets.VIT`` models are rejected. Models without
@@ -1967,7 +2042,7 @@ a task keep the legacy classification behaviour and serialization.
 #### `nnx.tasks.TaskSpec`
 
 ```python
-class nnx.tasks.TaskSpec(kind: 'str', num_outputs: 'Optional[int]' = None, ignore_index: 'Optional[int]' = None, threshold: 'float' = 0.5, labels: 'Optional[tuple[str, ...]]' = None) -> 'None'
+class nnx.tasks.TaskSpec(kind: 'str', num_outputs: 'Optional[int]' = None, ignore_index: 'Optional[int]' = None, threshold: 'float' = 0.5, labels: 'Optional[tuple[str, ...]]' = None, quantiles: 'Optional[tuple[float, ...]]' = None) -> 'None'
 ```
 
 Declaration of a supervised task (see the module docstring).
@@ -1975,11 +2050,12 @@ Declaration of a supervised task (see the module docstring).
 **Details**
 
 ```text
-Prefer the constructors :meth:`categorical`, :meth:`multilabel` and
-:meth:`regression`.
+Prefer the constructors :meth:`categorical`, :meth:`multilabel`,
+:meth:`regression` and :meth:`quantile`.
 
 Args:
-    kind: ``"categorical"``, ``"multilabel"`` or ``"regression"``.
+    kind: ``"categorical"``, ``"multilabel"``, ``"regression"`` or
+        ``"quantile"``.
     num_outputs: classes / labels / targets along output axis 1, or
         ``None`` to accept the net's width. When set, a model whose
         ``output_dim`` differs is rejected at construction.
@@ -1991,6 +2067,10 @@ Args:
         strings in a sequence, NumPy array or pandas ``Index`` (stored
         as a tuple of ``str``). A string, mapping, set or iterator (a
         generator) is refused.
+    quantiles: quantile only, and required there — the strictly
+        increasing levels in (0, 1), one per output along axis 1
+        (stored as a tuple of ``float``). ``num_outputs`` is their
+        count, and a quantile task takes no ``labels``.
 
 Serializes with :meth:`state` / :meth:`from_state` as a versioned
 mapping (``version`` = :data:`TASK_SPEC_VERSION`).
@@ -2020,6 +2100,14 @@ nnx.tasks.TaskSpec.regression(num_targets: 'Optional[int]' = None, *, labels: 'O
 
 Continuous targets shaped like the output.
 
+##### `nnx.tasks.TaskSpec.quantile`
+
+```python
+nnx.tasks.TaskSpec.quantile(quantiles: 'Sequence[float]') -> 'TaskSpec'
+```
+
+Predictions at ``quantiles`` along output axis 1; targets are the output without that axis.
+
 ##### `nnx.tasks.TaskSpec.state`
 
 ```python
@@ -2042,7 +2130,7 @@ Rebuild a spec from `state`, rejecting an unknown version or key.
 nnx.tasks.TaskSpec.probability_spec(self) -> 'Optional[ProbabilitySpec]'
 ```
 
-The `ProbabilitySpec` this task implies: categorical softmax or multilabel (bernoulli) sigmoid over axis 1, or ``None`` for regression (no probabilities).
+The `ProbabilitySpec` this task implies: categorical softmax or multilabel (bernoulli) sigmoid over axis 1, or ``None`` for regression and quantile tasks (no probabilities).
 
 
 #### `nnx.tasks.TaskAdapter`
@@ -2186,6 +2274,56 @@ nnx.tasks.task_adapter(spec: 'TaskSpec') -> 'TaskAdapter'
 ```
 
 Return the adapter that drives ``spec``.
+
+
+#### `nnx.losses.pinball_loss`
+
+```python
+nnx.losses.pinball_loss(output: 'torch.Tensor', target: 'torch.Tensor', quantiles: 'Sequence[float]', *, valid: 'Optional[torch.Tensor]' = None) -> 'torch.Tensor'
+```
+
+The pinball loss summed over quantile levels and averaged over the valid target cells.
+
+**Details**
+
+```text
+``output`` is ``(N, Q, *rest)`` with the predictions at level
+``quantiles[j]`` in ``output[:, j]``, and ``target`` is ``(N, *rest)``. A
+target cell contributes ``sum_j 2 * max(tau_j * u_j, (tau_j - 1) * u_j)``
+with ``u_j = target - output[:, j]``. The result is the mean over the cells
+where ``valid`` is true (every cell when it is ``None``; NaN when none is).
+The factor 2 makes the loss at the single level 0.5 the absolute error.
+
+Raises:
+    ValueError: ``output`` has no axis 1 of length ``len(quantiles)``,
+        ``target`` is not ``output`` without that axis, or ``valid`` is not
+        a boolean mask of the target's shape.
+```
+
+
+#### `nnx.losses.PinballLoss`
+
+```python
+class nnx.losses.PinballLoss(quantiles: 'Optional[Sequence[float]]' = None) -> 'None'
+```
+
+The pinball loss as a module: ``pinball_loss(output, target, quantiles)``.
+
+##### `nnx.losses.PinballLoss.forward`
+
+```python
+nnx.losses.PinballLoss.forward(self, output: 'torch.Tensor', target: 'torch.Tensor') -> 'torch.Tensor'
+```
+
+``pinball_loss(output, target, self.quantiles)``; ``ValueError`` when the module has no levels.
+
+##### `nnx.losses.PinballLoss.extra_repr`
+
+```python
+nnx.losses.PinballLoss.extra_repr(self) -> 'str'
+```
+
+The levels, as ``print(module)`` shows them.
 
 
 ### 2.7. Checkpointable component state (`nnx.components`)
@@ -6199,7 +6337,7 @@ nnx.provenance.ExperimentManifest.fingerprint(self) -> 'str'
 nnx.provenance.ExperimentManifest.for_model(model: 'Any', *, train: 'Any' = None, data: 'Optional[Mapping[str, Any]]' = None, splits: 'Optional[Mapping[str, Any]]' = None, objective: 'Optional[Mapping[str, Any]]' = None, config: 'Optional[Mapping[str, Any]]' = None, preprocessing: 'Any' = None) -> 'ExperimentManifest'
 ```
 
-A manifest from an existing model's declarations: its task and label order, its model descriptor and built-in net params, its recorded transformation recipe when it has one, and — when given — the training configuration (``NNTrainParams.state()`` without ``n_epochs``, ``resume_epochs`` and the resume lineage, which describe an attempt; loaders are never read) and a fitted ``nnx.preprocessing.Standardizer``, recorded as ``config["preprocessing"]``: its schema, frozen statistics and fit-membership identity, never recomputed. Builds no model and iterates no loader.
+A manifest from an existing model's declarations: its task and label order, its model descriptor and built-in net params, its recorded transformation recipe when it has one, the merge record of a model `nnx.merge.merge` built (``model["merge"]``), and — when given — the training configuration (``NNTrainParams.state()`` without ``n_epochs``, ``resume_epochs`` and the resume lineage, which describe an attempt; loaders are never read) and a fitted ``nnx.preprocessing.Standardizer``, recorded as ``config["preprocessing"]``: its schema, frozen statistics and fit-membership identity, never recomputed. Builds no model and iterates no loader.
 
 
 #### `nnx.provenance.IdentityRef`
@@ -9324,7 +9462,7 @@ Validate the whole recipe (as `validate`), then apply it — to ``model`` itself
 class nnx.transforms.TransformOp(id: 'str', targets: 'tuple[str, ...]', config: 'Mapping[str, Any]' = <factory>, version: 'int' = 1) -> 'None'
 ```
 
-One recorded operation: ``id`` (``"lora"`` or ``"low_rank"``), ``version``, the explicit ``targets`` (dotted paths under ``model.net``) and an immutable ``config``. Build one with `lora` or `low_rank`.
+One recorded operation: ``id`` (``"lora"``, ``"low_rank"``, ``"prune_mask"`` or ``"quant_linear"``), ``version``, the explicit ``targets`` (dotted paths under ``model.net``) and an immutable ``config``. Build one with `lora`, `low_rank`, `prune_mask` or `quant_linear`, or with the id and version of an operation `register_transform_op` registered.
 
 ##### `nnx.transforms.TransformOp.state`
 
@@ -9378,6 +9516,15 @@ nnx.transforms.prune_mask(*targets: 'str') -> 'TransformOp'
 Replace each ``nn.Linear`` at ``targets`` by a `MaskedLinear` that keeps its weight's current zeros: the mask is ``weight != 0`` when the operation is materialized, and a reload restores the saved mask. Targets are explicit module paths, not globs; `nnx.prune.keep_masks` builds this operation from globs. A target with a hook of its own, an unbaked prune mask or a parametrization is refused, as for `low_rank`.
 
 
+#### `nnx.transforms.quant_linear`
+
+```python
+nnx.transforms.quant_linear(*targets: 'str', bits: 'int' = 4, group_size: 'int' = 128) -> 'TransformOp'
+```
+
+Replace each ``nn.Linear`` at ``targets`` by a `QuantizedLinear` holding its weight as ``bits``-bit round-to-nearest codes (``bits`` in 2, 3, 4, 8) with a scale and zero point per ``group_size`` input columns. Targets are explicit module paths, not globs. A target whose ``in_features`` is not a multiple of ``group_size``, or with a hook of its own, is refused.
+
+
 #### `nnx.transforms.check_optimizer`
 
 ```python
@@ -9385,6 +9532,56 @@ nnx.transforms.check_optimizer(model: 'NNModel', optimizer: 'torch.optim.Optimiz
 ```
 
 Refuse an optimizer built before the model's recipe: one holding parameters the recipe replaced (a low-rank operation's layers, or the model a fresh materialization started from), or holding a LoRA target's frozen base weights but none of the adapter built around them — whenever it was built, since the adapter would never train. An optimizer built afterwards over the trainable parameters — all, a subset, with parameters outside ``model.net``, or BitFit-style over unfrozen base tensors — passes.
+
+
+#### `nnx.transforms.register_transform_op`
+
+```python
+nnx.transforms.register_transform_op(id: 'str', version: 'int', apply_fn: 'Callable[..., nn.Module]', *, check_config: 'Optional[Callable[[Mapping[str, Any]], Iterable[str]]]' = None, replace: 'bool' = False) -> 'None'
+```
+
+Register a recipe operation under ``(id, version)`` for this process, so ``TransformOp(id=id, targets=..., config=..., version=version)`` validates, materializes, records and replays like a built-in one.
+
+**Details**
+
+```text
+``apply_fn(linear, config, *, allocate_only)`` returns the module that
+replaces one ``nn.Linear`` target. With ``allocate_only=False``
+(:meth:`TransformRecipe.materialize`) it applies the operation to the
+target's current weights, without changing ``linear`` itself (a failed
+materialization puts it back). With ``allocate_only=True`` (a reload, and
+NNx's own topology checks) it builds the same submodules with the same
+tensor names and shapes, whose values the saved tensors then replace:
+it must not read the weight's values, since the target may be on the
+meta device; build new tensors on ``linear.weight.device``. ``config`` is
+the operation's read-only config: JSON-like values under string keys
+(lists arrive as tuples), ``"targets"`` excepted.
+``check_config(config)`` returns the config's problems as messages (none
+when it is valid). A target with a hook of its own is refused, since the
+replacement would drop it. Registering an existing ``(id, version)``
+raises unless ``replace=True``; register a new version when the module
+``apply_fn`` builds changes, so saved weights are never loaded into a
+different topology. A checkpoint or Hub artifact that records the
+operation reloads only in a process that registered it.
+```
+
+
+#### `nnx.transforms.unregister_transform_op`
+
+```python
+nnx.transforms.unregister_transform_op(id: 'str', version: 'int') -> 'bool'
+```
+
+Remove ``(id, version)``; returns whether it was registered. Models that already carry the operation keep it; only validating, materializing and reloading it need the registration.
+
+
+#### `nnx.transforms.registered_transform_ops`
+
+```python
+nnx.transforms.registered_transform_ops() -> 'tuple[tuple[str, int], ...]'
+```
+
+Sorted ``(id, version)`` pairs registered in this process (the built-in ``lora``, ``low_rank``, ``prune_mask`` and ``quant_linear`` are not listed).
 
 
 #### `nnx.transforms.RecipeError`
@@ -13297,7 +13494,7 @@ pre-extra runs hash to the same run.id and pre-extra YAML loads cleanly).
 
 **Task records.** A model with a ``TaskSpec`` writes records
 that also carry the task `kind` (``"categorical"`` / ``"multilabel"`` /
-``"regression"``), the `count` of valid (unmasked) targets they
+``"regression"`` / ``"quantile"``), the `count` of valid (unmasked) targets they
 summarize, a `status` (``"ok"``, or ``"empty"`` when every target was
 masked) and the task's own `metrics` (``mse`` / ``mae`` for regression,
 ``subset_accuracy`` / ``element_accuracy`` for multilabel). A
@@ -14562,7 +14759,7 @@ Convenience: auto-detect and return the corresponding torch.device directly. Equ
 class nnx.nn.enum.losses.Losses(Enum)
 ```
 
-Enum values: `CROSS_ENTROPY`, `MEAN_SQUARED_ERROR`, `BINARY_CROSS_ENTROPY`, `NEGATIVE_LOG_LIKELIHOOD`.
+Enum values: `CROSS_ENTROPY`, `MEAN_SQUARED_ERROR`, `BINARY_CROSS_ENTROPY`, `NEGATIVE_LOG_LIKELIHOOD`, `PINBALL`.
 
 ##### `nnx.nn.enum.losses.Losses.CROSS_ENTROPY`
 
@@ -14595,6 +14792,14 @@ nnx.nn.enum.losses.Losses.NEGATIVE_LOG_LIKELIHOOD = 'negative_log_likelihood'
 ```
 
 Enum value `negative_log_likelihood`.
+
+##### `nnx.nn.enum.losses.Losses.PINBALL`
+
+```python
+nnx.nn.enum.losses.Losses.PINBALL = 'pinball'
+```
+
+Enum value `pinball`.
 
 
 #### `nnx.nn.enum.nets.Nets`
@@ -17334,11 +17539,114 @@ Raises:
 ```
 
 
+### 11.2. Model merging (`nnx.merge`)
+
+Task arithmetic, TIES and DARE over models fine-tuned from one base. The merged model carries a `MergeRecord`, which `ExperimentManifest.for_model` and `save_pretrained` record.
+
+#### `nnx.merge.merge`
+
+```python
+nnx.merge.merge(base: '_M', finetuned: 'Sequence[NNModel]', *, method: 'str' = 'task_arithmetic', weights: 'Sequence[float]', density: 'float' = 1.0, seed: 'int' = 0) -> '_M'
+```
+
+Merge models fine-tuned from ``base`` into one model.
+
+**Details**
+
+```text
+A fine-tune's *task vector* is its weights minus the base's weights
+(Ilharco et al., 2023). Each task vector is multiplied by its entry of
+``weights``, and the scaled vectors are combined:
+
+- ``"task_arithmetic"`` sums them;
+- ``"magnitude"`` keeps each vector's ``density`` fraction of
+  largest-magnitude entries, then sums;
+- ``"ties"`` keeps the largest-magnitude entries as ``"magnitude"``
+  does, elects one sign per entry and averages the entries that agree
+  with it (TIES-Merging, Yadav et al., 2023);
+- ``"dare_linear"`` keeps each entry with probability ``density``,
+  rescaled by ``1 / density``, then sums (DARE, Yu et al., 2024);
+- ``"dare_ties"`` drops entries as ``"dare_linear"`` does, then elects
+  signs as ``"ties"`` does.
+
+The merged weights are the base's plus the combined vector. ``weights``
+scale the task vectors before they are combined, as ``peft``'s
+``add_weighted_adapter`` applies them. ``"ties"`` and ``"dare_ties"``
+average the agreeing entries after that scaling, so weights of ``1``
+merge copies of one fine-tune back into that fine-tune, and weights of
+``1/n`` shrink the result ``n`` times. The other methods sum, so
+weights of ``1/n`` give the uniform average of the fine-tunes (a model
+soup).
+
+``finetuned`` holds one or more models of ``base``'s class, descriptor,
+``net_params``, task and state names and shapes; where both carry a
+tokenizer, it must match too. ``weights`` holds one finite number per
+fine-tune. ``density`` in ``(0, 1]`` is the fraction of each task
+vector that ``"magnitude"``, ``"ties"`` and the DARE methods keep
+(``"task_arithmetic"`` takes only ``1.0``). ``seed`` seeds the DARE
+methods' draws, which are made on the CPU so a seed gives the same
+merge on every device; the other methods draw nothing.
+
+Returns a copy of ``base`` (same class, same ``params``, its tokenizer)
+whose net is a deep copy holding the merged weights, with
+``merge_record`` set to a :class:`MergeRecord`.
+:meth:`nnx.provenance.ExperimentManifest.for_model` and
+``save_pretrained`` carry the record, and ``from_pretrained`` restores
+it. Floating-point tensors are merged in float32 and stored in the
+base's dtype; other tensors keep the base's values. A tied weight is
+merged once. The inputs are never modified.
+
+Raises ``TypeError`` for a base or fine-tune that is not an
+:class:`~nnx.NNModel`, a ``finetuned`` that is not a sequence, or a
+fine-tune of another class, and ``ValueError`` for an empty
+``finetuned``, a bad ``method``, ``weights``, ``density`` or ``seed``, a
+model that carries recorded transforms (``nnx.transforms`` recipes, a
+QAT conversion), or a fine-tune whose descriptor, ``net_params``, task,
+state names and shapes or tokenizer differ from the base's. Nothing is
+built before every check has passed.
+```
+
+
+#### `nnx.merge.MergeRecord`
+
+```python
+class nnx.merge.MergeRecord(method: 'str', weights: 'tuple[float, ...]', density: 'float', seed: 'Optional[int]', base: 'str', parents: 'tuple[str, ...]') -> 'None'
+```
+
+How `merge` built a model's weights.
+
+**Details**
+
+```text
+``method``, ``weights`` and ``density`` are the call's arguments;
+``seed`` is the call's seed for the DARE methods and ``None`` for the
+others, which draw nothing. ``base`` and ``parents`` are the SHA-256
+digests (``"sha256:<hex>"``) of the base's and each fine-tune's weights
+before the merge, in the order they were passed.
+```
+
+##### `nnx.merge.MergeRecord.state`
+
+```python
+nnx.merge.MergeRecord.state(self) -> 'dict[str, Any]'
+```
+
+The record as JSON-like data (``config.json``'s ``"merge"``).
+
+##### `nnx.merge.MergeRecord.from_state`
+
+```python
+nnx.merge.MergeRecord.from_state(state: 'Any') -> 'MergeRecord'
+```
+
+The record `state` wrote. Anything else raises ``ValueError``.
+
+
 ## 12. Quantization (`nnx.quantize`)
 
 ### 12.1. Quantization
 
-PTQ INT8 weight-only + QAT 8da4w via [`torchao`](https://github.com/pytorch/ao) (the replacement for the removed `torch.ao.quantization`). Opt-in via `pip install "thekaveh-nnx[quantize]"`.
+A plain-tensor `QuantizedLinear` and GPTQ weight quantization into it (`nnx.quantize.quantize`; no extra needed), plus PTQ INT8 weight-only and QAT 8da4w via [`torchao`](https://github.com/pytorch/ao) (the replacement for the removed `torch.ao.quantization`). Opt-in via `pip install "thekaveh-nnx[quantize]"`.
 
 #### `nnx.quantize.ptq.quantize_int8`
 
@@ -17559,6 +17867,139 @@ nnx.quantize.qat.QATLifecycleCallback.checkpoint_transforms(self) -> 'tuple[NNCh
 ```
 
 Describe the completed conversion so checkpoint loaders can replay it.
+
+
+#### `nnx.quantize.gptq.quantize`
+
+```python
+nnx.quantize.gptq.quantize(model: '_M', targets: 'Union[str, Sequence[str]]', *, method: 'str' = 'gptq', data: 'Any' = None, bits: 'int' = 4, group_size: 'int' = 128, percdamp: 'float' = 0.01, sequential: 'bool' = True, max_batches: 'Optional[int]' = None) -> '_M'
+```
+
+Return a copy of ``model`` whose matched Linears are `QuantizedLinear`.
+
+**Details**
+
+```text
+Args:
+    model: an :class:`~nnx.NNModel` or an ``nn.Module``; not modified.
+    targets: fnmatch globs against the dotted paths of the net, as
+        :func:`nnx.capture.capture` and :func:`nnx.prune.magnitude_prune`
+        take them; one string is one glob.
+    method: ``"gptq"`` (needs ``data``) or ``"rtn"`` (round-to-nearest,
+        reads no data).
+    data: calibration batches for ``"gptq"``: a tensor, a list of batches
+        or a ``DataLoader``, read as :func:`nnx.capture.capture` reads
+        them. Not a one-shot iterator, since ``sequential`` reads it once
+        per Linear.
+    bits: code width: 2, 3, 4 or 8, the widths
+        :class:`~nnx.quantize.QuantizedLinear` stores.
+    group_size: inputs per scale and zero point; it must divide the
+        ``in_features`` of every target.
+    percdamp: GPTQ adds ``percdamp`` times the mean of the Hessian's
+        diagonal to that diagonal before inverting it, in ``(0, 1]``.
+    sequential: when ``True`` (default), GPTQ quantizes one Linear at a
+        time in registration order, each calibrated on what the already
+        quantized Linears before it feed it (one pass over ``data`` per
+        Linear). When ``False``, one pass calibrates every target on the
+        float net.
+    max_batches: read at most this many batches per pass.
+
+Returns:
+    For an ``NNModel``, a new instance of ``type(model)`` (a shallow
+    copy, as :func:`~nnx.quantize_int8` returns) whose ``net`` is a
+    quantized deep copy; the swap is recorded as a ``quant_linear``
+    transform operation, so ``save_pretrained`` / ``from_pretrained``
+    and checkpoints rebuild it. For an ``nn.Module``, its quantized deep
+    copy.
+
+Raises:
+    TypeError: ``model`` is neither; ``targets`` is not a glob string or
+        a sequence of them; ``sequential`` is not a bool; ``data`` is a
+        one-shot iterator; anything :func:`nnx.capture.capture` raises
+        as ``TypeError``.
+    ValueError: an unknown ``method``; ``"gptq"`` without ``data``;
+        ``"rtn"`` with ``data`` or ``max_batches``; ``bits``,
+        ``group_size``, ``percdamp`` or ``max_batches`` out of range; no
+        Linear matches; a target with a computed weight (a
+        parametrization, a legacy ``weight_norm`` / ``spectral_norm`` or an
+        unbaked prune mask), an already quantized weight, a weight shared
+        with another module (tied embeddings) or ``in_features`` that
+        ``group_size`` does not divide; a damped Hessian that is not
+        positive definite; anything :func:`nnx.capture.capture` raises as
+        ``ValueError``.
+    nnx.transforms.RecipeError: for an ``NNModel``, everything the
+        ``quant_linear`` operation refuses (a hooked target, a model that
+        already records a train-end transform, ...).
+
+    Every check except the Hessian's runs before any quantization; with
+    ``sequential=True``, an error capturing a later Linear's inputs can come
+    after earlier Linears of the copy were quantized. ``model`` itself is
+    never modified.
+```
+
+
+#### `nnx.quantize.qlinear.QuantizedLinear`
+
+```python
+class nnx.quantize.qlinear.QuantizedLinear(in_features: 'int', out_features: 'int', *, bits: 'int' = 4, group_size: 'int' = 128, bias: 'bool' = True, device: 'Optional[torch.device]' = None) -> 'None'
+```
+
+An ``nn.Linear`` whose weight is stored as ``bits``-bit integer codes with a float32 scale and zero point per group of ``group_size`` input columns; ``forward`` applies the dequantized weight ``(codes - zeros) * scales``.
+
+**Details**
+
+```text
+The buffers are ``codes`` (uint8, ``(out_features, in_features // per_byte)``,
+where ``per_byte`` is 4 for 2-bit, 2 for 4-bit and 1 for 3- and 8-bit
+codes), ``scales`` and ``zeros`` (float32, ``(out_features, in_features //
+group_size)``) and ``bias`` (float32, ``(out_features,)``, or ``None``).
+The layer has no parameters, so training a model that contains it
+leaves the codes unchanged.
+
+The constructor builds an all-zero layer of the given layout, for a
+checkpoint to load into. Build a working layer with :meth:`from_float`
+(round-to-nearest) or :meth:`from_codes` (codes another method computed).
+```
+
+##### `nnx.quantize.qlinear.QuantizedLinear.from_float`
+
+```python
+nnx.quantize.qlinear.QuantizedLinear.from_float(linear: 'nn.Linear', *, bits: 'int' = 4, group_size: 'int' = 128) -> 'QuantizedLinear'
+```
+
+Quantize ``linear``'s weight by round-to-nearest. Per group of ``group_size`` input columns of each output row, with ``lo = min(w, 0)``, ``hi = max(w, 0)`` and ``maxq = 2**bits - 1``: ``scale = max((hi - lo) / maxq, 1e-8)``, ``zero = round(-lo / scale)`` and ``code = clamp(round(w / scale) + zero, 0, maxq)``. The bias is copied.
+
+##### `nnx.quantize.qlinear.QuantizedLinear.from_codes`
+
+```python
+nnx.quantize.qlinear.QuantizedLinear.from_codes(codes: 'torch.Tensor', scales: 'torch.Tensor', zeros: 'torch.Tensor', *, bits: 'int', group_size: 'int', bias: 'Optional[torch.Tensor]' = None) -> 'QuantizedLinear'
+```
+
+A layer from integer ``codes`` of shape ``(out_features, in_features)``, whole numbers in ``[0, 2**bits - 1]`` of any real dtype, and float ``scales`` / ``zeros`` of shape ``(out_features, in_features // group_size)``: its weight is ``(codes - zeros) * scales`` per group, the form GPTQ and round-to-nearest produce. ``bias`` of shape ``(out_features,)`` is copied.
+
+##### `nnx.quantize.qlinear.QuantizedLinear.dequantize`
+
+```python
+nnx.quantize.qlinear.QuantizedLinear.dequantize(self) -> 'torch.Tensor'
+```
+
+The float32 weight ``(codes - zeros) * scales``, shape ``(out_features, in_features)``.
+
+##### `nnx.quantize.qlinear.QuantizedLinear.forward`
+
+```python
+nnx.quantize.qlinear.QuantizedLinear.forward(self, x: 'torch.Tensor') -> 'torch.Tensor'
+```
+
+No public description is currently available.
+
+##### `nnx.quantize.qlinear.QuantizedLinear.extra_repr`
+
+```python
+nnx.quantize.qlinear.QuantizedLinear.extra_repr(self) -> 'str'
+```
+
+No public description is currently available.
 
 
 ### 12.2. Calibration capture (`nnx.capture`)

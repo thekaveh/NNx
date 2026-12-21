@@ -726,6 +726,7 @@ def test_an_unknown_transform_names_both_causes(tmp_path):
     message = str(caught.value)
     assert "topology transform 0 ('my-convert' version 1)" in message
     assert "newer NNx" in message and "callback's own transform" in message
+    assert "nnx.transforms.register_transform_op" in message  # FEAT-196: the third cause
 
 
 def _with_top_level(kind: str) -> tuple[NNModel, str]:

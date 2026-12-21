@@ -12,6 +12,7 @@ from ..._optional import require
 from ..._validation import require_batch_sizes, require_count
 from ...preprocessing import SplitView, describe_transform
 from ...seeding import _global_rng_kept
+from ..params._pickling import pickle_with_trailing_defaults
 from .nn_dataset_base import NNDatasetBase, _loader_options, _loader_state
 
 # The vision extra (FEAT-031): importing this module needs torchvision.
@@ -215,3 +216,8 @@ class NNDataset(NNDatasetBase):
 
         state.update(_loader_state(self))
         object.__setattr__(self, "_state", state)
+
+
+# A pickle stores the fields by position: one written before n_workers, pin_memory
+# and persistent_workers existed (NNx 0.5.0) restores them with their defaults (FIX-222).
+pickle_with_trailing_defaults(NNDataset)

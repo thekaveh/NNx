@@ -32,6 +32,7 @@ def test_core_public_exports_are_available_from_top_level():
         "PredictionResult",
         "PredictionValidationError",
         "ProbabilitySpec",
+        "QuantilePrediction",
         "NNSchedulerParams",
         "NNTrainParams",
         "Nets",
@@ -86,6 +87,8 @@ def test_specialized_public_facades_are_available_from_top_level():
         "link_tasks",
         "lm_tasks",
         "loggers",
+        "losses",
+        "merge",
         "optimizers",
         "paradigms",
         "plans",
@@ -190,7 +193,19 @@ def test_history_api_is_public_and_complete():
 def test_transforms_api_is_public_and_complete():
     from nnx import transforms
 
-    expected = {"RecipeError", "TransformOp", "TransformRecipe", "check_optimizer", "lora", "low_rank", "prune_mask"}
+    expected = {
+        "RecipeError",
+        "TransformOp",
+        "TransformRecipe",
+        "check_optimizer",
+        "lora",
+        "low_rank",
+        "prune_mask",
+        "quant_linear",
+        "register_transform_op",
+        "registered_transform_ops",
+        "unregister_transform_op",
+    }
     assert set(transforms.__all__) == expected
     assert all(getattr(transforms, name, None) is not None for name in transforms.__all__)
     assert "transforms" in nnx.__all__

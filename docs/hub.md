@@ -143,7 +143,10 @@ This writes these files into `./my-model/`:
 - `config.json` — `{"net_params": <state>, "params": <state>}`, using
   the same public `state()` form NNRun hashes for `run.id` grouping. A
   model built from a registered factory (§2.6) has no `net_params`; its
-  `params.net` is the `ModelSpec` descriptor.
+  `params.net` is the `ModelSpec` descriptor. A model `nnx.merge.merge`
+  built also writes `"merge"`, its merge record (the method, its arguments
+  and the weight digests of the base and each fine-tune), and
+  `from_pretrained` restores it as `merge_record`.
 
     A recorded recipe (`nnx.transforms`, see
     [Surgery §8](surgery.md#8-recorded-recipes-surgery-that-checkpoints-can-rebuild))
@@ -185,8 +188,11 @@ Before it builds anything, `from_pretrained` verifies `nnx_hub_manifest.json`: e
 
 An unknown
 operation or version is refused before any tensor is loaded. The error names
-both possible causes: an operation of a newer NNx, or a callback's own
-transform that only its producer can rebuild. Tensors round-trip bit-exactly.
+the three possible causes: an operation of a newer NNx, a recipe operation of
+your own that this process has not registered (call
+`nnx.transforms.register_transform_op` before `from_pretrained`), or a
+callback's own transform that only its producer can rebuild. Tensors
+round-trip bit-exactly.
 
 The params' `state()` round-trips too. `from_pretrained` replaces `NNModelParams.device`
 with its `map_location` (default `"cpu"`), so a GPU or MPS model reloads on the CPU
@@ -254,6 +260,16 @@ no factory to rebuild it. `save_pretrained` / `push_to_hub` therefore reject
 it with `MissingModelFactoryError` before any directory or file is written,
 and `push_to_hub` before any repository is created. Register a factory and
 train from a `ModelSpec` to publish it.
+
+A net with a forward hook, a forward pre-hook or a
+patched instance `forward` that its descriptor does not build is refused
+too, before anything is written: hooks are not part of a `state_dict`, so
+`from_pretrained` would run the net without them. Hooks a registered model
+factory installs while it builds the net are allowed, because loading runs
+the factory again. `NNModel.train` and `Trainer.train` only warn about such
+hooks, since a run's checkpoints are reloaded by your own code, which can
+register them again; a hook a callback registers in `on_train_begin` and
+removes in `on_train_end` raises no warning.
 
 ## 3. Three artifact formats and their trust boundaries
 

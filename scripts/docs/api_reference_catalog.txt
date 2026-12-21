@@ -48,6 +48,8 @@ Generated from runtime signatures and source docstrings as portable Markdown so 
 
 @api nnx.prediction.PredictionResult
 
+@api nnx.prediction.QuantilePrediction
+
 @api nnx.prediction.prediction_from_logits
 
 @api nnx.prediction.PredictionValidationError
@@ -85,6 +87,10 @@ Generated from runtime signatures and source docstrings as portable Markdown so 
 @api nnx.tasks.TaskValidationError
 
 @api nnx.tasks.task_adapter
+
+@api nnx.losses.pinball_loss
+
+@api nnx.losses.PinballLoss
 
 ### 2.7. Checkpointable component state (`nnx.components`)
 
@@ -584,7 +590,15 @@ Through Optuna (extra `optuna`); see Concepts §29.
 
 @api nnx.transforms.prune_mask
 
+@api nnx.transforms.quant_linear
+
 @api nnx.transforms.check_optimizer
+
+@api nnx.transforms.register_transform_op
+
+@api nnx.transforms.unregister_transform_op
+
+@api nnx.transforms.registered_transform_ops
 
 @api nnx.transforms.RecipeError
 
@@ -994,17 +1008,29 @@ Walkthrough at [Model surgery](surgery.md). Every primitive returns a fresh modu
 
 @api nnx.surgery.embedding.expand_embedding
 
+### 11.2. Model merging (`nnx.merge`)
+
+Task arithmetic, TIES and DARE over models fine-tuned from one base. The merged model carries a `MergeRecord`, which `ExperimentManifest.for_model` and `save_pretrained` record.
+
+@api nnx.merge.merge
+
+@api nnx.merge.MergeRecord
+
 ## 12. Quantization (`nnx.quantize`)
 
 ### 12.1. Quantization
 
-PTQ INT8 weight-only + QAT 8da4w via [`torchao`](https://github.com/pytorch/ao) (the replacement for the removed `torch.ao.quantization`). Opt-in via `pip install "thekaveh-nnx[quantize]"`.
+A plain-tensor `QuantizedLinear` and GPTQ weight quantization into it (`nnx.quantize.quantize`; no extra needed), plus PTQ INT8 weight-only and QAT 8da4w via [`torchao`](https://github.com/pytorch/ao) (the replacement for the removed `torch.ao.quantization`). Opt-in via `pip install "thekaveh-nnx[quantize]"`.
 
 @api nnx.quantize.ptq.quantize_int8
 
 @api nnx.quantize.qat.qat_train_step_factory
 
 @api nnx.quantize.qat.QATLifecycleCallback
+
+@api nnx.quantize.gptq.quantize
+
+@api nnx.quantize.qlinear.QuantizedLinear
 
 ### 12.2. Calibration capture (`nnx.capture`)
 

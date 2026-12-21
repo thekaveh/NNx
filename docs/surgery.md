@@ -242,7 +242,7 @@ The primitives above edit a module and record nothing, so a model they changed c
 
 The check covers only reparameterized or replaced versions of the descriptor's own tensors, so a composite net substituted into `model.net` still trains. A custom step (`NNModel.train(train_step_fn=...)`, `Trainer.train(trainer_step_fn=...)`) owns its topology and is not checked, which keeps the GAN composite idiom working. A recipe model is checked in both loops, custom step included (see **Training** below).
 
-Remove masks with `torch.nn.utils.prune.remove` and parametrizations with `torch.nn.utils.parametrize.remove_parametrizations` (`remove_weight_norm` / `remove_spectral_norm` for the legacy hooks). Alternatively, train the net as `NNModel(module=...)`. NNx can replay three topology changes: LoRA on explicit `nn.Linear` targets, SVD low-rank replacement, and a kept prune mask (`prune_mask`, which `nnx.prune.keep_masks` and `magnitude_prune(model, ..., keep_mask=True)` build). For these, use a **recipe** (`nnx.transforms`):
+Remove masks with `torch.nn.utils.prune.remove` and parametrizations with `torch.nn.utils.parametrize.remove_parametrizations` (`remove_weight_norm` / `remove_spectral_norm` for the legacy hooks). Alternatively, train the net as `NNModel(module=...)`. NNx can replay four topology changes: LoRA on explicit `nn.Linear` targets, SVD low-rank replacement, a kept prune mask (`prune_mask`, which `nnx.prune.keep_masks` and `magnitude_prune(model, ..., keep_mask=True)` build), and round-to-nearest weight quantization into `nnx.quantize.QuantizedLinear` (`quant_linear`). For these, use a **recipe** (`nnx.transforms`):
 
 ```python
 from nnx.optimizers import build_optimizer
@@ -258,7 +258,7 @@ optimizer = build_optimizer(model.net, optim_params)  # optim_params is your NNO
 check_optimizer(model, optimizer)
 ```
 
-- **What is recorded.** Each operation's `id` (`"lora"` / `"low_rank"` / `"prune_mask"`), `version`, explicit `targets` and `config`, in order.
+- **What is recorded.** Each operation's `id` (`"lora"` / `"low_rank"` / `"prune_mask"` / `"quant_linear"`), `version`, explicit `targets` and `config`, in order.
     - Targets are dotted path strings under `model.net`, any module name included. Glob characters `*?[]`, empty segments and non-string targets are refused.
     - The recipe copies its operations: changing the list they came from changes nothing. Its configs are read-only.
     - Operations and recipes hash, compare and pickle by value.
@@ -269,11 +269,12 @@ check_optimizer(model, optimizer)
 - **Validation.** Before anything changes, `validate` / `materialize` reject each of these, named by operation index and target:
     - a missing target, or a target that is not exactly an `nn.Linear`;
     - a target registered under more than one name;
-    - a `low_rank` or `prune_mask` target with a hook of its own (forward, forward pre-, backward or backward pre-), a legacy `weight_norm` / `spectral_norm` or an unbaked prune mask, which the replacement would drop. The model keeps its module identities, hooks and weights.
+    - a `low_rank`, `prune_mask` or `quant_linear` target with a hook of its own (forward, forward pre-, backward or backward pre-), a legacy `weight_norm` / `spectral_norm` or an unbaked prune mask, which the replacement would drop. The model keeps its module identities, hooks and weights.
 
     - two targets of one operation that are the same or nested;
     - a target inside a subtree another operation (or an earlier recipe) transforms;
     - a rank above `min(in, out)`;
+    - a `quant_linear` target whose `in_features` is not a multiple of `group_size`, or whose weight is not finite;
     - an unknown operation or version.
 
     Loading a checkpoint does not apply this check: the replay rebuilds the saved factors, which carry no hook. A `lora` target keeps its hooks, since `LoRALinear` calls its base, so a hooked LoRA target is exact at init.
@@ -292,6 +293,11 @@ check_optimizer(model, optimizer)
     They also travel with `NNCheckpoint.to_file` in both formats, `save_pretrained`, and run bundles. `nnx.bundles.export_bundle` and `save_pretrained` (so `push_to_hub` too, before it creates the repository) refuse any other recorded transform except a torchao QAT conversion (a callback's own train-end operation, say), naming its index and id, because a bundle or a Hub artifact is rebuilt from data alone.
 
 - **Reconstruction.** `NNModel.from_checkpoint` and `from_pretrained` build a fresh base and replay the operations. The replay puts LoRA wrappers around the fresh layers and allocates low-rank factors in their recorded two-Linear shape. Only then do they load the saved tensors. SVD is never rerun, and the ordered keys, shapes, trainability and predictions match the saved model. An unknown operation or version, or malformed recorded options, is refused before any tensor is loaded, naming the transform's index.
+- **Operations of your own.** `nnx.transforms.register_transform_op(id, version, apply_fn, *, check_config=None, replace=False)` adds a recipe operation. `apply_fn(linear, config, *, allocate_only)` returns the module that replaces one `nn.Linear` target: with `allocate_only=False` it applies the method to the target's weights, and with `allocate_only=True` (a reload) it builds the same module with any values, on `linear.weight.device`, without reading the weights. `TransformOp(id=..., targets=..., config=..., version=...)` then validates, materializes, records, trains and replays like the built-in operations, and checkpoints, `save_pretrained` and run bundles carry it.
+    - The config must be JSON-like (strings, finite numbers, booleans, `None`, lists and string-keyed mappings) without a `targets` key; `check_config(config)` returns any further problems as messages.
+    - `validate` builds the replacement on the meta device first, so a target `apply_fn` refuses (a `ValueError` or `TypeError`) is named before anything changes. A target with a hook of its own is refused, as for `low_rank`.
+    - The artifact stores the id, version, targets and config, never code. A process that loads it must register the same id and version first; otherwise the load is refused before any tensor is read, and the message names `register_transform_op`. Register a new version whenever the module `apply_fn` builds changes.
+    - `unregister_transform_op(id, version)` and `registered_transform_ops()` remove and list registrations. The registry is per process and not thread-safe, like the model and optimizer registries.
 - **Training.** A recipe model trains through `NNModel.train` / `Trainer.train`, custom `train_step_fn` included.
     - Before any run is reserved, both check the live topology. It must be exactly the base plus its recipe: tensor names and shapes, and each target's module and configuration.
     - So surgery outside the recipe is refused. This includes a recipe target that unrecorded surgery added, because a rebuild from the base could not find it.

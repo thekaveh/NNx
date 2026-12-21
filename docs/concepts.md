@@ -31,7 +31,7 @@ The diagram has eight layers, top-to-bottom:
 
 ### 1.1. Threads and processes
 
-NNx does not synchronize its shared state. The model, optimizer and metric registries and the module-registration counter that lazy layers use are process-wide and unlocked. Construct and train models from one thread per process. Parallel runs use processes: `torchrun` for data parallelism ([Quickstart recipes §3.10](quickstart-recipes.md#310-data-parallel-training-on-one-machine)), or separate jobs. NNx starts two kinds of short-lived internal worker thread, and neither makes that state safe. A checkpoint save hashes each chunk of 1 MiB or more on a worker thread while it is written. A typed decision job (§17) calls a synchronous provider from a worker thread, one call at a time within the job.
+NNx does not synchronize its shared state. The model, optimizer, metric and recipe-operation registries and the module-registration counter that lazy layers use are process-wide and unlocked. Construct and train models from one thread per process. Parallel runs use processes: `torchrun` for data parallelism ([Quickstart recipes §3.10](quickstart-recipes.md#310-data-parallel-training-on-one-machine)), or separate jobs. NNx starts two kinds of short-lived internal worker thread, and neither makes that state safe. A checkpoint save hashes each chunk of 1 MiB or more on a worker thread while it is written. A typed decision job (§17) calls a synchronous provider from a worker thread, one call at a time within the job.
 
 ## 2. Params as the source of truth
 
@@ -474,7 +474,7 @@ Resume accepts every batch source ordinary training accepts. These are a `DataLo
 
 A training loader may define `set_epoch(epoch)` (PyTorch's `DistributedSampler` convention). `NNModel.train` and `Trainer.train` alike tell it each epoch's index before iterating it. So per-epoch randomness drawn from that index is identical in an uninterrupted and a resumed run. `nnx.link_tasks` training negatives (§26) are one example.
 
-`NNCheckpoint` also carries an ordered tuple of versioned topology-transform recipes. It is empty for ordinary and legacy checkpoints. A recipe can be materialized before training: `nnx.transforms.TransformRecipe`, for LoRA on explicit Linear targets or SVD low-rank replacement ([Surgery §8](surgery.md#8-recorded-recipes-surgery-that-checkpoints-can-rebuild)). Such a recipe is recorded on the model and carried by every checkpoint tag, `ModelCheckpoint` snapshots and Hub saves. It is part of the run id of a run that trains it; runs without one keep theirs.
+`NNCheckpoint` also carries an ordered tuple of versioned topology-transform recipes. It is empty for ordinary and legacy checkpoints. A recipe can be materialized before training: `nnx.transforms.TransformRecipe`, for LoRA on explicit Linear targets or SVD low-rank replacement ([Surgery §8](surgery.md#8-recorded-recipes-surgery-that-checkpoints-can-rebuild)). `nnx.transforms.register_transform_op` adds operations of your own, recorded and replayed the same way in any process that registers them. Such a recipe is recorded on the model and carried by every checkpoint tag, `ModelCheckpoint` snapshots and Hub saves. It is part of the run id of a run that trains it; runs without one keep theirs.
 
 Replay rebuilds the recipe's topology on a fresh base without rerunning SVD. A resume needs the resuming model to have materialized the same recipe. A lifecycle callback that replaces modules after training can declare the recipe needed to reproduce that topology. `NNModel.from_checkpoint()` replays recognized transforms before loading weights. Both pickle and safetensors preserve this metadata. Unknown transforms fail with a compatibility error instead of partially loading the wrong network.
 
@@ -567,7 +567,8 @@ run.provenance.fingerprint, run.provenance.attempt.attempt_id, run.provenance.at
   never hashed through their `repr`. A manifest copies what it is given into
   immutable form, and equality follows the canonical bytes.
 - **`ExperimentManifest.for_model(...)`** collects the model's task and labels
-  (§6.3) and its model descriptor (§3.2). When given the training
+  (§6.3), its model descriptor (§3.2) and, for a model `nnx.merge.merge`
+  built, its merge record (`model["merge"]`, §16). When given the training
   configuration, it records it without `n_epochs`, `resume_epochs` and the resume lineage,
   which describe an attempt. So a resume of the same plan keeps the
   fingerprint. It builds no model and reads no loader.
@@ -873,6 +874,7 @@ from nnx import Losses, Nets, NNModelParams, TaskSpec
 NNModelParams(net=Nets.FEED_FWD, loss=Losses.MEAN_SQUARED_ERROR, task=TaskSpec.regression(2))
 NNModelParams(net=Nets.FEED_FWD, loss=Losses.BINARY_CROSS_ENTROPY, task=TaskSpec.multilabel(5, threshold=0.4))
 NNModelParams(net=Nets.FEED_FWD, loss=Losses.CROSS_ENTROPY, task=TaskSpec.categorical(3, ignore_index=-100))
+NNModelParams(net=Nets.FEED_FWD, loss=Losses.PINBALL, task=TaskSpec.quantile((0.1, 0.5, 0.9)))
 ```
 
 The task's adapter (`model.task_adapter`) then owns these concerns for the
@@ -938,6 +940,26 @@ below):
   `edp.metrics`. Regression records carry `mse` / `mae` in `edp.metrics` and
   leave the classification fields and `error` as `None`. So BEST selection,
   `ReduceLROnPlateau` and `EarlyStopping` track the loss.
+- **Quantile tasks.** `TaskSpec.quantile((0.1, 0.5, 0.9))` declares
+  strictly increasing levels in (0, 1); `num_outputs` is their count and
+  the loss is `Losses.PINBALL`. Axis 1 of the output holds the
+  predictions at each level, `(N, Q)` or `(N, Q, ...)`, and the floating
+  targets are the output without that axis (NaN = masked, ±inf
+  refused). The loss is the pinball loss `2 * max(tau * u, (tau - 1) * u)`
+  with `u = target - prediction`, summed over the levels and averaged
+  over the valid target cells (`nnx.losses.pinball_loss`). Records carry
+  `pinball` (that mean), `wql` (the pinball sum over `Q` times the sum of
+  `|target|`, omitted when every target is 0), and with two or more
+  levels `coverage` (the share of targets between the lowest and highest
+  level) and `crossing_rate` (the share whose predictions decrease
+  somewhere across the levels); `mae_median` is added when 0.5 is a
+  level. User `extra_metrics` receive the unmasked targets (1-D) and
+  their `(n, Q)` predictions. `predict().classes` holds the values, never
+  an argmax, and `predict_quantiles(X)` returns a `QuantilePrediction`
+  with `at(level)`, `median()` and `interval(lower, upper)`.
+  `predict_proba()` without a spec, `iter_predict(rich=True)`,
+  `StreamingMetrics.for_task`, declared metrics (`metrics=`) and decision
+  providers refuse a quantile task.
 - **Paradigm steps.** `kd_train_step_factory`,
   `feature_kd_train_step_factory`, `moe_train_step_factory`,
   `mixup_train_step_factory`, `cutmix_train_step_factory` and `kd_objective`
@@ -950,7 +972,7 @@ below):
 
     A batch with nothing to learn from (every target masked and
   every other term of weight 0) takes no update and records
-  `status="empty"`. A regression task is refused with `TaskValidationError`
+  `status="empty"`. A regression or quantile task is refused with `TaskValidationError`
   before any run is reserved: by `NNModel.train`, `Trainer.train`,
   `ExperimentPlan.validate()` and, before generation 0, `born_again_train`.
   `kd_objective(alpha=1)` scores no labels, so placeholder labels train as
@@ -2538,11 +2560,12 @@ Downstream of the LM path, four follow-ons compose on top of it:
 
 ## 16. Tier-2 subpackage deep-dives
 
-Four Tier-2 subpackages are large enough to warrant a dedicated section but small enough that the canonical write-up lives elsewhere. This catalog is the pointer index; open the linked page for the full walkthrough.
+Four Tier-2 subpackages and the `nnx.merge` module are large enough to warrant a dedicated section but small enough that the canonical write-up lives elsewhere. This catalog is the pointer index; open the linked page for the full walkthrough.
 
-**`nnx.quantize`** provides PTQ INT8 weight-only (`quantize_int8(model)`) and QAT 8da4w (`qat_train_step_factory` + `QATLifecycleCallback`), both built on `torchao`. Opt-in via `pip install "thekaveh-nnx[quantize]"`.
+**`nnx.quantize`** provides PTQ INT8 weight-only (`quantize_int8(model)`) and QAT 8da4w (`qat_train_step_factory` + `QATLifecycleCallback`), both built on `torchao`. Opt-in via `pip install "thekaveh-nnx[quantize]"`. `QuantizedLinear` needs no extra: it stores a linear layer's weight as 2-, 3-, 4- or 8-bit codes with a float32 scale and zero point per group of input columns, all as plain buffers. The recipe operation `nnx.transforms.quant_linear(*targets, bits=4, group_size=128)` quantizes `nn.Linear` targets by round-to-nearest and is recorded, so run checkpoints, `save_pretrained` and ONNX export keep the quantized model and `from_checkpoint` / `from_pretrained` rebuild it bit-exactly. `QuantizedLinear.from_codes` stores codes another method computed. The layer has no parameters: training such a model trains the other layers only.
 
 - The PTQ path is one call, with no calibration data and no retraining. It returns an instance of the same class it was given, with only `net` replaced by the quantized deep copy. A `GenerativeNNModel` keeps its tokenizer and `generate`; user subclasses keep their overrides and attributes.
+- The calibrated path, `nnx.quantize.quantize(model, targets, method="gptq", data=..., bits=4, group_size=128)`, returns a copy whose matched Linears are `QuantizedLinear` layers with 2-, 3-, 4- or 8-bit codes and one scale and zero point per group of `group_size` inputs. GPTQ chooses the codes to keep each layer's output close on the calibration data, using the Hessian `nnx.capture` records, one Linear at a time on the already-quantized layers before it (`sequential=True`); `method="rtn"` rounds to nearest and reads no data. The swap is recorded, so the copy saves and reloads. It needs no `torchao`.
 - The QAT path is a paradigm-style `TrainStepFn` factory that fake-quants during training and converts on commit. It runs torchao's `QATConfig` around `Int8DynamicActivationIntxWeightConfig(weight_dtype=torch.int4, weight_granularity=PerGroup(groupsize))` and needs torchao 0.17 or later. Each converted layer is a torchao `Int8DynActInt4WeightLinear` holding plain tensors, so a converted model saves to safetensors and the Hub.
 - `QATLifecycleCallback` refuses, before `prepare`, a net where it would swap a Linear that its parent reads instead of calling. A DoRA layer's base (use LoRA there) and `nn.MultiheadAttention.out_proj` are never called, so training would skip their fake quantization.
 
@@ -2574,6 +2597,11 @@ In either bake mode, `magnitude_prune` refuses every matched Linear whose `weigh
 - `deepen` is ReLU-only and validates the effective per-layer activation at the insertion site. It keeps a `FeedFwdNN`'s immutable `params` (hidden dims, activation and dropout overrides) aligned with the deeper `layers`, as `widen` does with the wider ones.
 - Every primitive returns a fresh module and composes with `NNModel.train()` for the "load checkpoint → surgery → refine" loop.
 - Some primitives replace existing Linear weights: `widen`'s target and downstream layers, and `low_rank_factorize`'s two factors. The replacements keep the replaced tensors' `requires_grad` flags and the replaced modules' train/eval modes. Frozen content therefore stays frozen through surgery.
+
+**`nnx.merge`** provides `merge(base, finetuned, *, method, weights, density=1.0, seed=0)`: task arithmetic, magnitude trimming, TIES and DARE over models fine-tuned from one base. It returns a copy of the base that holds the merged weights. It refuses a fine-tune of another class, architecture, task or tokenizer, and any model that carries recorded transforms.
+
+- `weights` scale each task vector (fine-tune minus base) before the method combines them, as `peft`'s `add_weighted_adapter` does. `ties` and `dare_ties` average the entries that agree in sign after that scaling, so weights of `1` keep the fine-tunes' scale and weights of `1/n` shrink the merge `n` times. The other methods sum, so weights of `1/n` give the uniform average (a model soup).
+- The merged model's `merge_record` names the method, its arguments and the weight digests of the base and each fine-tune. `ExperimentManifest.for_model` records it as `model["merge"]`, and `save_pretrained` writes it to `config.json`. See [API §11.2](api.md#112-model-merging-nnxmerge).
 
 **`nnx.embeddings`** is the one RAG-adjacent surface NNx ships. `train_contrastive` reuses the existing NT-Xent machinery for domain-specific text embedders. `export_to_faiss` writes the trained model's outputs to a FAISS index (Flat / HNSW). Any retrieval framework (LangChain / LlamaIndex / Haystack / raw FAISS) can consume that index. The chunker, reranker, and vector-DB client are deliberately out of scope. See [`docs/embeddings.md`](embeddings.md) for the full when-to-use guide; `examples/13_train_domain_embedder.py` is the runnable demo.
 
