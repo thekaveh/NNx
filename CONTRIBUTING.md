@@ -240,7 +240,7 @@ The end-to-end flow:
     - The lines marked `x-release-please-version`: the `__version__` fallback in `src/nnx/__init__.py`, the `nnx.__version__` line of `docs/api.md` and the version line of `README.md` / `PYPI_README.md`.
     - The package's version in `uv.lock`, through a toml updater.
 
-    Each time the workflow creates or updates the Release PR, it dispatches the required CI and security checks on the release branch. The CHANGELOG on the release commit is not finalized: release-please's generated list sits above the curated `[Unreleased]` notes. `release.yml` publishes the curated notes as the release body (`scripts/release/finalize_changelog.py --release-notes`). It folds them from the CHANGELOG of the commit the tag names, so `[Unreleased]` entries that reach `main` after the release commit are never published with it.
+    Each time release-please creates or updates the Release PR, GitHub holds the PR's CI, MPS and security runs for a maintainer's approval, because a bot pushed the branch. The required checks come only from these runs. A `gh workflow run` on the release branch passes on the same commit but never counts toward them. The CHANGELOG on the release commit is not finalized: release-please's generated list sits above the curated `[Unreleased]` notes. `release.yml` publishes the curated notes as the release body (`scripts/release/finalize_changelog.py --release-notes`). It folds them from the CHANGELOG of the commit the tag names, so `[Unreleased]` entries that reach `main` after the release commit are never published with it.
 
     The post-release sync of `main` into `develop` (§7.4) finalizes the CHANGELOG against the one the release shipped:
 
@@ -262,7 +262,7 @@ The end-to-end flow:
 
     Some changes to `[Unreleased]` reach `main` only through hidden commit types (`docs:`, `chore:`, `test:`). Such a change does not refresh the Release PR until the next visible one.
 
-2. A maintainer reviews and merges the Release PR when ready to ship. Release Please then creates the tag and draft release. It dispatches the top-level `release.yml` workflow with the immutable release commit and tag, even when an earlier step of its run failed. It publishes no release notes itself.
+2. When ready to ship, a maintainer approves the Release PR's held runs ("Approve workflows to run"), waits for the required checks, approves the PR and merges it. Release Please then creates the tag and draft release. It dispatches the top-level `release.yml` workflow with the immutable release commit and tag, even when an earlier step of its run failed. It publishes no release notes itself.
 3. `release.yml` runs these steps:
     - It verifies the Release Please commit belongs to `main`.
     - It runs the full test matrix and builds the package.

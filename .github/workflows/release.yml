@@ -104,7 +104,10 @@ jobs:
       - name: Audit frozen dependency graph
         run: |
           uv export --frozen --all-extras --all-groups --python "$PYTHON_VERSION" --no-emit-project --no-hashes --output-file frozen-requirements.txt
-          uv run --frozen python -m pip_audit --requirement frozen-requirements.txt --progress-spinner off
+          # Skip only the reviewed advisories that have no fixed release.
+          ignores=()
+          while read -r id _; do ignores+=(--ignore-vuln "$id"); done < <(grep -v '^#' .github/pip-audit-ignores.txt)
+          uv run --frozen python -m pip_audit --requirement frozen-requirements.txt --progress-spinner off "${ignores[@]}"
         env:
           PYTHON_VERSION: ${{ matrix.python-version }}
 
