@@ -105,14 +105,35 @@ def test_security_runs_for_pushes_and_pull_requests_on_gitflow_branches():
 
 
 @pytest.mark.parametrize("workflow_path", [(*_WORKFLOW_DIRECTORY, "security.yml"), _RELEASE_WORKFLOW])
-def test_audits_run_uniformly_on_every_python_with_no_ignored_vulnerabilities(workflow_path):
+def test_audits_skip_only_the_reviewed_vulnerabilities_that_have_no_fix(workflow_path):
     # Python 3.10 is dropped (#759), so no per-interpreter skip list remains.
+    # Every Python skips the same reviewed list: advisories with no fixed release.
     workflow = repo_file(*workflow_path).read_text(encoding="utf-8")
+    ignores = repo_file(".github", "pip-audit-ignores.txt").read_text(encoding="utf-8")
 
     assert workflow.count("python -m pip_audit") == 1
-    assert "--ignore-vuln" not in workflow
-    assert "pip-audit-py310-ignores" not in workflow
+    assert workflow.count("--ignore-vuln") == 1
+    assert "pip-audit-py310-ignores" not in workflow and 'PYTHON_VERSION" =' not in workflow
+    assert "< <(grep -v '^#' .github/pip-audit-ignores.txt)" in workflow
+    assert workflow.index("--ignore-vuln") < workflow.index('--progress-spinner off "${ignores[@]}"')
     assert not (_PYPROJECT.parent / ".github" / "pip-audit-py310-ignores.txt").exists()
+    # `while read` drops an unterminated last line; a blank line would ignore "".
+    assert ignores.endswith("\n")
+    entries = [line for line in ignores.splitlines() if not line.startswith("#")]
+    assert all(entries)
+    assert len({line.split()[0] for line in entries}) == len(entries)
+    versions: dict[str, set[str]] = {}
+    for package in tomllib.loads(repo_file(*_LOCKFILE).read_text(encoding="utf-8"))["package"]:
+        versions.setdefault(package["name"], set()).add(package["version"])
+    for line in entries:
+        match = re.fullmatch(
+            r"(?:CVE-\d{4}-\d+|GHSA(?:-[0-9a-z]{4}){3}|PYSEC-\d{4}-\d+)  # (\S+) (\S+): no fixed release \(.+\); .+",
+            line,
+        )
+        assert match, line
+        # An entry holds for the locked version it was reviewed against. A lock
+        # that moves the package (to a fix, say) fails here until it is re-checked.
+        assert versions.get(match.group(1)) == {match.group(2)}, line
 
 
 def test_release_build_and_audit_tools_are_resolved_from_uv_lock():
