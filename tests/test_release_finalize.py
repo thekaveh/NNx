@@ -161,7 +161,6 @@ def test_the_release_workflow_publishes_the_curated_notes_and_never_commits():
         for push in ("git push", "git commit", "api_commit", "git/commits"):
             assert push not in workflow, push
     assert "uv lock" not in release_please  # release.yml runs `uv lock --check`
-    assert 'gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"' in release_please
 
 
 def test_release_please_bumps_the_lockfile_version_itself():
@@ -455,7 +454,6 @@ class _ReleaseWorld:
                 "calls": [],
                 "fail_once": list(fail_once),
                 "dispatches": [],
-                "release_branches": [],
                 "origin": str(self.origin),
                 "releases": {_TAG: {"draft": True, "body": _GENERATED, "assets": []}},
             }
@@ -584,30 +582,27 @@ class _ReleaseWorld:
         return attempts
 
 
-def _released(world: _ReleaseWorld, *, prs_created: bool = False) -> dict[str, str]:
+def _released(world: _ReleaseWorld) -> dict[str, str]:
     return {
         "releases_created": "true",
         "release_created": "true",
         "tag_name": _TAG,
         "sha": world.release_ref,  # the release PR's merge commit, as the action reports it
         "paths_released": '["."]',
-        "prs_created": "true" if prs_created else "false",
     }
 
 
-_RERUN = {"releases_created": "false", "paths_released": "[]", "prs_created": "false"}
+_RERUN = {"releases_created": "false", "paths_released": "[]"}
 
 # One-off failures after release-please created the release: (fail_once
-# patterns for gh, failing checkouts by job, the action's PR phase fails,
-# a release PR is open).
+# patterns for gh, failing checkouts by job, the action's PR phase fails).
 _FAILURES = {
-    "none": ((), (), False, False),
-    "the action's PR phase": ((), (), True, False),
-    "the required-checks dispatch": (("workflow run ci.yml",), (), False, True),
-    "the release dispatch": (("workflow run release.yml",), (), False, False),
-    "the notes publication": (("--notes-file",), (), False, False),
-    "the notes job's checkout": ((), ("build-distributions",), False, False),
-    "the publish job's checkout": ((), ("publish-github-release",), False, False),
+    "none": ((), (), False),
+    "the action's PR phase": ((), (), True),
+    "the release dispatch": (("workflow run release.yml",), (), False),
+    "the notes publication": (("--notes-file",), (), False),
+    "the notes job's checkout": ((), ("build-distributions",), False),
+    "the publish job's checkout": ((), ("publish-github-release",), False),
 }
 
 
@@ -616,14 +611,10 @@ def test_a_one_off_failure_after_the_release_exists_still_publishes_it_with_the_
     """#535: each failure ends with the curated notes of the tagged commit
     published and release.yml run for the existing tag, through a re-run of
     the failed job or the documented recovery entry point."""
-    fail_once, checkouts, action_fails, prs_created = _FAILURES[failure]
+    fail_once, checkouts, action_fails = _FAILURES[failure]
     world = _ReleaseWorld(tmp_path, fail_once=fail_once)
     world.failing_checkouts.update(checkouts)
-    if prs_created:
-        state = world.state()
-        state["release_branches"] = ["release-please--branches--main--components--thekaveh-nnx"]
-        world.save_state(state)
-    world.release_please_push(_released(world, prs_created=prs_created), action_fails=action_fails)
+    world.release_please_push(_released(world), action_fails=action_fails)
     # Only a failed dispatch itself leaves release.yml undispatched: a failed
     # step before it no longer skips it.
     assert bool(world.dispatches("release.yml")) == (failure != "the release dispatch")
@@ -705,6 +696,11 @@ def test_the_release_please_workflow_only_dispatches_and_checks_nothing_out():
     for absent in ("actions/checkout", "finalize_changelog", "gh release edit"):
         assert absent not in text, absent
     parsed = _actions_sim.workflow(_RELEASE_PLEASE)
+    # It dispatches release.yml only, from the push job and from the recovery
+    # job. A workflow_dispatch run on the release branch never counts toward
+    # the release PR's required checks (#1463), so it dispatches no checks.
+    scripts = "\n".join(step.get("run", "") for job in parsed["jobs"].values() for step in job["steps"])
+    assert re.findall(r"gh workflow run (\S+)", scripts) == ["release.yml", "release.yml"]
     assert set(parsed["on"]) == {"push", "workflow_dispatch"}
     inputs = parsed["on"]["workflow_dispatch"]["inputs"]
     assert inputs["tag_name"]["required"] is True and inputs["tag_name"]["type"] == "string"

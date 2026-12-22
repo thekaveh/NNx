@@ -294,8 +294,6 @@ def test_release_publication_has_one_managed_entry_point():
     assert "tags:" not in workflow
     assert "startsWith(github.ref, 'refs/tags/v')" not in workflow
     assert "actions: write" in release_please
-    assert "gh workflow run ci.yml" in release_please
-    assert "gh workflow run security.yml" in release_please
     assert "gh workflow run release.yml" in release_please
     assert "Verify tag still identifies the release commit" in workflow
     assert "gh release upload" in workflow

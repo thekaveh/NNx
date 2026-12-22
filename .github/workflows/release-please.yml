@@ -45,8 +45,12 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     # release-please pushes its release branch and opens or updates a PR.
+    # The release PR's required checks come only from its pull_request runs,
+    # which GitHub holds for a maintainer's approval because a bot pushed the
+    # branch. A workflow_dispatch run on the branch never counts toward them
+    # (#1463), so this job dispatches no checks (CONTRIBUTING §7).
     permissions:
-      actions: write # Dispatch required checks for the managed release PR.
+      actions: write # Dispatch the release workflow.
       contents: write # Push the managed release branch and tag.
       pull-requests: write # Open or update the managed release PR.
     steps:
@@ -56,24 +60,6 @@ jobs:
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
-
-      - name: Dispatch required checks for managed release PRs
-        # FIX-033: release-please's own commit is the only one on a release
-        # PR (it bumps uv.lock's version through extra-files too), so no bot
-        # push asks the ruleset for an extra approval. Its GITHUB_TOKEN events
-        # trigger no workflow, so the required checks are dispatched here.
-        if: steps.release.outputs.prs_created == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh pr list --repo "$GITHUB_REPOSITORY" --state open --author app/github-actions \
-            --json headRefName --jq '.[].headRefName | select(startswith("release-please--"))' |
-          while IFS= read -r branch; do
-            [ -n "$branch" ] || continue
-            gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
-            gh workflow run security.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
-          done
 
       - name: Dispatch verified release workflow
         # FIX-068: also after a failed step above. The action writes its
