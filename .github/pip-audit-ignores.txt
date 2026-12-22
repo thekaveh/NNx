@@ -1,0 +1,6 @@
+# Vulnerabilities that every pip-audit run skips (security.yml and release.yml).
+# Each has no fixed release yet, and the owner approved the skip. An entry names
+# the locked version it was reviewed against: tests/test_pypi_publication.py
+# fails once uv.lock moves that package, so re-check the entry then and remove it
+# when the package ships a fix. One ID per line; text after # is ignored.
+CVE-2026-137940  # pillow 13.0.0: no fixed release (GHSA-rr9w-vmjp-9cg9, 2026-12-22); a crash in ImageMath integer division, which NNx never calls

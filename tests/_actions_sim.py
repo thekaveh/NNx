@@ -261,8 +261,6 @@ for pattern in list(state["fail_once"]):
 if args[:2] == ["workflow", "run"]:
     inputs = dict(args[i + 1].split("=", 1) for i, arg in enumerate(args) if arg == "-f")
     state["dispatches"].append({"workflow": args[2], "ref": option("--ref"), "inputs": inputs})
-elif args[:2] == ["pr", "list"]:
-    print("\n".join(state["release_branches"]))
 elif args[0] == "api" and "/commits/" in args[1]:
     ref = args[1].rsplit("/commits/", 1)[1]
     found = subprocess.run(
