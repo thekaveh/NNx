@@ -205,6 +205,13 @@ clipping.
   them out again; `disable_adapters` turns LoRA and DoRA layers off inside a
   `with` block. `apply_lora_to` also takes rsLoRA scaling (`use_rslora=True`)
   and PiSSA initialization (`init="pissa"`).
+- **Model merging.** `nnx.merge.merge(base, finetuned, method=..., weights=...)`
+  combines models fine-tuned from one base model into one model. The methods
+  are task arithmetic, magnitude trimming, TIES and two DARE variants
+  (`nnx.merge.METHODS`). It returns a merged copy of the base and never changes
+  its inputs. The copy's `merge_record` (a `MergeRecord`) holds the method,
+  its arguments and the weight digests of the base and of each fine-tune.
+  `save_pretrained` and `from_pretrained` keep the record. See [API reference §11.2](api.md#112-model-merging-nnxmerge).
 - **Quantization** (`quantize` extra). `nnx.quantize.quantize_int8(model)`
   applies torchao INT8 weight-only post-training quantization without
   calibration data and returns the same model class. It leaves the float32
