@@ -40,7 +40,9 @@ inventory and each source H1 begins with its manifest number;
 `scripts.docs.build_docs` generates ignored `mkdocs.yml`,
 `generated/site`, and `generated/wiki` projections. Do not edit generated
 outputs. A successful push to `main` publishes the same canonical content to
-GitHub Pages and the repository wiki.
+GitHub Pages and the repository wiki. To publish again without a push, run
+`gh workflow run docs.yml --ref main`. Pull requests get the strict docs build
+from `ci.yml`; the docs workflow runs only on `main`.
 
 ![NNx documentation projection](docs/assets/docs-projection.png)
 

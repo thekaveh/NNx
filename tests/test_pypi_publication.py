@@ -204,6 +204,23 @@ def test_privileged_wiki_publication_uses_locked_nonbuilding_tool_group():
     assert workflow.count("uv run --frozen --no-sync python -m scripts.docs") >= 2
 
 
+def test_docs_workflow_runs_and_publishes_only_on_main():
+    # Pull requests get the strict docs build from ci.yml; the docs workflow
+    # publishes the site and the wiki from a push to main or a manual run on main.
+    docs = yaml.safe_load(repo_file(*_WORKFLOW_DIRECTORY, "docs.yml").read_text(encoding="utf-8"))
+    triggers = docs.get("on", docs.get(True))  # YAML 1.1 reads a bare `on` key as True
+    assert set(triggers) == {"push", "workflow_dispatch"}
+    assert triggers["push"]["branches"] == ["main"]
+    jobs = docs["jobs"]
+    for name in ("deploy", "wiki"):
+        assert "github.ref == 'refs/heads/main'" in jobs[name]["if"], name
+        assert "github.event_name" not in jobs[name]["if"], name  # a manual run on main publishes too
+    pages = [step for step in jobs["build"]["steps"] if "pages" in step.get("uses", "")]
+    assert len(pages) == 2 and all(step["if"] == "github.ref == 'refs/heads/main'" for step in pages)
+    ci = repo_file(*_WORKFLOW_DIRECTORY, "ci.yml").read_text(encoding="utf-8")
+    assert "mkdocs build --strict" in ci and "python -m scripts.docs.build_docs" in ci
+
+
 def _read_pyproject_field(field: str) -> str:
     """Grep a top-level [project] string field from pyproject.toml.
 
