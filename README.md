@@ -5,7 +5,7 @@
 <h1 align="center">NNx</h1>
 
 <p align="center">
-  <strong>Lightweight PyTorch training, evaluation, and visualization with first-class graph neural network support.</strong>
+  <strong>Lightweight PyTorch training, evaluation, and visualization for standard, graph, and transformer networks.</strong>
 </p>
 
 <p align="center">
