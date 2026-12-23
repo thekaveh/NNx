@@ -12,15 +12,8 @@
   Transparent orchestration for durable experiments, with your models and step logic left in your hands.
 </p>
 
-<p align="center" class="nnx-status-badges">
-  <a href="https://github.com/thekaveh/NNx/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/thekaveh/NNx/actions/workflows/ci.yml/badge.svg?branch=main"></a>
-  <a href="https://github.com/thekaveh/NNx/actions/workflows/docs.yml"><img alt="Docs" src="https://github.com/thekaveh/NNx/actions/workflows/docs.yml/badge.svg?branch=main"></a>
-  <a href="https://pypi.org/project/thekaveh-nnx/"><img alt="PyPI" src="https://img.shields.io/pypi/v/thekaveh-nnx"></a>
-  <a href="https://pypi.org/project/thekaveh-nnx/"><img alt="Python" src="https://img.shields.io/badge/python-3.11--3.14-3776AB?logo=python&logoColor=white"></a>
-  <a href="https://spdx.org/licenses/Apache-2.0.html"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-2E7D32"></a>
-</p>
-
 <p align="center" class="nnx-core-stack">
+  <a href="https://pypi.org/project/thekaveh-nnx/"><img alt="Python" src="https://img.shields.io/badge/python-3.11--3.14-3776AB?logo=python&logoColor=white"></a>
   <img alt="PyTorch" src="https://img.shields.io/badge/PyTorch-2.4%2B-EE4C2C?logo=pytorch&logoColor=white">
   <img alt="NumPy" src="https://img.shields.io/badge/NumPy-1.24%2B-013243?logo=numpy&logoColor=white">
   <img alt="pandas" src="https://img.shields.io/badge/pandas-2.0%2B-150458?logo=pandas&logoColor=white">
@@ -40,6 +33,13 @@
   <img alt="FAISS" src="https://img.shields.io/badge/FAISS-optional-0467DF">
 </p>
 
+<p align="center" class="nnx-status-badges">
+  <a href="https://github.com/thekaveh/NNx/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/thekaveh/NNx/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/thekaveh/NNx/actions/workflows/docs.yml"><img alt="Docs" src="https://github.com/thekaveh/NNx/actions/workflows/docs.yml/badge.svg?branch=main"></a>
+  <a href="https://pypi.org/project/thekaveh-nnx/"><img alt="PyPI" src="https://img.shields.io/pypi/v/thekaveh-nnx"></a>
+  <a href="https://spdx.org/licenses/Apache-2.0.html"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-2E7D32"></a>
+</p>
+
 <!-- executive-summary:start -->
 NNx is a lightweight PyTorch toolkit for repeatable training, evaluation and visualization. It provides frozen configuration objects, a supervised train, evaluate and predict loop, callbacks, metrics, and content-addressed checkpoints that support resume. Your models and per-step logic stay replaceable, so one loop serves standard, graph and transformer networks and other training methods. NNx is for researchers and engineers who want transparent PyTorch code without a larger training platform.
 <!-- executive-summary:end -->
@@ -55,10 +55,11 @@ NNx owns the code that repeats across training projects: the loop, checkpoint ha
 - **Training loop** — `NNModel` train, evaluate and predict, with callbacks, schedulers, FP32/FP16/BF16 precision, gradient accumulation and clipping, declared metrics, and a multi-optimizer `Trainer`.
 - **Runs and resume** — content-addressed run directories, checkpoint tags, verified warm resume, experiment plans and provenance records.
 - **Tasks** — classification, regression, quantile regression, multilabel, ranking, graph classification and link prediction.
-- **Training methods** — custom step functions and objectives, distillation, contrastive learning, Mixup and CutMix, Mixture of Experts, diffusion, I-JEPA and DPO.
-- **Fine-tuning and transforms** — layer freezing, LoRA, DoRA, IA3, prefix and prompt tuning, quantization, pruning and model surgery.
+- **Training methods** — custom step functions and objectives, distillation (offline and on-policy), contrastive learning (including SigLIP), Mixup and CutMix, Mixture of Experts, diffusion, flow matching, I-JEPA and LeJEPA, DPO and KTO preference training, and on-policy reinforcement learning with GRPO.
+- **Fine-tuning and transforms** — layer freezing, LoRA, DoRA, IA3, prefix and prompt tuning, quantization, pruning, model surgery and model merging.
 - **Networks and export** — feed-forward, convolutional, graph, transformer and ViT networks; a small language-model path; ONNX, Hub, safetensors and experimental GGUF / Ollama-bundle export. The GGUF file uses NNx's own `nnx_transformer` architecture by default, which stock llama.cpp, Ollama and LM Studio cannot load; `write_gguf(..., architecture="llama")` writes llama.cpp's stock `llama` architecture instead.
 - **Evaluation and decisions** — reproducible splits, calibration, abstention, multi-seed comparison and typed decisions.
+- **Visualization** — Plotly run plots and a classification report (`VisUtils`), a learning-rate finder, and views of model internals: summaries, weight histograms, activation maps, attributions and gradient flow.
 
 The [Capability reference](capabilities.md) describes each item with its entry points. [Concepts](concepts.md) explains how the parts fit together.
 
@@ -73,6 +74,7 @@ The [Capability reference](capabilities.md) describes each item with its entry p
 ### 2.2. Understand the design
 
 - [Concepts](concepts.md) — runs and their on-disk layout, the enum factories, and how the specialization subpackages compose.
+- [Architecture](architecture.md) — package relationships plus exact callback and durable-commit ordering.
 
 ### 2.3. Deep-dive guides
 
@@ -85,7 +87,6 @@ The [Capability reference](capabilities.md) describes each item with its entry p
 - [Experimental GGUF export](gguf.md) — container inspection, quantization notes, and runtime limits.
 - [Typed decisions](decisions.md) — provider-neutral `Choice` / `Boolean` / `Score` questions, decision jobs and the benchmark.
 - [Comparison vs Lightning / HF / fastai](comparison.md) — scope-explicit decision matrix for picking the right PyTorch training toolkit.
-- [Architecture](architecture.md) — package relationships plus exact callback and durable-commit ordering.
 - [External dependency contracts](external-contracts.md) — frozen integrations, release publication, and intentionally gated external checks.
 
 ### 2.4. Look things up
