@@ -262,7 +262,7 @@ The end-to-end flow:
 
     The check prints each class whose released order differs from the snapshot, with the released order. A release without a snapshot gets one in the sync: `_FIELDS_X_Y_Z = {**_FIELDS_<previous version>, ...}` listing the classes that gained fields, plus its guard test. Correct the new snapshot until the check prints `the snapshot is the released field order`. Never edit the snapshot of an earlier release.
 
-    Some changes to `[Unreleased]` reach `main` only through hidden commit types (`docs:`, `chore:`, `test:`). Such a change does not refresh the Release PR until the next visible one.
+    Some changes to `[Unreleased]` reach `main` only through hidden commit types (`chore:`, `ci:`, `test:`). Such a change does not refresh the Release PR until the next visible one. `docs:` is a visible type: a `docs:` commit alone opens a Release PR for a patch version. A pull request's title counts as well, because GitHub puts it in the merge commit.
 
 2. When ready to ship, a maintainer approves the Release PR's held runs ("Approve workflows to run"), waits for the required checks, approves the PR and merges it. Release Please then creates the tag and draft release. It dispatches the top-level `release.yml` workflow with the immutable release commit and tag, even when an earlier step of its run failed. It publishes no release notes itself.
 3. `release.yml` runs these steps:

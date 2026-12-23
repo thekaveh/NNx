@@ -259,6 +259,8 @@ NNTrainParams(
 )
 # Available on idp.train_edp.extra / idp.val_edp.extra and survives NNRun.load.
 
+from nnx import MetricSpec, MonitorSpec
+
 # Declared metrics (labels / probabilities / continuous inputs, full-sample values)
 # and one monitor for BEST, ReduceLROnPlateau and an EarlyStopping given it:
 monitor = MonitorSpec(metric="nll", min_delta=0.01)
