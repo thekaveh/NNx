@@ -12,15 +12,8 @@
   Transparent orchestration for durable experiments, with your models and step logic left in your hands.
 </p>
 
-<p align="center" class="nnx-status-badges">
-  <a href="https://github.com/thekaveh/NNx/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/thekaveh/NNx/actions/workflows/ci.yml/badge.svg?branch=main"></a>
-  <a href="https://github.com/thekaveh/NNx/actions/workflows/docs.yml"><img alt="Docs" src="https://github.com/thekaveh/NNx/actions/workflows/docs.yml/badge.svg?branch=main"></a>
-  <a href="https://pypi.org/project/thekaveh-nnx/"><img alt="PyPI" src="https://img.shields.io/pypi/v/thekaveh-nnx"></a>
-  <a href="https://pypi.org/project/thekaveh-nnx/"><img alt="Python" src="https://img.shields.io/badge/python-3.11--3.14-3776AB?logo=python&logoColor=white"></a>
-  <a href="https://spdx.org/licenses/Apache-2.0.html"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-2E7D32"></a>
-</p>
-
 <p align="center" class="nnx-core-stack">
+  <a href="https://pypi.org/project/thekaveh-nnx/"><img alt="Python" src="https://img.shields.io/badge/python-3.11--3.14-3776AB?logo=python&logoColor=white"></a>
   <img alt="PyTorch" src="https://img.shields.io/badge/PyTorch-2.4%2B-EE4C2C?logo=pytorch&logoColor=white">
   <img alt="NumPy" src="https://img.shields.io/badge/NumPy-1.24%2B-013243?logo=numpy&logoColor=white">
   <img alt="pandas" src="https://img.shields.io/badge/pandas-2.0%2B-150458?logo=pandas&logoColor=white">
@@ -40,6 +33,13 @@
   <img alt="FAISS" src="https://img.shields.io/badge/FAISS-optional-0467DF">
 </p>
 
+<p align="center" class="nnx-status-badges">
+  <a href="https://github.com/thekaveh/NNx/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/thekaveh/NNx/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/thekaveh/NNx/actions/workflows/docs.yml"><img alt="Docs" src="https://github.com/thekaveh/NNx/actions/workflows/docs.yml/badge.svg?branch=main"></a>
+  <a href="https://pypi.org/project/thekaveh-nnx/"><img alt="PyPI" src="https://img.shields.io/pypi/v/thekaveh-nnx"></a>
+  <a href="https://spdx.org/licenses/Apache-2.0.html"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-2E7D32"></a>
+</p>
+
 <!-- executive-summary:start -->
 NNx is a lightweight PyTorch toolkit for repeatable training, evaluation and visualization. It provides frozen configuration objects, a supervised train, evaluate and predict loop, callbacks, metrics, and content-addressed checkpoints that support resume. Your models and per-step logic stay replaceable, so one loop serves standard, graph and transformer networks and other training methods. NNx is for researchers and engineers who want transparent PyTorch code without a larger training platform.
 <!-- executive-summary:end -->
@@ -53,10 +53,11 @@ NNx is a PyTorch library. It is unrelated to Flax NNX (`flax.nnx`), Google's neu
 - **Training loop** — `NNModel` train, evaluate and predict, with callbacks, schedulers, FP32/FP16/BF16 precision, gradient accumulation and clipping, declared metrics, and a multi-optimizer `Trainer`.
 - **Runs and resume** — content-addressed run directories, checkpoint tags, verified warm resume, experiment plans and provenance records.
 - **Tasks** — classification, regression, quantile regression, multilabel, ranking, graph classification and link prediction.
-- **Training methods** — custom step functions and objectives, distillation, contrastive learning, Mixup and CutMix, Mixture of Experts, diffusion, I-JEPA and DPO.
-- **Fine-tuning and transforms** — layer freezing, LoRA, DoRA, IA3, prefix and prompt tuning, quantization, pruning and model surgery.
+- **Training methods** — custom step functions and objectives, distillation (offline and on-policy), contrastive learning (including SigLIP), Mixup and CutMix, Mixture of Experts, diffusion, flow matching, I-JEPA and LeJEPA, DPO and KTO preference training, and on-policy reinforcement learning with GRPO.
+- **Fine-tuning and transforms** — layer freezing, LoRA, DoRA, IA3, prefix and prompt tuning, quantization, pruning, model surgery and model merging.
 - **Networks and export** — feed-forward, convolutional, graph, transformer and ViT networks; a small language-model path; ONNX, Hub, safetensors and experimental GGUF / Ollama-bundle export. The GGUF file uses NNx's own `nnx_transformer` architecture by default, which stock llama.cpp, Ollama and LM Studio cannot load; `write_gguf(..., architecture="llama")` writes llama.cpp's stock `llama` architecture instead.
 - **Evaluation and decisions** — reproducible splits, calibration, abstention, multi-seed comparison and typed decisions.
+- **Visualization** — Plotly run plots and a classification report (`VisUtils`), a learning-rate finder, and views of model internals: summaries, weight histograms, activation maps, attributions and gradient flow.
 
 The [Capability reference](docs/capabilities.md) describes each item with its entry points. [Concepts](docs/concepts.md) explains how the parts fit together.
 
@@ -175,6 +176,16 @@ result = model.predict(X=X_val)
 print(f"predicted {len(result.classes)} samples")
 ```
 
+Save the code as `quickstart.py` and run `python quickstart.py`. The script prints a table of the run's settings and a training progress bar, and it ends with lines like these:
+
+```text
+Run saved to runs/064efb3203e38eb5cd5faacf3e0f7130 (relative to the working directory)
+trained 64 iterations; saved under runs/064efb3203e38eb5cd5faacf3e0f7130/
+predicted 64 samples
+```
+
+The iteration count changes from run to run: the data is random, and `EarlyStopping` can stop training before epoch 10.
+
 Run ids are content-addressed, so running the same script again in the same directory raises `FileExistsError`. Delete `runs/` first, or pass `overwrite_existing=True` to `NNTrainParams`.
 
 ## 4. Advanced patterns
@@ -183,7 +194,7 @@ These patterns use the current source; an older PyPI release can lack some of th
 
 ### 4.1. Switching networks
 
-Change the `Nets` enum value passed to `NNModelParams`; NNModel constructs the underlying network for you:
+Change the `Nets` enum value passed to `NNModelParams`; NNModel constructs the underlying network for you. The graph networks below need the `graph` extra ([Optional extras](#23-optional-extras)):
 
 ```python
 NNModelParams(net=Nets.GRAPH_CONV,  device=Devices.CPU, loss=Losses.CROSS_ENTROPY)
@@ -258,6 +269,8 @@ NNTrainParams(..., metrics=[MetricSpec("nll"), MetricSpec("brier")], monitor=mon
 See [Concepts §6.4](docs/concepts.md#64-named-metrics-and-monitors): custom metrics register with `nnx.register_metric`, training records carry a whole-epoch `train_summary` and the epoch's monitor `selection`, and named-monitor runs never claim `runs/best`.
 
 ### 4.6. Visualization
+
+`VisUtils` needs the `plots` extra ([Optional extras](#23-optional-extras)). `y_true` and `y_pred` hold the true and the predicted class labels.
 
 ```python
 from nnx import VisUtils
