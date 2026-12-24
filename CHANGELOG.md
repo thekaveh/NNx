@@ -4,6 +4,24 @@ All notable changes to NNx are documented here. Format follows [Keep a Changelog
 
 This file intentionally keeps the standard Keep a Changelog heading format rather than the hierarchical numbering used by the rest of the documentation.
 
+## [0.6.1](https://github.com/thekaveh/NNx/compare/v0.6.0...v0.6.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* keep the run chart's legend off the error axis ([d0da4f3](https://github.com/thekaveh/NNx/commit/d0da4f3b738c02e213ba162fe8777804f5c820a4))
+
+
+### Documentation
+
+* add a doodle-guessing notebook ([c035e83](https://github.com/thekaveh/NNx/commit/c035e8318437ba9aecb5b9433e10dae47bb7bb47))
+* add a satellite-photo fine-tuning notebook ([39b4cdf](https://github.com/thekaveh/NNx/commit/39b4cdf771877e6bd35cc86c2cc50aae8ae7242e))
+* add a Showcase page with the doodle teaser ([f14f220](https://github.com/thekaveh/NNx/commit/f14f22057dd5c6d56f5d95b0fd8b16e4400bda58))
+* bring the entry pages and the capability reference up to 0.6.0 ([add32c4](https://github.com/thekaveh/NNx/commit/add32c4d015dc1393a8fe1aa0695bef55bca8c4b))
+* promote develop to main (docs sync, [#1553](https://github.com/thekaveh/NNx/issues/1553)) ([7e50fe3](https://github.com/thekaveh/NNx/commit/7e50fe3898764b944fe5b01fd22208fc08f9f9cf))
+* sync the docs with 0.6.0 and publish them from main ([2d55cf7](https://github.com/thekaveh/NNx/commit/2d55cf701d05ac52612ec2e0c55366864be16e39))
+* write NNx on the poster and add the social preview card ([c89e743](https://github.com/thekaveh/NNx/commit/c89e74305425848fe8d9054be123c3e02001e1d8))
+
 ## [Unreleased]
 
 ### Added
