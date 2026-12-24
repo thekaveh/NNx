@@ -1130,7 +1130,10 @@ class NNRun:
             xaxis_title="Epoch",
             yaxis=dict(title="Loss"),
             yaxis2=dict(title="Error", overlaying="y", side="right"),
-            height=350,
+            # Plotly's default legend sits on the right-hand Error axis and covers
+            # its ticks: a row pinned to the figure's bottom edge covers no axis.
+            legend=dict(orientation="h", yref="container", yanchor="bottom", y=0, xanchor="center", x=0.5),
+            height=380,
             margin=dict(t=40, b=40, l=40, r=40),
         )
         return fig.to_html(full_html=False, include_plotlyjs="cdn")

@@ -1128,9 +1128,11 @@ def rewrite_markdown(
     def replace(link: InlineLink) -> str:
         rewritten = rewrite_target(link.target.strip(), is_image=link.image)
         prefix = "!" if link.image else ""
+        # A link's label can hold a picture with a target of its own.
+        label = link.label if link.image else replace_inline_links(link.label, replace)
         if rewritten is None:
-            return f"{prefix}[{link.label}]({link.target})"
-        return f"{prefix}[{link.label}]({rewritten})"
+            return f"{prefix}[{label}]({link.target})"
+        return f"{prefix}[{label}]({rewritten})"
 
     def html_image(target: str) -> str | None:
         rewritten = rewrite_target(target, is_image=True)

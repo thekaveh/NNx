@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from html import escape as html_escape
 from html import unescape as html_unescape
 from html.parser import HTMLParser
 from pathlib import Path
@@ -234,12 +235,24 @@ def _source_map(surface: str) -> dict[Path, str]:
     return mapping
 
 
+# A thumbnail on its own line that links a video: GitHub opens the file in its
+# own viewer, and the site shows a player in its place.
+_VIDEO_THUMBNAIL = re.compile(r"^\[!\[(?P<alt>[^\]\n]*)\]\((?P<poster>[^)\s]+)\)\]\((?P<video>[^)\s]+\.mp4)\)$", re.M)
+
+
+def _video_player(match: re.Match[str]) -> str:
+    alt, poster, video = (html_escape(match[name], quote=True) for name in ("alt", "poster", "video"))
+    return f'<video controls preload="none" width="100%" poster="{poster}" src="{video}" aria-label="{alt}"></video>'
+
+
 def _render_page(page: Page, surface: str, source_map: dict[Path, str]) -> str:
     text = page.source.read_text(encoding="utf-8")
     if page.source.name == "LICENSE":
         text = f"# {page.number}. License\n\n```text\n{text.rstrip()}\n```\n"
     # A site page below the root (directory URLs) reaches the assets one level up.
     html_image_base = "../" if surface == "site" and page.slug != "Home" else ""
+    if surface == "site":
+        text = _VIDEO_THUMBNAIL.sub(_video_player, text)
     return rewrite_markdown(page.source, text, source_map, surface=surface, html_image_base=html_image_base)
 
 
@@ -363,6 +376,8 @@ def validate_links(root: Path, surface: str) -> None:
         for link in iter_inline_links(text):
             destination, _ = _parse_target(link.target)
             validate_destination(source, destination)
+            if not link.image:
+                validate_text(source, link.label)  # a picture inside the link
 
     def validate_html(source: Path, text: str) -> None:
         # MkDocs serves a site page below the root at <stem>/ and leaves raw
