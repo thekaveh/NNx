@@ -34,3 +34,6 @@ sections:
       - {number: "25", title: License, source: LICENSE}
       - {number: "26", title: Decision-model pilot, source: docs/decision-model-pilot.md}
       - {number: "27", title: Feature composition, source: docs/feature-composition.md}
+  - title: Showcase
+    children:
+      - {number: "28", title: Showcase, source: docs/showcase.md}

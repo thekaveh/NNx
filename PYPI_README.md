@@ -48,6 +48,10 @@ NNx is a PyTorch library. It is unrelated to Flax NNX (`flax.nnx`), Google's neu
 
 ## 1. Overview
 
+[![A doodle of a bicycle beside the network's guess, bicycle, with a play button](https://raw.githubusercontent.com/thekaveh/NNx/main/docs/assets/teasers/doodles.jpg)](https://github.com/thekaveh/NNx/blob/main/docs/showcase.md)
+
+Watch NNx teach a network to guess doodles in ten short steps (76 seconds, with sound). The [Showcase](https://github.com/thekaveh/NNx/blob/main/docs/showcase.md) has the video and the notebook behind it.
+
 ### 1.1. Capabilities
 
 - **Training loop** — `NNModel` train, evaluate and predict, with callbacks, schedulers, FP32/FP16/BF16 precision, gradient accumulation and clipping, declared metrics, and a multi-optimizer `Trainer`.
@@ -358,6 +362,7 @@ The documentation below covers the public API, architecture, extension contracts
 - [HuggingFace Hub](https://github.com/thekaveh/NNx/blob/main/docs/hub.md) — safetensors checkpoints and `save_pretrained` / `push_to_hub` / `from_pretrained` on `NNModel`.
 - [Embeddings + FAISS export](https://github.com/thekaveh/NNx/blob/main/docs/embeddings.md) — train a text embedder with contrastive learning and export a FAISS index.
 - [Model surgery](https://github.com/thekaveh/NNx/blob/main/docs/surgery.md) — the `nnx.surgery` primitives, their function-preservation contract, and the load, edit, refine and save workflow.
+- [Showcase](https://github.com/thekaveh/NNx/blob/main/docs/showcase.md) — short videos of NNx at work, each with the notebook behind it.
 - [API reference](https://github.com/thekaveh/NNx/blob/main/docs/api.md) — signatures and docstrings for public symbols.
 - [Comparison vs Lightning / HF / fastai](https://github.com/thekaveh/NNx/blob/main/docs/comparison.md) — when to use NNx or another PyTorch training toolkit, compared axis by axis.
 - [Architecture](https://github.com/thekaveh/NNx/blob/main/docs/architecture.md) — the system overview and exact training lifecycle, including callback, scheduler, history, and checkpoint ordering.

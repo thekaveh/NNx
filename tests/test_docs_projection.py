@@ -245,6 +245,45 @@ def test_product_banner_stays_under_the_large_file_limit():
     assert banner.stat().st_size < 500 * 1024
 
 
+def test_showcase_videos_are_small_streamable_and_shown():
+    """Each Showcase video starts before it is fully downloaded (its index comes
+    first), stays under 7 MB and has a thumbnail. The page links the thumbnail
+    to the video, and the site shows a player in its place."""
+    page = (build_docs.ROOT / "docs" / "showcase.md").read_text(encoding="utf-8")
+    videos = sorted((build_docs.ROOT / "docs" / "assets" / "teasers").glob("*.mp4"))
+    assert videos
+    for video in videos:
+        payload = video.read_bytes()
+        assert len(payload) < 7 * 1024 * 1024, video.name
+        assert 0 < payload.find(b"moov") < payload.find(b"mdat"), video.name
+        assert video.with_suffix(".jpg").stat().st_size < 300 * 1024
+        assert f"(assets/teasers/{video.stem}.jpg)](assets/teasers/{video.name})" in page
+    showcase = next(p for p in build_docs._pages() if p.slug == "Showcase")
+    site = build_docs._render_page(showcase, "site", build_docs._source_map("site"))
+    wiki = build_docs._render_page(showcase, "wiki", build_docs._source_map("wiki"))
+    assert site.count("<video controls") == len(videos) and "<video" not in wiki
+    for video in videos:
+        assert f'poster="../assets/teasers/{video.stem}.jpg" src="../assets/teasers/{video.name}"' in site
+        assert f"](images/teasers/{video.name})" in wiki
+
+
+def test_a_picture_inside_a_link_is_rewritten_and_checked(tmp_path):
+    """A linked picture has two targets. Both follow the page to each surface,
+    and the link check fails when the picture is missing."""
+    from scripts.docs.build_pypi_readme import render as render_pypi
+
+    overview = next(p for p in build_docs._pages() if p.slug == "Repository-Overview")
+    for surface, picture, page in (("site", "assets", "Showcase.md"), ("wiki", "images", "Showcase")):
+        text = build_docs._render_page(overview, surface, build_docs._source_map(surface))
+        assert f"]({picture}/teasers/doodles.jpg)]({page})" in text, surface
+    raw = "https://raw.githubusercontent.com/thekaveh/NNx/main/docs/assets/teasers/doodles.jpg"
+    assert f"]({raw})](https://github.com/thekaveh/NNx/blob/main/docs/showcase.md)" in render_pypi()
+
+    (tmp_path / "page.md").write_text("[![a picture](missing.jpg)](page.md)\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="missing.jpg"):
+        build_docs.validate_links(tmp_path, "site")
+
+
 def test_social_preview_has_the_size_github_asks_for():
     """GitHub shows a 1280x640 social preview best and refuses one over 1 MB."""
     card = build_docs.ROOT / "docs" / "assets" / "nnx-social-preview.png"
@@ -599,6 +638,7 @@ def test_generated_mkdocs_has_no_repository_chrome(tmp_path: Path):
                 {"27. Feature composition": "Feature-composition.md"},
             ]
         },
+        {"Showcase": [{"28. Showcase": "Showcase.md"}]},
     ]
 
 
