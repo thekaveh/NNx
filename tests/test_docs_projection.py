@@ -245,6 +245,14 @@ def test_product_banner_stays_under_the_large_file_limit():
     assert banner.stat().st_size < 500 * 1024
 
 
+def test_social_preview_has_the_size_github_asks_for():
+    """GitHub shows a 1280x640 social preview best and refuses one over 1 MB."""
+    card = build_docs.ROOT / "docs" / "assets" / "nnx-social-preview.png"
+    payload = card.read_bytes()
+    assert struct.unpack(">II", payload[16:24]) == (1280, 640)
+    assert len(payload) < 500 * 1024
+
+
 def test_product_banner_keeps_texture_in_its_dark_corner():
     """FIX-158: a plain 256-colour quantize flattened the banner's dark fabric
     to 4 colours in its bottom-left 64x64 corner (the resized original has
