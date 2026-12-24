@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 
@@ -90,6 +91,22 @@ def test_repr_html_contains_metric_chart(tmp_path, monkeypatch):
     # Plotly's to_html emits a div with class="plotly-graph-div" or
     # an embedded <script>. Either marker is sufficient evidence.
     assert "plotly" in html.lower() or "<script" in html
+
+
+def test_metric_chart_keeps_its_legend_off_the_error_axis(tmp_path, monkeypatch):
+    """Plotly's default legend sits where the right-hand Error axis draws its
+    tick numbers and title. The chart lays the legend out in a row pinned to the
+    bottom of the figure, so it covers no axis at any width."""
+    go = pytest.importorskip("plotly.graph_objects")
+    monkeypatch.chdir(tmp_path)
+    figures = []
+    to_html = go.Figure.to_html
+    monkeypatch.setattr(go.Figure, "to_html", lambda self, **kw: figures.append(self) or to_html(self, **kw))
+    _tiny_run(tmp_path)._repr_html_()
+    (figure,) = figures
+    assert figure.layout.yaxis2.side == "right"
+    legend = figure.layout.legend
+    assert (legend.orientation, legend.yref, legend.yanchor, legend.y) == ("h", "container", "bottom", 0)
 
 
 def test_repr_html_handles_run_without_idps(tmp_path):

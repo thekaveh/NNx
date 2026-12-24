@@ -6,6 +6,14 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 ## [Unreleased]
 
+### Added
+
+- **A satellite-photo fine-tuning notebook.** `examples/satellite_transfer_learning.ipynb` fine-tunes a pretrained ResNet-18 on EuroSAT and reads the run with NNx's own table, chart, confusion matrix and per-class report.
+
+### Fixed
+
+- **The run chart's legend no longer covers the Error axis.** A run shown in a notebook drew its legend over the right-hand axis's tick numbers, and over the axis title on runs with a monitor. The legend is now a row at the bottom of the chart.
+
 ## [0.6.0](https://github.com/thekaveh/NNx/compare/v0.5.0...v0.6.0) (2026-12-22)
 
 ### Added
