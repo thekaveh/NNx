@@ -17,7 +17,7 @@ import scripts.docs.build_docs as build_docs  # noqa: E402
 from scripts.docs.build_api_reference import render as render_api_reference  # noqa: E402
 from scripts.docs.build_docs import load_sections, render_mkdocs, render_site, render_wiki, validate_links  # noqa: E402
 
-TAGLINE = "Lightweight PyTorch training, evaluation, and visualization with first-class graph neural network support."
+TAGLINE = "Lightweight PyTorch training, evaluation, and visualization for standard, graph, and transformer networks."
 SUPPORT_LINE = "Transparent orchestration for durable experiments, with your models and step logic left in your hands."
 STATUS_BADGES = ("CI", "Docs", "PyPI", "Python", "License")
 CORE_STACK_BADGES = ("PyTorch", "PyTorch Geometric", "NumPy", "pandas", "scikit-learn", "Plotly")
