@@ -657,3 +657,86 @@ def test_structural_only_examples_never_claim_runtime_parity():
     ]
     assert all(profile.dtype == "float32" for profile in PROFILES.values())
     assert {profile.model["net"] for profile in PROFILES.values()} == {"feed_fwd", "transformer", "conv"}
+
+
+def _run_notebook_cells(name: str, edit=lambda source: source) -> tuple[dict, list[str]]:
+    """Run an example notebook's code cells in order and return their namespace
+    with the output types it was committed with. The committed outputs come from
+    the real data, so they are only checked for being complete and in order."""
+    import json
+
+    notebook = json.loads((ROOT / "examples" / name).read_text(encoding="utf-8"))
+    cells = [cell for cell in notebook["cells"] if cell["cell_type"] == "code"]
+    assert [cell["execution_count"] for cell in cells] == list(range(1, len(cells) + 1))  # executed once, in order
+    namespace: dict = {}
+    for cell in cells:
+        exec(compile(edit("".join(cell["source"])), name, "exec"), namespace)
+    return namespace, [key for cell in cells for output in cell["outputs"] for key in output.get("data", {})]
+
+
+def test_satellite_notebook_cells_run_offline(tmp_path, monkeypatch):
+    """Random images and a small network replace the EuroSAT and ResNet-18 downloads."""
+    pytest.importorskip("plotly")
+    datasets = pytest.importorskip("torchvision.datasets")
+    models = pytest.importorskip("torchvision.models")
+    import torch
+
+    import nnx
+
+    class FakeEuroSAT(torch.utils.data.Dataset):
+        classes = [f"class{i}" for i in range(10)]
+
+        def __init__(self, root, download, transform):
+            self.targets = [i % 10 for i in range(40)]
+
+        def __len__(self):
+            return len(self.targets)
+
+        def __getitem__(self, index):
+            return torch.rand(3, 8, 8), self.targets[index]
+
+    class TinyNet(torch.nn.Module):
+        def __init__(self, weights):
+            super().__init__()
+            self.body = torch.nn.Sequential(torch.nn.Flatten(), torch.nn.Linear(192, 512), torch.nn.ReLU())
+            self.fc = torch.nn.Linear(512, 1000)
+
+        def forward(self, x):
+            return self.fc(self.body(x))
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(datasets, "EuroSAT", FakeEuroSAT)
+    monkeypatch.setattr(models, "resnet18", TinyNet)
+    monkeypatch.setattr(nnx.Devices, "get", staticmethod(lambda *args, **kwargs: nnx.Devices.CPU))
+    namespace, outputs = _run_notebook_cells("satellite_transfer_learning.ipynb")
+    assert namespace["run"].idps and len(namespace["predicted"]) == len(namespace["test"])
+    assert "image/png" in outputs and outputs.count("text/html") == 2  # the matrix, the run and the report
+
+
+def test_doodle_notebook_cells_run_offline(tmp_path, monkeypatch):
+    """Forty random drawings of each kind replace the Quick, Draw! download."""
+    pytest.importorskip("plotly")
+    pytest.importorskip("PIL")
+    import io
+    import urllib.request
+
+    import numpy as np
+
+    import nnx
+
+    asked = []
+
+    def fake_urlopen(request):
+        asked.append((request.full_url.rsplit("/", 1)[1], request.get_header("Range")))
+        return io.BytesIO(bytes(80) + np.random.default_rng(len(asked)).bytes(60 * 784))  # more than was asked for
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(nnx.Devices, "get", staticmethod(lambda *args, **kwargs: nnx.Devices.CPU))
+    namespace, outputs = _run_notebook_cells(
+        "doodle_classifier.ipynb", lambda source: source.replace("n_each = 20_000", "n_each = 40")
+    )
+    assert len(asked) == 10 and asked[4] == ("cat.npy", f"bytes=0-{80 + 40 * 784 - 1}")
+    assert namespace["X"].shape == (400, 784) and namespace["run"].idps
+    assert abs(float(namespace["answer"].probabilities.sum()) - 1) < 1e-5
+    assert outputs.count("image/png") == 2 and outputs.count("text/html") == 3  # matrix, doodle; run, report, answer

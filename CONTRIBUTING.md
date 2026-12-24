@@ -53,6 +53,11 @@ tracked-file ownership, placeholder markers, stale API signatures and diagrams,
 projection determinism, generated links, and a strict MkDocs build before
 publication.
 
+`docs/assets/nnx-social-preview.png` is the image GitHub shows when someone
+shares a link to the repository. GitHub does not read it from the repository:
+after changing it, a maintainer uploads it under Settings → General → Social
+preview.
+
 Useful env vars:
 
 - `NNX_TQDM_DISABLE=1` silences the training progress bar. Set this in CI / non-TTY contexts, and in any test that drives `NNModel.train()` or `Trainer.train()` (the test suite's `conftest.py` already does this session-wide). Accepts `1` / `true` / `yes`, case-insensitive.
