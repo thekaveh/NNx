@@ -12,7 +12,7 @@ release = [
 docs-publish = [
     "cairosvg==2.9.1",
     "markdown==3.11.4",
-    "pyyaml==6.0.4",
+    "pyyaml==6.0.5",
 ]
 
 [project]
@@ -113,7 +113,7 @@ vision = ["torchvision>=0.19"]   # NNDataset (torchvision datasets)
 # torch 2.16.0 has no `torch.jit.script`, which torch_geometric 2.8.1 (the newest
 # release) calls at import. The `graph` extra, and `domains` through it, hold
 # torch below 2.16 until torch_geometric supports it (#1507 removes the cap).
-graph = ["torch_geometric>=2.4", "torch<2.16"] # graph nets, NNGraphDataset, nnx.graph_tasks, nnx.link_tasks
+graph = ["torch_geometric>=2.4", "torch<2.17"] # graph nets, NNGraphDataset, nnx.graph_tasks, nnx.link_tasks
 plots = ["plotly>=5.18"]         # VisUtils, nnx.lr_finder, the NNRun chart
 domains = ["thekaveh-nnx[vision,graph,plots]"]
 dev = [
