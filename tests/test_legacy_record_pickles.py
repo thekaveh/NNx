@@ -415,6 +415,16 @@ def test_frozen_slots_classes_only_ever_append_fields_after_0_6_0(cls):
     assert names[: len(_FIELDS_0_6_0[cls])] == _FIELDS_0_6_0[cls]
 
 
+# The same classes' fields in NNx 0.6.1, in order: that release changed none.
+_FIELDS_0_6_1 = {**_FIELDS_0_6_0}
+
+
+@pytest.mark.parametrize("cls", list(_FIELDS_0_6_1), ids=lambda cls: cls.__name__)
+def test_frozen_slots_classes_only_ever_append_fields_after_0_6_1(cls):
+    names = tuple(spec.name for spec in dataclasses.fields(cls))
+    assert names[: len(_FIELDS_0_6_1[cls])] == _FIELDS_0_6_1[cls]
+
+
 # The classes a 0.5.0 pickle restored shifted or half-built before FIX-181.
 _RESTORED_0_5_0 = (NNRun, NNTrainParams, NNTrainerParams, NNSchedulerParams, NNParamGroupSpec)
 

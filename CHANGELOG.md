@@ -6,6 +6,8 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 ## [Unreleased]
 
+## [0.6.1](https://github.com/thekaveh/NNx/compare/v0.6.0...v0.6.1) (2026-12-24)
+
 ### Added
 
 - **A Showcase page with a video.** `docs/showcase.md` shows NNx teaching a network to guess doodles in ten short steps, with the notebook behind it. The README and the docs home page link it.
