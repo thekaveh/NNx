@@ -657,3 +657,54 @@ def test_structural_only_examples_never_claim_runtime_parity():
     ]
     assert all(profile.dtype == "float32" for profile in PROFILES.values())
     assert {profile.model["net"] for profile in PROFILES.values()} == {"feed_fwd", "transformer", "conv"}
+
+
+def test_satellite_notebook_cells_run_offline(tmp_path, monkeypatch):
+    """Run the notebook's code cells in order on CPU. Random images and a small
+    network replace the EuroSAT and ResNet-18 downloads; the committed outputs
+    come from the real data and are only checked for being there."""
+    import json
+
+    pytest.importorskip("plotly")
+    datasets = pytest.importorskip("torchvision.datasets")
+    models = pytest.importorskip("torchvision.models")
+    import torch
+
+    import nnx
+
+    class FakeEuroSAT(torch.utils.data.Dataset):
+        classes = [f"class{i}" for i in range(10)]
+
+        def __init__(self, root, download, transform):
+            self.targets = [i % 10 for i in range(40)]
+
+        def __len__(self):
+            return len(self.targets)
+
+        def __getitem__(self, index):
+            return torch.rand(3, 8, 8), self.targets[index]
+
+    class TinyNet(torch.nn.Module):
+        def __init__(self, weights):
+            super().__init__()
+            self.body = torch.nn.Sequential(torch.nn.Flatten(), torch.nn.Linear(192, 512), torch.nn.ReLU())
+            self.fc = torch.nn.Linear(512, 1000)
+
+        def forward(self, x):
+            return self.fc(self.body(x))
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(datasets, "EuroSAT", FakeEuroSAT)
+    monkeypatch.setattr(models, "resnet18", TinyNet)
+    monkeypatch.setattr(nnx.Devices, "get", staticmethod(lambda *args, **kwargs: nnx.Devices.CPU))
+
+    notebook = json.loads((ROOT / "examples" / "satellite_transfer_learning.ipynb").read_text(encoding="utf-8"))
+    cells = [cell for cell in notebook["cells"] if cell["cell_type"] == "code"]
+    namespace: dict = {}
+    for cell in cells:
+        exec(compile("".join(cell["source"]), "satellite_transfer_learning.ipynb", "exec"), namespace)
+
+    assert namespace["run"].idps and len(namespace["predicted"]) == len(namespace["test"])
+    assert [cell["execution_count"] for cell in cells] == list(range(1, len(cells) + 1))  # executed once, in order
+    outputs = [key for cell in cells for output in cell["outputs"] for key in output.get("data", {})]
+    assert "image/png" in outputs and outputs.count("text/html") == 2  # the matrix, the run and the report

@@ -1,6 +1,6 @@
 # 20. Examples
 
-Runnable scripts demonstrating common NNx patterns. Each is self-contained, with no external data dependencies, and CPU is sufficient unless a script's mode says otherwise. `decision_model_pilot.py --mode empirical` needs external resources and reports *blocked* without them. It also reports *blocked* with them, since its training runs outside this repository.
+Runnable scripts demonstrating common NNx patterns. Each is self-contained, with no external data dependencies, and CPU is sufficient unless a script's mode says otherwise. `satellite_transfer_learning.ipynb` is the one notebook: it downloads its photos and pretrained weights, and a GPU is recommended. `decision_model_pilot.py --mode empirical` needs external resources and reports *blocked* without them. It also reports *blocked* with them, since its training runs outside this repository.
 
 ## 1. Run
 
@@ -28,6 +28,7 @@ pip install "thekaveh-nnx[gguf-write]"       # 17_export_transformer_to_gguf.py,
 pip install "thekaveh-nnx[viz]"              # 21_viz_attribute_xai.py
 pip install "thekaveh-nnx[graph]"            # graph_classification_offline.py, graph_optional_splits.py, link_prediction_offline.py, the graph helper in 02_resume_training.py
 pip install "thekaveh-nnx[vision]"           # preprocessing_offline.py, 16_ijepa_image_plumbing.py --cifar
+pip install "thekaveh-nnx[vision,plots]"     # satellite_transfer_learning.ipynb (plus Jupyter)
 pip install "thekaveh-nnx[optuna]"           # search_offline.py
 pip install "thekaveh-nnx[jev]"              # decision_jev.py
 ```
@@ -384,6 +385,7 @@ Notes for section 2.1:
 |---|---|
 | `06_finetune_with_layer_freezing.py` | Transfer-learning mechanics: pretrain on one random-label draw, export the weights and load them into a fresh model. `freeze("layers.0.*", "layers.1.*")` then fine-tunes only the head on a second draw. Nothing is learnable, so this shows the recipe, not a gain. |
 | `07_lora_finetuning.py` | Parameter-efficient fine-tuning via LoRA: `apply_lora_to(net, "layers.*", r=4, alpha=8)`, fine-tune on a new distribution and verify every base parameter is bit-exactly unchanged. Save a LoRA-only checkpoint and compare its size to the full state-dict. |
+| `satellite_transfer_learning.ipynb` | Fine-tune a pretrained ResNet-18 on 27,000 EuroSAT satellite photos with `NNModel(module=...)` and `EarlyStopping`. The notebook shows the run's own table and chart, a confusion matrix and a per-class report: 96% accuracy on 2,700 unseen photos. Requires `pip install "thekaveh-nnx[vision,plots]"` and Jupyter. |
 
 Notes for section 2.3:
 
@@ -398,6 +400,12 @@ Notes for section 2.3:
 - Bounded `peft_preconverted_base()` (`-k peft_preconverted_base`, CPU): converts a tiny base to float64 *before* `apply_lora_to`. It takes one adapter-only SGD step with no second `.to()`, and asserts adapter placement and base immutability.
 - Bounded `lora_artifact_roundtrip()` (`-k lora_artifact_roundtrip`, CPU, temporary directory): wraps a net whose first layer is *named* `lora_A_projection`. It inspects the exact keys `save_lora_weights` writes: adapter-owned tensors only, no `*.base.*`.
 - `lora_artifact_roundtrip()` reloads into a matching wrapped base and checks load count, output parity and base identity. An adapter file carries only the trainable delta, not a resumable model checkpoint.
+
+**`satellite_transfer_learning.ipynb`**
+
+- Downloads about 90 MB of photos and 45 MB of weights on the first run. Training took under two minutes on an Apple M2 Ultra.
+- GitHub shows the tables and the confusion matrix but not the interactive training chart. Jupyter or [nbviewer](https://nbviewer.org/github/thekaveh/NNx/blob/main/examples/satellite_transfer_learning.ipynb) shows it.
+- Tests: `-k satellite_notebook` runs every code cell on CPU with a few random images and a small network in place of the downloads.
 
 ### 2.4. Alternative paradigms
 
