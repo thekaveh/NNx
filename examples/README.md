@@ -1,6 +1,6 @@
 # 20. Examples
 
-Runnable scripts demonstrating common NNx patterns. Each is self-contained, with no external data dependencies, and CPU is sufficient unless a script's mode says otherwise. `satellite_transfer_learning.ipynb` is the one notebook: it downloads its photos and pretrained weights, and a GPU is recommended. `decision_model_pilot.py --mode empirical` needs external resources and reports *blocked* without them. It also reports *blocked* with them, since its training runs outside this repository.
+Runnable scripts demonstrating common NNx patterns. Each is self-contained, with no external data dependencies, and CPU is sufficient unless a script's mode says otherwise. The two notebooks, `doodle_classifier.ipynb` and `satellite_transfer_learning.ipynb`, download their data; a GPU is recommended for the satellite one. `decision_model_pilot.py --mode empirical` needs external resources and reports *blocked* without them. It also reports *blocked* with them, since its training runs outside this repository.
 
 ## 1. Run
 
@@ -29,6 +29,7 @@ pip install "thekaveh-nnx[viz]"              # 21_viz_attribute_xai.py
 pip install "thekaveh-nnx[graph]"            # graph_classification_offline.py, graph_optional_splits.py, link_prediction_offline.py, the graph helper in 02_resume_training.py
 pip install "thekaveh-nnx[vision]"           # preprocessing_offline.py, 16_ijepa_image_plumbing.py --cifar
 pip install "thekaveh-nnx[vision,plots]"     # satellite_transfer_learning.ipynb (plus Jupyter)
+pip install "thekaveh-nnx[plots]" pillow     # doodle_classifier.ipynb (plus Jupyter)
 pip install "thekaveh-nnx[optuna]"           # search_offline.py
 pip install "thekaveh-nnx[jev]"              # decision_jev.py
 ```
@@ -92,9 +93,17 @@ Each table gives a short summary per example. The notes after a table list each 
 | `03_custom_metrics.py` | Plug a custom `metric_fn(Y, Y_hat)` into `NNTrainParams.extra_metrics`; inspect `idp.train_edp.extra` and `idp.val_edp.extra`. A bounded helper adds named metrics and a monitor. |
 | `04_onnx_export.py` | Export a trained model to ONNX and label what was shown: `checker-only` or `executed`. The recorded, tested profiles are `scripts/check_export_conformance.py` ([Export conformance](../docs/export-conformance.md)). |
 | `25_conv_classifier.py` | LeNet-style conv classifier via `NNConvParams` + `Nets.CONV`, with a checkpoint round-trip through `resolve_from_state`. Synthetic stripes/checkerboard imagery — no download. |
+| `doodle_classifier.ipynb` | Teach a small convolutional network to guess doodles, in ten short steps: 200,000 Quick, Draw! drawings of ten kinds, `EarlyStopping`, a reloaded run with its table and chart, a confusion matrix, a per-class report and `predict_proba` on an unseen drawing. 95% accuracy on 20,000 unseen drawings. Requires `pip install "thekaveh-nnx[plots]" pillow` and Jupyter. |
 | `26_custom_eval_step.py` | Train a non-classification paradigm end-to-end: a regression `train_step_fn` paired with `eval_step_fn(EvalStepContext) -> NNEvaluationDataPoint`, a custom MSE/MAE val pass. |
 
 Notes for section 2.1:
+
+**`doodle_classifier.ipynb`**
+
+- Downloads about 160 MB of drawings on the first run: the first 20,000 of each kind. Training took a few minutes on the CPU of an Apple M2 Ultra.
+- Each step imports its names from the modules that define them. The same names are available as `from nnx import ...`.
+- GitHub shows the tables and pictures but not the interactive training chart. Jupyter or [nbviewer](https://nbviewer.org/github/thekaveh/NNx/blob/main/examples/doodle_classifier.ipynb) shows it.
+- Tests: `-k doodle_notebook` runs every code cell on CPU with 40 random drawings of each kind in place of the download.
 
 **`01_synthetic_classification.py`**
 
