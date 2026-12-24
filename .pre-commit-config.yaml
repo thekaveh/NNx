@@ -25,6 +25,8 @@ repos:
       - id: check-yaml
       - id: check-added-large-files
         args: [--maxkb=500]
+        # The Showcase videos (docs/showcase.md); tests cap their size.
+        exclude: ^docs/assets/teasers/[a-z-]+\.mp4$
       - id: check-merge-conflict
       - id: detect-private-key
 

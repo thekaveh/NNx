@@ -50,6 +50,10 @@ NNx is a PyTorch library. It is unrelated to Flax NNX (`flax.nnx`), Google's neu
 
 NNx owns the code that repeats across training projects: the loop, checkpoint handling and metric reporting. You write the model and, when you need to, the per-step logic.
 
+[![A doodle of a bicycle beside the network's guess, bicycle, with a play button](assets/teasers/doodles.jpg)](showcase.md)
+
+Watch NNx teach a network to guess doodles in ten short steps (76 seconds, with sound). The [Showcase](showcase.md) has the video and the notebook behind it.
+
 ### 1.1. Capabilities
 
 - **Training loop** — `NNModel` train, evaluate and predict, with callbacks, schedulers, FP32/FP16/BF16 precision, gradient accumulation and clipping, declared metrics, and a multi-optimizer `Trainer`.
@@ -67,6 +71,7 @@ The [Capability reference](capabilities.md) describes each item with its entry p
 
 ### 2.1. Get running
 
+- [Showcase](showcase.md) — short videos of NNx at work, each with the notebook behind it.
 - [Install](../README.md#2-install) — a PyPI release or the current source, and the optional extras.
 - [Quickstart](quickstart.md) — a runnable example that trains a model in seconds.
 - [Quickstart recipes](quickstart-recipes.md) — the variations and recipes beyond supervised classification.

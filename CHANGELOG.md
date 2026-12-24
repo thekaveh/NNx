@@ -8,6 +8,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 ### Added
 
+- **A Showcase page with a video.** `docs/showcase.md` shows NNx teaching a network to guess doodles in ten short steps, with the notebook behind it. The README and the docs home page link it.
 - **A doodle-guessing notebook.** `examples/doodle_classifier.ipynb` trains a small convolutional network on Quick, Draw! drawings in ten short steps, from the data to a guess about an unseen drawing.
 - **A satellite-photo fine-tuning notebook.** `examples/satellite_transfer_learning.ipynb` fine-tunes a pretrained ResNet-18 on EuroSAT and reads the run with NNx's own table, chart, confusion matrix and per-class report.
 
