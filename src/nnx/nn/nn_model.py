@@ -8,6 +8,7 @@ import inspect
 import json
 import math
 import os
+import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Sized
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -3191,7 +3192,10 @@ class NNModel(_HubMixinBase):
         so a failed compile leaves an existing file untouched. A symlink at
         ``path`` is replaced, never written through; any other non-regular
         file there (a directory, FIFO, socket or device, or a symlink to
-        one) is refused with ``OSError`` before anything is written.
+        one) is refused with ``OSError`` before anything is written. Each
+        export builds in its own temporary folder, removed afterwards, so
+        several processes can export at the same time. Threads cannot:
+        ``torch.export`` does not support it.
 
         Compiling needs a C++ compiler (AOTInductor builds a shared library)
         and takes tens of seconds even for a small network. The package
@@ -3211,6 +3215,7 @@ class NNModel(_HubMixinBase):
             Nothing is written on any of these refusals.
         """
         import torch._inductor  # not loaded by `import torch` on every version
+        from torch._inductor import config as inductor_config
 
         compile_and_package = getattr(torch._inductor, "aoti_compile_and_package", None)
         if compile_and_package is None:
@@ -3254,7 +3259,14 @@ class NNModel(_HubMixinBase):
             # Each input's dtype and shape go into the package's metadata, for load_pt2 to check (FIX-177).
             record = {"aot_inductor.metadata": {_PT2_INPUTS_KEY: _pt2_input_record(example, dynamic_batch)}}
             try:
-                compile_and_package(program, package_path=staged, inductor_configs=record)
+                # By default AOTInductor writes the files it packages to a folder named after a hash of the model's
+                # code, without its weights: overlapping exports of one architecture then package each other's files.
+                # The setting has to be patched: aoti_compile_and_package refuses it in inductor_configs.
+                with (
+                    tempfile.TemporaryDirectory(prefix="nnx-pt2-") as private,
+                    inductor_config.patch({"aot_inductor.output_path": private}),
+                ):
+                    compile_and_package(program, package_path=staged, inductor_configs=record)
                 os.replace(staged, partial)
             except BaseException:
                 with contextlib.suppress(FileNotFoundError):

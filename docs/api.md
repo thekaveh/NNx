@@ -350,7 +350,10 @@ is written beside ``path`` and renamed onto it only once complete,
 so a failed compile leaves an existing file untouched. A symlink at
 ``path`` is replaced, never written through; any other non-regular
 file there (a directory, FIFO, socket or device, or a symlink to
-one) is refused with ``OSError`` before anything is written.
+one) is refused with ``OSError`` before anything is written. Each
+export builds in its own temporary folder, removed afterwards, so
+several processes can export at the same time. Threads cannot:
+``torch.export`` does not support it.
 
 Compiling needs a C++ compiler (AOTInductor builds a shared library)
 and takes tens of seconds even for a small network. The package
