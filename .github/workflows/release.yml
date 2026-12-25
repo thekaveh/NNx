@@ -111,6 +111,13 @@ jobs:
         env:
           PYTHON_VERSION: ${{ matrix.python-version }}
 
+      - name: Restore the Cora test files
+        # The copy that ci.yml keeps; a release run only reads it.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/nnx-test-data/Cora/raw
+          key: cora-raw-v1
+
       - name: Run pytest
         env:
           NNX_TQDM_DISABLE: "1"
