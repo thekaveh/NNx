@@ -82,6 +82,25 @@ def test_privileged_release_please_job_installs_no_tools():
     assert "pip install" not in workflow
 
 
+def test_release_please_pushes_with_a_token_that_only_main_can_read():
+    """GitHub holds the runs of a PR pushed with the workflow's own token, so a
+    maintainer's token pushes the release PR. Only the job that needs it may
+    name it, inside the environment that is limited to main."""
+    jobs = yaml.safe_load(repo_file(*_RELEASE_PLEASE_WORKFLOW).read_text(encoding="utf-8"))["jobs"]
+    assert jobs["release-please"]["environment"] == {"name": "release-please", "deployment": False}
+    (action,) = (
+        s for s in jobs["release-please"]["steps"] if s.get("uses", "").startswith("googleapis/release-please")
+    )
+    # Without the secret, the release PR still opens, and its runs wait for approval.
+    assert action["with"]["token"] == "${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}"
+    uses = {
+        path.name: count
+        for path in repo_file(*_WORKFLOW_DIRECTORY).glob("*.yml")
+        if (count := path.read_text(encoding="utf-8").count("secrets.RELEASE_PLEASE_TOKEN"))
+    }
+    assert uses == {"release-please.yml": 1}
+
+
 def test_all_workflows_use_pinned_uv_action_and_no_unlocked_tool_install():
     workflows = list(repo_file(*_WORKFLOW_DIRECTORY).glob("*.yml"))
     assert workflows

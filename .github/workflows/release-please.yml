@@ -45,10 +45,14 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     # release-please pushes its release branch and opens or updates a PR.
-    # The release PR's required checks come only from its pull_request runs,
-    # which GitHub holds for a maintainer's approval because a bot pushed the
-    # branch. A workflow_dispatch run on the branch never counts toward them
+    # The release PR's required checks come only from its pull_request runs.
+    # GitHub starts those runs by itself for a push made with a maintainer's
+    # token, and holds them for approval for one made with the workflow's own
+    # token. A workflow_dispatch run on the branch never counts toward them
     # (#1463), so this job dispatches no checks (CONTRIBUTING §7).
+    environment:
+      name: release-please # Holds RELEASE_PLEASE_TOKEN; only main may use it.
+      deployment: false
     permissions:
       actions: write # Dispatch the release workflow.
       contents: write # Push the managed release branch and tag.
@@ -58,6 +62,8 @@ jobs:
         id: release
         uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
+          # Without the secret, release PRs still open and wait for approval.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
