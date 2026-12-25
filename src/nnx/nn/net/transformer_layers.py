@@ -508,6 +508,10 @@ class MultiHeadCausalAttention(nn.Module):
             cos, sin = self.rope(seq_len=t, offset=offset)
         q = apply_rotary(q, cos, sin)
         k = apply_rotary(k, cos, sin)
+        if self.qk_norm:
+            # Under autocast the norms' FP32 weights promote q and k. Cast them back as attention itself would,
+            # so the cache holds keys and values in one dtype.
+            q, k = q.to(v.dtype), k.to(v.dtype)
 
         if isinstance(past_kv, _StaticKVLayer):
             k, v = past_kv.write(k, v)

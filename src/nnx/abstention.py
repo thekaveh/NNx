@@ -753,6 +753,7 @@ class AbstentionPolicy(JsonArtifact):
             prediction=prediction,
             score=score,
             accepted=accepted,
+            calibration_override=source.calibration_override,
         )
 
     def state(self) -> dict[str, Any]:

@@ -392,8 +392,8 @@ class Trainer:
                 trainer_step_fn run sets grad_clip_norm or
                 accumulate_grad_batches, an objective run's optimizers share
                 a parameter, an objective run sets
-                auto_step_schedulers=False, a callback registers update
-                listeners or sets ctx.stop_at_update, or — before any run is
+                auto_step_schedulers=False, a callback sets
+                ctx.stop_at_update, or — before any run is
                 reserved, with ``NNModel.train``'s message — an objective
                 run's model carries unrecorded surgery its checkpoints could
                 not rebuild (low-rank factors, unbaked prune masks, a
@@ -795,7 +795,9 @@ class Trainer:
         with (
             torch.set_grad_enabled(True),
             _training_bar(n_iter, verbose=params.verbose) as tqdm_bar,
-            _CallbackFinalizer(normalized_callbacks, ctx, window=resume_window) as callback_lifecycle,
+            _CallbackFinalizer(
+                normalized_callbacks, ctx, modes=optimizer_modes, window=resume_window
+            ) as callback_lifecycle,
             # Innermost: a failure before the first committed update (a refused
             # on_train_begin, the component restore, the first epoch's start,
             # fetch or step) is rolled back before on_train_end runs (#507).

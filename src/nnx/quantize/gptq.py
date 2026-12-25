@@ -303,7 +303,7 @@ def quantize(
         codes, scales, zeros = quantized[path]
         replacement = QuantizedLinear.from_codes(
             codes, scales, zeros, bits=bits, group_size=group_size, bias=linear.bias
-        )
+        ).train(linear.training)
         if path:
             set_module(net, path, replacement)
         else:

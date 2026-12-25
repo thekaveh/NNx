@@ -119,6 +119,14 @@ def magnitude_prune(
             :func:`~nnx.prune.keep_masks` refuses, before any layer is
             pruned.
 
+    **Tied weights:** a weight another module shares (a ``TransformerNN``
+    head tied to its embedding, which the default pattern matches) is one
+    tensor. With ``bake=True`` its zeros reach every module that holds it.
+    With ``bake=False`` only the matched Linear applies the mask, and the
+    others read the dense weight. Exclude the layer with a layer pattern, or
+    build the net untied (``tie_embeddings=False``), to prune one of them
+    alone.
+
     **Idempotency note:** with ``bake=True``, calling ``magnitude_prune``
     twice at the same ``sparsity`` is a no-op for the second call —
     l1_unstructured picks the smallest-magnitude entries, which after the

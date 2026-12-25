@@ -172,7 +172,7 @@ def test_contributing_says_a_stalled_gpu_queue_holds_the_docs_run():
     for name in ("deploy", "wiki"):
         assert "build" in jobs[name]["needs"], name
     contributing = repo_file("CONTRIBUTING.md").read_text(encoding="utf-8")
-    section = contributing.split("#### GPU evidence", 1)[1].split("### 5.2.", 1)[0]
+    section = contributing.split("#### 5.1.1. GPU evidence", 1)[1].split("### 5.2.", 1)[0]
     note = " ".join(section.split())
     assert "While the runner is offline, the docs build, the Pages deploy and the wiki publish wait" in note
     assert "Unset `NNX_GPU_RUNNER` while the runner is offline" in note

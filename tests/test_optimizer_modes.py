@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 import torch
@@ -14,7 +16,9 @@ from nnx import (
     Callback,
     Devices,
     Losses,
+    ModelCheckpoint,
     Nets,
+    NNCheckpoint,
     NNModel,
     NNModelParams,
     NNOptimFactoryParams,
@@ -28,6 +32,7 @@ from nnx import (
     register_optimizer_factory,
     unregister_optimizer_factory,
 )
+from nnx.objectives import supervised_objective
 from tests.test_update_hooks import _reporting_two_step
 
 FACTORY_ID = "tests.zero_at_eval"
@@ -107,22 +112,102 @@ def _train_params(n_epochs: int, **extra) -> NNTrainParams:
     )
 
 
-class _ValidationLosses(Callback):
+def _all_zero(net: nn.Module) -> bool:
+    return all(torch.count_nonzero(param) == 0 for param in net.parameters())
+
+
+class _SeesEvalWeights(Callback):
+    """Whether ``model.net`` holds the evaluation weights (zeros) at each hook."""
+
     def __init__(self) -> None:
-        self.losses: list[float] = []
+        self.seen: list[tuple[str, bool]] = []
 
     def on_epoch_end(self, ctx) -> None:
-        self.losses.append(ctx.epoch)
+        self.seen.append(("epoch_end", _all_zero(ctx.model.net)))
+
+    def on_train_end(self, ctx) -> None:
+        self.seen.append(("train_end", _all_zero(ctx.model.net)))
 
 
-def test_validation_callbacks_checkpoints_and_the_end_see_the_eval_weights(zero_at_eval):
+def _fit(loop: str, model: NNModel, n_epochs: int, callbacks: list, train_loader=None):
+    params = _train_params(n_epochs)
+    if train_loader is not None:
+        params = replace(params, train_loader=train_loader)
+    if loop == "nnmodel":
+        return model.train(params=params, callbacks=callbacks)
+    trainer_params = NNTrainerParams(
+        n_epochs=n_epochs,
+        seed=0,
+        train_loader=params.train_loader,
+        val_loader=params.val_loader,
+        optims={"main": params.optim},
+        overwrite_existing=True,
+    )
+    return Trainer(model).train(params=trainer_params, objective=supervised_objective(), callbacks=callbacks)
+
+
+@pytest.mark.parametrize("loop", ["nnmodel", "trainer"])
+def test_validation_callbacks_checkpoints_and_the_end_see_the_eval_weights(loop, zero_at_eval):
     model = _model()
-    run = model.train(params=_train_params(2))
+    seen = _SeesEvalWeights()
+    run = _fit(loop, model, 2, [seen, ModelCheckpoint(epochs=[0, 1])])
     assert _ZeroAtEval.calls == ["train", "eval", "train", "eval"]
-    for idp in run.idps:
-        if idp.val_edp is not None:
-            assert idp.val_edp.loss == pytest.approx(math.log(3))
-    assert all(torch.count_nonzero(param) == 0 for param in model.net.parameters())
+    validated = [idp.val_edp.loss for idp in run.idps if idp.val_edp is not None]
+    assert validated == [pytest.approx(math.log(3))] * 2
+    assert seen.seen == [("epoch_end", True), ("epoch_end", True), ("train_end", True)]
+    assert _all_zero(model.net)
+    saved = [path for path in Path("runs", run.id).rglob("*.pt") if ".opt." not in path.name]
+    assert len(saved) >= 3, saved  # LAST and one checkpoint per epoch
+    for path in saved:
+        state = NNCheckpoint.from_file(str(path)).net_state
+        assert all(torch.count_nonzero(value) == 0 for value in state.values()), path.name
+
+
+@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt])
+@pytest.mark.parametrize("loop", ["nnmodel", "trainer"])
+def test_a_fit_that_breaks_off_inside_an_epoch_ends_at_the_eval_weights(loop, error, zero_at_eval):
+    """The caller keeps the net, and has no optimizer left to switch it with."""
+
+    class Breaks:
+        def __init__(self) -> None:
+            self.epoch = 0
+
+        def __len__(self) -> int:
+            return 4
+
+        def __iter__(self):
+            self.epoch += 1
+            for index, batch in enumerate(_loader()):
+                if self.epoch == 2 and index == 1:
+                    raise error("the second epoch's data is gone")
+                yield batch
+
+    model, seen = _model(), _SeesEvalWeights()
+    with pytest.raises(error):
+        _fit(loop, model, 2, [seen], train_loader=Breaks())
+    assert _ZeroAtEval.calls == ["train", "eval", "train", "eval"]
+    assert seen.seen == [("epoch_end", True), ("train_end", True)]
+    assert _all_zero(model.net)
+
+
+def test_a_resume_broken_off_before_its_first_update_keeps_the_callers_weights(zero_at_eval):
+    """The rollback hands them back; the resumed optimizer's evaluation weights must not replace them."""
+
+    class Broken:
+        def __len__(self) -> int:
+            return 4
+
+        def __iter__(self):
+            raise OSError("no data")
+            yield
+
+    run = _model().train(params=_train_params(1))
+    model = _model()
+    before = [param.detach().clone() for param in model.net.parameters()]
+    params = replace(_train_params(1, resume_from_run_id=run.id, resume_mode="stateful"), train_loader=Broken())
+    with pytest.raises(OSError, match="no data"):
+        model.train(params=params)
+    assert all(torch.equal(param, kept) for param, kept in zip(model.net.parameters(), before, strict=True))
 
 
 def test_a_stateful_resume_trains_on_from_the_training_weights(zero_at_eval):

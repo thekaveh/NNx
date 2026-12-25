@@ -53,8 +53,9 @@ def test_a_new_hook_is_reported_on_every_page_that_lists_them(monkeypatch):
     assert "docs/comparison.md 'Callback bus' row does not state '— 7 hooks'" in found
     assert any(p.startswith("docs/capabilities.md '- **Callbacks.**' names") for p in found)
     assert any(p.startswith("docs/concepts.md '6. **Callback bus**' names") for p in found)
+    assert any(p.startswith("README.md '4. The **Callback bus**' names") for p in found)
     assert any(p.startswith("docs/architecture.html 'Callback Bus  •' names") for p in found)
-    assert len(found) == 5
+    assert len(found) == 6
 
 
 def test_a_new_objective_factory_is_reported(monkeypatch):

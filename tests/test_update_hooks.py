@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import fields, replace
+
 import pytest
 import torch
 from torch.utils.data import DataLoader, TensorDataset
@@ -21,9 +23,12 @@ from nnx import (
     NNTrainerParams,
     NNTrainParams,
     Optims,
+    TaskSpec,
     Trainer,
 )
+from nnx.nn.nn_model import default_train_step
 from nnx.objectives import supervised_objective
+from nnx.precision import ResolvedPrecision
 
 
 @pytest.fixture(autouse=True)
@@ -79,6 +84,62 @@ def test_the_default_step_announces_one_update_per_accumulated_window():
     assert [event.update_idx for event in recorder.events] == [1, 2, 3, 4]
     assert [event.batch_idx for event in recorder.events] == [1, 3, 5, 7]
     assert {event.microbatches for event in recorder.events} == {2}
+
+
+@pytest.mark.parametrize("objective", [None, supervised_objective], ids=["default-step", "objective"])
+@pytest.mark.parametrize(("accumulate", "masked"), [(1, 2), (2, 2)])
+def test_a_fully_masked_window_is_not_counted_in_the_next_update(objective, accumulate, masked):
+    """The first batches hold no valid target, so their windows take no update: the next event counts its own."""
+    x, y = torch.randn(16, 4), torch.randint(0, 2, (16,))
+    y[: 4 * masked] = -100
+    model = NNModel(
+        net_params=NNParams(input_dim=4, output_dim=2, hidden_dims=[8], dropout_prob=0.0, activation=Activations.RELU),
+        params=NNModelParams(
+            net=Nets.FEED_FWD, loss=Losses.CROSS_ENTROPY, task=TaskSpec.categorical(2, ignore_index=-100)
+        ),
+    )
+    params = replace(_params(accumulate), train_loader=DataLoader(TensorDataset(x, y), batch_size=4))
+    recorder = _Recorder()
+    model.train(params=params, objective=objective and objective(), callbacks=[recorder])
+    assert [event.microbatches for event in recorder.events] == [accumulate] * ((4 - masked) // accumulate)
+
+
+def test_an_update_the_loss_scaler_skipped_is_not_counted_in_the_next_one():
+    """fp16's scaler drops an update with inf gradients; its batch belongs to no later update."""
+
+    class SkipsTheFirst:
+        steps = 0
+
+        def scale(self, loss):
+            return loss
+
+        def unscale_(self, optimizer):
+            pass
+
+        def step(self, optimizer):
+            self.steps += 1
+            if self.steps > 1:
+                optimizer.step()
+
+        def update(self):
+            pass
+
+        def get_scale(self):
+            return 1.0 if self.steps == 0 else 0.5
+
+    recorder = _Recorder()
+    scaler = SkipsTheFirst()
+
+    class Scaled(ResolvedPrecision):  # full-precision arithmetic that steps through the scaler, as fp16 does on CUDA
+        uses_scaler = True
+
+    def step(ctx):
+        kept = {field.name: getattr(ctx.precision, field.name) for field in fields(ctx.precision)}
+        return default_train_step(replace(ctx, scaler=scaler, precision=Scaled(**kept)))
+
+    _model().train(params=_params(), train_step_fn=step, callbacks=[recorder])
+    assert [event.batch_idx for event in recorder.events] == list(range(1, 8))
+    assert {event.microbatches for event in recorder.events} == {1}
 
 
 def test_a_step_function_announces_each_update_it_reports():

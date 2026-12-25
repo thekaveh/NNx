@@ -116,7 +116,8 @@ class QuantizedLinear(nn.Module):
         ``group_size`` input columns of each output row, with ``lo = min(w, 0)``,
         ``hi = max(w, 0)`` and ``maxq = 2**bits - 1``: ``scale = max((hi - lo) /
         maxq, 1e-8)``, ``zero = round(-lo / scale)`` and ``code = clamp(round(w /
-        scale) + zero, 0, maxq)``. The bias is copied."""
+        scale) + zero, 0, maxq)``. The bias is copied, and the layer takes
+        ``linear``'s train / eval mode."""
         if type(linear) is not nn.Linear:
             raise TypeError(f"QuantizedLinear.from_float takes an nn.Linear, got a {type(linear).__name__}")
         _check_layout(linear.in_features, bits, group_size)
@@ -138,7 +139,7 @@ class QuantizedLinear(nn.Module):
             bits=bits,
             group_size=group_size,
             bias=linear.bias,
-        )
+        ).train(linear.training)
 
     @classmethod
     def from_codes(

@@ -87,7 +87,8 @@ def widen(
         TypeError: if the named submodule is not :class:`nn.Linear` (or a
             subclass with its own ``forward``).
         ValueError: if ``new_width`` is not an integer strictly greater
-            than the current ``out_features``; if the target or a module on
+            than the current ``out_features``; if ``rng_seed`` is neither
+            ``None`` nor an integer torch accepts as a seed; if the target or a module on
             its path carries a parametrization, a legacy ``weight_norm`` /
             ``spectral_norm`` hook or an unbaked prune mask; if no plain
             downstream Linear exists; if
@@ -114,6 +115,8 @@ def widen(
     new_width = require_count(new_width, "new_width", owner="widen", minimum=1)
     if new_width <= cur:
         raise ValueError(f"new_width must be > current out_features ({cur}); got {new_width}")
+    if rng_seed is not None:  # the range torch.Generator.manual_seed takes
+        rng_seed = require_count(rng_seed, "rng_seed", owner="widen", minimum=-(2**63), maximum=2**64 - 1)
     # Prove the target→consumer path on the SOURCE before copying or
     # allocating anything (FIX-005): a rejected call leaves the model,
     # its module identities and the RNG untouched.
@@ -128,7 +131,7 @@ def widen(
     # global RNG state.
     g = torch.Generator()
     if rng_seed is not None:
-        g.manual_seed(int(rng_seed))
+        g.manual_seed(rng_seed)
     else:
         g.seed()
     duplicates = torch.randint(0, cur, (q,), generator=g)

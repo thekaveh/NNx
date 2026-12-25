@@ -22,7 +22,10 @@ from __future__ import annotations
 import re
 
 import pytest
+import torch
 
+from nnx.nn.enum.nets import Nets
+from nnx.nn.params.nn_model_params import NNModelParams
 from nnx.nn.params.nn_params import NNParams
 from nnx.nn.params.nn_train_params import NNTrainParams
 
@@ -349,6 +352,24 @@ def test_enum_fields_refuse_plain_strings():
         NNParams(input_dim=2, output_dim=2, hidden_dims=[2], dropout_prob=0.0, activations=["relu"])
     with pytest.raises(TypeError, match="NNOptimParams.name"):
         NNOptimParams(name="adam", max_lr=0.1, momentum=(0.9, 0.999), weight_decay=0.0)
+
+
+@pytest.mark.parametrize("bad", ["cpu", None, 3, torch.nn.CrossEntropyLoss])
+def test_a_device_or_loss_that_is_not_its_enum_member_is_refused(bad):
+    """``"cpu"`` gave the default's run id and failed as ``'str' object is not callable``; a loss class trained
+    a run that no reader could load."""
+    with pytest.raises(TypeError, match="NNModelParams.device must be a Devices member"):
+        NNModelParams(net=Nets.FEED_FWD, device=bad)
+    with pytest.raises(TypeError, match="NNModelParams.loss must be a Losses member"):
+        NNModelParams(net=Nets.FEED_FWD, loss=bad)
+
+
+@pytest.mark.parametrize("bad", ["adam", None, torch.optim.Adam])
+def test_an_optimizer_or_scheduler_config_of_the_wrong_type_is_refused(bad):
+    with pytest.raises(TypeError, match="NNTrainParams.optim must be an NNOptimParams or an NNOptimFactoryParams"):
+        NNTrainParams(n_epochs=1, optim=bad)
+    with pytest.raises(TypeError, match="NNTrainParams.scheduler must be an NNSchedulerParams"):
+        NNTrainParams(n_epochs=1, scheduler=bad)
 
 
 def test_a_warmup_longer_than_its_schedule_is_refused():

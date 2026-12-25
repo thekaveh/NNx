@@ -323,3 +323,73 @@ def test_the_callback_refuses_several_optimizers():
         ValueError, match=r"EMACallback averages model.net once per optimizer update; this run steps 2 optimizers"
     ):
         Trainer(_model()).train(params=params, objective=supervised_objective(), callbacks=[EMACallback()])
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.int8])
+def test_an_entry_equal_to_its_source_is_never_changed(dtype):
+    """``m * p + (1 - m) * p`` is not ``p`` in floating point: a frozen weight drifted, and an integer one raised."""
+    torch.manual_seed(0)
+    values = torch.randn(64, 8) if dtype.is_floating_point else torch.randint(-9, 9, (64, 8))
+    source = nn.Module()
+    source.weight = nn.Parameter(values.to(dtype), requires_grad=False)
+    target = copy.deepcopy(source)
+    for _ in range(200):
+        update_ema(source, target, 0.999)
+    assert torch.equal(target.weight, source.weight)
+
+
+def test_eval_with_ema_leaves_frozen_weights_bit_identical():
+    model = _model()
+    frozen = model.net.layers[0]
+    frozen.requires_grad_(False)
+    before = _clone(frozen)
+    model.train(params=_params(20), callbacks=[EMACallback(0.999)])
+    for name, param in frozen.named_parameters():
+        assert torch.equal(param, before[name])
+
+
+class _FailsOnEpochBegin(Callback):
+    def on_epoch_begin(self, ctx) -> None:
+        raise RuntimeError("failed before the first update")
+
+
+@pytest.mark.parametrize("loop", ["nnmodel", "trainer"])
+def test_a_resume_failing_before_its_first_update_keeps_the_callers_weights(loop):
+    """The resume's rollback hands the caller's weights back; the average of the resumed run must not replace them."""
+
+    def fit(model, callbacks, **resume):
+        params = _params(1, **resume)
+        if loop == "nnmodel":
+            return model.train(params=params, objective=supervised_objective(), callbacks=callbacks)
+        trainer_params = NNTrainerParams(
+            n_epochs=1,
+            train_loader=params.train_loader,
+            optims={"main": params.optim},
+            overwrite_existing=True,
+            **resume,
+        )
+        return Trainer(model).train(params=trainer_params, objective=supervised_objective(), callbacks=callbacks)
+
+    run = fit(_model(), [EMACallback(0.9)])
+    model = _model()
+    before = _clone(model.net)
+    ema = EMACallback(0.9)
+    with pytest.raises(RuntimeError, match="failed before the first update"):
+        fit(model, [ema, _FailsOnEpochBegin()], resume_from_run_id=run.id)
+    for name, param in model.net.named_parameters():
+        assert torch.equal(param, before[name])
+
+
+def test_a_fit_failing_after_an_update_still_leaves_the_average():
+    """As a completed fit does: the online weights stay in the callback's component state."""
+
+    class Fails(Callback):
+        def on_epoch_end(self, ctx) -> None:
+            raise RuntimeError("failed after an epoch")
+
+    model = _model()
+    ema = EMACallback(0.9)
+    with pytest.raises(RuntimeError, match="failed after an epoch"):
+        model.train(params=_params(1), callbacks=[ema, Fails()])
+    for param, averaged in zip(model.net.parameters(), ema.teacher.module.parameters(), strict=True):
+        assert torch.equal(param, averaged)

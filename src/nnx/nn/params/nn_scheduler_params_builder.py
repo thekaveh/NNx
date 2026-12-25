@@ -316,9 +316,10 @@ class NNSchedulerParamsBuilder:
         Raises:
             ValueError: if no variant method (`.reduce_on_plateau`,
                 `.step`, `.cosine_annealing`, `.one_cycle`,
-                `.linear_warmup_decay`) was called before `.build()`.
-                The message names the five methods so the user can
-                fix the chain without consulting the dataclass schema.
+                `.linear_warmup_decay`, `.wsd`, `.constant`) was called
+                before `.build()`. The message names the seven methods so
+                the user can fix the chain without consulting the
+                dataclass schema.
         """
         # Every variant fills the 5 plateau-shape fields. An empty
         # _fields means no variant was called.

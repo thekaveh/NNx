@@ -335,6 +335,19 @@ class NNTrainParams:
         # `n_epochs` is an integer count (FIX-021): a fractional value would
         # otherwise reach `range()` only when training starts.
         _validate_common(self, "NNTrainParams", ("save_phase_checkpoints", "overwrite_existing", "verbose"))
+        # Refused here, not as an AttributeError from state() once the run is built.
+        if not isinstance(self.optim, NNOptimParams):
+            from ...optimizers import NNOptimFactoryParams  # nnx.optimizers imports this package's params
+
+            if not isinstance(self.optim, NNOptimFactoryParams):
+                raise TypeError(
+                    "NNTrainParams.optim must be an NNOptimParams or an NNOptimFactoryParams, "
+                    f"got {type(self.optim).__name__}"
+                )
+        if not isinstance(self.scheduler, NNSchedulerParams):
+            raise TypeError(
+                f"NNTrainParams.scheduler must be an NNSchedulerParams, got {type(self.scheduler).__name__}"
+            )
         _validate_resume_epochs(self.resume_epochs, "NNTrainParams")
         object.__setattr__(self, "resume_epochs", plain_str(self.resume_epochs))
         _validate_monitoring(self, "NNTrainParams")

@@ -848,7 +848,7 @@ def _build(op: TransformOp, linear: nn.Module, *, allocate_only: bool) -> nn.Mod
             group_size=group_size,
             bias=linear.bias is not None,
             device=linear.weight.device,
-        )
+        ).train(linear.training)
 
     if op.id == PRUNE_MASK:
         # The mask is the weight's zeros; on a rebuild the saved mask is loaded next.

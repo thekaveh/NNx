@@ -22,6 +22,9 @@ def test_classification_report_returns_dataframe():
     # sklearn report rows include each class plus 'accuracy', 'macro avg', 'weighted avg'
     assert "accuracy" in df.index
     assert "0" in df.index or 0 in df.index
+    # the accuracy row counts every scored row, as the averages do
+    assert df.loc["accuracy"].to_dict() == {"precision": 7 / 9, "recall": 7 / 9, "f1-score": 7 / 9, "support": 9}
+    assert list(df["support"]) == [3, 3, 3, 9, 9, 9]
 
 
 def test_classification_report_with_class_names():

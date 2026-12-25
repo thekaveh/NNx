@@ -34,6 +34,7 @@ from .._scheduler_clock import (
     recorded_lr,
     refuse_optimizer_name,
     step_scheduler,
+    tell_skipped_window,
     uses_update_clock,
 )
 from .._update_engine import UpdateEvent, gradients_finite, scale_in_place, scaler_step, warn_unowned_trainables
@@ -365,14 +366,24 @@ class _CallbackFinalizer:
     first ``on_train_end`` error of a fit that trained is kept in ``error``
     instead of raised, for the caller to agree on every rank. A fit failing
     while its ``window`` is still open trained nothing: ``on_train_end`` then
-    sees ``ctx.failed_before_update`` set (#526)."""
+    sees ``ctx.failed_before_update`` set (#526). A fit that breaks off later
+    may be inside an epoch, at an optimizer's training weights: ``modes``
+    switches it to its evaluation weights first, as a completed epoch does,
+    since the caller keeps the net and has no optimizer to switch it with."""
 
     def __init__(
-        self, callbacks: list[Any], ctx: Any, *, keep_error: bool = False, window: Optional[_ResumeWindow] = None
+        self,
+        callbacks: list[Any],
+        ctx: Any,
+        *,
+        modes: Optional[_OptimizerModes] = None,
+        keep_error: bool = False,
+        window: Optional[_ResumeWindow] = None,
     ):
         self._callbacks = callbacks
         self._ctx = ctx
         self._started: list[Any] = []
+        self._modes = modes
         self._keep_error = keep_error
         self._window = window
         self.error: Optional[BaseException] = None
@@ -389,6 +400,11 @@ class _CallbackFinalizer:
         cleanup_errors: list[BaseException] = []
         if exc is not None and self._window is not None and not self._window.updated:
             self._ctx.failed_before_update = True
+        elif exc is not None and self._modes is not None:
+            try:
+                self._modes.eval()
+            except BaseException as cleanup_error:
+                cleanup_errors.append(cleanup_error)
         if exc is None:
             self._ctx.train_status = "completed"
         elif isinstance(exc, KeyboardInterrupt):
@@ -1855,7 +1871,8 @@ class _ReportUpdate:
     (FEAT-153), the clock's report (refusing an optimizer name, as ever), then
     the update listeners. ``listening`` says whether anything needs a judged
     step (``listens``), and ``skip_window()`` counts a built-in step's window
-    with nothing to learn from, which reports no update (#513)."""
+    that reports no update: one with nothing to learn from (#513), or one the
+    fp16 loss scaler skipped."""
 
     def __init__(
         self,
@@ -2092,6 +2109,7 @@ def default_train_step(ctx: TrainStepContext) -> NNEvaluationDataPoint:
         # is nothing to learn from, so no update is taken.
         model.net.zero_grad()
         _reset_accumulation(accumulation_state)
+        tell_skipped_window(ctx.report_update)
     elif should_step:
         if scaler is not None:
             scaler.unscale_(ctx.optimizer)
@@ -2132,6 +2150,8 @@ def default_train_step(ctx: TrainStepContext) -> NNEvaluationDataPoint:
         _reset_accumulation(accumulation_state)
         if committed:
             ctx.report_update()
+        else:
+            tell_skipped_window(ctx.report_update)
 
     if counted is not None:
         return _counted_record(counted, adapter, loss_value, record_terms.normalization_weight)
@@ -4327,7 +4347,7 @@ class NNModel(_HubMixinBase):
             torch.set_grad_enabled(True),
             _training_bar(n_iter, verbose=params.verbose) as tqdm_bar,
             _CallbackFinalizer(
-                normalized_callbacks, ctx, keep_error=ddp is not None, window=resume_window
+                normalized_callbacks, ctx, modes=optimizer_modes, keep_error=ddp is not None, window=resume_window
             ) as callback_lifecycle,
             # Innermost: a failure before the first committed update (a refused
             # on_train_begin, the component restore, the first epoch's start,

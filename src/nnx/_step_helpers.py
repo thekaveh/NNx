@@ -25,6 +25,7 @@ import torch
 import torch.nn.functional as F
 
 from ._dtypes import full_precision as full_precision
+from ._scheduler_clock import tell_skipped_window
 from ._validation import require_finite_real
 from .models import _as_inputs
 from .nn.nn_model import TrainStepContext
@@ -361,9 +362,7 @@ def finalize_task_step(loss: torch.Tensor, ctx: TrainStepContext, *, trains: boo
         return finalize_step(loss, ctx, paradigm=paradigm)
     _refuse_unsupported_knobs(ctx, paradigm)
     ctx.model.net.zero_grad()
-    skip_window = getattr(ctx.report_update, "skip_window", None)  # absent on a context built by hand
-    if skip_window is not None:
-        skip_window()
+    tell_skipped_window(ctx.report_update)
     return None
 
 

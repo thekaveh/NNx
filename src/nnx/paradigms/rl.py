@@ -255,7 +255,9 @@ class GRPOObjective(Objective):
         """Refuse a model that cannot sample, a reference whose net is
         bidirectional (``NNTransformerParams(causal=False)``), and a
         reference that is the policy's net, lies inside it or shares a
-        parameter with it; then freeze the reference."""
+        parameter with it; then freeze the reference. A new run starts its
+        rollouts afresh, whatever an earlier run of this instance sampled;
+        a stateful resume then restores the saved counter."""
         if not callable(getattr(model, "sample", None)):
             raise TypeError(
                 f"grpo_objective trains a GenerativeNNModel, which samples completions with sample(), got "
@@ -264,6 +266,8 @@ class GRPOObjective(Objective):
         if self.ref_model is not None:
             require_causal_net(self.ref_model, owner="grpo_objective", role="the reference model")
             freeze_reference(self.ref_model, policy=model)
+        self.rollouts = 0
+        self._cache = None
 
     def check_accumulation(self, accumulate_grad_batches: int) -> None:
         if self.num_iterations > 1 and accumulate_grad_batches != 1:

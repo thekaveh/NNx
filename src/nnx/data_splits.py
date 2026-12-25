@@ -57,6 +57,7 @@ import numpy as np
 
 from ._artifacts import JsonArtifact, check_keys, parse_json, read_text
 from ._json_depth import MAX_JSON_DEPTH, too_deep
+from ._probability import SET_ITERATOR
 from ._validation import require_count, require_finite_real
 from .provenance import IdentityRef, _freeze, _thaw, canonical_bytes, hash_bytes
 
@@ -101,6 +102,15 @@ def _key(value: Any, what: str) -> SampleId:
     if isinstance(value, numbers.Integral):
         return int(value)
     raise TypeError(f"{what} must be str or int, got {type(value).__name__} {value!r}")
+
+
+def _rows(values: Iterable[Any], what: str) -> list[Any]:
+    """One value per row. A set has no row order (it changes with the
+    process) and a mapping yields its keys, not its values, so both would
+    pair rows with the wrong values without an error."""
+    if isinstance(values, (set, frozenset, SET_ITERATOR, Mapping)):
+        raise TypeError(f"{what} must be in row order (a list, array or Series), got a {type(values).__name__}")
+    return list(values)
 
 
 def _keys(values: Iterable[Any], what: str) -> tuple[SampleId, ...]:
@@ -352,7 +362,7 @@ class SplitManifest(JsonArtifact):
             )
         if not self.train:
             raise SplitError("the split manifest has no training rows")
-        rows = list(ids)  # a non-iterable is a caller bug: its TypeError propagates
+        rows = _rows(ids, "source ids")  # a non-iterable or a set is a caller bug: its TypeError propagates
         try:
             keys = _keys(rows, "source ids")
         except TypeError as exc:
@@ -658,7 +668,7 @@ def plan_split(
     per_row = given[per_row_name]
     if per_row is None:
         raise TypeError(f"the {strategy} strategy needs {per_row_name}=")
-    per_row = list(per_row)
+    per_row = _rows(per_row, per_row_name)
     identity = _source(source)
     if ids is None:
         if identity.kind == "unknown":
@@ -669,7 +679,7 @@ def plan_split(
         keys: tuple[SampleId, ...] = tuple(range(len(per_row)))
         kind = "position"
     else:
-        keys = _keys(ids, "ids")
+        keys = _keys(_rows(ids, "ids"), "ids")
         kind = "sample"
         if len(keys) != len(per_row):
             raise ValueError(f"{per_row_name} has length {len(per_row)} but ids has length {len(keys)}")

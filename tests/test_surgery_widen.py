@@ -111,9 +111,18 @@ def test_widen_is_deterministic_with_seed():
     b = widen(net, layer_name="0", new_width=16, rng_seed=42)
     for pa, pb in zip(a.parameters(), b.parameters(), strict=True):
         assert torch.equal(pa, pb)
+    widen(net, layer_name="0", new_width=16, rng_seed=-1)  # any seed torch.Generator takes
 
 
 # ---------- Error handling --------------------------------------------
+
+
+@pytest.mark.parametrize("rng_seed", [1.9, 1.0, True, "1", float("nan"), 2**64])
+def test_widen_refuses_a_seed_that_is_not_an_integer(rng_seed):
+    """A float was truncated and a bool or numeric string read as a number, so seeds 1 and 1.9 gave one surgery."""
+    net = nn.Sequential(nn.Linear(4, 8), nn.ReLU(), nn.Linear(8, 2))
+    with pytest.raises(ValueError, match="widen requires rng_seed "):
+        widen(net, layer_name="0", new_width=16, rng_seed=rng_seed)
 
 
 def test_widen_rejects_nonexistent_layer():

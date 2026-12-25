@@ -678,6 +678,52 @@ def test_qat_still_trains_and_converts_lora_and_ia3_adapted_nets(adapter, tmp_pa
         assert torch.isfinite(model.net(torch.randn(4, 32))).all()
 
 
+class _TwiceNamedNet(torch.nn.Module):
+    """One Linear under two names of the same parent, called through both."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.inp = torch.nn.Linear(32, 32)
+        self.block = self.again = torch.nn.Linear(32, 32)
+        self.out = torch.nn.Linear(32, 3)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.out(self.again(torch.relu(self.block(torch.relu(self.inp(x))))))
+
+
+def test_a_linear_named_twice_by_one_parent_is_converted_under_both_names(tmp_path, monkeypatch):
+    """torchao visits each child of a parent once, so the second name kept the full-precision layer."""
+    from nnx.nn.enum.checkpoints import Checkpoints
+    from nnx.nn.params.nn_checkpoint import NNCheckpoint
+
+    monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+
+    class Prepared(Callback):
+        def on_epoch_end(self, ctx) -> None:
+            seen.update(_types(ctx.model.net), shared=ctx.model.net.block is ctx.model.net.again)
+
+    torch.manual_seed(0)
+    model = NNModel(module=_TwiceNamedNet(), params=NNModelParams(loss=Losses.CROSS_ENTROPY))
+    layer = model.net.block
+    with pytest.raises(RuntimeError, match="a later callback failed"):
+        _fit(model, "nnmodel", [QATLifecycleCallback(), _RaisesOnTrainBegin()], _make_loader())
+    assert model.net.block is layer and model.net.again is layer
+
+    run = _fit(model, "nnmodel", [QATLifecycleCallback(), Prepared()], _make_loader())
+    assert seen["block"] == "FakeQuantizedLinear" and seen["shared"]
+    net = model.net.eval()
+    assert type(net.block).__name__ == "Int8DynActInt4WeightLinear" and net.again is net.block
+
+    checkpoint = NNCheckpoint.load(run=run.id, type=Checkpoints.LAST)
+    reloaded = NNModel.from_checkpoint(checkpoint, module=_TwiceNamedNet()).net.eval()
+    assert reloaded.again is reloaded.block
+    probe = torch.randn(4, 32)
+    with torch.no_grad():
+        assert torch.equal(reloaded(probe), net(probe))
+
+
 class _RaisesOnTrainBegin(Callback):
     def on_train_begin(self, ctx) -> None:
         raise RuntimeError("a later callback failed")

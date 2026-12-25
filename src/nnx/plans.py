@@ -55,7 +55,7 @@ import inspect
 import numbers
 import re
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -65,7 +65,7 @@ import torch
 from ._frozen import FrozenMapping
 from ._scheduler_clock import planned_updates, uses_update_clock
 from ._validation import require_count
-from .components import StatefulComponent
+from .components import ComponentRegistry, StatefulComponent
 from .distributed import _refuse_multi_rank
 from .link_tasks import FACTORY_ID, _link_eval_problems
 from .models import BatchAdapter, MissingModelFactoryError, ModelSpec, resolve_model_factory
@@ -73,8 +73,6 @@ from .monitors import MonitorSpec
 from .nn.callbacks import Callback, _edp_metric_iter
 from .nn.enum import schedulers as _schedulers  # called through the module: tests replace _horizon_problem there
 from .nn.enum.checkpoints import Checkpoints
-from .nn.enum.devices import Devices
-from .nn.enum.losses import Losses
 from .nn.enum.nets import Nets
 from .nn.enum.schedulers import Schedulers
 from .nn.nn_model import (
@@ -93,7 +91,6 @@ from .nn.nn_model import (
     default_train_step,
 )
 from .nn.params.nn_model_params import NNModelParams
-from .nn.params.nn_optim_params import NNOptimParams
 from .nn.params.nn_params import NNParams
 from .nn.params.nn_scheduler_params import NNSchedulerParams
 from .nn.params.nn_train_params import NNTrainParams, _validate_resume_epochs, _validate_resume_mode
@@ -530,6 +527,7 @@ class ExperimentPlan:
         self._check_seed(report, train)
         self._check_callbacks(report)
         self._check_steps(report, precision)
+        self._check_component_names(report)
         self._check_resume(report, train)
         if train is not None:
             self._check_monitoring(report, train, has_val)
@@ -580,12 +578,6 @@ class ExperimentPlan:
             report("model", "required: set NNModelParams with with_model(...)")
         elif not isinstance(self.model, NNModelParams):
             report("model", f"must be NNModelParams, got {type(self.model).__name__}")
-        elif not self._model_usable:
-            report(
-                "model",
-                "NNModelParams needs a device and a loss (a Devices and a Losses member), got "
-                f"device={self.model.device!r}, loss={self.model.loss!r}",
-            )
         else:
             try:
                 self.model.loss()  # NNModel builds it first, whatever else the plan declares
@@ -618,7 +610,7 @@ class ExperimentPlan:
                 f"(nnx.models), not a {type(descriptor).__name__} wrapping an existing module",
             )
             return
-        if self.model.task is not None and net_typed and self._model_usable:
+        if self.model.task is not None and net_typed:
             try:  # NNModel's own check, run before any module is built
                 task_adapter(self.model.task).check_model(
                     net=descriptor, loss=self.model.loss, output_dim=getattr(self.net, "output_dim", None)
@@ -635,21 +627,15 @@ class ExperimentPlan:
             return None
         train = self.train
 
-        if not isinstance(train.optim, (NNOptimParams, NNOptimFactoryParams)) or not train.optim.is_valid():
-            report(
-                "train.optim",
-                f"is not a valid optimizer configuration (NNOptimParams or NNOptimFactoryParams): {train.optim!r}",
-            )
+        if not train.optim.is_valid():
+            report("train.optim", f"is not a valid optimizer configuration: {train.optim!r}")
         elif isinstance(train.optim, NNOptimFactoryParams):
             try:  # a registry lookup, as train() makes before reserving a run
                 resolve_optimizer_factory(train.optim.factory)
             except (KeyError, ValueError) as exc:
                 report("train.optim", str(exc))
-        if not isinstance(train.scheduler, NNSchedulerParams):
-            report("train.scheduler", f"must be NNSchedulerParams, got {type(train.scheduler).__name__}")
-        else:
-            self._check_update_budget(train.scheduler, report)
-            self._check_schedule_horizon(train, report)
+        self._check_update_budget(train.scheduler, report)
+        self._check_schedule_horizon(train, report)
         if train.overwrite_existing:
             report(
                 "train.overwrite_existing",
@@ -738,12 +724,34 @@ class ExperimentPlan:
                     f"{spread('components', component)}",
                 )
 
+    def _check_component_names(self, report: Callable[[str, str], None], made: Sequence[Any] = ()) -> None:
+        """train()'s own registration of the run's stateful components, in its
+        order: one named as an earlier one is refused there, after the data
+        factories ran. ``made`` holds the callbacks the callback factories
+        returned (none yet in :meth:`validate`)."""
+
+        def items(name: str) -> tuple[Any, ...]:
+            value = getattr(self, name)
+            return value if isinstance(value, tuple) else ()
+
+        found = [(f"callbacks[{index}]", callback) for index, callback in enumerate(items("callbacks"))]
+        found += [(f"callback_factories[{index}]", callback) for index, callback in enumerate(made)]
+        found = [(where, callback) for where, callback in found if _is_callback(callback)]
+        found += [(name, getattr(self, name)) for name in ("train_step_fn", "eval_step_fn", "objective")]
+        found += [(f"components[{index}]", component) for index, component in enumerate(items("components"))]
+        registry = ComponentRegistry()
+        for where, item in found:
+            try:
+                registry._register_found(item)
+            except Exception as exc:  # a component's spec is its own code: any failure is its diagnostic
+                report(where, str(exc))
+
     def _check_precision(self, report: Callable[[str, str], None]) -> Optional[ResolvedPrecision]:
         """Resolve the model's policy on its device, as ``NNModel`` does
         before building anything (FEAT-028): the resolution, or ``None``
         (reported as ``model.precision``) when the device cannot run it, or
-        when the model is unusable (reported by the model checks)."""
-        if not isinstance(self.model, NNModelParams) or not self._model_usable:
+        when there are no model parameters (reported by the model checks)."""
+        if not isinstance(self.model, NNModelParams):
             return None
         try:
             return resolve_precision(self.model, self.model.device())
@@ -856,7 +864,7 @@ class ExperimentPlan:
         default outside a planned resume. ``NNModel.train``'s own check,
         run with no start epoch (the overrun past ``total_steps`` needs the
         checkpoint); a weights-only resume starts a fresh schedule."""
-        if train is None or not isinstance(train.scheduler, NNSchedulerParams):
+        if train is None:
             return
         fields = ExperimentPlan._resume_fields(train, resume)
         mode, epochs = fields["resume_mode"], fields["resume_epochs"]
@@ -958,9 +966,8 @@ class ExperimentPlan:
         metric's input, run on the model's parameters alone: the loss, the
         task adapter and the output width — no model is built."""
 
-        if not self._model_usable:
+        if not isinstance(self.model, NNModelParams):
             return None  # the model's own diagnostic says why
-        assert isinstance(self.model, NNModelParams)
         try:
             loss_fn = self.model.loss()
             adapter = task_adapter(self.model.task) if self.model.task is not None else None
@@ -974,19 +981,6 @@ class ExperimentPlan:
         return None
 
     # --- compiling ---------------------------------------------------------------------------
-
-    @property
-    def _model_usable(self) -> bool:
-        """Whether the model parameters can be read further (a ``Devices``
-        device and a ``Losses`` loss, which ``NNModel`` calls), so checks
-        built on them do not pile onto the model's own diagnostic. The net
-        is checked on its own path, so ``NNModelParams.is_valid`` (which
-        also needs it) is not the test here."""
-        return (
-            isinstance(self.model, NNModelParams)
-            and isinstance(self.model.device, Devices)
-            and isinstance(self.model.loss, Losses)
-        )
 
     def _check_update_budget(self, scheduler: NNSchedulerParams, report: Callable[[str, str], None]) -> None:
         """train()'s refusal of an optimizer_update-clock scheduler without
@@ -1234,6 +1228,7 @@ class ExperimentPlan:
             made,
             has_val=loaders[1] is not None,
         )
+        self._check_component_names(lambda path, message: made_found.append(Diagnostic(path, message)), made)
         PlanValidation(tuple(made_found)).raise_for_errors()
         params = self._compile_train(*loaders)
         model = self._build_model()
@@ -1321,10 +1316,10 @@ def _is_callback(value: Any) -> bool:
 _UNKNOWN_LOADER = object()
 
 
-def _update_budget_problem(scheduler: Any, train_step_fn: Any, loader: Any) -> Optional[str]:
+def _update_budget_problem(scheduler: NNSchedulerParams, train_step_fn: Any, loader: Any) -> Optional[str]:
     """Why train() would refuse ``scheduler``'s missing update budget, if it would."""
 
-    if not isinstance(scheduler, NNSchedulerParams) or not uses_update_clock(scheduler) or scheduler.kind is None:
+    if not uses_update_clock(scheduler) or scheduler.kind is None:
         return None
     field = {
         Schedulers.STEP: "step_size",
@@ -1357,7 +1352,7 @@ def _schedule_horizon_problem(train: NNTrainParams, train_step_fn: Any, loader: 
     leaves an update-clock horizon unchecked."""
 
     scheduler = train.scheduler
-    if not isinstance(scheduler, NNSchedulerParams) or scheduler.kind is None:
+    if scheduler.kind is None:
         return None
     n_updates = None
     if uses_update_clock(scheduler):

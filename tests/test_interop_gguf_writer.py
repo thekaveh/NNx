@@ -667,6 +667,22 @@ def test_a_factorized_projection_is_refused_with_a_type_error():
         _refuse_adapters(net)
 
 
+def test_a_network_that_is_not_a_transformer_is_named(tmp_path):
+    """The likeliest mistake is the NNModel instead of its net: it failed on a missing attribute."""
+    import torch
+
+    from nnx.interop import export_ollama_modelfile
+    from nnx.interop.gguf import write_gguf
+
+    for other in (torch.nn.Linear(2, 2), None):
+        refusal = rf"write_gguf exports a TransformerNN, got {type(other).__name__}"
+        with pytest.raises(TypeError, match=refusal):
+            write_gguf(other, _tiny_tokenizer(tmp_path), tmp_path / "out" / "model.gguf")
+        with pytest.raises(TypeError, match=refusal):
+            export_ollama_modelfile(other, _tiny_tokenizer(tmp_path), tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
 @pytest.mark.parametrize("case", ["not-a-transformer", "lora", "factorized", "tokenizer"])
 def test_a_refused_gguf_export_creates_no_directory(tmp_path, case):
     """The network and the tokenizer are read (and refused) before the

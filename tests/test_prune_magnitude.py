@@ -467,6 +467,22 @@ def test_magnitude_prune_refuses_a_sparsity_that_is_not_a_real_number(bad):
     assert all(torch.equal(b, layer.weight) for b, layer in zip(before, net.layers, strict=True))
 
 
+def test_a_tied_weight_is_pruned_for_every_holder_only_when_baked():
+    """What the docstring's "Tied weights" note says of a head tied to its embedding."""
+    from nnx.prune import magnitude_prune
+
+    nets = {}
+    for bake in (True, False):
+        torch.manual_seed(0)
+        net = nn.ModuleDict({"embed": nn.Embedding(10, 6), "head": nn.Linear(6, 10, bias=False)})
+        net["head"].weight = net["embed"].weight
+        assert magnitude_prune(net, 0.5, "head", bake=bake) == 1
+        nets[bake] = net
+    baked, masked = nets[True], nets[False]
+    assert baked["head"].weight is baked["embed"].weight and int((baked["embed"].weight == 0).sum()) == 30
+    assert int((masked["embed"].weight == 0).sum()) == 0 and int((masked["head"].weight == 0).sum()) == 30
+
+
 def test_magnitude_prune_refuses_a_pattern_that_is_not_a_string():
     with pytest.raises(TypeError, match="a layer pattern must be a string"):
         nnx_prune.magnitude_prune(_TinyNet(), 0.5, 3)  # type: ignore[arg-type]

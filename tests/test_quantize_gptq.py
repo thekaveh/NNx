@@ -167,6 +167,19 @@ def test_the_original_is_untouched_and_the_copy_keeps_its_class():
     assert [t.name for t in quantized._topology_transforms] == ["quant_linear"]
 
 
+@pytest.mark.parametrize("training", [True, False])
+def test_quantized_layers_keep_the_mode_of_the_layers_they_replace(training):
+    """Of a bare module and of a recorded recipe alike: an eval net stays an eval net."""
+    model = _mlp()
+    model.net.train(training)
+    for quantized in (
+        quantize(model, "*", method="rtn", group_size=64).net,
+        quantize(model.net, "*", method="rtn", group_size=64),
+    ):
+        assert any(type(module).__name__ == "QuantizedLinear" for module in quantized.modules())
+        assert {module.training for module in quantized.modules()} == {training}
+
+
 def test_a_quantized_model_saves_and_reloads(tmp_path):
     pytest.importorskip("huggingface_hub")  # the floor-deps lane installs no hub extra
     model, X = _mlp(), _inputs()

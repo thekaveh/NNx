@@ -154,7 +154,8 @@ def export_ollama_modelfile(
     # No mkdir here: write_gguf creates ``out_dir`` (its parent directory)
     # only once the quantization label, the network and the tokenizer are
     # valid, so a refused export leaves nothing behind.
-    gguf_path = out_dir / "model.gguf"
+    gguf_path, modelfile_path = out_dir / "model.gguf", out_dir / "Modelfile"
+    _atomic_io.refuse_non_regular(modelfile_path)  # before the weights are written
     write_gguf(
         transformer_nn,
         tokenizer,
@@ -163,7 +164,6 @@ def export_ollama_modelfile(
         model_name=model_name,
     )
 
-    modelfile_path = out_dir / "Modelfile"
     # written atomically, UTF-8, through nnx._atomic_io.atomic_write_text
     _atomic_io.atomic_write_text(
         str(modelfile_path),

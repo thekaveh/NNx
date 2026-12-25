@@ -92,8 +92,9 @@ class _OptimizerModes:
     """Switches the optimizers that keep separate training and evaluation
     weights (Schedule-Free, FEAT-156) between them: ``train()`` before an
     epoch's batches, ``eval()`` once they are done, so validation, the
-    epoch's callbacks and checkpoints and the end of training see the
-    evaluation weights. Only an optimizer whose type defines callable
+    epoch's callbacks and checkpoints and the end of training (a fit that
+    fails or is interrupted after an update included) see the evaluation
+    weights. Only an optimizer whose type defines callable
     ``train`` and ``eval`` is switched, and only when the mode changes."""
 
     def __init__(self, optimizers: Iterable[torch.optim.Optimizer]) -> None:
@@ -343,7 +344,7 @@ def optim_params_from_state(state: Mapping[str, Any]) -> AnyOptimParams:
     """
     if "factory" in state:
         return NNOptimFactoryParams.from_state(state)
-    return NNOptimParams.from_state(dict(state))
+    return NNOptimParams.from_state(state)
 
 
 def _owning_spec(specs: Optional[list[NNParamGroupSpec]], param_names: list[str]) -> Optional[NNParamGroupSpec]:

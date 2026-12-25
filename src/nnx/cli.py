@@ -15,8 +15,8 @@ attempt.
 The network is a built-in one (``model.net`` names an ``nnx.Nets`` value).
 ``model``, ``net`` and ``train`` hold what ``NNModelParams.state()``,
 ``NNParams.state()`` and ``NNTrainParams.state()`` write, so a sequence is
-its Python literal in quotes, as ``run.yaml`` stores it. A key inside them
-that the parameters do not read is refused, not dropped. A missing
+its Python literal in quotes, as ``run.yaml`` stores it. A key inside them,
+at any depth, that the parameters do not read is refused, not dropped. A missing
 ``train.optim`` or ``train.scheduler`` is taken whole from ``NNTrainParams``'
 defaults. ``data.train`` and ``data.val`` name zero-argument factories as
 ``module:attribute``, imported with the working directory on ``sys.path`` and
@@ -42,6 +42,7 @@ import pickle
 import sys
 import zipfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any, Optional
 
@@ -72,13 +73,21 @@ class ConfigError(ValueError):
     """A configuration file, an override or an argument the command cannot use."""
 
 
+def _sections(value: Any) -> Any:
+    """``value`` with every mapping in it, also inside lists, as a :class:`_Section`."""
+    if isinstance(value, dict):
+        return _Section(value)
+    return [_sections(item) for item in value] if isinstance(value, list) else value
+
+
 class _Section(dict):
-    """A ``model``, ``net`` or ``train`` section that records which keys
-    ``from_state`` asks for (FIX-232). ``from_state`` ignores a key it does
-    not ask for, so a mistyped optional key would train without it."""
+    """A ``model``, ``net`` or ``train`` section, or a mapping nested in one,
+    that records which keys ``from_state`` asks for (FIX-232). ``from_state``
+    ignores a key it does not ask for, so a mistyped optional key would train
+    without it."""
 
     def __init__(self, values: Mapping[Any, Any]) -> None:
-        super().__init__(values)
+        super().__init__({key: _sections(value) for key, value in values.items()})
         self.read: set[Any] = set()
 
     def __getitem__(self, key: Any) -> Any:
@@ -93,10 +102,25 @@ class _Section(dict):
         self.read.add(key)
         return super().__contains__(key)
 
-    def unknown(self, written: Mapping[Any, Any]) -> list[Any]:
+    def unknown(self, written: Any, path: str) -> list[tuple[str, list[Any]]]:
         """The keys that ``from_state`` did not ask for and that ``state()``,
-        whose result is ``written``, does not hold."""
-        return sorted(set(self) - self.read - set(written), key=repr)
+        whose result is ``written``, does not hold: one ``(path, keys)`` for
+        this section and for each mapping nested in it that has some."""
+        written = written if isinstance(written, Mapping) else {}
+        keys = sorted(set(self) - self.read - set(written), key=repr)
+        found = [(path, keys)] if keys else []
+        for key, value in self.items():
+            if key in keys:
+                continue
+            stored = written.get(key)
+            if isinstance(value, _Section):
+                found += value.unknown(stored, f"{path}.{key}")
+            elif isinstance(value, list):
+                stored = stored if isinstance(stored, (list, tuple)) else ()
+                for index, (item, item_stored) in enumerate(zip_longest(value, stored)):
+                    if isinstance(item, _Section):
+                        found += item.unknown(item_stored, f"{path}.{key}[{index}]")
+        return found
 
 
 def _yaml_problem(error: yaml.YAMLError) -> str:
@@ -206,8 +230,8 @@ def build_plan(doc: dict[str, Any]) -> ExperimentPlan:
     """The :class:`~nnx.plans.ExperimentPlan` a configuration describes.
     Raises :class:`ConfigError` for a section that is missing or not a
     mapping, a value the parameters cannot take, a data factory that cannot
-    be imported, and a key inside ``model``, ``net`` or ``train`` that the
-    parameters do not read.
+    be imported, and a key inside ``model``, ``net`` or ``train``, at any
+    depth, that the parameters do not read.
 
     A data factory is imported, and later called, with the directory the plan
     was built in first on ``sys.path``; it is taken off again after each, so
@@ -240,13 +264,13 @@ def build_plan(doc: dict[str, Any]) -> ExperimentPlan:
         raise ConfigError(f"model / net / train: {error}") from error
     if net is None:
         raise ConfigError("model.net: the nnx command builds built-in networks only; build other modules in Python")
-    unknown = (  # FIX-232: keys the parameters would drop without a word
-        ("model", model_section.unknown(model.state())),
-        ("net", net_section.unknown(net.state())),
-        ("train", train_section.unknown(train.state())),
-    )
-    if any(keys for _, keys in unknown):
-        raise ConfigError("; ".join(f"{name}: unknown keys {keys}" for name, keys in unknown if keys))
+    unknown = [  # FIX-232: keys the parameters would drop without a word
+        *model_section.unknown(model.state(), "model"),
+        *net_section.unknown(net.state(), "net"),
+        *train_section.unknown(train.state(), "train"),
+    ]
+    if unknown:
+        raise ConfigError("; ".join(f"{path}: unknown keys {keys}" for path, keys in unknown))
     plan = ExperimentPlan().with_net(net).with_model(model).with_train(train)
     plan = plan.with_data(train=_factory(data["train"], "data.train"))
     if "val" in data:

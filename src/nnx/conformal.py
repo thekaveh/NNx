@@ -181,6 +181,7 @@ class _Input:
     model_id: str
     input_field: str
     calibrator_id: Optional[str]
+    override: Optional[Mapping[str, Any]]
 
 
 def _read_input(
@@ -213,7 +214,16 @@ def _read_input(
         raise ConformalError(str(exc)) from exc
     if decoded is None:
         decoded = p.argmax(axis=1).astype(np.int64) if p.shape[0] else np.zeros(0, dtype=np.int64)
-    return _Input(p, ids, decoded, declared.labels, declared.model_id, declared.input_field, declared.calibrator_id)
+    return _Input(
+        p,
+        ids,
+        decoded,
+        declared.labels,
+        declared.model_id,
+        declared.input_field,
+        declared.calibrator_id,
+        declared.override,
+    )
 
 
 # --- the artifact --------------------------------------------------------------------------------
@@ -225,7 +235,9 @@ class ConformalSets(JsonArtifact):
 
     Build one with :func:`fit_conformal_sets`; reload one with :meth:`load`
     / :meth:`from_state`. Equality, hashing and :attr:`id` follow the
-    canonical state.
+    canonical state. The artifact does not record a calibration override its
+    calibration view was produced under; the :class:`PredictionSets` of an
+    overridden view carry theirs.
     """
 
     score: str
@@ -327,6 +339,7 @@ class ConformalSets(JsonArtifact):
             input_field=self.input_field,
             calibrator_id=self.calibrator_id,
             conformal_id=self.id,
+            calibration_override=data.override,
         )
 
     # --- serialization ----------------------------------------------------------------------
@@ -428,7 +441,9 @@ class PredictionSets:
     ``probabilities`` is the float64 field the sets were computed from,
     ``decoded`` the prediction's own class (the first class of maximal
     probability for bare arrays), and ``conformal_id`` the id of the
-    :class:`ConformalSets` that made them. Every array is read-only.
+    :class:`ConformalSets` that made them. ``calibration_override`` is the
+    named override under which a calibrated prediction was produced, if any
+    (``nnx.calibration``). Every array is read-only.
     """
 
     sets: np.ndarray
@@ -440,6 +455,7 @@ class PredictionSets:
     input_field: str
     calibrator_id: Optional[str]
     conformal_id: str
+    calibration_override: Optional[Mapping[str, Any]] = None
 
     @property
     def sizes(self) -> np.ndarray:

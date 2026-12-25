@@ -138,6 +138,10 @@ def prune(
         Every check above runs before any weight changes, except a capture
         error found during a sequential pass, which leaves the Linears
         pruned before it pruned.
+
+    A weight another module shares (a ``TransformerNN`` head tied to its
+    embedding) is one tensor: scored for the matched Linear alone, its zeros
+    reach every module that holds it.
     """
     from ..capture import capture
     from ..nn.nn_model import NNModel

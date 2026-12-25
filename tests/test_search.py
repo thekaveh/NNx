@@ -939,6 +939,14 @@ def test_categorical_choices_that_compare_equal_are_refused(choices):
         CategoricalParam(name="c", choices=choices)
 
 
+@pytest.mark.parametrize("choices", ["relu", b"relu", {"adam", "sgd"}, frozenset({1, 2}), {"adam": 1}, iter({1, 2})])
+def test_categorical_choices_need_an_order(choices):
+    """A set's order, and so the space's digest, changes with the process: the study could not be reopened.
+    A string is one choice, not its characters."""
+    with pytest.raises(TypeError, match="c: choices must be a sequence such as a list or tuple"):
+        CategoricalParam(name="c", choices=choices)
+
+
 def test_an_update_cap_binds_with_the_default_step_passed_explicitly():
     from nnx.nn.nn_model import default_train_step
 

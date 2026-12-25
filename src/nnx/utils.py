@@ -9,8 +9,9 @@ existing notebooks keep working.
 from __future__ import annotations
 
 import sys
+from collections.abc import Iterator
 from types import MethodType
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 import torch
@@ -119,14 +120,18 @@ def flatten_dict(data: dict, parent_key: str = "", sep: str = ".") -> dict:
     >>> flatten_dict({"a": 1, "b": {"c": 2}})
     {'a': 1, 'b.c': 2}
     """
-    flattened = []
+    return dict(_flat_items(data, None if parent_key == "" else parent_key, sep))
+
+
+def _flat_items(data: dict, parent_key: Any, sep: str) -> Iterator[tuple[Any, Any]]:
+    """``data``'s leaves under their joined keys. ``None`` is no parent, so a
+    falsy parent key (an epoch 0) is a prefix like any other."""
     for key, val in data.items():
-        flattened_key = f"{parent_key}{sep}{key}" if parent_key else key
+        flattened_key = key if parent_key is None else f"{parent_key}{sep}{key}"
         if isinstance(val, dict):
-            flattened.extend(flatten_dict(val, flattened_key, sep=sep).items())
+            yield from _flat_items(val, flattened_key, sep)
         else:
-            flattened.append((flattened_key, val))
-    return dict(flattened)
+            yield flattened_key, val
 
 
 class Utils:

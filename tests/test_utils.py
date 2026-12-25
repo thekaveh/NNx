@@ -36,3 +36,12 @@ def test_utils_print_tree_tolerates_empty_dicts(capsys):
     Utils.print_tree({"a": {}})
     captured = capsys.readouterr()
     assert "[-] a" in captured.out
+
+
+def test_flatten_dict_keeps_a_falsy_parent_key():
+    """An integer key 0 (an epoch, a fold) is a prefix like any other."""
+    from nnx.utils import flatten_dict
+
+    assert flatten_dict({0: {"loss": 1}, 1: {"loss": 2}, "loss": 3}) == {"0.loss": 1, "1.loss": 2, "loss": 3}
+    assert flatten_dict({"": {"a": 1}, "a": 2}) == {".a": 1, "a": 2}
+    assert flatten_dict({"a": {0: {"b": 1}}}, parent_key="run") == {"run.a.0.b": 1}

@@ -144,10 +144,22 @@ def _base_config(qat_config: str, *, groupsize: int = 32) -> Any:
 def _quantize(
     net: nn.Module, base_config: Any, step: str, filter_fn: Optional[Callable[[nn.Module, str], bool]] = None
 ) -> None:
-    """Run one QATConfig step (``"prepare"`` or ``"convert"``) on ``net`` in place."""
+    """Run one QATConfig step (``"prepare"`` or ``"convert"``) on ``net`` in
+    place. torchao visits each distinct child of a parent once, so a layer the
+    parent holds under several names is swapped under the first of them only:
+    the other names then get the same replacement."""
     ao = _torchao_quantization()
     qat_config = require("torchao.quantization.qat", "QAT").QATConfig(base_config, step=step)
+    slots = [(parent, attr, child) for _, parent, attr, child in registrations(net)]
     ao.quantize_(net, qat_config, filter_fn=filter_fn)
+    replacements = {
+        (id(parent), id(child)): getattr(parent, attr)
+        for parent, attr, child in slots
+        if getattr(parent, attr) is not child
+    }
+    for parent, attr, child in slots:
+        if (id(parent), id(child)) in replacements:
+            setattr(parent, attr, replacements[id(parent), id(child)])
 
 
 def _swappable(groupsize: int) -> Callable[[nn.Module, str], bool]:
@@ -220,8 +232,14 @@ def _replay_conversion(net: nn.Module, qat_config: str, groupsize: int) -> None:
     swappable = _swappable(groupsize)
 
     def visit(module: nn.Module) -> None:
-        for name, child in list(module.named_children()):
-            if swappable(child, name):
+        replacements: dict[int, nn.Module] = {}  # one per child: a parent may hold it under several names
+        for name, child in list(module._modules.items()):
+            if child is None:
+                continue
+            if not swappable(child, name):
+                visit(child)
+                continue
+            if id(child) not in replacements:
                 assert isinstance(child, nn.Linear)
                 replacement = _int8da_int4w_linear(
                     child.in_features,
@@ -234,9 +252,8 @@ def _replay_conversion(net: nn.Module, qat_config: str, groupsize: int) -> None:
                     # The fresh layer's bias Parameter, as the converted layer
                     # holds the trained one: still trainable after a reload.
                     replacement.bias = child.bias
-                setattr(module, name, replacement)
-            else:
-                visit(child)
+                replacements[id(child)] = replacement
+            setattr(module, name, replacements[id(child)])
 
     visit(net)
 

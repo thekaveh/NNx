@@ -111,7 +111,8 @@ class OnPolicyDistillObjective(Objective):
         """Refuse a model that cannot sample, a teacher whose net is
         bidirectional (``NNTransformerParams(causal=False)``), and a teacher
         that is the student's net, lies inside it or shares a parameter with
-        it; then freeze the teacher."""
+        it; then freeze the teacher. A new run counts its rollouts afresh; a
+        stateful resume then restores the saved counter."""
         if not callable(getattr(model, "sample", None)):
             raise TypeError(
                 "onpolicy_distill_objective trains a GenerativeNNModel, which samples completions with sample(), got "
@@ -124,6 +125,7 @@ class OnPolicyDistillObjective(Objective):
             role="on-policy distillation teacher",
             remedy="pass a separately trained teacher model",
         )
+        self.rollouts = 0
 
     def __call__(self, ctx: ObjectiveContext) -> ObjectiveResult:
         if ctx.extra_metrics:  # no labels to score; refused before anything is sampled or updated (#875)

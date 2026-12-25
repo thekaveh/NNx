@@ -85,6 +85,7 @@ from types import MappingProxyType
 from typing import Any, Optional, Union
 
 from ._optional import require
+from ._probability import SET_ITERATOR
 from ._validation import checked, plain_real, plain_str, require_count, require_finite_real, shown
 from .nn.callbacks import Callback
 
@@ -214,6 +215,11 @@ class CategoricalParam:
 
     def __post_init__(self) -> None:
         _name(self.name)
+        if isinstance(self.choices, (str, bytes, set, frozenset, SET_ITERATOR, Mapping)):
+            # A set's order, and with it the space's digest, changes with the process.
+            raise TypeError(
+                f"{self.name}: choices must be a sequence such as a list or tuple, got a {type(self.choices).__name__}"
+            )
         choices = tuple(_plain_choice(choice) for choice in self.choices)
         if len(choices) < 1:
             raise ValueError(f"{self.name}: choices must not be empty")

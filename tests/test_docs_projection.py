@@ -2,6 +2,7 @@ import fnmatch
 import json
 import re
 import struct
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -772,22 +773,15 @@ def test_output_rejects_symlinked_parent(tmp_path: Path, monkeypatch):
     assert sentinel.read_text(encoding="utf-8") == "keep"
 
 
-def test_output_accepts_standard_macos_tmp_alias(monkeypatch):
-    output = Path("/tmp/nnx-docs-output-portability-test")
-    if not Path("/tmp").is_symlink() or Path("/tmp").resolve() != Path("/private/tmp"):
-        pytest.skip("macOS /tmp alias is not present")
+@pytest.mark.parametrize(("alias", "parent"), [("/tmp", "/tmp"), ("/var", "/var/tmp")])
+def test_output_accepts_the_standard_macos_aliases(alias, parent, monkeypatch):
+    if not Path(alias).is_symlink() or Path(alias).resolve() != Path(f"/private{alias}"):
+        pytest.skip(f"macOS {alias} alias is not present")
     monkeypatch.setattr(build_docs, "ROOT", Path("/Users/nnx/repository"))
-    build_docs._prepare_output(output)
-    output.rmdir()
-
-
-def test_output_accepts_standard_macos_var_alias(monkeypatch):
-    output = Path("/var/tmp/nnx-docs-output-portability-test")
-    if not Path("/var").is_symlink() or Path("/var").resolve() != Path("/private/var"):
-        pytest.skip("macOS /var alias is not present")
-    monkeypatch.setattr(build_docs, "ROOT", Path("/Users/nnx/repository"))
-    build_docs._prepare_output(output)
-    output.rmdir()
+    with tempfile.TemporaryDirectory(dir=parent) as directory:
+        output = Path(directory) / "output"
+        build_docs._prepare_output(output)
+        assert str(output).startswith(f"{parent}/") and output.is_dir()
 
 
 def test_output_rejects_nonempty_unmanaged_directory_without_deleting_it(tmp_path: Path):
@@ -1505,6 +1499,16 @@ def test_png_fallback_records_its_svg_source():
     assert first == second
     assert png_matches_source(first, svg)
     assert not png_matches_source(first, svg.replace("rect", "circle"))
+
+
+def test_the_png_fallbacks_are_drawn_with_one_installed_font():
+    """Cairo takes a stack's first name only; the font it fell back to for ``ui-monospace`` on macOS has no arrow,
+    so the fallbacks showed an empty box for each one."""
+    from scripts.docs.extract_architecture_svg import DIAGRAMS, _png_source
+
+    for output in DIAGRAMS.values():
+        drawn = _png_source(output.read_text(encoding="utf-8"))
+        assert set(re.findall(r'font-family="([^"]*)"', drawn)) <= {"Menlo", "DejaVu Sans Mono"}
 
 
 def test_local_link_lookup_decodes_path_and_ignores_query(tmp_path: Path):

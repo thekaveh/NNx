@@ -468,14 +468,23 @@ class VisUtils:
                 and present <= indices
             ):
                 report_labels = sorted(indices)
-        report = _sk_report(
-            Y_true,
-            Y_pred,
-            labels=report_labels,
-            target_names=target_names,
-            output_dict=True,
-            zero_division=cast(Any, 0),
+        report = cast(
+            dict[str, Any],
+            _sk_report(
+                Y_true,
+                Y_pred,
+                labels=report_labels,
+                target_names=target_names,
+                output_dict=True,
+                zero_division=cast(Any, 0),
+            ),
         )
+        accuracy = report.get("accuracy")
+        if isinstance(accuracy, float):
+            # scikit-learn gives the accuracy as one number, which the table would repeat in every column;
+            # its support is every row, as in scikit-learn's own text report.
+            scores = dict.fromkeys(("precision", "recall", "f1-score"), accuracy)
+            report["accuracy"] = {**report["macro avg"], **scores}
         return pd.DataFrame(report).transpose()
 
 

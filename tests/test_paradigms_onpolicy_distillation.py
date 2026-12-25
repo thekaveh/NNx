@@ -140,6 +140,16 @@ def test_the_student_moves_toward_the_teacher(mode, beta, tmp_path):
     assert (tmp_path / "runs" / run.id / "components" / "onpolicy_distill.teacher.pt").is_file()  # once per run
 
 
+def test_a_reused_objective_starts_each_run_afresh():
+    objective = onpolicy_distill_objective(_teacher(), num_generations=2, max_new_tokens=2)
+    first, second = _lm(0), _lm(0)
+    _train(first, objective, _batches(n=2), salt="first")
+    _train(second, objective, _batches(n=2), salt="second")
+    assert objective.rollouts == 2
+    for a, b in zip(first.net.parameters(), second.net.parameters(), strict=True):
+        assert torch.equal(a, b)
+
+
 def test_reverse_kl_loss_matches_the_reference_core():
     """One microbatch of the objective equals opd_sampled_reverse_kl_loss on the same tokens."""
     from nnx.objectives import ObjectiveContext

@@ -8,7 +8,7 @@ Four layers:
 3. importlib.metadata lookup uses the current distribution name (catches
    the rename regression where src/nnx/__init__.py's _version() argument
    stops matching pyproject's [project] name).
-4. PyPI availability (network-gated, skip-on-404): the distribution exists
+4. PyPI availability (network-gated; a 404 fails): the distribution exists
    on PyPI under the current name.
 
 The post-publish CI smoke job in .github/workflows/release.yml asserts a
@@ -375,11 +375,11 @@ def test_pypi_lists_the_current_distribution_name():
 
     Skipped when:
       - ``NNX_SKIP_PYPI_TESTS=1`` is set
-      - PyPI returns 404 (package never published — expected pre-release)
-      - network is unreachable (timeout / DNS)
+      - network is unreachable (timeout / DNS), or PyPI itself fails (5xx)
 
-    A 200 response with a name mismatch is a genuine failure (we'd be
-    looking at the wrong project on PyPI).
+    A 404 is a genuine failure (releases exist, so the name drifted), and so
+    is a 200 response with a name mismatch (we'd be looking at the wrong
+    project on PyPI).
     """
     if os.environ.get("NNX_SKIP_PYPI_TESTS") == "1":
         pytest.skip("NNX_SKIP_PYPI_TESTS=1 set")
@@ -395,6 +395,8 @@ def test_pypi_lists_the_current_distribution_name():
             # Releases exist (0.4.0 onward): a 404 means the distribution
             # name in pyproject.toml no longer matches the published project.
             pytest.fail(f"{dist_name!r} is not on PyPI (404 at {url}): has [project] name drifted?")
+        if e.code >= 500:
+            pytest.skip(f"PyPI is unavailable (HTTP {e.code})")
         raise
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
         pytest.skip(f"network unreachable for PyPI verification: {e}")

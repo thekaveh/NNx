@@ -100,6 +100,15 @@ def listens(report_update: Any) -> bool:
     return bool(getattr(report_update, "listening", True))
 
 
+def tell_skipped_window(report_update: Any) -> None:
+    """Tell ``NNModel.train``'s ``report_update`` that a built-in step closed a
+    window without an update, so the next update's event does not count its
+    batches. A hand-built context's reporter has no such notice."""
+    skip_window = getattr(report_update, "skip_window", None)
+    if skip_window is not None:
+        skip_window()
+
+
 def recorded_lr(optimizer: Any) -> Any:
     """The learning rate of ``optimizer``'s first group that a batch's
     record keeps (#541). A tensor rate (a registered optimizer factory's),

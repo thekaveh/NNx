@@ -199,6 +199,7 @@ def write_gguf(
         ValueError: when the network was built with an NNTransformerParams option GGUF cannot express
             (``causal=False``, ``qk_norm=True``, ``attn_gate="elementwise"`` or ``"headwise"``,
             ``norm="dyt"``). The error is also a ``TypeError``, so ``except TypeError`` still catches it.
+        TypeError: when ``transformer_nn`` is not a :class:`~nnx.TransformerNN` (an ``NNModel``: pass its ``net``).
         TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`, from
             ``keep_mask=True`` or :func:`nnx.prune.keep_masks`). Call :func:`nnx.prune.bake_masks`
             on the ``NNModel`` first.
@@ -248,6 +249,12 @@ def write_gguf(
     _validate_quantization(quantization)
     if architecture not in SUPPORTED_ARCHITECTURES:
         raise ValueError(f"Unknown architecture {architecture!r}; write_gguf writes one of {SUPPORTED_ARCHITECTURES}.")
+    from nnx.nn.net.transformer_nn import TransformerNN
+
+    if not isinstance(transformer_nn, TransformerNN):
+        raise TypeError(
+            f"write_gguf exports a TransformerNN, got {type(transformer_nn).__name__} (for an NNModel, pass model.net)."
+        )
     gguf = _require_gguf()
 
     out_path = str(Path(out_path).expanduser().resolve())

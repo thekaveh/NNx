@@ -89,6 +89,8 @@ class MomentumSchedule:
 
 def _ema_step(source: nn.Module, target: nn.Module, momentum: float) -> None:
     """One EMA step, by parameter name: ``target <- momentum * target + (1 - momentum) * source``.
+    An entry equal to its source stays exactly equal: rounding would otherwise move frozen weights a little
+    at every step. An integer parameter, which has no average, is copied.
     Raises ``KeyError`` when a target parameter has no same-named source parameter."""
     # Walk by named-parameter so the EMA continues to work when the
     # *source* has been augmented with extra submodules (typical
@@ -106,7 +108,12 @@ def _ema_step(source: nn.Module, target: nn.Module, momentum: float) -> None:
                     "did you swap the source network's structure after building "
                     "the target encoder?"
                 )
+            if not (pt.is_floating_point() or pt.is_complex()):
+                pt.copy_(ps)
+                continue
+            equal = pt == ps
             pt.mul_(momentum).add_(ps, alpha=1.0 - momentum)
+            pt.copy_(torch.where(equal, ps, pt))
 
 
 @dataclass(frozen=True)
@@ -270,7 +277,10 @@ class EMACallback(Callback):
             and the run's final LAST checkpoint (re-saved after
             ``on_train_end``) hold them. The trained (online) parameters are
             kept in this callback's component state, and a stateful resume
-            from that LAST puts them back before training continues.
+            from that LAST puts them back before training continues. A fit
+            that fails or is interrupted after an update leaves the averaged
+            parameters too; one that breaks off before its first update
+            leaves the parameters ``model.net`` had.
 
     Raises:
         ValueError: ``decay`` outside ``[0, 1)``; ``every`` < 1; at
@@ -314,6 +324,8 @@ class EMACallback(Callback):
             self.teacher.update(ctx.model.net)
 
     def on_train_end(self, ctx: Any) -> None:
+        if getattr(ctx, "failed_before_update", False):
+            return  # nothing trained, and a failed resume has handed the caller's weights back
         if self.eval_with_ema and self.teacher is not None:
             averaged = dict(self.teacher.module.named_parameters())
             online: dict[str, torch.Tensor] = {}

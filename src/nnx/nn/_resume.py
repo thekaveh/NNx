@@ -237,7 +237,7 @@ def _attached_submodules_error(
     already passed plus these), rebuilds without them. The net's own
     top-level tensors (``ViTNN.cls_token``) are not attached. ``None`` when
     nothing is attached (FEAT-047, #509)."""
-    own = {name for name, _ in net.named_children()} | {key for key in net.state_dict() if "." not in key}
+    own = set(net._modules) | {key for key in net.state_dict() if "." not in key}  # every name of a shared child
     attached = sorted({key.split(".", 1)[0] for key in state} - own)
     if not attached:
         return None

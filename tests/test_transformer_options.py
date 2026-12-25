@@ -40,6 +40,7 @@ from nnx.nn.net.transformer_layers import (
     DyT,
     MultiHeadCausalAttention,
     RMSNorm,
+    StaticKVCache,
     apply_rotary,
 )
 
@@ -281,6 +282,21 @@ def test_qk_norm_cached_decoding_matches_the_full_forward():
             step, cache = net.forward_with_cache(tokens[:, index : index + 1], past_kvs=cache)
             pieces.append(step)
     torch.testing.assert_close(torch.cat(pieces, dim=1), full, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("static", [False, True])
+def test_qk_norm_cached_decoding_works_under_autocast(static):
+    """The norms' fp32 weights promote the keys; the cache holds them in the values' dtype all the same."""
+    torch.manual_seed(0)
+    net = TransformerNN(_params(qk_norm=True)).eval()
+    tokens = torch.tensor([[3, 1, 4, 1, 5, 9]])
+    with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+        full = net(tokens)
+        cache = StaticKVCache(8) if static else None
+        first, cache = net.forward_with_cache(tokens[:, :5], past_kvs=cache)
+        last, cache = net.forward_with_cache(tokens[:, 5:], past_kvs=cache)
+    assert last.dtype == torch.bfloat16
+    torch.testing.assert_close(torch.cat([first, last], dim=1), full, rtol=0, atol=5e-2)
 
 
 # ---------------- attn_gate (FEAT-170) ----------------

@@ -674,6 +674,55 @@ def test_unknown_keys_inside_a_section_exit_2(workdir, capsys, overrides, refusa
     assert not (workdir / "runs").exists()
 
 
+_OPTIM, _SCHEDULER = NNTrainParams(n_epochs=1).optim.state(), NNTrainParams(n_epochs=1).scheduler.state()
+_FACTORY = {"id": "cli.sgd", "version": 1, "config": {"nested": {"any": "key"}}}
+
+
+@pytest.mark.parametrize(
+    ("train", "refusal"),
+    [
+        ({"optim": {**_OPTIM, "grad_clip_nrom": 1.0}}, "train.optim: unknown keys ['grad_clip_nrom']"),
+        ({"scheduler": {**_SCHEDULER, "clok": "optimizer_update"}}, "train.scheduler: unknown keys ['clok']"),
+        (
+            {
+                "optim": {
+                    **_OPTIM,
+                    "param_groups": [{"name_pattern": "a*"}, {"name_pattern": "*", "lr_multiplyer": 0.1}],
+                }
+            },
+            "train.optim.param_groups[1]: unknown keys ['lr_multiplyer']",
+        ),
+        (
+            {"optim": {"factory": {**_FACTORY, "confg": {}}, "max_lr": 0.1, "wieght_decay": 0.0}, "seeed": 7},
+            "train: unknown keys ['seeed']; train.optim: unknown keys ['wieght_decay']; "
+            "train.optim.factory: unknown keys ['confg']",
+        ),
+    ],
+    ids=["optim", "scheduler", "param-group", "factory-and-every-level"],
+)
+def test_unknown_keys_nested_in_the_train_section_exit_2(workdir, capsys, train, refusal):
+    """The nested readers ignore an unknown key too: a mistyped `grad_clip_norm` trained without clipping."""
+    doc = yaml.safe_load(CONFIG)
+    doc["train"].update(train)
+    (workdir / "nested.yaml").write_text(yaml.safe_dump(doc))
+    assert _refused(["validate", "nested.yaml"], capsys) == f"nnx validate: {refusal}"
+    assert _refused(["fit", "nested.yaml"], capsys) == f"nnx fit: {refusal}"
+    assert not (workdir / "runs").exists()
+
+
+def test_nested_defaults_written_out_validate(workdir, capsys):
+    """A key a nested reader reads is known even where `state()` leaves its default out."""
+    doc = yaml.safe_load(CONFIG)
+    params = NNTrainParams(n_epochs=1)
+    doc["train"]["optim"] = dict(params.optim.state(), grad_clip_norm=None, accumulate_grad_batches=1)
+    doc["train"]["optim"]["param_groups"] = [{"name_pattern": "*", "lr": None, "options": None}]
+    doc["train"]["scheduler"] = dict(params.scheduler.state(), kind=None, clock="epoch")
+    doc["model"]["precision"] = {"mode": "fp32"}  # normalized away
+    (workdir / "defaults.yaml").write_text(yaml.safe_dump(doc))
+    assert main(["validate", "defaults.yaml"]) == 0, capsys.readouterr().err
+    assert _last_line(capsys) == "ok"
+
+
 def test_a_fitted_runs_run_yaml_with_a_data_section_validates(workdir, capsys):
     """FIX-232: every key a run's own `run.yaml` holds inside `model`, `net` and `train` stays accepted (the
     lineage keys a resume writes among them), and so does a default written out explicitly."""

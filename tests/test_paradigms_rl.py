@@ -278,6 +278,25 @@ def test_num_iterations_reuses_each_rollout(tmp_path, monkeypatch):
         )
 
 
+def test_a_reused_objective_starts_each_run_afresh(tmp_path, monkeypatch):
+    """A reused objective trains as a fresh one: neither the rollout counter nor a half-used rollout of
+    another policy's run reaches the next run."""
+    monkeypatch.chdir(tmp_path)
+
+    def objective():
+        return grpo_objective(_reward, num_generations=4, max_new_tokens=2, num_iterations=2)
+
+    batch = _batches(n=1)
+    reused = objective()
+    _train(_policy(seed=1), reused, batch, salt="other")  # one of the rollout's two uses: a rollout is left over
+    after_reuse, fresh = _policy(), _policy()
+    _train(after_reuse, reused, batch, salt="reused")
+    _train(fresh, objective(), batch, salt="fresh")
+    assert reused.rollouts == 1
+    for a, b in zip(after_reuse.net.parameters(), fresh.net.parameters(), strict=True):
+        assert torch.equal(a, b)
+
+
 def test_batch_scaled_rewards_refuse_gradient_accumulation(tmp_path, monkeypatch):
     """FIX-201: "batch" divides by the std of the whole microbatch's rewards, so two half-batches
     scale differently from one full batch; the engine must refuse accumulation."""
