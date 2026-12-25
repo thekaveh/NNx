@@ -40,8 +40,8 @@ import zlib
 # a process that loads both aborts ("OMP: Error #15") or crashes in the
 # FAISS search. Set before either library loads. Linux needs neither.
 if sys.platform == "darwin":
-    os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
-    os.environ.setdefault("OMP_NUM_THREADS", "1")
+    os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+    os.environ["OMP_NUM_THREADS"] = "1"  # also over an exported value: with 2 or more threads the search crashes
 
 import torch
 from torch import nn

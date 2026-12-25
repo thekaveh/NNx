@@ -93,7 +93,7 @@
         <path d="M 360 240 L 360 300 Q 360 320 390 338" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrowhead)"/>
 
         <!-- Batch finalization, epoch scheduling, and checkpoint cadence are sibling loop responsibilities. -->
-        <line x1="478" y1="365" x2="538" y2="365" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <line x1="478" y1="365" x2="518" y2="365" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         <path d="M 420 338 Q 590 305 838 336" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         <path d="M 440 338 Q 720 285 1058 336" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrowhead)"/>
 
@@ -108,13 +108,13 @@
         <line x1="885" y1="510" x2="885" y2="568" stroke="#fb923c" stroke-width="1.5" marker-end="url(#arrowhead-orange)"/>
         <line x1="1080" y1="510" x2="1080" y2="568" stroke="#fb923c" stroke-width="1.5" marker-end="url(#arrowhead-orange)"/>
 
-        <!-- Epoch commit path → NNCheckpoint (down-right; column-aligned) -->
-        <line x1="1060" y1="395" x2="1060" y2="678" stroke="#a78bfa" stroke-width="1.5" marker-end="url(#arrowhead-violet)"/>
-        <text x="1068" y="525" fill="#a78bfa" font-size="9">writes</text>
+        <!-- Epoch commit path → NNCheckpoint (down the right margin, around the listener row) -->
+        <path d="M 1140 368 H 1150 V 680 H 1060 V 690" fill="none" stroke="#a78bfa" stroke-width="1.5" marker-end="url(#arrowhead-violet)"/>
+        <text x="1144" y="442" fill="#a78bfa" font-size="9" text-anchor="end">writes</text>
 
-        <!-- Training loop commits history before LAST (down-left, curved). -->
-        <path d="M 340 395 Q 340 580 340 678" fill="none" stroke="#a78bfa" stroke-width="1.5" marker-end="url(#arrowhead-violet)"/>
-        <text x="288" y="525" fill="#a78bfa" font-size="9">writes</text>
+        <!-- Training loop commits history before LAST (down the left margin, around the listener row). -->
+        <path d="M 260 368 H 230 V 690" fill="none" stroke="#a78bfa" stroke-width="1.5" marker-end="url(#arrowhead-violet)"/>
+        <text x="238" y="442" fill="#a78bfa" font-size="9">writes</text>
 
         <!-- NNRun + NNCheckpoint → runs/<id>/ -->
         <line x1="470" y1="745" x2="640" y2="745" stroke="#a78bfa" stroke-width="1.5" marker-end="url(#arrowhead-violet)"/>
@@ -134,7 +134,7 @@
 
         <!-- Persistence cluster (kept flush with the nnx package boundary so NNRun's left edge sits inside) -->
         <rect x="220" y="660" width="920" height="180" rx="8" fill="rgba(76, 29, 149, 0.05)" stroke="#a78bfa" stroke-width="1" stroke-dasharray="4,4"/>
-        <text x="232" y="678" fill="#a78bfa" font-size="9" font-weight="600">Persistence (runs/&lt;id&gt;/ on disk)</text>
+        <text x="250" y="678" fill="#a78bfa" font-size="9" font-weight="600">Persistence (runs/&lt;id&gt;/ on disk)</text>
 
         <!-- ============================================================
              COMPONENT BOXES (top to bottom, left to right)
@@ -207,12 +207,12 @@
 
         <!-- Modules that compose around the loop rather than producing hooks. -->
         <text x="668" y="262" fill="#fbbf24" font-size="9" font-weight="600">Around the loop:</text>
-        <text x="755" y="262" fill="#fde68a" font-size="8">finetune · peft · prune · surgery · interop · generation · viz</text>
+        <text x="768" y="262" fill="#fde68a" font-size="8">finetune · peft · prune · surgery · interop · generation · viz</text>
         <text x="700" y="276" fill="#94a3b8" font-size="8">model transforms, experimental exchange formats, inference helpers, diagnostics</text>
 
         <!-- The inference branch beside the training path (FEAT-009). -->
         <text x="668" y="291" fill="#38bdf8" font-size="9" font-weight="600">Inference branch:</text>
-        <text x="762" y="291" fill="#bae6fd" font-size="8">decisions — Choice / Boolean / Score → DecisionProvider → validated results</text>
+        <text x="768" y="291" fill="#bae6fd" font-size="8">decisions — Choice / Boolean / Score → DecisionProvider → validated results</text>
         <text x="700" y="303" fill="#94a3b8" font-size="8">FixedHeadProvider reads NNModel.predict_proba; capabilities checked before any model call</text>
 
         <!-- Layer 5: Training loop internals (emerald) -->
@@ -221,20 +221,20 @@
         <text x="370" y="362" fill="white" font-size="12" font-weight="600" text-anchor="middle">Training Loop</text>
         <text x="370" y="380" fill="#94a3b8" font-size="9" text-anchor="middle">epoch × batch dispatch</text>
 
-        <rect x="540" y="338" width="160" height="60" rx="6" fill="#0f172a"/>
-        <rect x="540" y="338" width="160" height="60" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5"/>
-        <text x="620" y="362" fill="white" font-size="11" font-weight="600" text-anchor="middle">update / NaN + clip</text>
-        <text x="620" y="380" fill="#94a3b8" font-size="8" text-anchor="middle">update engine · inline · finalize_step</text>
+        <rect x="520" y="338" width="204" height="60" rx="6" fill="#0f172a"/>
+        <rect x="520" y="338" width="204" height="60" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5"/>
+        <text x="622" y="362" fill="white" font-size="11" font-weight="600" text-anchor="middle">update / NaN + clip</text>
+        <text x="622" y="380" fill="#94a3b8" font-size="8" text-anchor="middle">update engine · inline · finalize_step</text>
 
         <rect x="760" y="338" width="160" height="60" rx="6" fill="#0f172a"/>
         <rect x="760" y="338" width="160" height="60" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5"/>
         <text x="840" y="362" fill="white" font-size="11" font-weight="600" text-anchor="middle">_step_scheduler</text>
         <text x="840" y="380" fill="#94a3b8" font-size="8" text-anchor="middle">epoch clock · update clock</text>
 
-        <rect x="980" y="338" width="160" height="60" rx="6" fill="#0f172a"/>
-        <rect x="980" y="338" width="160" height="60" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5"/>
-        <text x="1060" y="362" fill="white" font-size="11" font-weight="600" text-anchor="middle">epoch commit</text>
-        <text x="1060" y="380" fill="#94a3b8" font-size="8" text-anchor="middle">LAST → phase/BEST → callback tags</text>
+        <rect x="966" y="338" width="174" height="60" rx="6" fill="#0f172a"/>
+        <rect x="966" y="338" width="174" height="60" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5"/>
+        <text x="1053" y="362" fill="white" font-size="11" font-weight="600" text-anchor="middle">epoch commit</text>
+        <text x="1053" y="380" fill="#94a3b8" font-size="8" text-anchor="middle">LAST → phase/BEST → callback tags</text>
 
         <!-- Layer 6: Callback bus (kept inside the nnx package boundary x=220..1160) -->
         <rect x="240" y="478" width="900" height="32" rx="6" fill="#0f172a"/>

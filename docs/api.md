@@ -1238,8 +1238,8 @@ Raises:
         trainer_step_fn run sets grad_clip_norm or
         accumulate_grad_batches, an objective run's optimizers share
         a parameter, an objective run sets
-        auto_step_schedulers=False, a callback registers update
-        listeners or sets ctx.stop_at_update, or — before any run is
+        auto_step_schedulers=False, a callback sets
+        ctx.stop_at_update, or — before any run is
         reserved, with ``NNModel.train``'s message — an objective
         run's model carries unrecorded surgery its checkpoints could
         not rebuild (low-rank factors, unbaked prune masks, a
@@ -3438,6 +3438,9 @@ Attributes:
     optimizer: the optimizer that stepped (``"default"`` for
         ``NNModel.train``; the name for ``Trainer``).
     update_idx: this optimizer's committed updates so far (1-based).
+        After a stateful resume an objective run counts on from the
+        checkpoint; the default step and step functions start at 1
+        again unless the resume is ``resume_epochs="planned"``.
     epoch_idx / batch_idx: where the window closed.
     microbatches: microbatches the update accumulated.
     losses: each term's window value (normalized terms divided by their
@@ -11524,7 +11527,9 @@ A fitted split-conformal set predictor bound to its labels, model and splits.
 ```text
 Build one with :func:`fit_conformal_sets`; reload one with :meth:`load`
 / :meth:`from_state`. Equality, hashing and :attr:`id` follow the
-canonical state.
+canonical state. The artifact does not record a calibration override its
+calibration view was produced under; the :class:`PredictionSets` of an
+overridden view carry theirs.
 ```
 
 ##### `nnx.conformal.ConformalSets.id`
@@ -11611,7 +11616,7 @@ Write `to_json` to ``path`` atomically.
 #### `nnx.conformal.PredictionSets`
 
 ```python
-class nnx.conformal.PredictionSets(sets: 'np.ndarray', probabilities: 'np.ndarray', decoded: 'np.ndarray', sample_ids: 'np.ndarray', labels: 'tuple[str, ...]', model_id: 'str', input_field: 'str', calibrator_id: 'Optional[str]', conformal_id: 'str') -> 'None'
+class nnx.conformal.PredictionSets(sets: 'np.ndarray', probabilities: 'np.ndarray', decoded: 'np.ndarray', sample_ids: 'np.ndarray', labels: 'tuple[str, ...]', model_id: 'str', input_field: 'str', calibrator_id: 'Optional[str]', conformal_id: 'str', calibration_override: 'Optional[Mapping[str, Any]]' = None) -> 'None'
 ```
 
 The conformal sets of ``N`` rows: ``sets[i, j]`` is True when label ``j`` is in row ``i``'s set.
@@ -11622,7 +11627,9 @@ The conformal sets of ``N`` rows: ``sets[i, j]`` is True when label ``j`` is in 
 ``probabilities`` is the float64 field the sets were computed from,
 ``decoded`` the prediction's own class (the first class of maximal
 probability for bare arrays), and ``conformal_id`` the id of the
-:class:`ConformalSets` that made them. Every array is read-only.
+:class:`ConformalSets` that made them. ``calibration_override`` is the
+named override under which a calibrated prediction was produced, if any
+(``nnx.calibration``). Every array is read-only.
 ```
 
 ##### `nnx.conformal.PredictionSets.sizes`
@@ -11697,8 +11704,8 @@ attempt.
 The network is a built-in one (``model.net`` names an ``nnx.Nets`` value).
 ``model``, ``net`` and ``train`` hold what ``NNModelParams.state()``,
 ``NNParams.state()`` and ``NNTrainParams.state()`` write, so a sequence is
-its Python literal in quotes, as ``run.yaml`` stores it. A key inside them
-that the parameters do not read is refused, not dropped. A missing
+its Python literal in quotes, as ``run.yaml`` stores it. A key inside them,
+at any depth, that the parameters do not read is refused, not dropped. A missing
 ``train.optim`` or ``train.scheduler`` is taken whole from ``NNTrainParams``'
 defaults. ``data.train`` and ``data.val`` name zero-argument factories as
 ``module:attribute``, imported with the working directory on ``sys.path`` and
@@ -11738,7 +11745,7 @@ Read the YAML file ``path`` and apply ``key.path=value`` overrides. A file that 
 nnx.cli.build_plan(doc: 'dict[str, Any]') -> 'ExperimentPlan'
 ```
 
-The `ExperimentPlan` a configuration describes. Raises `ConfigError` for a section that is missing or not a mapping, a value the parameters cannot take, a data factory that cannot be imported, and a key inside ``model``, ``net`` or ``train`` that the parameters do not read.
+The `ExperimentPlan` a configuration describes. Raises `ConfigError` for a section that is missing or not a mapping, a value the parameters cannot take, a data factory that cannot be imported, and a key inside ``model``, ``net`` or ``train``, at any depth, that the parameters do not read.
 
 **Details**
 
@@ -12007,7 +12014,7 @@ No public description is currently available.
 ##### `nnx.nn.params.nn_optim_params.NNOptimParams.from_state`
 
 ```python
-nnx.nn.params.nn_optim_params.NNOptimParams.from_state(state: 'dict') -> 'NNOptimParams'
+nnx.nn.params.nn_optim_params.NNOptimParams.from_state(state: 'Mapping[str, Any]') -> 'NNOptimParams'
 ```
 
 No public description is currently available.
@@ -12425,9 +12432,10 @@ run id as one constructed directly.
 Raises:
     ValueError: if no variant method (`.reduce_on_plateau`,
         `.step`, `.cosine_annealing`, `.one_cycle`,
-        `.linear_warmup_decay`) was called before `.build()`.
-        The message names the five methods so the user can
-        fix the chain without consulting the dataclass schema.
+        `.linear_warmup_decay`, `.wsd`, `.constant`) was called
+        before `.build()`. The message names the seven methods so
+        the user can fix the chain without consulting the
+        dataclass schema.
 ```
 
 
@@ -14561,7 +14569,9 @@ batching that leaves one is refused. ``n_desirable`` /
 ``kto_objective``'s ``desirable_weight`` / ``undesirable_weight``.
 
 The other fields are :class:`NNPreferenceDataset`'s, with
-``max_completion_len`` for its ``max_response_len``.
+``max_completion_len`` for its ``max_response_len``, but not its loader
+options (``n_workers``, ``pin_memory``, ``persistent_workers``): the
+loaders run in the training process.
 ```
 
 
@@ -15557,7 +15567,10 @@ Args:
         and the run's final LAST checkpoint (re-saved after
         ``on_train_end``) hold them. The trained (online) parameters are
         kept in this callback's component state, and a stateful resume
-        from that LAST puts them back before training continues.
+        from that LAST puts them back before training continues. A fit
+        that fails or is interrupted after an update leaves the averaged
+        parameters too; one that breaks off before its first update
+        leaves the parameters ``model.net`` had.
 
 Raises:
     ValueError: ``decay`` outside ``[0, 1)``; ``every`` < 1; at
@@ -17050,6 +17063,14 @@ Raises:
         :func:`~nnx.prune.keep_masks` refuses, before any layer is
         pruned.
 
+**Tied weights:** a weight another module shares (a ``TransformerNN``
+head tied to its embedding, which the default pattern matches) is one
+tensor. With ``bake=True`` its zeros reach every module that holds it.
+With ``bake=False`` only the matched Linear applies the mask, and the
+others read the dense weight. Exclude the layer with a layer pattern, or
+build the net untied (``tie_embeddings=False``), to prune one of them
+alone.
+
 **Idempotency note:** with ``bake=True``, calling ``magnitude_prune``
 twice at the same ``sparsity`` is a no-op for the second call —
 l1_unstructured picks the smallest-magnitude entries, which after the
@@ -17288,6 +17309,10 @@ Raises:
     Every check above runs before any weight changes, except a capture
     error found during a sequential pass, which leaves the Linears
     pruned before it pruned.
+
+A weight another module shares (a ``TransformerNN`` head tied to its
+embedding) is one tensor: scored for the matched Linear alone, its zeros
+reach every module that holds it.
 ```
 
 
@@ -17344,7 +17369,8 @@ Raises:
     TypeError: if the named submodule is not :class:`nn.Linear` (or a
         subclass with its own ``forward``).
     ValueError: if ``new_width`` is not an integer strictly greater
-        than the current ``out_features``; if the target or a module on
+        than the current ``out_features``; if ``rng_seed`` is neither
+        ``None`` nor an integer torch accepts as a seed; if the target or a module on
         its path carries a parametrization, a legacy ``weight_norm`` /
         ``spectral_norm`` hook or an unbaked prune mask; if no plain
         downstream Linear exists; if
@@ -17970,7 +17996,7 @@ checkpoint to load into. Build a working layer with :meth:`from_float`
 nnx.quantize.qlinear.QuantizedLinear.from_float(linear: 'nn.Linear', *, bits: 'int' = 4, group_size: 'int' = 128) -> 'QuantizedLinear'
 ```
 
-Quantize ``linear``'s weight by round-to-nearest. Per group of ``group_size`` input columns of each output row, with ``lo = min(w, 0)``, ``hi = max(w, 0)`` and ``maxq = 2**bits - 1``: ``scale = max((hi - lo) / maxq, 1e-8)``, ``zero = round(-lo / scale)`` and ``code = clamp(round(w / scale) + zero, 0, maxq)``. The bias is copied.
+Quantize ``linear``'s weight by round-to-nearest. Per group of ``group_size`` input columns of each output row, with ``lo = min(w, 0)``, ``hi = max(w, 0)`` and ``maxq = 2**bits - 1``: ``scale = max((hi - lo) / maxq, 1e-8)``, ``zero = round(-lo / scale)`` and ``code = clamp(round(w / scale) + zero, 0, maxq)``. The bias is copied, and the layer takes ``linear``'s train / eval mode.
 
 ##### `nnx.quantize.qlinear.QuantizedLinear.from_codes`
 
@@ -20553,7 +20579,7 @@ Group Relative Policy Optimization and its variants as an objective (see `grpo_o
 nnx.paradigms.rl.GRPOObjective.check_run(self, model: 'NNModel', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
 ```
 
-Refuse a model that cannot sample, a reference whose net is bidirectional (``NNTransformerParams(causal=False)``), and a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference.
+Refuse a model that cannot sample, a reference whose net is bidirectional (``NNTransformerParams(causal=False)``), and a reference that is the policy's net, lies inside it or shares a parameter with it; then freeze the reference. A new run starts its rollouts afresh, whatever an earlier run of this instance sampled; a stateful resume then restores the saved counter.
 
 ##### `nnx.paradigms.rl.GRPOObjective.check_accumulation`
 
@@ -20682,7 +20708,7 @@ On-policy distillation as an objective (see `onpolicy_distill_objective`).
 nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.check_run(self, model: 'NNModel', *, optimizers: 'Mapping[str, torch.optim.Optimizer]', callbacks: 'Sequence[Any]') -> 'None'
 ```
 
-Refuse a model that cannot sample, a teacher whose net is bidirectional (``NNTransformerParams(causal=False)``), and a teacher that is the student's net, lies inside it or shares a parameter with it; then freeze the teacher.
+Refuse a model that cannot sample, a teacher whose net is bidirectional (``NNTransformerParams(causal=False)``), and a teacher that is the student's net, lies inside it or shares a parameter with it; then freeze the teacher. A new run counts its rollouts afresh; a stateful resume then restores the saved counter.
 
 ##### `nnx.paradigms.onpolicy_distillation.OnPolicyDistillObjective.spec`
 
@@ -21136,6 +21162,7 @@ Raises:
     ValueError: when the network was built with an NNTransformerParams option GGUF cannot express
         (``causal=False``, ``qk_norm=True``, ``attn_gate="elementwise"`` or ``"headwise"``,
         ``norm="dyt"``). The error is also a ``TypeError``, so ``except TypeError`` still catches it.
+    TypeError: when ``transformer_nn`` is not a :class:`~nnx.TransformerNN` (an ``NNModel``: pass its ``net``).
     TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`, from
         ``keep_mask=True`` or :func:`nnx.prune.keep_masks`). Call :func:`nnx.prune.bake_masks`
         on the ``NNModel`` first.

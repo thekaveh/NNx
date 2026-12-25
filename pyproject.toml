@@ -10,7 +10,6 @@ release = [
     "twine==7.0.0",
 ]
 docs-publish = [
-    "cairosvg==2.9.1",
     "markdown==3.11.4",
     "pyyaml==6.0.5",
 ]

@@ -525,12 +525,14 @@ def render(
     else:
         lines.append(f"**Evidence:** none current ({stale}).")
         lines.append("")
-    for group_id, title in registry["groups"].items():
-        rows = [scenario for scenario in registry["scenarios"] if scenario["group"] == group_id]
-        if not rows:
-            continue
+    groups = [
+        (title, rows)
+        for group_id, title in registry["groups"].items()
+        if (rows := [scenario for scenario in registry["scenarios"] if scenario["group"] == group_id])
+    ]
+    for number, (title, rows) in enumerate(groups, start=1):
         lines += [
-            f"## {title}",
+            f"## {number}. {title}",
             "",
             "| ID | Features | Profile | Expected | Status | Evidence |",
             "|---|---|---|---|---|---|",

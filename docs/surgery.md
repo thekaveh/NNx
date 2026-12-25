@@ -314,4 +314,3 @@ check_optimizer(model, optimizer)
     - Materialize the recipe on the model first and load into it, or keep a checkpoint / `save_pretrained` artifact.
 
 The manual refinement loop in [`examples/20_low_rank_surgery_ffn.py`](https://github.com/thekaveh/NNx/blob/main/examples/20_low_rank_surgery_ffn.py) stays (unrecorded surgery); its `recipe_reconstruction_workflow()` helper shows the recorded path end to end.
-

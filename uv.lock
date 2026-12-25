@@ -4998,7 +4998,6 @@ wandb = [
 
 [package.dev-dependencies]
 docs-publish = [
-    { name = "cairosvg" },
     { name = "markdown" },
     { name = "pyyaml" },
 ]
@@ -5071,7 +5070,6 @@ provides-extras = ["vision", "graph", "plots", "domains", "dev", "tensorboard", 
 
 [package.metadata.requires-dev]
 docs-publish = [
-    { name = "cairosvg", specifier = "==2.9.1" },
     { name = "markdown", specifier = "==3.11.4" },
     { name = "pyyaml", specifier = "==6.0.5" },
 ]

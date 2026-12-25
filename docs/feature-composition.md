@@ -13,7 +13,7 @@ cell reads *unverified*.
 
 **Evidence:** none current (no evidence report).
 
-## Training controls
+## 1. Training controls
 
 | ID | Features | Profile | Expected | Status | Evidence |
 |---|---|---|---|---|---|
@@ -32,7 +32,7 @@ cell reads *unverified*.
 | EX-05 | custom train step + autoencoder example | cpu / fp32 / core | The custom-step example runs to completion as a subprocess. | **unverified** — no evidence report | `tests/test_examples_smoke.py::test_representative_examples_run_end_to_end[05_custom_train_step_autoencoder.py]`<br>`tests/test_train_step_hook.py::test_autoencoder_style_step_trains_end_to_end` |
 | EX-26 | custom eval step + non-finite metric | cpu / fp32 / core | The custom-eval example runs, and its non-finite-metric helper asserts the finite-metric fallback. | **unverified** — no evidence report | `tests/test_examples_smoke.py::test_representative_examples_run_end_to_end[26_custom_eval_step.py]`<br>`tests/test_examples_smoke.py::test_bounded_example_helpers_execute[26_custom_eval_step.py-nonfinite_metric_workflow]` |
 
-## Checkpoint and resume
+## 2. Checkpoint and resume
 
 | ID | Features | Profile | Expected | Status | Evidence |
 |---|---|---|---|---|---|
@@ -48,7 +48,7 @@ cell reads *unverified*.
 | CR-10 | DDP + stateful resume + changed optimizer hyperparameters | cpu / fp32 / torch.distributed gloo | Refused on every rank before anything is restored, naming each changed field. | **unverified** — no evidence report | `tests/test_ddp_resume.py::test_a_stateful_ddp_resume_with_changed_optimizer_hyperparameters_is_refused_on_every_rank` |
 | CR-11 | budgeted search + stateful resume | cpu / fp32 / optuna | A resume in any mode but weights_only ("auto", "stateful", resume_epochs="planned") is refused with a ValueError naming the mode and the weights_only alternative before any trial, factory or study; a weights-only resume scores each trial by its own epochs, and the effective resume is part of the stored study's identity. | **unverified** — no evidence report | `tests/test_search.py::test_a_stateful_resume_is_refused_before_any_trial`<br>`tests/test_search.py::test_a_planned_resume_is_refused_before_any_trial`<br>`tests/test_search.py::test_a_trial_plan_that_resumes_statefully_stops_the_search`<br>`tests/test_search.py::test_a_stored_study_over_another_resume_is_refused_before_any_trial` |
 
-## Model transformations
+## 3. Model transformations
 
 | ID | Features | Profile | Expected | Status | Evidence |
 |---|---|---|---|---|---|
@@ -60,7 +60,7 @@ cell reads *unverified*.
 | MT-06 | DoRA + QAT (topology-changing callback) | cpu / fp32 / torchao | Refused before prepare and the first batch, naming the DoRA layer and pointing to LoRA; the net, its weights and the callback's flags are unchanged. | **unverified** — no evidence report | `tests/test_peft_dora.py::test_qat_refuses_a_dora_base_before_prepare_and_changes_nothing` |
 | MT-07 | QAT (topology-changing callback) + nn.MultiheadAttention | cpu / fp32 / torchao | Refused before prepare, naming attn.out_proj (read by its parent); the net is unchanged and its forward runs. | **unverified** — no evidence report | `tests/test_quantize_qat.py::test_qat_refuses_a_linear_its_parent_reads_directly` |
 
-## Inference and export
+## 4. Inference and export
 
 | ID | Features | Profile | Expected | Status | Evidence |
 |---|---|---|---|---|---|
@@ -73,7 +73,7 @@ cell reads *unverified*.
 | IE-07 | JEPA predictor under model.net + run bundles | cpu / fp32 / core | A real JEPA run's bundle rebuilds the encoder bit-exact without the predictor; without the option the error names it, and the rebuilt encoder refuses resume(). | **unverified** — no evidence report | `tests/test_jepa_encoder_rebuild.py::test_a_jepa_run_bundle_rebuilds_its_encoder_bit_exact`<br>`tests/test_jepa_encoder_rebuild.py::test_an_encoder_rebuilt_without_its_predictor_does_not_resume` |
 | IE-08 | JEPA predictor under model.net + Hugging Face Hub save | cpu / fp32 / huggingface_hub, safetensors | A Hub save with the predictor attached rebuilds the encoder bit-exact; every other key stays strict. | **unverified** — no evidence report | `tests/test_jepa_encoder_rebuild.py::test_a_hub_save_with_the_predictor_attached_rebuilds_its_encoder`<br>`tests/test_jepa_encoder_rebuild.py::test_hub_exclusion_stays_strict_for_every_other_key` |
 
-## Decisions and typed results
+## 5. Decisions and typed results
 
 | ID | Features | Profile | Expected | Status | Evidence |
 |---|---|---|---|---|---|
@@ -86,7 +86,7 @@ cell reads *unverified*.
 | DR-07 | decision-model pilot + empirical claims | cpu / fp32 / core | The empirical mode reports blocked even with every resource present (the empirical training and baseline runs are not part of this repository); no empirical claim is made. | **unverified** — no evidence report | `tests/test_decision_model_pilot.py::test_the_empirical_mode_with_every_resource_present_still_reports_blocked` |
 | DR-08 | Jev provider + Result boundaries | cpu / fp32 / typesafe_sdk, httpx2 | Each typed Jev failure becomes Err("provider_failure") and a malformed answer Err("invalid_decision_response"), both keeping the cause and request id; a success is Ok with candidate-aligned results. | **unverified** — no evidence report | `tests/test_decision_jev.py::test_decide_result_turns_a_jev_failure_into_a_provider_failure_err`<br>`tests/test_decision_jev.py::test_decide_result_reports_a_malformed_jev_answer_as_an_invalid_response`<br>`tests/test_decision_jev.py::test_decide_result_returns_aligned_jev_results` |
 
-## Packaging and optional domains
+## 6. Packaging and optional domains
 
 | ID | Features | Profile | Expected | Status | Evidence |
 |---|---|---|---|---|---|

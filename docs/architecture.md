@@ -255,4 +255,3 @@ graph neighbour sampling. `ExperimentPlan.fit`, `nnx.search.search`,
 `Trainer.train` and `NNModel.train` without `distributed=DDP()` train in one
 process and refuse a group of more than one rank. See
 [`examples/ddp_supervised.py`](https://github.com/thekaveh/NNx/blob/main/examples/ddp_supervised.py).
-

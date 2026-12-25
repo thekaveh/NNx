@@ -81,7 +81,7 @@ Probability fields keep their existing `[0, 1]` domains, and integer counts are 
 Integer *counts* get the same treatment through a sibling validator. These fields must be *non-boolean integers*:
 
 - `NNParams.input_dim` / `output_dim` / every `hidden_dims` entry / `n_heads` (when set).
-- `NNTransformerParams.vocab_size` / `n_layers` / `d_model` / `max_seq_len` / `ffn_mult`.
+- `NNTransformerParams.vocab_size` / `n_layers` / `d_model` / `max_seq_len` / `ffn_mult` / `n_kv_heads` (when set).
 - `NNConvParams.conv_channels` entries / `in_channels` / `kernel_size` / `stride` / `pool_size`.
 - `NNViTParams.image_size` / `patch_size` / `in_channels` / `d_model` / `n_layers` / `ffn_mult`.
 - `NNMoEParams.num_experts` (≥ 2) / `top_k` (1 … `num_experts`).
@@ -146,7 +146,7 @@ opt = (
 
 Three more Builders follow the same pattern:
 
-- **`NNTransformerParams.builder()`** — LM-path config. Six fluent methods (`vocab`, `layers`, `ffn`, `context`, `dropout`, `tied_embeddings`) hide the dead parent-NNParams kwargs (`hidden_dims` / `activation` / `dropout_prob`) the transformer net doesn't read. `.layers(n=..., heads=..., d_model=...)` (keyword-only) enforces `d_model % heads == 0` at call-time. Full walkthrough in [`docs/lm.md`](lm.md).
+- **`NNTransformerParams.builder()`** — LM-path config. Six core setters (`vocab`, `layers`, `ffn`, `context`, `dropout`, `tied_embeddings`) and one setter for each opt-in option (`causal`, `qk_norm`, `attn_gate`, `kv_heads`, `norm`, `activation_checkpointing`) hide the dead parent-NNParams kwargs (`hidden_dims` / `activation` / `dropout_prob`) the transformer net doesn't read. `.layers(n=..., heads=..., d_model=...)` (keyword-only) enforces `d_model % heads == 0` at call-time. Full walkthrough in [`docs/lm.md`](lm.md).
 - **`NNTrainerParams.builder()`** — composite, wraps the optimizer and scheduler Builders. `.optimizer(name, NNOptimParams)` + `.scheduler(name, NNSchedulerParams)` register entries under user-chosen names. `.build()` enforces `schedulers.keys() ⊆ optims.keys()` with an actionable error. Used for the GAN-recipe pattern in §8.
 - **`LogitsChain.builder()`** — LM-decoding power-user surface. Chain `.repetition_penalty(p)` / `.top_k(k)` / `.top_p(p)` / `.temperature(t)` / `.custom(processor)` in any order. `.build()` sorts the standard processors into NNx's canonical order and appends custom processors after them. The order is `RepetitionPenalty → TopKFilter → TopPFilter → TemperatureScaling`, with temperature deliberately last (see [`docs/lm.md` §5](lm.md#5-power-user-decoding-logitschain)). Pass the result via `GenerativeNNModel.generate(logits_chain=...)`. Full walkthrough in [`docs/lm.md`](lm.md).
 
@@ -515,8 +515,9 @@ names. Anything else that is not a regular file (a directory, FIFO, socket or
 device, or a symlink to one) is refused with `OSError` before anything is
 written. This holds for `to_onnx`, `to_pt2`, `netron_export`, `write_gguf`,
 `write_hf_llama`, `save_pretrained`, `NNCheckpoint.to_file`,
-`export_state_dict`, `export_to_safetensors`, `NNTokenizerParams.of` and the
-artifact `save` methods.
+`export_state_dict`, `export_to_safetensors`, `NNTokenizerParams.of`, the
+artifact and report `save` methods, `export_history_csv` and the JSON Lines
+writers.
 
 ### 4.3. Config vs environment
 
@@ -710,7 +711,7 @@ Its best value, patience counter and selected monitor are written into every che
 
 The component is optional: resuming from a checkpoint without it keeps the fresh patience. A resumed callback configured with a different `monitor` or `mode` is reported before anything is restored. `ModelCheckpoint` files are weights-only and record `training_state_present: false`. Pass a file's `<tag>_e<epoch>` stem (e.g. `"custom_e3"`) as `resume_from_checkpoint` to warm-start from its weights. `resume_mode="stateful"` rejects such a file before anything is restored.
 
-`EMACallback(decay=0.999, *, every=1, eval_with_ema=True)` (`nnx.ema`) keeps an exponential moving average of `model.net`'s parameters: after every `every`-th committed optimizer update, `ema ← decay · ema + (1 − decay) · online`. With `eval_with_ema=True` it copies the average into `model.net` when training ends, so `evaluate`, `predict`, export and the final LAST checkpoint use it; validation during training, BEST and the LAST files written during training use the online weights. The average (and, in the final LAST, the online weights) is component `ema.weights` (§14.1): a stateful resume continues the average from the online weights, and a resume with another `decay` or `every` is refused. A run with several optimizers is refused. `EMATeacher(source, *, schedule=MomentumSchedule.cosine(0.996, 1.0), total_updates=K)` is the same average as a frozen, eval-mode teacher module for self-distillation objectives; `teacher.check(model.net, optimizers)` refuses a teacher inside or sharing the net, owned by an optimizer, or out of step with the net's parameter names, shapes, devices and dtypes.
+`EMACallback(decay=0.999, *, every=1, eval_with_ema=True)` (`nnx.ema`) keeps an exponential moving average of `model.net`'s parameters: after every `every`-th committed optimizer update, `ema ← decay · ema + (1 − decay) · online`. With `eval_with_ema=True` it copies the average into `model.net` when training ends, so `evaluate`, `predict`, export and the final LAST checkpoint use it; validation during training, BEST and the LAST files written during training use the online weights. A fit that fails or is interrupted after an update also leaves the average in the net; one that breaks off before its first update leaves the weights the net had. The average (and, in the final LAST, the online weights) is component `ema.weights` (§14.1): a stateful resume continues the average from the online weights, and a resume with another `decay` or `every` is refused. A run with several optimizers is refused. `EMATeacher(source, *, schedule=MomentumSchedule.cosine(0.996, 1.0), total_updates=K)` is the same average as a frozen, eval-mode teacher module for self-distillation objectives; `teacher.check(model.net, optimizers)` refuses a teacher inside or sharing the net, owned by an optimizer, or out of step with the net's parameter names, shapes, devices and dtypes.
 
 **Loggers.** `Logger` (a `Callback`) is the base of NNx's experiment loggers: `TensorBoardCallback`, `WandbCallback` and `CSVLogger(path)` (`nnx.loggers`). A logger implements `log_metrics(step, values)` and, if its backend stores them, `log_hparams(run_id, hparams, tags)` and `finalize(status)`. NNx calls `log_hparams` at `on_train_begin` with the run's flattened `NNRun.state()` (dotted keys) and the tags `nnx.run_id`, plus `nnx.provenance_fingerprint` and `nnx.attempt_id` when the fit records a provenance manifest; `log_metrics` at every `on_epoch_end` with the epoch index and the `train/…`, `val/…`, summary and `lr` scalars; and `finalize` at `on_train_end` with `"completed"`, `"failed"` or `"cancelled"`. `CSVLogger` writes one `step,name,value` row per scalar and runs on the writer rank under DDP. `MLflowLogger(experiment, run_name=None, tracking_uri=None)` (`mlflow` extra) creates one MLflow run per fit: the flattened `NNRun.state()` as params, the epoch scalars as metrics at `step=epoch_idx`, the NNx tags, and `FINISHED` / `FAILED` / `KILLED` at the end. A param key or metric name MLflow refuses is logged under a new name, with a `UserWarning`: each character other than a letter, digit, `_`, `-`, `.`, space or `/` becomes `_` (`trainer.optims.main(1).max_lr` is logged as `trainer.optims.main_1_.max_lr`), and the `MLflowLogger` docstring gives the whole rule. When logging the params raises at `on_train_begin`, the run ends `FAILED`. MLflow 3 refuses a `file:` tracking URI unless `MLFLOW_ALLOW_FILE_STORE=true` is set; a tracking server (`http://…`) needs nothing.
 
@@ -1310,7 +1311,7 @@ microbatches give the full-batch update, and unequal target masks combine as
 events, train monitors (`MonitorSpec(metric="loss", split="train")`) and
 BEST all see that denominator-weighted loss.
 
-An objective may also define two hooks:
+An objective may also define three members:
 
 - `check_run(model, *, optimizers, callbacks)` — `NNModel.train` and
   `Trainer.train` call it with the built optimizers before any run is
@@ -1319,7 +1320,6 @@ An objective may also define two hooks:
   window's step and before callbacks see the events. An optimizer without
   gradients in the window is not stepped. The JEPA EMA
   target advances there, never per microbatch or after a skipped window.
-
 - `spec()` — the configuration that changes what the objective trains, as a JSON-like mapping, or `None` (the default). The run id records the objective's class name (a plain function's name), a non-default `nonfinite`, and this mapping, so runs that differ only in their objective get different ids. A run without an objective keeps its id. Built-in objectives define it: `KDObjective` records `alpha` and `temperature` (not the teacher's weights; pass `salt=` to tell two teachers apart), the diffusion and JEPA objectives their schedule, seed and function names, and the task objectives their task's `state()`. Your own objective without `spec()` is recorded by name only, so two of its configurations still share an id until it defines one.
 
 Both adapters are checkpointable components, so a stateful resume continues
@@ -2486,7 +2486,9 @@ rather than replacing it:
 - **`NNTransformerParams`** — a params subclass that adds the LM-specific
   shape knobs (`vocab_size`, `n_layers`, `d_model`, `max_seq_len`,
   `ffn_mult`, `rope_base`, `tie_embeddings`, `attn_dropout`,
-  `resid_dropout`). Every optional field omits itself from `state()` at
+  `resid_dropout`) and the opt-in architecture options (`causal`,
+  `qk_norm`, `attn_gate`, `n_kv_heads`, `norm`,
+  `activation_checkpointing`). Every optional field omits itself from `state()` at
   default, the invariant covered in §2.2.
 - **`NNTokenizerParams`** — a frozen dataclass that holds the tokenizer
   and the path of its saved JSON file. It has no shape knobs.
@@ -2585,6 +2587,8 @@ To fine-tune a pruned model and keep it sparse, prune the `NNModel` with `magnit
 With `bake=False` the masks stay. `NNModel.train` (default step or objective) and `Trainer.train(objective=...)` refuse a built-in or registered net that still carries them, or a `weight_norm` / `spectral_norm` parametrization, because its checkpoints could not be reloaded. A custom `train_step_fn` / `trainer_step_fn` owns its topology and is not checked; a recipe model is checked in both loops ([Surgery §8](surgery.md#8-recorded-recipes-surgery-that-checkpoints-can-rebuild)). Remove masks with `torch.nn.utils.prune.remove` and parametrizations with `torch.nn.utils.parametrize.remove_parametrizations` (`remove_weight_norm` / `remove_spectral_norm` for the legacy hooks). Alternatively, train the net as `NNModel(module=...)`.
 
 The check also finds a mask or legacy norm below a PEFT wrapper (`layers.0.base.weight` under `apply_lora_to` or `apply_ia3_to`), in either order. `magnitude_prune(bake=False)` refuses the `base` of a `DoRALinear` and leaves the net unmodified, as it refuses `MultiheadAttention.out_proj`: DoRA reads the weight directly, so the mask could not apply. Prune a DoRA base with `bake=True`, or adapt the layer with LoRA.
+
+A tied weight (a `TransformerNN` head tied to its embedding, which the default pattern matches) is one tensor. A baked prune zeroes it for every module that holds it. With `bake=False` only the matched Linear applies the mask. Exclude that layer with a pattern, or build the net with `tie_embeddings=False`, to prune the head alone.
 
 In either bake mode, `magnitude_prune` refuses every matched Linear whose `weight` is parametrized (a `torch.nn.utils.parametrize` parametrization or a legacy `weight_norm` / `spectral_norm` hook), lists them in one error and prunes nothing: remove the parametrization or exclude the layer with `layer_pattern`. GGUF export (`write_gguf`, `export_ollama_modelfile`) refuses an unbaked mask or a legacy norm on any module, because it reads the stored weight ([Experimental GGUF export §3](gguf.md#3-write-and-inspect-a-gguf)).
 
