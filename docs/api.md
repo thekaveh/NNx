@@ -28,7 +28,7 @@ relies on.
 ##### `nnx.__version__`
 
 ```python
-nnx.__version__ = '0.6.1'  # x-release-please-version
+nnx.__version__ = '0.6.2'  # x-release-please-version
 ```
 
 Exported value.

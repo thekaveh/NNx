@@ -4,6 +4,14 @@ All notable changes to NNx are documented here. Format follows [Keep a Changelog
 
 This file intentionally keeps the standard Keep a Changelog heading format rather than the hierarchical numbering used by the rest of the documentation.
 
+## [0.6.2](https://github.com/thekaveh/NNx/compare/v0.6.1...v0.6.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **export:** build each to_pt2() package in its own folder ([d0e40a7](https://github.com/thekaveh/NNx/commit/d0e40a75ecca2826638555d0e45faf5e963cc12d))
+* **export:** build each to_pt2() package in its own folder ([d808de4](https://github.com/thekaveh/NNx/commit/d808de4cadb97c4b9a57d642fe2995348d27158f))
+
 ## [Unreleased]
 
 ### Fixed
