@@ -247,11 +247,11 @@ The end-to-end flow:
     - The lines marked `x-release-please-version`: the `__version__` fallback in `src/nnx/__init__.py`, the `nnx.__version__` line of `docs/api.md` and the version line of `README.md` / `PYPI_README.md`.
     - The package's version in `uv.lock`, through a toml updater.
 
-    release-please pushes with the maintainer's token in the secret `RELEASE_PLEASE_TOKEN`, so the Release PR's CI, MPS and security runs start by themselves and the PR needs no review. The required checks come only from these runs. A `gh workflow run` on the release branch passes on the same commit but never counts toward them.
+    release-please pushes with the maintainer's token in the secret `RELEASE_PLEASE_TOKEN`, so the Release PR's CI, MPS and security runs start by themselves. The required checks come only from these runs. A `gh workflow run` on the release branch passes on the same commit but never counts toward them.
 
     The secret belongs to the `release-please` GitHub Environment, which only `main` may use. It is a [fine-grained personal access token](https://github.com/settings/personal-access-tokens) for this repository alone, with read and write access to Contents and Pull requests. Set or renew it with `gh secret set RELEASE_PLEASE_TOKEN --env release-please`.
 
-    - **No token:** release-please uses the workflow's own token. GitHub then holds the three runs for a maintainer's approval ("Approve workflows to run"), and the `main` ruleset asks for one approving review, because a bot made the push.
+    - **No token:** release-please uses the workflow's own token. GitHub then holds the three runs until a maintainer approves them ("Approve workflows to run").
     - **Expired token:** the Release Please run fails with "Bad credentials". Renew the token and re-run the job. It then creates the release that a failed run missed.
 
     The CHANGELOG on the release commit is not finalized: release-please's generated list sits above the curated `[Unreleased]` notes. `release.yml` publishes the curated notes as the release body (`scripts/release/finalize_changelog.py --release-notes`). It folds them from the CHANGELOG of the commit the tag names, so `[Unreleased]` entries that reach `main` after the release commit are never published with it.
