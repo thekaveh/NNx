@@ -16,6 +16,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 DOMAIN = ("torchvision", "torch_geometric", "plotly")
@@ -63,6 +64,15 @@ def test_the_core_dependencies_exclude_the_domain_stacks():
     assert extras["plots"] == ["plotly>=5.18"]
     assert extras["domains"] == ["thekaveh-nnx[vision,graph,plots]"]
     assert any(req.startswith("plotly") for req in extras["viz"])  # the viz figures keep working
+
+
+def test_dependabot_offers_no_torch_that_the_graph_extra_refuses():
+    """A bump past the cap fails and holds back the updates grouped with it; without the cap, nothing is held (#1507)."""
+    extras = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]
+    caps = [req.removeprefix("torch<") for req in extras["graph"] if req.startswith("torch<")]
+    config = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    (uv,) = (update for update in config["updates"] if update["package-ecosystem"] == "uv")
+    assert uv.get("ignore", []) == [{"dependency-name": "torch", "versions": [f">={cap}"]} for cap in caps]
 
 
 def test_a_core_install_trains_predicts_saves_and_reloads_without_the_domains(tmp_path):
