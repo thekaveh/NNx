@@ -25,6 +25,7 @@ from nnx import (
 )
 from nnx.losses import PinballLoss, pinball_loss
 from nnx.prediction import PredictionValidationError, QuantilePrediction
+from nnx.tasks import task_adapter
 
 LEVELS = (0.1, 0.5, 0.9)
 
@@ -176,6 +177,16 @@ def test_quantile_batches_and_models_are_refused_before_any_update():
         adapter.check_loss_fn(PinballLoss((0.2, 0.5, 0.9)))
     with pytest.raises(TaskValidationError, match="needs a PinballLoss loss_fn"):
         adapter.check_loss_fn(torch.nn.MSELoss())
+
+
+def test_coverage_includes_both_ends_and_equal_predictions_do_not_cross():
+    adapter = task_adapter(TaskSpec.quantile(LEVELS))
+    accumulator = adapter.accumulator()
+    output = torch.tensor([[1.0, 2.0, 3.0], [1.0, 2.0, 3.0], [1.0, 1.0, 1.0], [1.0, 3.0, 2.0]])
+    accumulator.update(*adapter.prepare(output, torch.tensor([1.0, 3.0, 5.0, 5.0])))
+    metrics = accumulator.result(loss=0.0).metrics
+    assert metrics["coverage"] == 2 / 4  # the targets equal to the lowest and to the highest level
+    assert metrics["crossing_rate"] == 1 / 4  # only the last row decreases somewhere
 
 
 def test_an_all_masked_quantile_batch_records_empty():

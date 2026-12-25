@@ -248,6 +248,19 @@ def test_trainer_fits_are_recorded_attempts_too():
     assert statuses == ["completed", "failed"]
 
 
+def test_a_trainer_refuses_provenance_that_is_no_manifest_before_reserving_a_run():
+    params = NNTrainerParams(
+        n_epochs=1, train_loader=_loader(), optims={"main": NNOptimParams.builder().sgd(max_lr=0.1).build()}
+    )
+    with pytest.raises(TypeError, match="must be an nnx.provenance.ExperimentManifest, got dict"):
+        Trainer(_model()).train(
+            params=params,
+            trainer_step_fn=lambda ctx: pytest.fail("trained"),
+            provenance={"task": "x"},  # type: ignore[arg-type]
+        )
+    assert not os.path.exists("runs")
+
+
 # --- review hardening -------------------------------------------------------------------------
 
 

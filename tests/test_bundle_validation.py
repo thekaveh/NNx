@@ -15,6 +15,7 @@ import json
 import ntpath
 import os
 import pickle
+import re
 import shutil
 import types
 
@@ -263,6 +264,29 @@ def _corrupt(path):
         handle.write(bytes([last[0] ^ 0xFF]))
 
 
+def _retemper(path):
+    """Another valid temperature of the same length: only the digest can tell."""
+    directory = _generation_dir(path)
+    (name,) = (entry for entry in os.listdir(directory) if entry.startswith("calibrator-"))
+    target = os.path.join(directory, name)
+    with open(target, encoding="utf-8") as handle:
+        text = handle.read()
+    assert text.count("1.3") == 1
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write(text.replace("1.3", "1.4"))
+
+
+def _other_epoch(path):
+    """Another valid epoch of the same length: only the digest can tell."""
+    target = os.path.join(_generation_dir(path), "state.json")
+    with open(target, encoding="utf-8") as handle:
+        text = handle.read()
+    edited = re.sub(r'("epoch_idx": )\d', r"\g<1>7", text, count=1)
+    assert edited != text and len(edited) == len(text)
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write(edited)
+
+
 def _out_of_root(path):
     with open(os.path.join(os.path.dirname(os.path.abspath(path)), "outside"), "w") as handle:
         handle.write("secret")
@@ -463,6 +487,8 @@ TAMPERING = {
     "legacy pickle in the generation": (_legacy_in_generation, "unlisted"),
     "swapped payloads": (_swap, "SHA-256|bytes"),
     "corrupted payload": (_corrupt, "SHA-256"),
+    "altered calibrator": (_retemper, "SHA-256"),
+    "altered state": (_other_epoch, "SHA-256"),
     "out-of-root path": (_out_of_root, "outside the bundle's payload names"),
     "symlink escape": (_symlink_escape, "symlink"),
     "symlinked generation": (_symlinked_generation, "no directory of its own"),
@@ -526,6 +552,48 @@ def test_an_interrupted_export_leaves_the_previous_bundle_usable(bundle):
     assert after.generation != before.generation
     left = sorted(entry for entry in os.listdir(bundle) if entry.startswith(("g-", ".bundle.json.")))
     assert left == sorted([f"g-{after.generation}", f"g-{before.generation}"])  # the replaced one stays for readers
+
+
+def test_a_manifest_that_cannot_be_published_leaves_no_temporary_behind(bundle, monkeypatch):
+    before = sorted(os.listdir(bundle))
+    run = _train(_classifier(), "no-rename")
+    replace = os.replace
+
+    def refused(source, target, **kwargs):
+        if os.path.basename(target) == "bundle.json":
+            raise OSError("no space left (injected)")
+        return replace(source, target, **kwargs)
+
+    monkeypatch.setattr(bundles.os, "replace", refused)
+    with pytest.raises(OSError, match="injected"):
+        export_bundle(run.id, bundle)
+    assert sorted(os.listdir(bundle)) == before
+
+
+def test_a_json_payload_declared_beyond_the_bound_is_refused_unread(bundle, monkeypatch):
+    monkeypatch.setattr(bundles, "_MAX_JSON", 64)
+    monkeypatch.setattr(bundles, "_read_regular", _refuse_payloads(bundles._read_regular))
+    with pytest.raises(BundleIntegrityError, match="payload '.*json' declares .* more than a bundle ever holds there"):
+        validate_bundle(bundle)
+
+
+def _refuse_payloads(read):
+    def guarded(path, what, *args, **kwargs):
+        assert not what.startswith("payload"), f"{what} was read"
+        return read(path, what, *args, **kwargs)
+
+    return guarded
+
+
+def test_a_symlink_named_like_a_generation_is_a_foreign_entry():
+    run = _train(_classifier(), "linked")
+    os.makedirs("mine")
+    os.makedirs("occupied")
+    link = os.path.join("occupied", "g-" + "a" * 32)
+    os.symlink(os.path.abspath("mine"), link)
+    with pytest.raises(BundleError, match="neither empty nor a run bundle"):
+        export_bundle(run.id, "occupied")
+    assert os.path.islink(link) and os.listdir("occupied") == [os.path.basename(link)]
 
 
 def test_a_payload_swapped_for_a_symlink_after_the_check_is_never_followed(bundle, monkeypatch):
@@ -738,6 +806,21 @@ def test_round_three_calibrators_must_fit_the_model_class_count_and_task():
     two = TemperatureCalibrator(temperature=1.2, labels=("x", "y"), model_id="run:BEST", split_id="cal")
     with pytest.raises(BundleError, match="has 2 labels, the bundled model 3 classes"):
         export_bundle(run.id, "classes-bundle", calibrators=[two])
+
+
+def test_a_calibrator_is_refused_for_a_task_that_is_not_categorical():
+    model = NNModel(
+        net_params=NNParams(input_dim=4, output_dim=2, hidden_dims=[4], dropout_prob=0.0, activation=Activations.RELU),
+        params=NNModelParams(
+            net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.BINARY_CROSS_ENTROPY, task=TaskSpec.multilabel(2)
+        ),
+    )
+    batches = [(torch.zeros(4, 4), torch.ones(4, 2))]
+    optim = NNOptimParams.builder().adam(max_lr=0.01).build()
+    run = model.train(params=NNTrainParams(n_epochs=1, data_id="multilabel", train_loader=batches, optim=optim))
+    two = TemperatureCalibrator(temperature=1.2, labels=("x", "y"), model_id="run:BEST", split_id="cal")
+    with pytest.raises(BundleError, match="calibrates categorical logits, the bundled model's task is 'multilabel'"):
+        export_bundle(run.id, "multilabel-bundle", calibrators=[two])
 
 
 class _Masked(torch.nn.Module):

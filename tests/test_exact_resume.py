@@ -292,6 +292,63 @@ def test_mixed_generations_and_a_torn_manifest_are_refused_with_their_reason():
         _model().train(params=_resume("sgd", run.id))
 
 
+def _edited_manifest(edit) -> str:
+    """The id of a run whose LAST manifest went through ``edit(manifest)``."""
+    run = _first()
+    path = os.path.join("runs", run.id, "checkpoints", "last.pt.manifest.json")
+    with open(path, encoding="utf-8") as handle:
+        manifest = json.load(handle)
+    edit(manifest)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(manifest, handle)
+    return run.id
+
+
+def test_a_manifest_that_does_not_list_its_training_state_is_torn():
+    """The file is there and loads, but nothing hashed it."""
+    run_id = _edited_manifest(lambda m: m["files"].pop(f"last.pt.opt.{m['checkpoint_id']}.pt"))
+    with pytest.raises(ResumePointError, match="torn resume point.*it does not list"):
+        NNCheckpoint.verify(run_id, Checkpoints.LAST)
+
+
+def test_a_manifest_that_does_not_list_its_checkpoint_is_refused():
+    run_id = _edited_manifest(lambda m: m["files"].pop("last.pt"))
+    with pytest.raises(ResumePointError, match="the manifest does not list last.pt"):
+        NNCheckpoint.verify(run_id, Checkpoints.LAST)
+
+
+def test_a_manifest_that_lists_a_path_is_refused():
+    run_id = _edited_manifest(lambda m: m["files"].update({os.path.join(".", "last.pt"): m["files"]["last.pt"]}))
+    with pytest.raises(ResumePointError, match="lists a path, not a file name"):
+        NNCheckpoint.verify(run_id, Checkpoints.LAST)
+
+
+def test_a_first_save_stopped_before_its_live_manifest_verifies_from_the_staged_one():
+    from nnx.nn.params.nn_checkpoint import _checkpoint_path, _write_manifest
+
+    run = _first()
+    path = _checkpoint_path(run.id, Checkpoints.LAST)
+    manifest = NNCheckpoint.resume_point(run.id, Checkpoints.LAST)
+    _write_manifest(path, manifest, staged=True)
+    os.remove(path + ".manifest.json")
+    assert NNCheckpoint.verify(run.id, Checkpoints.LAST) == manifest
+
+
+def test_a_staged_manifest_the_files_do_not_match_never_replaces_the_live_one():
+    from nnx.nn.params.nn_checkpoint import _checkpoint_path, _write_manifest
+
+    run = _first()
+    path = _checkpoint_path(run.id, Checkpoints.LAST)
+    _write_manifest(path, NNCheckpoint.resume_point(run.id, Checkpoints.LAST), staged=True)
+    with open(path, "r+b") as handle:
+        handle.seek(os.path.getsize(path) // 2)
+        byte = handle.read(1)
+        handle.seek(-1, os.SEEK_CUR)
+        handle.write(bytes([byte[0] ^ 0x01]))
+    with pytest.raises(ResumePointError, match="digest mismatch in last.pt"):
+        NNCheckpoint.verify(run.id, Checkpoints.LAST)
+
+
 # --- AC4: the source run is never written ----------------------------------------------------------
 
 

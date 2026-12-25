@@ -770,6 +770,21 @@ def test_a_migration_that_does_not_read_back_keeps_the_csv(tmp_path, monkeypatch
     assert not os.path.exists(os.path.join("runs", legacy.id, "history"))
 
 
+def test_a_migration_whose_records_read_back_altered_keeps_the_csv(tmp_path, monkeypatch):
+    """The same number of records is not enough: each one must read back as it was written."""
+    legacy, before = _legacy_with_csv(tmp_path)
+    original = history_module._JournalReader.records
+
+    def altered(self, max_epoch):
+        for record in original(self, max_epoch):
+            yield dataclasses.replace(record, lr=record.lr * 2)
+
+    monkeypatch.setattr(history_module._JournalReader, "records", altered)
+    with pytest.raises(HistoryCorruptionError, match="does not read back"):
+        migrate_history(legacy.id)
+    assert open(os.path.join("runs", legacy.id, "idps.csv"), "rb").read() == before.read_bytes()
+
+
 def test_a_migration_never_silently_drops_records_past_last(tmp_path):
     legacy, _ = _legacy_with_csv(tmp_path)
     os.remove(os.path.join("runs", legacy.id, "checkpoints", "last.pt"))  # LAST gone: nothing is committed

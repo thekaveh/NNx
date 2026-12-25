@@ -252,6 +252,22 @@ def test_factories_run_once_per_fit_and_never_during_validate(tmp_path, monkeypa
     assert calls == {"train": 2, "val": 2, "callback": 2} and made[0] is not made[1]  # fresh per fit
 
 
+def test_fit_calls_the_data_factories_first_and_runs_borrowed_callbacks_first(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    made, log = [], []
+
+    def factory(name, build):
+        return lambda: made.append(name) or build()
+
+    _plan().with_data(
+        factory("train", _train_loader), val=factory("val", _val_loader), identity="toy"
+    ).with_callback_factories(factory("callback", lambda: Recorder(log, "made"))).with_callbacks(
+        Recorder(log, "borrowed")
+    ).fit()
+    assert made == ["train", "val", "callback"]
+    assert [tag for tag, hook, _ in log if hook == "train_begin"] == ["borrowed", "made"]
+
+
 def test_an_invalid_plan_fails_before_anything_runs(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     calls = []

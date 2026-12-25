@@ -79,6 +79,19 @@ def test_o2_predict_result_has_named_fields():
     assert (hat_p == result.classes).all()
 
 
+def test_predict_decodes_a_zero_bce_logit_as_the_positive_class():
+    model = NNModel(
+        net_params=NNParams(input_dim=1, output_dim=1, hidden_dims=[], dropout_prob=0.0, activation=Activations.RELU),
+        params=NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.BINARY_CROSS_ENTROPY),
+    )
+    with torch.no_grad():
+        for name, parameter in model.net.named_parameters():
+            parameter.fill_(0.0 if name.endswith("bias") else 1.0)  # the logit is the input
+    result = model.predict(np.array([[-1.0], [0.0], [1.0]], dtype=np.float32))
+    assert result.logits.reshape(-1).tolist() == [-1.0, 0.0, 1.0]
+    assert result.classes.reshape(-1).tolist() == [0, 1, 1]
+
+
 def test_o1_predict_accepts_tensor_input():
     model = _model()
     X = torch.randn(4, 4)

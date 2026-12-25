@@ -216,6 +216,41 @@ def test_trainer_train_rejects_invalid_optim():
 # -------------------------------------------------------------------------
 
 
+def test_trainer_train_rejects_a_fully_frozen_model(tmp_path, monkeypatch):
+    from nnx.finetune import freeze
+
+    monkeypatch.chdir(tmp_path)
+    model = _supervised_model()
+    freeze(model.net, "*")
+    params = NNTrainerParams(
+        n_epochs=1, train_loader=_supervised_loader(8), optims={"main": NNOptimParams.builder().sgd(max_lr=0.1).build()}
+    )
+    with pytest.raises(ValueError, match="no trainable parameters"):
+        Trainer(model).train(params=params, trainer_step_fn=_supervised_step)
+    assert not (tmp_path / "runs").exists()
+
+
+def test_trainer_seed_decides_what_the_steps_draw(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    draws = []
+
+    def step(ctx: TrainerStepContext) -> NNEvaluationDataPoint:
+        draws.append(torch.rand(1).item())
+        return _supervised_step(ctx)
+
+    for ambient, seed in ((1, 7), (2, 7), (2, 8)):
+        params = NNTrainerParams(
+            n_epochs=1,
+            seed=seed,
+            data_id=f"ambient-{ambient}",
+            train_loader=_supervised_loader(8),
+            optims={"main": NNOptimParams.builder().sgd(max_lr=0.1).build()},
+        )
+        torch.manual_seed(ambient)
+        Trainer(_supervised_model()).train(params=params, trainer_step_fn=step)
+    assert draws[0] == draws[1] != draws[2]
+
+
 def test_trainer_train_runs_end_to_end_single_optim(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     trainer = Trainer(model=_supervised_model())

@@ -388,6 +388,13 @@ def test_multilabel_threshold_is_the_decoding_rule(tmp_path, monkeypatch):
     np.testing.assert_array_equal(model.predict(x.numpy()).classes, rich.decoded)
 
 
+def test_a_multilabel_logit_on_the_threshold_decodes_as_present():
+    adapter = task_adapter(TaskSpec.multilabel(3))
+    logits = torch.tensor([[-1.0, 0.0, 1.0]])  # probability 0.5, the default threshold, at logit 0
+    assert adapter.decode(logits).tolist() == [[0, 1, 1]]
+    assert adapter.decode_array(logits.numpy()).tolist() == [[0, 1, 1]]
+
+
 def _zero_row_multilabel_case():
     """A runtime module that takes zero rows, and a multilabel loader whose
     middle batch has none (a ``collate_fn`` that drops unlabeled rows, a

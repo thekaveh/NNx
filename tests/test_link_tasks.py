@@ -194,6 +194,51 @@ def test_negative_capacity(monkeypatch):
     assert loops.self_loops == "allow"
 
 
+@pytest.mark.parametrize(
+    ("directed", "self_loops", "capacity"),
+    [(False, "bar", 3), (False, "allow", 7), (True, "bar", 9), (True, "allow", 13)],
+)
+def test_the_dense_and_the_sparse_sampler_draw_the_exact_complement(directed, self_loops, capacity, monkeypatch):
+    """Four nodes, three edges: asking for every non-edge must return the whole complement, and one more is refused."""
+    policy = {"val": 1, "test": 0, "seed": 0, "directed": directed, "self_loops": self_loops}
+    edges = {(0, 1), (1, 2), (2, 3)}
+    complement = {
+        (u, v)
+        for u in range(4)
+        for v in range(4)
+        if (directed or u <= v) and (self_loops == "allow" or u != v) and (u, v) not in edges
+    }
+    assert len(complement) == capacity
+    with pytest.raises(LinkTaskError, match=f"complement holds only {capacity} non-edges"):
+        split_links(PATH, 4, negatives=capacity + 1, **policy)
+    assert set(split_links(PATH, 4, negatives=capacity, **policy).val_negatives) == complement
+    monkeypatch.setattr("nnx.link_tasks.DENSE_LIMIT", 0)
+    assert set(split_links(PATH, 4, negatives=capacity, **policy).val_negatives) == complement
+
+
+@pytest.mark.parametrize(
+    ("sizes", "message"),
+    [
+        ({"val": 2, "test": 1}, "2 val and 1 test edges leave no training edge of 3"),
+        ({"val": -0.5, "test": 0}, r"val fraction must be in \[0, 1\), got -0.5"),
+        ({"val": 0, "test": 1.0}, r"test fraction must be in \[0, 1\), got 1.0"),
+    ],
+)
+def test_split_sizes_that_leave_no_training_edge_or_are_no_fraction_are_refused(sizes, message):
+    with pytest.raises(LinkTaskError, match=message):
+        split_links(PATH, 4, seed=0, negatives=0, **sizes)
+
+
+def test_a_link_split_without_a_training_edge_is_refused():
+    with pytest.raises(LinkTaskError, match="needs at least one training edge"):
+        LinkSplit(num_nodes=4, train=(), val=((0, 1),))
+
+
+def test_a_link_split_refuses_a_bare_string_as_its_categories():
+    with pytest.raises(LinkTaskError, match="not the string 'ab'"):
+        LinkSplit(num_nodes=3, train=((0, 1),), categories="ab", edge_labels=(((0, 1), 0),))  # type: ignore[arg-type]
+
+
 # --- AC4: shapes and metrics --------------------------------------------------------------------------------
 
 
@@ -783,6 +828,17 @@ def test_moderate_logits_score_as_their_probabilities():
     assert one_class.value is None and "only class [1]" in str(one_class.reason)
     with pytest.raises(LinkTaskError, match="from_logits must be a bool"):
         link_metrics(z, y, from_logits="False")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("score", "from_logits"), [(0.0, True), (0.5, False)])
+def test_a_candidate_on_the_decision_boundary_counts_as_a_link(score, from_logits):
+    assert link_metrics([score], [1], from_logits=from_logits)["accuracy"].value == 1.0
+    assert link_metrics([score], [0], from_logits=from_logits)["accuracy"].value == 0.0
+
+
+def test_categorical_logits_beyond_the_range_of_exp_keep_a_finite_nll():
+    nll = link_metrics([[1000.0, 999.0], [-1000.0, -999.0]], [0, 0], from_logits=True)["nll"].value
+    assert nll == pytest.approx((math.log1p(math.exp(-1.0)) + math.log1p(math.exp(1.0))) / 2, rel=1e-12)
 
 
 def test_saturated_logits_keep_an_exact_categorical_nll():

@@ -21,7 +21,7 @@ from nnx.nn.params.nn_train_params import NNTrainParams
 from nnx.optimizers import build_optimizer
 from nnx.peft import apply_ia3_to, apply_lora_to
 from nnx.surgery import low_rank_factorize
-from nnx.transforms import RecipeError, TransformOp, TransformRecipe, check_optimizer, lora, low_rank
+from nnx.transforms import RecipeError, TransformOp, TransformRecipe, check_optimizer, lora, low_rank, quant_linear
 
 _OPTIM = NNOptimParams(name=Optims.ADAM, max_lr=1e-2, momentum=(0.9, 0.999), weight_decay=0.0)
 
@@ -201,6 +201,7 @@ CASES = {
         (1, "low_rank", "layers.0", "inside the subtree 'layers.0'"),
     ),
     "overlapping targets": ([lora("layers.0", "layers.0")], (0, "lora", None, "names a target twice")),
+    "nested targets": ([lora("layers", "layers.0")], (0, "lora", "layers.0", "overlaps target 'layers' of the same")),
     "unsupported module type": ([lora("layers")], (0, "lora", "layers", "only nn.Linear is supported")),
     "unknown version": (
         [TransformOp(id="lora", targets=("layers.0",), config={"r": 2, "alpha": 4.0, "dropout": 0.0}, version=2)],
@@ -222,6 +223,15 @@ def test_validation_names_the_operation_index_and_target(case):
     assert any(p[0] == index and p[1] == op_id and p[2] == target and reason in p[3] for p in caught.value.problems)
     assert f"recipe operation {index} ({op_id})" in str(caught.value)
     assert _same(before, _snapshot(model))  # nothing applied
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_validate_refuses_to_quantize_non_finite_weights(value):
+    model = _model()
+    with torch.no_grad():
+        model.net.layers[0].weight[0, 0] = value
+    with pytest.raises(RecipeError, match="'layers.0'.*has non-finite weights, which cannot be quantized"):
+        TransformRecipe([quant_linear("layers.0", bits=8, group_size=2)], materialization="in_place").validate(model)
 
 
 def test_a_recipe_on_a_previously_transformed_subtree_is_refused():
