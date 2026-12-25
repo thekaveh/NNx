@@ -26,9 +26,10 @@ jobs:
     # Caps a hung pytest run; default is 6 hours on GitHub-hosted runners.
     # The suite runs on every logical CPU (pytest -n logical, FIX-031; `auto`
     # counts physical cores, 2 on a 4-vCPU runner), with each torchrun module
-    # kept on one worker (--dist loadgroup); serially it took ~19 min on the
-    # slowest leg (3.11, with coverage).
-    timeout-minutes: 30
+    # kept on one worker (--dist loadgroup). With ~9,400 tests a leg takes
+    # 13 to 27 min depending on the runner, and 3.11 (with coverage) once
+    # reached the earlier 30 min cap (2026-12-24).
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:

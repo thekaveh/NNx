@@ -6,6 +6,10 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 ## [Unreleased]
 
+### Fixed
+
+- **`NNModel.to_pt2()` calls that overlap no longer mix up their packages.** Two processes exporting the same architecture at the same time built it in one shared folder. A package could then hold the other model's weights and load without an error, or fail to load with a JSON parse error. Each export now builds in its own temporary folder, which is removed afterwards. If you exported models of one architecture in parallel, export them again.
+
 ## [0.6.1](https://github.com/thekaveh/NNx/compare/v0.6.0...v0.6.1) (2026-12-24)
 
 ### Added

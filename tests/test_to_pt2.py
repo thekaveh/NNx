@@ -83,10 +83,15 @@ def test_a_torch_without_aotinductor_packages_is_refused_before_anything_is_writ
 
 
 def test_a_failed_compile_keeps_the_previous_package(tmp_path, monkeypatch):
+    from torch._inductor import config
+
     target = tmp_path / "model.pt2"
     target.write_bytes(b"previous")
+    folders = []
 
     def failing_compile(program, package_path, inductor_configs=None):
+        folders.append(config.aot_inductor.output_path)
+        assert os.path.isdir(folders[0])
         with open(package_path, "wb") as handle:
             handle.write(b"half")
         raise RuntimeError("compiler failed")
@@ -96,6 +101,41 @@ def test_a_failed_compile_keeps_the_previous_package(tmp_path, monkeypatch):
         build_model(MODEL).to_pt2(target, torch.randn(2, 4))
     assert target.read_bytes() == b"previous"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["model.pt2"]
+    assert not os.path.exists(folders[0])
+    assert config.aot_inductor.output_path == ""
+
+
+@needs_aoti
+def test_exports_of_one_architecture_at_the_same_time_keep_their_own_weights(tmp_path, monkeypatch):
+    """AOTInductor names its output folder after a hash of the model's code, which leaves out the weights. Two
+    exports of one architecture that overlapped therefore wrote the same files: a package could hold the other
+    model's weights and load without an error, or hold an emptied metadata file and not load. Here the second
+    export runs in full between the first one's compile and its packaging."""
+    import torch._inductor.package as packaging
+
+    first, second = build_model(MODEL), build_model(MODEL)
+    with torch.no_grad():
+        for parameter in second.net.parameters():
+            parameter.add_(1.0)
+    x = _inputs(MODEL, 2, 7)
+    package_aoti = packaging.package_aoti
+    packaged = []
+
+    def overlapped(package_path, files):
+        packaged.append({file for file in files if isinstance(file, str)})
+        if len(packaged) == 1:
+            second.to_pt2(tmp_path / "second.pt2", x)
+        return package_aoti(package_path, files)
+
+    monkeypatch.setattr(packaging, "package_aoti", overlapped)
+    first.to_pt2(tmp_path / "first.pt2", x)
+    for model, name in ((first, "first.pt2"), (second, "second.pt2")):
+        got = NNModel.load_pt2(tmp_path / name)(x).detach().numpy()
+        np.testing.assert_allclose(got, np.asarray(model.predict(x).logits), rtol=1e-4, atol=1e-4, err_msg=name)
+    # Each package was built from files of its own, and those are gone.
+    first_files, second_files = packaged
+    assert first_files and second_files and not first_files & second_files
+    assert [file for file in first_files | second_files if os.path.exists(file)] == []
 
 
 # --- FIX-177: NNModel.load_pt2 checks every call's inputs against the ones to_pt2 recorded ---
