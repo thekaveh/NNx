@@ -7,7 +7,7 @@ repos:
   # tests/test_pypi_publication.py::test_pre_commit_ruff_version_matches_frozen_ci_version);
   # otherwise pre-commit lints under a different rule set than CI.
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.7
+    rev: v0.17.8
     hooks:
       # Python only, as CI runs ruff: the hooks also match Markdown, and
       # would reformat README.md and the generated docs pages.

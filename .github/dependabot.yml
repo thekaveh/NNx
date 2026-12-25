@@ -50,6 +50,12 @@ updates:
       python-dependencies:
         patterns:
           - "*"
+    ignore:
+      # The graph extra holds torch below 2.16, so a bump past it fails every
+      # week, together with the updates grouped with it. #1507 removes this
+      # entry with the cap in pyproject.toml.
+      - dependency-name: "torch"
+        versions: [">=2.16"]
     target-branch: develop
   - package-ecosystem: "pre-commit"
     directory: "/"
