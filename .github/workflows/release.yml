@@ -36,7 +36,7 @@ jobs:
   test:
     name: Test before release
     runs-on: ubuntu-26.04
-    timeout-minutes: 30  # the full suite takes ~18 min on its slowest leg (as in ci.yml)
+    timeout-minutes: 40  # the same suite and cap as lint-and-test in ci.yml
     permissions:
       contents: read
     strategy:

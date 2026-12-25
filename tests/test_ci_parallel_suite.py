@@ -1,9 +1,10 @@
 """FIX-031: the required test jobs run the suite on every core.
 
 The serial suite took ~18.5 min on the slowest required leg (3.11, with
-coverage) against a cap raised from 20 to 30 minutes; with pytest-xdist on a
-4-vCPU runner it takes a fraction of that. These checks keep the parallel
-invocation and its dependency in place."""
+coverage) against a cap raised from 20 to 30 minutes, so it moved to
+pytest-xdist. By 2026-12 the suite had grown to ~9,400 tests: a parallel leg
+took up to 27 min and one reached the cap, which is now 40. These checks keep
+the parallel invocation, its dependency and the shared cap in place."""
 
 from __future__ import annotations
 
@@ -34,6 +35,17 @@ def test_the_full_suite_runs_in_parallel_in_the_required_job_and_the_release_gat
             assert " -n logical " in f"{run} ", (workflow, job, run)
             # Each torchrun module's shared launch runs once, on one worker.
             assert " --dist loadgroup" in run, (workflow, job, run)
+
+
+def test_the_release_gate_has_the_time_limit_of_the_required_job():
+    """Both jobs run the same suite: a lower cap on the gate would cancel a release that CI passed."""
+    caps = [
+        yaml.safe_load(repo_file(".github", "workflows", workflow).read_text(encoding="utf-8"))["jobs"][job][
+            "timeout-minutes"
+        ]
+        for workflow, job in (("ci.yml", "lint-and-test"), ("release.yml", "test"))
+    ]
+    assert caps == [40, 40]
 
 
 def test_pytest_xdist_is_a_dev_dependency():
