@@ -11,7 +11,7 @@ Covers four cases from the A1 spec:
     exactly the right rows.
 (c) SLOW parity — full-batch ``Nets.GRAPH_CONV`` trained on real Cora
     (``Planetoid``) for 5 CPU epochs reaches val-acc ≥ 0.55.  Downloads
-    Cora once (~3 MB) to ``~/.cache/nnx-test-data``.  No pyg-lib /
+    Cora once (~0.6 MB) to ``~/.cache/nnx-test-data``.  No pyg-lib /
     torch-sparse required: full-batch mode only touches plain PyG ``Data``
     operations.
 (d) Default ``sampler="neighbor"`` still constructs without regression.
@@ -22,7 +22,14 @@ pyg-lib involved.
 
 from __future__ import annotations
 
+import hashlib
+import io
 import os
+import sys
+import time
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -37,31 +44,47 @@ from nnx.nn.dataset.nn_graph_dataset import NNGraphDataset  # noqa: E402
 CORA_ROOT = os.path.expanduser("~/.cache/nnx-test-data")
 # The same files PyG's Planetoid fetches, from the raw host directly: its
 # default github.com/.../raw/... URL redirects through a gateway that answered
-# 504 on CI legs for every attempt (#456), while raw.githubusercontent.com
-# serves them at once.
+# 504 on CI legs for every attempt (#456).
 CORA_URL = "https://raw.githubusercontent.com/kimiyoung/planetoid/master/data"
+# PyG unpickles most of these files, so only the known ones are ever written.
+CORA_SHA256 = {
+    "ind.cora.x": "23cfa55d91c6f624233f5eb7b6e3f141f1bd2b2ae39608a63cf5d084bb27baab",
+    "ind.cora.tx": "b9afbaa4a400df991f6f02ef677e1e44da55ffc04801fd02f9e673987829226a",
+    "ind.cora.allx": "9419ba2f26f5c35243db64aba110e0f35a04851609e0dc5433450676ca6b8543",
+    "ind.cora.y": "94465c14eb53e04ca262198dcbb2521ee8af60fb3f3d546cd6ca24a511b0e7d1",
+    "ind.cora.ty": "41f5ac76596a1699cc33f53084a2419e92961c42bb75f36fc38e616d348532ad",
+    "ind.cora.ally": "2b998f5cc7fedc86e7f97ca2498f47a1ffc1462c29e2d578b23bf3f62b6e7d71",
+    "ind.cora.graph": "58f13302f39dde8852dad6fe6d15b89b077b6d7f837626bce671ef80344b383d",
+    "ind.cora.test.index": "297ce89af2b51a6a194181c7dbe1796c6a1cf9cd9349a88383b1b1e227867875",
+}
 
 
 def _fetch_cora(attempts: int = 4, first_wait: float = 5.0) -> None:
-    """Download Cora into the test cache, retrying a transient failure: the
-    raw files come from github.com, which answered 504 on two CI legs at once
-    (#456). Files already fetched are kept between attempts; the last
-    failure is raised as is."""
-    import time
-
-    from torch_geometric.datasets import Planetoid
-
-    class Cora(Planetoid):
-        url = CORA_URL
-
-    for attempt in range(attempts):
-        try:
-            Cora(root=CORA_ROOT, name="Cora")
-            return
-        except Exception:  # aiohttp / urllib errors; the dataset itself never raises here once fetched
-            if attempt == attempts - 1:
-                raise
-            time.sleep(first_wait * 2**attempt)
+    """Put Cora's raw files where Planetoid looks for them, so it downloads
+    nothing itself. A file already there with the right SHA-256 is kept (CI
+    restores them from its cache); any other is downloaded, retrying a
+    transient failure (504 in #456, 503 on 2026-12-24). The last failure is
+    raised as is."""
+    raw = Path(CORA_ROOT) / "Cora" / "raw"
+    raw.mkdir(parents=True, exist_ok=True)
+    for name, sha256 in CORA_SHA256.items():
+        path = raw / name
+        if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == sha256:
+            continue
+        for attempt in range(attempts):
+            try:
+                with urllib.request.urlopen(f"{CORA_URL}/{name}", timeout=60) as response:
+                    data = response.read()
+                if hashlib.sha256(data).hexdigest() != sha256:
+                    raise OSError(f"{CORA_URL}/{name} does not have the pinned SHA-256")
+                break
+            except Exception:  # urllib and http.client errors, or the mismatch above
+                if attempt == attempts - 1:
+                    raise
+                time.sleep(first_wait * 2**attempt)
+        partial = raw / f"{name}.{os.getpid()}.tmp"
+        partial.write_bytes(data)
+        os.replace(partial, path)
 
 
 # ---------------------------------------------------------------------------
@@ -190,7 +213,7 @@ def test_full_batch_seed_count():
 def test_full_batch_cora_parity(tmp_path, monkeypatch):
     """Full-batch GCN on real Cora trains 5 CPU epochs and reaches val-acc ≥ 0.55.
 
-    Downloads Cora once to ~/.cache/nnx-test-data (~3 MB).  Does NOT
+    Downloads Cora once to ~/.cache/nnx-test-data (~0.6 MB).  Does NOT
     require pyg-lib or torch-sparse — full-batch mode iterates a plain
     Python list, so no sampling backend is invoked.
 
@@ -209,8 +232,6 @@ def test_full_batch_cora_parity(tmp_path, monkeypatch):
 
     # Named subclass so ds_class.__name__ == "CoraFullBatch" (meaningful name).
     class CoraFullBatch(Planetoid):
-        url = CORA_URL
-
         def __init__(self, root, transform=None):
             super().__init__(root=root, name="Cora", transform=transform)
 
@@ -506,35 +527,66 @@ def test_full_graph_train_without_validation(tmp_path, monkeypatch):
     assert evaluate_calls == [] and all(idp.val_edp is None for idp in trainer_run.idps)
 
 
-def test_fetching_cora_retries_a_transient_failure(monkeypatch):
+@pytest.fixture
+def cora_host(tmp_path, monkeypatch):
+    """A stand-in host that serves two files into an empty cache folder. ``answers``
+    holds what the next requests get instead: an error to raise, or other bytes."""
+    served = {"ind.cora.x": b"features", "ind.cora.y": b"labels"}
+    host = SimpleNamespace(raw=tmp_path / "Cora" / "raw", served=served, answers=[], asked=[], waits=[])
+
+    def urlopen(url, timeout):
+        host.asked.append(url)
+        answer = host.answers.pop(0) if host.answers else served[url.rpartition("/")[2]]
+        if isinstance(answer, Exception):
+            raise answer
+        return io.BytesIO(answer)
+
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "CORA_ROOT", str(tmp_path))
+    monkeypatch.setattr(module, "CORA_SHA256", {n: hashlib.sha256(data).hexdigest() for n, data in served.items()})
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("time.sleep", host.waits.append)
+    return host
+
+
+def _files(folder):
+    return {path.name: path.read_bytes() for path in folder.iterdir()}
+
+
+def test_fetching_cora_retries_a_transient_failure(cora_host):
     """A 504 (or any download error) is retried with backoff; one that
     persists is raised after the last attempt."""
-    import torch_geometric.datasets
-
-    calls, waits = [], []
-
-    class Flaky:
-        url = None
-
-        def __init__(self, root, name):
-            calls.append((type(self).url, name))
-            if len(calls) < 3:
-                raise OSError("504 Gateway Time-out")
-
-    monkeypatch.setattr(torch_geometric.datasets, "Planetoid", Flaky)
-    monkeypatch.setattr("time.sleep", waits.append)
+    x, y = f"{CORA_URL}/ind.cora.x", f"{CORA_URL}/ind.cora.y"  # from the raw host
+    cora_host.answers = [OSError("504 Gateway Time-out"), OSError("503 Backend.max_conn reached")]
     _fetch_cora()
-    assert calls == [(CORA_URL, "Cora")] * 3 and waits == [5.0, 10.0]  # from the raw host
+    assert cora_host.asked == [x, x, x, y] and cora_host.waits == [5.0, 10.0]
+    assert _files(cora_host.raw) == cora_host.served
 
-    calls.clear()
-
-    class Down:
-        def __init__(self, root, name):
-            raise OSError("down")
-
-    monkeypatch.setattr(torch_geometric.datasets, "Planetoid", Down)
-    with pytest.raises(OSError, match="down"):
+    (cora_host.raw / "ind.cora.x").unlink()
+    cora_host.answers = [OSError("down"), OSError("still down")]
+    with pytest.raises(OSError, match="still down"):
         _fetch_cora(attempts=2, first_wait=0.0)
+
+
+def test_fetching_cora_keeps_good_files_and_replaces_damaged_ones(cora_host):
+    """Files restored from CI's cache need no download; a damaged one is fetched again."""
+    _fetch_cora()
+    cora_host.asked.clear()
+    _fetch_cora()
+    assert cora_host.asked == []
+
+    (cora_host.raw / "ind.cora.y").write_bytes(b"lab")  # cut short
+    _fetch_cora()
+    assert cora_host.asked == [f"{CORA_URL}/ind.cora.y"]
+    assert _files(cora_host.raw) == cora_host.served
+
+
+def test_fetching_cora_never_writes_a_file_with_the_wrong_checksum(cora_host):
+    """PyG unpickles the files, so other content must not reach the folder."""
+    cora_host.answers = [b"something else"] * 2
+    with pytest.raises(OSError, match="ind.cora.x does not have the pinned SHA-256"):
+        _fetch_cora(attempts=2)
+    assert _files(cora_host.raw) == {}
 
 
 def test_an_mlp_on_a_graph_split_batch_scores_only_the_seed_rows():

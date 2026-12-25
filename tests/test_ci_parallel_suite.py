@@ -48,6 +48,23 @@ def test_the_release_gate_has_the_time_limit_of_the_required_job():
     assert caps == [40, 40]
 
 
+def test_the_release_gate_restores_the_dataset_copy_that_ci_keeps():
+    """A cache is found by its path and key together: a difference in either would send every release back to the download."""
+    steps = {
+        workflow: [
+            step
+            for step in yaml.safe_load(repo_file(".github", "workflows", workflow).read_text(encoding="utf-8"))["jobs"][
+                job
+            ]["steps"]
+            if step.get("uses", "").startswith("actions/cache")
+        ]
+        for workflow, job in (("ci.yml", "lint-and-test"), ("release.yml", "test"))
+    }
+    (keep,), (restore,) = steps["ci.yml"], steps["release.yml"]
+    assert keep["uses"].startswith("actions/cache@") and restore["uses"].startswith("actions/cache/restore@")
+    assert keep["with"] == restore["with"] == {"path": "~/.cache/nnx-test-data/Cora/raw", "key": "cora-raw-v1"}
+
+
 def test_pytest_xdist_is_a_dev_dependency():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     assert any(spec.startswith("pytest-xdist") for spec in project["optional-dependencies"]["dev"])

@@ -83,6 +83,14 @@ jobs:
         # The package publishes py.typed, so errors and warnings are gating.
         run: uv run --frozen pyright --warnings
 
+      - name: Keep the Cora test files between runs
+        # Their host answered 503 to several legs on 2026-12-24. The test
+        # checks each file's SHA-256 and downloads a missing or wrong one.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/nnx-test-data/Cora/raw
+          key: cora-raw-v1
+
       - name: Run pytest
         env:
           NNX_TQDM_DISABLE: "1"
