@@ -54,7 +54,7 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
-          version: "0.13.15"
+          version: "0.14.0"
 
       - name: Sync package from the frozen lock
         # --all-extras installs every optional extra, so tests that gate on
@@ -82,6 +82,14 @@ jobs:
       - name: Type-check with pyright
         # The package publishes py.typed, so errors and warnings are gating.
         run: uv run --frozen pyright --warnings
+
+      - name: Keep the Cora test files between runs
+        # Their host answered 503 to several legs on 2026-12-24. The test
+        # checks each file's SHA-256 and downloads a missing or wrong one.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/nnx-test-data/Cora/raw
+          key: cora-raw-v1
 
       - name: Run pytest
         env:
@@ -134,7 +142,7 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
-          version: "0.13.15"
+          version: "0.14.0"
 
       - name: Sync package from the frozen lock
         run: uv sync --frozen --all-extras --python "3.12"
@@ -176,7 +184,7 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
-          version: "0.13.15"
+          version: "0.14.0"
 
       - name: Sync the core dependencies from the frozen lock
         # The benchmark imports only torch and NNx's core, so no extra is installed (FIX-206).
@@ -226,7 +234,7 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
-          version: "0.13.15"
+          version: "0.14.0"
 
       - name: Core import works without the runtime extra
         run: |
@@ -336,7 +344,7 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
-          version: "0.13.15"
+          version: "0.14.0"
 
       - name: Build the wheel and sdist
         run: uv build --python "$PYTHON_VERSION" --out-dir dist
