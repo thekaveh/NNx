@@ -319,7 +319,8 @@ class GraphPool(nn.Module):
     float16 / bfloat16 rows are summed in float32: the result is float32
     under autocast and the rows' dtype otherwise. Integer rows are pooled
     exactly: a sum is int64, and a mean is float32 computed from that sum, within one float32
-    ulp of the exact mean. A column whose absolute sum could reach 2**62 in some graph is
+    ulp of the exact mean (on MPS, which has no float64, a graph of more than 2**24 nodes can be
+    a few ulp off). A column whose absolute sum could reach about 2**62 in some graph is
     refused, since its sum could leave int64.
     Complex rows keep their dtype. Boolean, uint64, float8, float4, complex32 and bcomplex32 rows
     are refused."""
@@ -350,7 +351,7 @@ class GraphPool(nn.Module):
                 if bool((bound >= 2.0**62).any()):  # a sum this large could leave int64's range, which wraps silently
                     raise GraphTaskError(
                         "GraphPool's integer rows could sum beyond 2**62 in some graph and feature (the sum of their "
-                        "absolute values reaches 2**62); scale the rows or convert them to float"
+                        "absolute values reaches about 2**62); scale the rows or convert them to float"
                     )
             summed = total.new_zeros((num_graphs, *total.shape[1:])).index_add_(0, batch, total)
             if self.mode == "sum":

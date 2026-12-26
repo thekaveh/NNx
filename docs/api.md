@@ -11030,7 +11030,8 @@ Pools node rows into one row per graph: ``"mean"`` or ``"sum"`` over each graph'
 float16 / bfloat16 rows are summed in float32: the result is float32
 under autocast and the rows' dtype otherwise. Integer rows are pooled
 exactly: a sum is int64, and a mean is float32 computed from that sum, within one float32
-ulp of the exact mean. A column whose absolute sum could reach 2**62 in some graph is
+ulp of the exact mean (on MPS, which has no float64, a graph of more than 2**24 nodes can be
+a few ulp off). A column whose absolute sum could reach about 2**62 in some graph is
 refused, since its sum could leave int64.
 Complex rows keep their dtype. Boolean, uint64, float8, float4, complex32 and bcomplex32 rows
 are refused.
@@ -17511,7 +17512,8 @@ Args:
 Returns:
     A new :class:`nn.Module` (same class as ``model``) with the
     widened Linear in place. Forward output equals the original's
-    within ``atol=1e-5`` (typically much tighter) — in eval mode when
+    within ``atol=1e-5`` in float32 and float64 (a float16 or bfloat16 model differs by its own
+    rounding) — in eval mode when
     a ``Dropout`` sits between the target and its consumer, since a
     stochastic training forward is not identical by construction.
 

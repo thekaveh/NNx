@@ -541,3 +541,24 @@ def test_widen_counts_duplicates_past_a_low_precision_range():
     with torch.no_grad():
         before, after = net(x).float(), wide(x).float()
     assert torch.allclose(before, after, atol=0.05, rtol=0.05)
+
+
+def test_expand_embedding_zero_fills_new_rows_even_from_a_dirty_allocation(monkeypatch):
+    import importlib
+
+    from nnx.surgery.embedding import expand_embedding
+
+    embedding = importlib.import_module("nnx.surgery.embedding")
+    real_skip_init = embedding.skip_init
+
+    def dirty(*args, **kwargs):
+        module = real_skip_init(*args, **kwargs)
+        with torch.no_grad():
+            module.weight.fill_(float("nan"))
+        return module
+
+    monkeypatch.setattr(embedding, "skip_init", dirty)
+    source = torch.nn.Embedding(3, 4)
+    grown, _ = expand_embedding(source, new_num_embeddings=4096)
+    assert not grown.weight[3:].detach().any()
+    assert torch.equal(grown.weight[:3].detach(), source.weight.detach())
