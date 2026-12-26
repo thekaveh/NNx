@@ -63,7 +63,8 @@ def expand_embedding(
     Raises:
         TypeError: if ``emb`` is not :class:`nn.Embedding` (or a subclass
             with its own ``forward``).
-        ValueError: if ``new_num_embeddings`` is not an integer strictly greater,
+        ValueError: if ``emb`` holds a quantized torchao weight, which cannot be read as values;
+            if ``new_num_embeddings`` is not an integer strictly greater,
             if ``init`` is unknown, or if ``emb`` carries a parametrization, a
             legacy ``weight_norm`` / ``spectral_norm`` hook or an unbaked prune
             mask; or if ``emb`` has any other forward hook, forward pre-hook,
@@ -71,16 +72,16 @@ def expand_embedding(
             which would stay on the source table. Raised before the new table
             is allocated; ``emb`` and its hooks are left unchanged.
     """
+    if not stock_forward(emb, nn.Embedding):  # a subclass's own forward would be dropped
+        raise TypeError(f"expand_embedding requires an nn.Embedding, got {type(emb).__name__}")
     from ..peft.dora import _is_torchao_tensor  # local: nnx.peft imports nnx.transforms
 
     weight = getattr(emb, "weight", None)
     if isinstance(weight, torch.Tensor) and _is_torchao_tensor(weight):  # before the new table is allocated
         raise ValueError(
-            f"expand_embedding cannot read the weight of a {type(emb.weight).__name__} as values; "
+            f"expand_embedding cannot read the weight of a {type(weight).__name__} as values; "
             "expand the float model before you quantize"
         )
-    if not stock_forward(emb, nn.Embedding):  # a subclass's own forward would be dropped
-        raise TypeError(f"expand_embedding requires an nn.Embedding, got {type(emb).__name__}")
     refuse_parametrized(emb, "expand_embedding's Embedding")
     # The hook would stay on the source table, not run on the new one.
     refuse_hooked(emb, f"expand_embedding's {emb!r}")

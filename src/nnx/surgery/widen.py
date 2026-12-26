@@ -100,9 +100,10 @@ def widen(
             its own forward or a container with hooks; if a module on the
             path from the target to its consumer has hooks; or if the
             target or its consumer is registered under more than one
-            path (an alias used in several places); a consumer whose in_features is not
-            the target's out_features; or a quantized torchao weight on the target or on
-            its consumer, which widen cannot read as values. Validation runs on the source
+            path (an alias used in several places); or if the consumer's ``in_features``
+            is not the target's ``out_features``; or if the target or its consumer is a
+            quantized torchao weight, which widen cannot read as values. Validation runs on
+            the source
             before anything is copied or allocated, so a rejected call
             leaves the model, its module identities and the RNG untouched.
     """
@@ -114,6 +115,8 @@ def widen(
         )
     refuse_parametrized(source_layer, f"widen target {layer_name!r}")
     cur = source_layer.out_features
+    if cur < 1:  # nothing to widen: torch would fail later, after the copy
+        raise ValueError(f"widen target {layer_name!r} has no output units to widen")
     new_width = require_count(new_width, "new_width", owner="widen", minimum=1)
     if new_width <= cur:
         raise ValueError(f"new_width must be > current out_features ({cur}); got {new_width}")

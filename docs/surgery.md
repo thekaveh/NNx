@@ -159,6 +159,7 @@ A change to `widen`, `deepen`, or `low_rank_factorize` (at max rank) can produce
     - hooks on the container, or on the path from the layer to its consumer;
     - missing consumers;
     - aliases (modules registered under more than one path);
+    - a consumer whose in_features is not the target's out_features;
     - a quantized torchao weight on the target or on its consumer, which it cannot read as values.
 - With dropout configured, the `widen` parity promise is for eval mode. A stochastic training forward is not identical by construction.
 - `deepen` rejects any activation other than ReLU: a `ValueError` at a `FeedFwdNN` site, a `TypeError` for a non-ReLU target in an `nn.Sequential`. The ReLU must be fed by an `nn.Linear` through elementwise or norm modules only; any other module in between is refused with a `ValueError`. The identity-Linear trick only function-preserves through ReLU. For sigmoid / tanh / GELU networks, structurally similar insertions silently produce a drifted forward output.
@@ -288,7 +289,7 @@ check_optimizer(model, optimizer)
     - two targets of one operation that are the same or nested;
     - a target inside a subtree another operation (or an earlier recipe) transforms;
     - a rank above `min(in, out)`;
-    - a `quant_linear` target whose `in_features` is not a multiple of `group_size`, or whose weight is not finite;
+    - a `quant_linear` target whose `in_features` is not a multiple of `group_size`, or whose weight is not finite or complex;
     - an unknown operation or version.
 
     Loading a checkpoint does not apply this check: the replay rebuilds the saved factors, which carry no hook. A `lora` target keeps its hooks, since `LoRALinear` calls its base, so a hooked LoRA target is exact at init. `merge_lora` and `init="pissa"` move weight past that hook, so they refuse a base with a forward hook or forward pre-hook.

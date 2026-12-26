@@ -11029,8 +11029,10 @@ Pools node rows into one row per graph: ``"mean"`` or ``"sum"`` over each graph'
 ```text
 float16 / bfloat16 rows are summed in float32: the result is float32
 under autocast and the rows' dtype otherwise. Integer rows are pooled
-exactly: a sum is int64, and a mean is float32 computed from that sum.
-Complex rows keep their dtype. Boolean, float8, float4, complex32 and bcomplex32 rows are refused.
+exactly: a sum is int64 (a sum that could leave int64 in some graph is refused), and a
+mean is float32 computed from that sum.
+Complex rows keep their dtype. Boolean, uint64, float8, float4, complex32 and bcomplex32 rows
+are refused.
 ```
 
 ##### `nnx.graph_tasks.GraphPool.forward`
@@ -17530,9 +17532,10 @@ Raises:
         its own forward or a container with hooks; if a module on the
         path from the target to its consumer has hooks; or if the
         target or its consumer is registered under more than one
-        path (an alias used in several places); a consumer whose in_features is not
-        the target's out_features; or a quantized torchao weight on the target or on
-        its consumer, which widen cannot read as values. Validation runs on the source
+        path (an alias used in several places); or if the consumer's ``in_features``
+        is not the target's ``out_features``; or if the target or its consumer is a
+        quantized torchao weight, which widen cannot read as values. Validation runs on
+        the source
         before anything is copied or allocated, so a rejected call
         leaves the model, its module identities and the RNG untouched.
 ```
@@ -17711,7 +17714,8 @@ Returns:
 Raises:
     TypeError: if ``emb`` is not :class:`nn.Embedding` (or a subclass
         with its own ``forward``).
-    ValueError: if ``new_num_embeddings`` is not an integer strictly greater,
+    ValueError: if ``emb`` holds a quantized torchao weight, which cannot be read as values;
+        if ``new_num_embeddings`` is not an integer strictly greater,
         if ``init`` is unknown, or if ``emb`` carries a parametrization, a
         legacy ``weight_norm`` / ``spectral_norm`` hook or an unbaked prune
         mask; or if ``emb`` has any other forward hook, forward pre-hook,

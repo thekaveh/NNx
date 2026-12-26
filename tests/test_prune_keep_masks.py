@@ -462,11 +462,42 @@ def test_widen_refuses_a_mis_wired_consumer_before_anything_is_copied(monkeypatc
 
 
 @pytest.mark.parametrize("config", ["Int8WeightOnlyConfig", "IntxWeightOnlyConfig"])
-def test_expand_embedding_refuses_a_quantized_table_before_allocating(config):
+def test_expand_embedding_refuses_a_quantized_table_before_allocating(config, monkeypatch):
+    import importlib
+
     from nnx.surgery.embedding import expand_embedding
 
     ao = pytest.importorskip("torchao.quantization")
     net = torch.nn.Sequential(torch.nn.Embedding(10, 4))
     ao.quantize_(net, getattr(ao, config)(), filter_fn=lambda m, _: isinstance(m, torch.nn.Embedding))
+
+    def allocated(*args, **kwargs):
+        raise AssertionError("expand_embedding allocated the new table before refusing")
+
+    monkeypatch.setattr(importlib.import_module("nnx.surgery.embedding"), "skip_init", allocated)
     with pytest.raises(ValueError, match="cannot read the weight"):
         expand_embedding(net[0], new_num_embeddings=12)
+
+
+def test_expand_embedding_keeps_the_type_error_for_a_quantized_linear():
+    from nnx.surgery.embedding import expand_embedding
+
+    ao = pytest.importorskip("torchao.quantization")
+    net = torch.nn.Sequential(torch.nn.Linear(8, 8))
+    ao.quantize_(net, ao.Int8WeightOnlyConfig())
+    with pytest.raises(TypeError, match="requires an nn.Embedding"):
+        expand_embedding(net[0], new_num_embeddings=12)
+
+
+def test_widen_refuses_a_zero_width_target_before_anything_is_copied(monkeypatch):
+    import copy
+
+    from nnx.surgery.widen import widen
+
+    def no_copy(*args, **kwargs):
+        raise AssertionError("widen copied the model before refusing it")
+
+    net = torch.nn.Sequential(torch.nn.Linear(4, 0), torch.nn.Linear(0, 2))
+    monkeypatch.setattr(copy, "deepcopy", no_copy)
+    with pytest.raises(ValueError, match="no output units"):
+        widen(net, layer_name="0", new_width=3)

@@ -592,6 +592,27 @@ def test_integer_means_above_float32s_exact_range_round_once():
 
 
 def test_integer_means_round_to_the_nearest_float32():
-    """6922 rows of 2630 and one of 7960 average 2630.7697..., which float32 rounds to 2630.769775390625."""
+    """6922 rows of 2630 and one of 7960 average 2630.76989..., which float32 rounds to 2630.769775390625."""
     rows = torch.tensor([[2630]] * 6922 + [[7960]], dtype=torch.int64)
     assert GraphPool("mean")(rows, torch.zeros(6923, dtype=torch.long), 1).tolist() == [[2630.769775390625]]
+
+
+def test_integer_rows_whose_sums_could_leave_int64_or_uint64_are_refused():
+    big = torch.full((6, 1), 2**60, dtype=torch.int64)
+    with pytest.raises(GraphTaskError, match="beyond 2\\*\\*62"):
+        GraphPool("sum")(big, torch.zeros(6, dtype=torch.long), 1)
+    with pytest.raises(GraphTaskError, match="uint64"):
+        GraphPool("mean")(torch.zeros(2, 1, dtype=torch.uint64), torch.zeros(2, dtype=torch.long), 1)
+
+
+@pytest.mark.parametrize("name", ["float4_e2m1fn_x2", "bcomplex32"])
+def test_the_torch_twins_of_the_refused_dtypes_are_refused_too(name):
+    dtype = getattr(torch, name, None)
+    if dtype is None:
+        pytest.skip(f"torch has no {name}")
+    try:
+        rows = torch.empty(4, 1, dtype=dtype)  # no copy from float32: the refusal comes before any operation
+    except (RuntimeError, NotImplementedError):
+        pytest.skip(f"torch cannot allocate {name} tensors here")
+    with pytest.raises(GraphTaskError, match="not torch"):
+        GraphPool("mean")(rows, torch.tensor([0, 0, 1, 1]), 2)
