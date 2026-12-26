@@ -248,7 +248,7 @@ def quantize(
         (``MultiheadAttention.out_proj``, ``linear1`` / ``linear2`` of a
         ``TransformerEncoderLayer`` that can take the eval fast path, a
         :class:`~nnx.peft.DoRALinear` base); ``in_features`` that do not fill
-        whole bytes of codes; non-finite weights.
+        whole bytes of codes; non-finite or complex weights.
 
         Every check except the Hessian's runs before any quantization; with
         ``sequential=True``, an error capturing a later Linear's inputs can come

@@ -410,12 +410,18 @@ def test_from_float_refuses_a_complex_weight():
         QuantizedLinear.from_float(linear, bits=4, group_size=8)
 
 
-def test_widen_refuses_a_quantized_downstream_linear_before_anything_is_copied():
+def test_widen_refuses_a_quantized_downstream_linear_before_anything_is_copied(monkeypatch):
+    import copy
+
     from nnx.surgery.widen import widen
+
+    def no_copy(*args, **kwargs):
+        raise AssertionError("widen copied the model before refusing it")
 
     ao = pytest.importorskip("torchao.quantization")
     net = torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.Linear(8, 4))
     ao.quantize_(net, ao.Int8WeightOnlyConfig(), filter_fn=lambda _, name: name == "1")
+    monkeypatch.setattr(copy, "deepcopy", no_copy)
     with pytest.raises(ValueError, match="downstream Linear '1'"):
         widen(net, layer_name="0", new_width=12)
 
@@ -439,3 +445,28 @@ def test_quantize_refuses_a_complex_bare_linear(method):
     data = torch.randn(16, 8) if method == "gptq" else None
     with pytest.raises(ValueError, match="complex"):
         quantize(net, "*", method=method, data=data, bits=4, group_size=8)
+
+
+def test_widen_refuses_a_mis_wired_consumer_before_anything_is_copied(monkeypatch):
+    import copy
+
+    from nnx.surgery.widen import widen
+
+    def no_copy(*args, **kwargs):
+        raise AssertionError("widen copied the model before refusing it")
+
+    net = torch.nn.Sequential(torch.nn.Linear(4, 8), torch.nn.ReLU(), torch.nn.Linear(6, 2))
+    monkeypatch.setattr(copy, "deepcopy", no_copy)
+    with pytest.raises(ValueError, match="has in_features=6"):
+        widen(net, layer_name="0", new_width=10)
+
+
+@pytest.mark.parametrize("config", ["Int8WeightOnlyConfig", "IntxWeightOnlyConfig"])
+def test_expand_embedding_refuses_a_quantized_table_before_allocating(config):
+    from nnx.surgery.embedding import expand_embedding
+
+    ao = pytest.importorskip("torchao.quantization")
+    net = torch.nn.Sequential(torch.nn.Embedding(10, 4))
+    ao.quantize_(net, getattr(ao, config)(), filter_fn=lambda m, _: isinstance(m, torch.nn.Embedding))
+    with pytest.raises(ValueError, match="cannot read the weight"):
+        expand_embedding(net[0], new_num_embeddings=12)

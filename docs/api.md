@@ -9556,7 +9556,7 @@ Replace each ``nn.Linear`` at ``targets`` by a `MaskedLinear` that keeps its wei
 nnx.transforms.quant_linear(*targets: 'str', bits: 'int' = 4, group_size: 'int' = 128) -> 'TransformOp'
 ```
 
-Replace each ``nn.Linear`` at ``targets`` by a `QuantizedLinear` holding its weight as ``bits``-bit round-to-nearest codes (``bits`` in 2, 3, 4, 8) with a scale and zero point per ``group_size`` input columns. Targets are explicit module paths, not globs. A target whose ``in_features`` is not a multiple of ``group_size``, with a hook of its own, or with a quantized torchao weight, is refused.
+Replace each ``nn.Linear`` at ``targets`` by a `QuantizedLinear` holding its weight as ``bits``-bit round-to-nearest codes (``bits`` in 2, 3, 4, 8) with a scale and zero point per ``group_size`` input columns. Targets are explicit module paths, not globs. A target whose ``in_features`` is not a multiple of ``group_size``, with a hook of its own, with a quantized torchao weight, or with a complex weight, is refused.
 
 
 #### `nnx.transforms.check_optimizer`
@@ -11030,7 +11030,7 @@ Pools node rows into one row per graph: ``"mean"`` or ``"sum"`` over each graph'
 float16 / bfloat16 rows are summed in float32: the result is float32
 under autocast and the rows' dtype otherwise. Integer rows are pooled
 exactly: a sum is int64, and a mean is float32 computed from that sum.
-Complex rows keep their dtype. Boolean, float8 and complex32 rows are refused.
+Complex rows keep their dtype. Boolean, float8, float4, complex32 and bcomplex32 rows are refused.
 ```
 
 ##### `nnx.graph_tasks.GraphPool.forward`
@@ -17530,9 +17530,9 @@ Raises:
         its own forward or a container with hooks; if a module on the
         path from the target to its consumer has hooks; or if the
         target or its consumer is registered under more than one
-        path (an alias used in several places); a quantized torchao weight on the
-        target or on its consumer, which widen cannot read as values. Validation runs
-        on the source
+        path (an alias used in several places); a consumer whose in_features is not
+        the target's out_features; or a quantized torchao weight on the target or on
+        its consumer, which widen cannot read as values. Validation runs on the source
         before anything is copied or allocated, so a rejected call
         leaves the model, its module identities and the RNG untouched.
 ```
@@ -18143,7 +18143,7 @@ Raises:
     (``MultiheadAttention.out_proj``, ``linear1`` / ``linear2`` of a
     ``TransformerEncoderLayer`` that can take the eval fast path, a
     :class:`~nnx.peft.DoRALinear` base); ``in_features`` that do not fill
-    whole bytes of codes; non-finite weights.
+    whole bytes of codes; non-finite or complex weights.
 
     Every check except the Hessian's runs before any quantization; with
     ``sequential=True``, an error capturing a later Linear's inputs can come

@@ -589,3 +589,9 @@ def test_integer_means_above_float32s_exact_range_round_once():
     """2**24+1 and 2**24+2 average 16777217.5, which float32 rounds to 16777218."""
     rows = torch.tensor([[2**24 + 1], [2**24 + 2]], dtype=torch.int64)
     assert GraphPool("mean")(rows, torch.zeros(2, dtype=torch.long), 1).tolist() == [[16777218.0]]
+
+
+def test_integer_means_round_to_the_nearest_float32():
+    """6922 rows of 2630 and one of 7960 average 2630.7697..., which float32 rounds to 2630.769775390625."""
+    rows = torch.tensor([[2630]] * 6922 + [[7960]], dtype=torch.int64)
+    assert GraphPool("mean")(rows, torch.zeros(6923, dtype=torch.long), 1).tolist() == [[2630.769775390625]]

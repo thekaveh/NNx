@@ -334,8 +334,8 @@ def quant_linear(*targets: str, bits: int = 4, group_size: int = 128) -> Transfo
     ``bits``-bit round-to-nearest codes (``bits`` in 2, 3, 4, 8) with a scale
     and zero point per ``group_size`` input columns. Targets are explicit
     module paths, not globs. A target whose ``in_features`` is not a
-    multiple of ``group_size``, with a hook of its own, or with a quantized
-    torchao weight, is refused."""
+    multiple of ``group_size``, with a hook of its own, with a quantized
+    torchao weight, or with a complex weight, is refused."""
     return TransformOp(id=QUANT_LINEAR, targets=tuple(targets), config={"bits": bits, "group_size": group_size})
 
 

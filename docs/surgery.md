@@ -154,12 +154,12 @@ A change to `widen`, `deepen`, or `low_rank_factorize` (at max rank) can produce
     - A target inside `FeedFwdNN.layers` (resolving the *effective* `activation_for(i)` / `dropout_for(i)`, not the scalar defaults).
 - Every op between the `widen` target and the next Linear must be elementwise: the built-in activations except Softmax, `Dropout`, `Identity`. Duplicating units through a width-dependent op (Softmax's denominator, LayerNorm / BatchNorm statistics) changes the output.
 - `widen` raises a `ValueError` naming the boundary *before* anything is allocated. The source model, its module identities and the RNG are untouched. It refuses:
-- a quantized torchao weight on the target or on its consumer, which it cannot read as values;
     - width-dependent ops;
     - other containers (registration order is not data flow), and a container subclass with its own forward;
     - hooks on the container, or on the path from the layer to its consumer;
     - missing consumers;
-    - aliases (modules registered under more than one path).
+    - aliases (modules registered under more than one path);
+    - a quantized torchao weight on the target or on its consumer, which it cannot read as values.
 - With dropout configured, the `widen` parity promise is for eval mode. A stochastic training forward is not identical by construction.
 - `deepen` rejects any activation other than ReLU: a `ValueError` at a `FeedFwdNN` site, a `TypeError` for a non-ReLU target in an `nn.Sequential`. The ReLU must be fed by an `nn.Linear` through elementwise or norm modules only; any other module in between is refused with a `ValueError`. The identity-Linear trick only function-preserves through ReLU. For sigmoid / tanh / GELU networks, structurally similar insertions silently produce a drifted forward output.
 - `deepen` rebuilds an `nn.Sequential` as a plain `nn.Sequential` of the same children. It therefore refuses a subclass with its own `forward`, and a container with its own parameters, buffers or hooks. These would be dropped. It also refuses a target ReLU with hooks, and a `ModuleList` that is not the `layers` / `fcs` of a stock `FeedFwdNN` / `ConvNN`.
@@ -197,7 +197,7 @@ Each replacement module also takes the train/eval mode of the module it replaces
 
 `widen`, `low_rank_factorize` and `expand_embedding` refuse a module with a `weight_norm` / `spectral_norm` or an unbaked prune mask, which a rebuilt plain module would drop silently. Remove it first: `torch.nn.utils.parametrize.remove_parametrizations` for the parametrization form, `remove_weight_norm` / `remove_spectral_norm` for the legacy hooks, `torch.nn.utils.prune.remove` for a mask.
 
-`low_rank_factorize` and `widen` refuse a quantized torchao weight whose values torch cannot read, with a `ValueError` that names it.
+`low_rank_factorize`, `widen` and `expand_embedding` refuse a quantized torchao weight whose values torch cannot read, with a `ValueError` that names it.
 
 `low_rank_factorize` and `expand_embedding` also refuse a source with any other hook of its own — a forward hook, forward pre-hook, backward hook or backward pre-hook — which would stay on the discarded original. The source and its hooks are left as they were.
 

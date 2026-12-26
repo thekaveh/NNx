@@ -100,9 +100,9 @@ def widen(
             its own forward or a container with hooks; if a module on the
             path from the target to its consumer has hooks; or if the
             target or its consumer is registered under more than one
-            path (an alias used in several places); a quantized torchao weight on the
-            target or on its consumer, which widen cannot read as values. Validation runs
-            on the source
+            path (an alias used in several places); a consumer whose in_features is not
+            the target's out_features; or a quantized torchao weight on the target or on
+            its consumer, which widen cannot read as values. Validation runs on the source
             before anything is copied or allocated, so a rejected call
             leaves the model, its module identities and the RNG untouched.
     """
@@ -137,6 +137,12 @@ def widen(
         raise ValueError(
             f"widen cannot read the weight of the downstream Linear {down_name!r} as values: it is a quantized "
             f"{type(consumer.weight).__name__}; widen before you quantize"
+        )
+    if consumer.in_features != cur:
+        raise ValueError(
+            f"downstream Linear {down_name!r} has in_features={consumer.in_features}, "
+            f"expected {cur} to match {layer_name!r}'s old out_features. "
+            "The two layers are not directly connected."
         )
     new_model = copy.deepcopy(model)
     layer = cast(nn.Linear, get_module(new_model, layer_name))
@@ -186,12 +192,6 @@ def widen(
 
     # --- Adjust the downstream Linear so the forward is preserved -----
     down_layer = cast(nn.Linear, get_module(new_model, down_name))
-    if down_layer.in_features != cur:
-        raise ValueError(
-            f"downstream Linear {down_name!r} has in_features={down_layer.in_features}, "
-            f"expected {cur} to match {layer_name!r}'s old out_features. "
-            "The two layers are not directly connected."
-        )
 
     # New columns mirror columns from `duplicates`; rescale every column
     # by 1 / replication_count to preserve the forward sum.

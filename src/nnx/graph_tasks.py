@@ -319,7 +319,7 @@ class GraphPool(nn.Module):
     float16 / bfloat16 rows are summed in float32: the result is float32
     under autocast and the rows' dtype otherwise. Integer rows are pooled
     exactly: a sum is int64, and a mean is float32 computed from that sum.
-    Complex rows keep their dtype. Boolean, float8 and complex32 rows are refused."""
+    Complex rows keep their dtype. Boolean, float8, float4, complex32 and bcomplex32 rows are refused."""
 
     def __init__(self, mode: str = "mean") -> None:
         super().__init__()
@@ -328,9 +328,11 @@ class GraphPool(nn.Module):
         self.mode = mode
 
     def forward(self, x: torch.Tensor, batch: torch.Tensor, num_graphs: int) -> torch.Tensor:
-        if x.dtype in (torch.bool, torch.complex32) or str(x.dtype).startswith("torch.float8"):
+        if x.dtype == torch.bool or str(x.dtype).startswith(
+            ("torch.complex32", "torch.bcomplex32", "torch.float8", "torch.float4")
+        ):
             raise GraphTaskError(
-                f"GraphPool pools floating-point or integer rows, not {x.dtype}; convert the rows first"
+                f"GraphPool pools real floating-point, complex64, complex128 or integer rows, not {x.dtype}; convert the rows first"
             )
         if not (x.is_floating_point() or x.is_complex()):  # integer rows: a sum is exact in int64
             total = x.to(torch.int64)
@@ -344,11 +346,16 @@ class GraphPool(nn.Module):
             direct = summed.to(torch.float32) / counts.to(torch.float32)
             quotient = torch.div(summed, counts, rounding_mode="trunc")
             remainder = summed - quotient * counts
-            quotient32 = quotient.to(torch.float32)
-            split = quotient32 + (
-                (quotient - quotient32.to(torch.int64)).to(torch.float32)
-                + remainder.to(torch.float32) / counts.to(torch.float32)
-            )
+            if x.device.type == "mps":  # MPS has no float64: the quotient's rounding error is carried in float32
+                quotient32 = quotient.to(torch.float32)
+                split = quotient32 + (
+                    (quotient - quotient32.to(torch.int64)).to(torch.float32)
+                    + remainder.to(torch.float32) / counts.to(torch.float32)
+                )
+            else:  # float64 carries the fraction, so the mean is rounded once
+                split = (quotient.to(torch.float64) + remainder.to(torch.float64) / counts.to(torch.float64)).to(
+                    torch.float32
+                )
             fits = (summed.abs() <= 2**24) & (counts <= 2**24)
             return torch.where(fits, direct, split)
         rows = full_precision(x)  # a float16 sum or node count above 65504 is inf
