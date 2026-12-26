@@ -46,13 +46,17 @@ from `ci.yml`; the docs workflow runs only on `main`.
 
 ![NNx documentation projection](docs/assets/docs-projection.png)
 
-Two generated files are tracked, so a change to their source needs a new copy
+These generated files are tracked, so a change to their source needs a new copy
 in the same commit. A test or `build_docs --check` fails when one is stale:
 
 - `docs/api.md` comes from the public docstrings:
   `uv run python -m scripts.docs.build_api_reference`.
 - `PYPI_README.md` comes from `README.md`:
   `uv run python -m scripts.docs.build_pypi_readme`.
+- `docs/feature-composition.md` comes from `docs/feature-composition.yaml`:
+  `uv run python scripts/check_feature_composition.py --render`.
+- The diagrams in `docs/assets` come from the HTML masters:
+  `uv run python -m scripts.docs.extract_architecture_svg`.
 
 Diagram HTML masters first flow through
 `scripts.docs.extract_architecture_svg`. The site selects SVG assets while the

@@ -663,7 +663,7 @@ def test_the_split_manifest_digest_and_json_text_are_pinned():
     assert manifest == again and hash(manifest) == hash(again)
 
 
-@pytest.mark.parametrize("unordered", [set, frozenset, lambda values: iter(set(values)), dict.fromkeys])
+@pytest.mark.parametrize("unordered", [set, frozenset, lambda values: iter(set(values)), dict.fromkeys, "".join])
 def test_rows_in_no_order_are_refused(unordered):
     """A set pairs ids with groups in hash order, which changes with the process; a mapping gives its keys, so
     ``groups={id: group}`` split every group. Dict views keep the row order and stay accepted."""
@@ -674,7 +674,7 @@ def test_rows_in_no_order_are_refused(unordered):
     with pytest.raises(TypeError, match="groups must be in row order"):
         plan_split(ids, strategy="group", groups=unordered(groups), **options)
     with pytest.raises(TypeError, match="times must be in row order"):
-        plan_split(ids, strategy="chronological", times=unordered([1, 2, 3, 4]), cutoffs=(2, 3))
+        plan_split(ids, strategy="chronological", times=unordered(["1", "2", "3", "4"]), cutoffs=(2, 3))
     with pytest.raises(TypeError, match="labels must be in row order"):
         plan_split(ids, strategy="stratified", labels=unordered(groups), **options)
     plan = plan_split(ids, strategy="group", groups=groups, **options)

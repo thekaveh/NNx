@@ -54,6 +54,11 @@ def test_drop_layer_returns_fresh_module():
     assert isinstance(net[1], nn.ReLU)  # original untouched
 
 
+def test_drop_layer_keeps_the_mode_of_the_layer_it_replaces():
+    net = nn.Sequential(nn.Linear(4, 4), nn.ReLU(), nn.Linear(4, 2)).eval()
+    assert {module.training for module in drop_layer(net, layer_name="1").modules()} == {False}
+
+
 def test_drop_layer_on_feed_fwd_nn():
     """Dotted-name resolution must work on FeedFwdNN's nn.ModuleList."""
     params = NNParams(

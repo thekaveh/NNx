@@ -106,9 +106,10 @@ def _key(value: Any, what: str) -> SampleId:
 
 def _rows(values: Iterable[Any], what: str) -> list[Any]:
     """One value per row. A set has no row order (it changes with the
-    process) and a mapping yields its keys, not its values, so both would
-    pair rows with the wrong values without an error."""
-    if isinstance(values, (set, frozenset, SET_ITERATOR, Mapping)):
+    process), a mapping yields its keys, not its values, and a string its
+    characters, so each would pair rows with the wrong values without an
+    error."""
+    if isinstance(values, (str, bytes, set, frozenset, SET_ITERATOR, Mapping)):
         raise TypeError(f"{what} must be in row order (a list, array or Series), got a {type(values).__name__}")
     return list(values)
 

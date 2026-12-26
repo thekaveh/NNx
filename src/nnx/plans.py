@@ -509,7 +509,8 @@ class ExperimentPlan:
         writes no directory. Declared metrics and the monitor are resolved
         against their registries, as ``NNModel.train`` does before
         reserving a run. It constructs the built-in loss module, as
-        ``NNModel`` does first, and resolves each borrowed callback's monitor
+        ``NNModel`` does first, reads the component name of each stateful
+        part (two parts must not share one), and resolves each borrowed callback's monitor
         on a shallow copy; with ``nnx.streaming.streaming_eval_step`` it also
         builds each declared metric's accumulator to check that it is
         bounded, and a link task's validation loader is checked against its

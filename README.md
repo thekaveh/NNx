@@ -91,7 +91,7 @@ The requirements and extras below describe this version. `pip` warns when a requ
 
 The core install is torch, NumPy, pandas, scikit-learn and a few small utilities. `import nnx` loads no vision, graph or plotting stack. Those stacks are the `vision`, `graph` and `plots` extras, and `domains` installs all three. Using one without its extra raises an `ImportError` that names the extra.
 
-NNx needs Python 3.11 or later and PyTorch 2.4 or later; the `vision` extra needs torchvision 0.19 or later. It is tested on Python 3.11 through 3.14. The [PyTorch support matrix](docs/external-contracts.md#21-pytorch-support-matrix) lists every tested combination and which have real CUDA evidence. Optional extras keep their own version constraints: the `graph` extra, and so `domains`, needs PyTorch below 2.16 until PyTorch Geometric supports it, and `pip` replaces a newer one. The examples in [examples/](examples/) run on CPU.
+NNx needs Python 3.11 or later and PyTorch 2.4 or later; the `vision` extra needs torchvision 0.19 or later. It is tested on Python 3.11 through 3.14. The [PyTorch support matrix](docs/external-contracts.md#21-pytorch-support-matrix) lists every tested combination and which have real CUDA evidence. Optional extras keep their own version constraints. The `graph` and `domains` extras need PyTorch below 2.16 until PyTorch Geometric supports it. `pip` replaces a newer PyTorch. The examples in [examples/](examples/) run on CPU.
 
 ### 2.3. Optional extras
 

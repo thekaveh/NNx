@@ -75,6 +75,9 @@ def update_ema(source: nn.Module, target: nn.Module, momentum: float | torch.Ten
     of the autograd graph — the target encoder is supposed to be a
     detached snapshot.
 
+    An entry that equals its source stays exactly equal, so frozen weights
+    do not drift. An integer parameter is copied, not averaged.
+
     Args:
         source: the trainable module (i.e., ``model.net``).
         target: the EMA copy returned by :func:`build_target_encoder`.
