@@ -277,6 +277,7 @@ check_optimizer(model, optimizer)
     - A target that was an uninitialized lazy layer (`nn.LazyLinear`) when the model was built is also refused, since a rebuild starts lazy again.
 - **Materialization.** `"in_place"` (the default) transforms the given model and keeps its trained weights. `"fresh"` builds a new plain `NNModel` from the descriptor — randomly initialized, keeping the batch adapter — and transforms that, leaving the given model untouched. A `"fresh"` recipe is validated against that base, not the given model.
 - **Validation.** Before anything changes, `validate` / `materialize` reject each of these, named by operation index and target:
+    - a `prune_mask` target whose weight is quantized (torchao), which cannot be masked;
     - a missing target, or a target that is not exactly an `nn.Linear`;
     - a target registered under more than one name;
     - a `low_rank`, `prune_mask` or `quant_linear` target with a hook of its own (forward, forward pre-, backward or backward pre-), a legacy `weight_norm` / `spectral_norm` or an unbaked prune mask, which the replacement would drop. The model keeps its module identities, hooks and weights.

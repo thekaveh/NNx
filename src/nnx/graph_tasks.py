@@ -316,8 +316,9 @@ class GraphPool(nn.Module):
     """Pools node rows into one row per graph: ``"mean"`` or ``"sum"`` over
     each graph's own nodes (graph-local, invariant to node order).
 
-    float16 / bfloat16 rows are summed in float32. The result is float32
-    under autocast and has the rows' dtype otherwise."""
+    float16 / bfloat16 rows are summed in float32: the result is float32
+    under autocast and the rows' dtype otherwise. Other rows keep their dtype;
+    a mean over integer rows is a float."""
 
     def __init__(self, mode: str = "mean") -> None:
         super().__init__()

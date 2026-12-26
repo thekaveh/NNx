@@ -335,3 +335,15 @@ def test_keep_masks_refuses_a_quantized_layer_before_anything_changes():
     with pytest.raises(RecipeError, match="quantized torchao weight"):
         keep_masks(model, "layers.*")
     assert not isinstance(model.net.get_submodule("layers.0"), MaskedLinear)
+
+
+def test_a_quantized_recorded_layer_is_refused_before_anything_changes():
+    ao = pytest.importorskip("torchao.quantization")
+    model = _model()
+    keep_masks(model, "layers.0")
+    ao.quantize_(model.net, ao.Int8WeightOnlyConfig(), filter_fn=lambda _, name: name == "layers.0")
+    with pytest.raises(RecipeError, match="quantized torchao weight"):
+        keep_masks(model, "layers.*")
+    with pytest.raises(ValueError, match="quantized torchao weight"):
+        bake_masks(model)
+    assert isinstance(model.net.get_submodule("layers.0"), MaskedLinear)

@@ -299,5 +299,7 @@ def test_the_neighbor_loaders_seed_the_nodes_their_masks_select():
 def test_a_missing_split_mask_is_refused_with_the_remedy(sampler):
     ds_class = _graph_class(train=[0, 1, 2, 3], val=[4, 5], test=[6, 7])
     del ds_class.data["val_mask"]
-    with pytest.raises(ValueError, match=r"val_mask to be a bool tensor of shape \(8,\).*got no mask; pass a transform="):
+    with pytest.raises(
+        ValueError, match=r"val_mask to be a bool tensor of shape \(8,\).*got no mask; pass a transform="
+    ):
         NNGraphDataset(ds_class=ds_class, sampler=sampler, **_mode_kwargs(sampler))

@@ -132,7 +132,7 @@ def prune(
             divide; no Linear matches; a target whose weight is computed
             (a parametrization, a legacy ``weight_norm`` / ``spectral_norm``
             or an unbaked prune mask); a target with a quantized torchao
-            weight, or with ``"magnitude"`` or ``n_m`` an uninitialized
+            weight, or with ``"magnitude"`` an uninitialized
             ``nn.LazyLinear`` (run one forward pass first); anything
             :func:`nnx.capture.capture` raises as ``ValueError``.
         nnx.transforms.RecipeError: with ``keep_mask=True``, everything
@@ -140,7 +140,8 @@ def prune(
 
         Every check above runs before any weight changes, except a capture
         error found during a sequential pass, which leaves the Linears
-        pruned before it pruned.
+        pruned before it pruned. An uninitialized lazy layer under ``n_m`` is
+        initialized by one forward pass before its width is checked.
 
     A weight another module shares (a ``TransformerNN`` head tied to its
     embedding) is one tensor: scored for the matched Linear alone, its zeros
@@ -197,17 +198,15 @@ def prune(
         )
     _refuse_unmaskable(matched, _OWNER, allow_lazy=method == "wanda")
     if pairs is not None:
-        widthless = [path or "<root>" for path, linear in matched if is_lazy(linear.weight)]
-        if widthless:  # an uninitialized layer's in_features is 0 until a forward pass gives it one
-            raise ValueError(
-                f"{_OWNER}: n_m={pairs!r} needs the in_features of {', '.join(widthless)}, which an uninitialized "
-                "lazy layer does not have yet: run one forward pass through the net first. Nothing was modified."
-            )
+        if any(is_lazy(linear.weight) for _, linear in matched):
+            # An uninitialized layer's in_features comes from its first forward pass: run one, so every width is
+            # known before any layer is pruned. Only the uninitialized layers are initialized; no weight is pruned.
+            capture(model, data, targets=[path for path, _ in matched], stats=("input_sq_sum",), max_batches=1)
         uneven = [path or "<root>" for path, linear in matched if linear.in_features % pairs[1]]
         if uneven:
             raise ValueError(
                 f"{_OWNER}: n_m={pairs!r} needs in_features divisible by {pairs[1]}; {', '.join(uneven)} "
-                "are not. Nothing was modified."
+                "are not. No weight was pruned."
             )
     plan = _plan_masks(model_, patterns) if keep_mask and model_ is not None else None
 

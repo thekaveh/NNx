@@ -2430,7 +2430,7 @@ def _is_streaming_eval_step(eval_step_fn: Any) -> bool:
 
 
 def _shuffles(X: Any) -> bool:
-    """Whether ``X`` is a DataLoader known to shuffle, whose positional sample
+    """Whether ``X`` is a DataLoader known to shuffle or shard its rows, whose positional sample
     ids cannot be joined back to the dataset. The sampler that orders the
     rows is looked up inside torch's own ``BatchSampler``; a batch sampler of
     another class has an unknown order, which does not count as shuffling."""
@@ -2440,14 +2440,14 @@ def _shuffles(X: Any) -> bool:
     sampler: Any = X.batch_sampler if type(X.batch_sampler) is data.BatchSampler else X.sampler
     while type(sampler) is data.BatchSampler:
         sampler = sampler.sampler
-    if isinstance(sampler, DistributedSampler):  # its own flag orders the rows it yields
-        return bool(sampler.shuffle)
+    if isinstance(sampler, DistributedSampler):  # a shard's positions are not dataset indices, shuffled or not
+        return bool(sampler.shuffle) or sampler.num_replicas > 1
     return isinstance(sampler, (data.RandomSampler, data.SubsetRandomSampler, data.WeightedRandomSampler))
 
 
 def _warn_positional_ids(caller: str) -> None:
     _warn_at_user_frame(
-        f"{caller} over a shuffling DataLoader: sample_ids are iteration positions, not "
+        f"{caller} over a shuffling or sharded DataLoader: sample_ids are iteration positions, not "
         "dataset indices, so they cannot be joined back to the dataset; use a non-shuffled "
         "loader (graph seed rows are exempt: their ids are global node indices)",
         UserWarning,

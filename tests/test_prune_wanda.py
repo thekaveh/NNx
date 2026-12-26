@@ -218,11 +218,21 @@ def test_wanda_prunes_a_lazy_layer_first(sequential):
     assert [float((layer.weight == 0).float().mean()) for layer in net] == [0.5, 0.5]
 
 
-def test_wanda_refuses_a_lazy_layer_with_n_m_before_anything_is_pruned():
-    """An uninitialized layer has in_features 0, which passed the divisibility check and then failed mid-way."""
+@pytest.mark.parametrize("sequential", [True, False])
+def test_wanda_prunes_a_lazy_layer_under_n_m_once_its_width_is_known(sequential):
+    """A forward pass gives the lazy layer its width before the n_m check, so no layer is pruned by mistake."""
     data = torch.randn(16, 8, generator=torch.Generator().manual_seed(0))
-    net = _second_unmaskable("lazy")
+    torch.manual_seed(0)
+    net = nn.Sequential(nn.Linear(8, 8), nn.LazyLinear(8))
+    assert prune(net, 0.5, "*", method="wanda", data=data, n_m=(2, 4), sequential=sequential) == 2
+    assert [float((layer.weight == 0).float().mean()) for layer in net] == [0.5, 0.5]
+
+
+def test_wanda_refuses_a_lazy_layer_whose_width_breaks_n_m_before_anything_is_pruned():
+    data = torch.randn(16, 8, generator=torch.Generator().manual_seed(0))
+    torch.manual_seed(0)
+    net = nn.Sequential(nn.Linear(8, 6), nn.LazyLinear(6))
     first = net[0].weight.detach().clone()
-    with pytest.raises(ValueError, match=r"needs the in_features of 1, which an uninitialized lazy layer"):
+    with pytest.raises(ValueError, match=r"needs in_features divisible by 4; 1 are not\. No weight was pruned"):
         prune(net, 0.5, "*", method="wanda", data=data, n_m=(2, 4))
     assert torch.equal(net[0].weight, first)

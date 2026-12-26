@@ -331,7 +331,7 @@ def test_review_round_two_every_stream_warns_about_shuffled_sample_ids():
     shuffled = DataLoader(
         TensorDataset(torch.randn(4, 4), torch.zeros(4, dtype=torch.long)), batch_size=2, shuffle=True
     )
-    with pytest.warns(UserWarning, match="shuffling DataLoader") as record:
+    with pytest.warns(UserWarning, match="shuffling or sharded DataLoader") as record:
         with model.iter_predict(shuffled) as stream:
             next(stream)  # plain batches carry positional sample_ids too
     assert [w.filename for w in record] == [__file__]  # once, pointing at the consumer
@@ -411,10 +411,10 @@ def test_review_round_thirteen_graph_batches_warn_only_when_their_ids_are_positi
         assert _collect(model.iter_predict(seeded))[0].sample_ids.tolist() == [7, 3]  # global node indices
         model.predict_proba(seeded, spec=ProbabilitySpec(kind="categorical", class_axis=1))
     whole = Shuffled([graph(3), graph(3)])  # no seed rows: every node, identified by its position
-    with pytest.warns(UserWarning, match="shuffling DataLoader") as record:
+    with pytest.warns(UserWarning, match="shuffling or sharded DataLoader") as record:
         _collect(model.iter_predict(whole))
     assert len(record) == 1
-    with pytest.warns(UserWarning, match="shuffling DataLoader") as record:
+    with pytest.warns(UserWarning, match="shuffling or sharded DataLoader") as record:
         model.predict_proba(whole, spec=ProbabilitySpec(kind="categorical", class_axis=1))
     assert [w.filename for w in record] == [__file__]
 

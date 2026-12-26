@@ -310,13 +310,16 @@ def _loader_over(dataset, kind: str) -> DataLoader:
         "in_order_distributed": lambda: DataLoader(
             dataset, batch_size=4, sampler=DistributedSampler(dataset, num_replicas=1, rank=0, shuffle=False)
         ),
+        "sharded": lambda: DataLoader(
+            dataset, batch_size=4, sampler=DistributedSampler(dataset, num_replicas=2, rank=1, shuffle=False)
+        ),
         "in_order": lambda: DataLoader(dataset, batch_size=4),
         "in_order_batch_sampler": lambda: DataLoader(dataset, batch_sampler=BatchSampler(range(n), 4, False)),
         "own_batch_sampler": lambda: DataLoader(dataset, batch_sampler=Pairs()),
     }[kind]()
 
 
-@pytest.mark.parametrize("kind", ["subset", "weighted", "batch_sampler", "bulk_sampler", "distributed"])
+@pytest.mark.parametrize("kind", ["subset", "weighted", "batch_sampler", "bulk_sampler", "distributed", "sharded"])
 def test_every_loader_known_to_shuffle_warns(kind):
     model, dataset = _model(), TensorDataset(torch.from_numpy(_x(6)))
     with pytest.warns(UserWarning, match="iteration positions"):
@@ -325,9 +328,7 @@ def test_every_loader_known_to_shuffle_warns(kind):
         list(out)
 
 
-@pytest.mark.parametrize(
-    "kind", ["in_order", "in_order_batch_sampler", "own_batch_sampler", "in_order_distributed"]
-)
+@pytest.mark.parametrize("kind", ["in_order", "in_order_batch_sampler", "own_batch_sampler", "in_order_distributed"])
 def test_a_loader_in_order_or_of_unknown_order_does_not_warn(kind):
     with warnings.catch_warnings():
         warnings.simplefilter("error")

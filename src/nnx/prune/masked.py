@@ -124,7 +124,8 @@ def keep_masks(model: NNModel, *layer_patterns: str, layer_pattern: Optional[str
             refuses, before anything changes: a runtime-only model, a target
             registered under two paths, read directly by its parent
             (``MultiheadAttention.out_proj``), carrying a hook, an unbaked
-            prune mask or a parametrization, or inside another operation's
+            prune mask, a parametrization or a quantized torchao weight, or inside
+            another operation's
             subtree (a LoRA target's ``base``).
     """
     from ..nn.nn_model import NNModel
@@ -145,10 +146,25 @@ def _plan_masks(model: NNModel, patterns: tuple[str, ...]) -> _MaskPlan:
     to narrow and the ``prune_mask`` recipe for the rest — validated, with
     nothing changed yet (``magnitude_prune(keep_mask=True)`` plans before it
     prunes)."""
-    from ..transforms import TransformRecipe, prune_mask
+    from ..transforms import PRUNE_MASK, RecipeError, TransformRecipe, prune_mask
 
     matched = _matched_linears(model.net, patterns)
     recorded = _masked_paths(model)
+    from ..peft.dora import _is_torchao_tensor  # local: nnx.peft imports nnx.transforms
+
+    quantized = [path for path, module in matched if path in recorded and _is_torchao_tensor(module.weight)]
+    if quantized:
+        raise RecipeError(
+            [
+                (
+                    None,
+                    PRUNE_MASK,
+                    path,
+                    "has a quantized torchao weight, which cannot be masked: prune before you quantize",
+                )
+                for path in quantized
+            ]
+        )
     narrowed = [module for path, module in matched if path in recorded and isinstance(module, MaskedLinear)]
     fresh = tuple(path for path, module in matched if path not in recorded)
     recipe = TransformRecipe((prune_mask(*fresh),)) if fresh else None
@@ -210,12 +226,14 @@ def bake_masks(model: NNModel) -> int:
         TypeError: if ``model`` is not an ``NNModel``.
         ValueError: if a recorded target is no longer a ``MaskedLinear``
             (unrecorded surgery); if one has a hook, which the plain Linear
-            would lose; or if one shares its weight with another layer that
+            would lose; or if one has a quantized torchao weight; or if one shares its weight with another
+            layer that
             reads an entry baking would zero (a ``TransformerNN`` head tied
             to its embedding, whose training regrows the entries the head
             masks). Every check runs before anything changes.
     """
     from ..nn.nn_model import NNModel
+    from ..peft.dora import _is_torchao_tensor  # local: nnx.peft imports nnx.transforms
     from ..surgery._utils import refuse_hooked, refuse_parametrized, set_module
     from ..transforms import PRUNE_MASK
 
@@ -233,6 +251,12 @@ def bake_masks(model: NNModel) -> int:
         refuse_parametrized(module, path, "bake_masks")
         refuse_hooked(module, path, "the plain nn.Linear", "bake_masks")
     _refuse_shared_regrowth(model.net, cast("dict[str, MaskedLinear]", modules))
+    quantized = [path for path, module in modules.items() if _is_torchao_tensor(module.weight)]
+    if quantized:
+        raise ValueError(
+            f"bake_masks: {', '.join(quantized[:5])} {'has' if len(quantized) == 1 else 'have'} a quantized torchao "
+            "weight, which cannot be multiplied by its mask; nothing was baked"
+        )
     for path, module in modules.items():
         masked = module
         assert isinstance(masked, MaskedLinear)

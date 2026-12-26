@@ -677,7 +677,10 @@ def _tensor_bytes(tensor: torch.Tensor, where: str) -> bytes:
     """A dense tensor's elements as little-endian bytes, in C order."""
     if tensor.dtype not in _CODES:
         raise BundleError(f"unsupported state at {where}: a {tensor.dtype} tensor has no safetensors dtype")
-    flat = tensor.detach().to("cpu").resolve_conj().resolve_neg().contiguous().reshape(-1)
+    contiguous = tensor.detach().to("cpu").resolve_conj().resolve_neg().contiguous()
+    if contiguous.ndim and contiguous.stride(-1) != 1:  # a size-1 last dimension may keep any stride
+        contiguous = contiguous.clone(memory_format=torch.contiguous_format)
+    flat = contiguous.reshape(-1)
     raw = flat.view(torch.uint8)
     if sys.byteorder == "big" and flat.element_size() > 1:
         raw = raw.reshape(-1, flat.element_size()).flip(-1).reshape(-1)

@@ -1934,7 +1934,10 @@ def _state_fingerprint(entries: Mapping[str, Any]) -> str:
                 kind = f"quantized\0{value.dtype}\0{scheme}\0{params}"
                 value = value.int_repr()
             try:  # conjugate / negative views are materialized; sparse or meta tensors cannot be read
-                flat = value.detach().to("cpu").resolve_conj().resolve_neg().contiguous().reshape(-1)
+                contiguous = value.detach().to("cpu").resolve_conj().resolve_neg().contiguous()
+                if contiguous.ndim and contiguous.stride(-1) != 1:  # a size-1 last dimension may keep any stride
+                    contiguous = contiguous.clone(memory_format=torch.contiguous_format)
+                flat = contiguous.reshape(-1)
                 raw = flat.view(torch.uint8).numpy().data  # the buffer itself: no extra copy
             except (RuntimeError, NotImplementedError, ValueError) as exc:  # ValueError: lazy parameters
                 raise TypeError(

@@ -9547,7 +9547,7 @@ Replace each ``nn.Linear`` at ``targets`` by its rank-``rank`` factorization (``
 nnx.transforms.prune_mask(*targets: 'str') -> 'TransformOp'
 ```
 
-Replace each ``nn.Linear`` at ``targets`` by a `MaskedLinear` that keeps its weight's current zeros: the mask is ``weight != 0`` when the operation is materialized, and a reload restores the saved mask. Targets are explicit module paths, not globs; `nnx.prune.keep_masks` builds this operation from globs. A target with a hook of its own, an unbaked prune mask or a parametrization is refused, as for `low_rank`.
+Replace each ``nn.Linear`` at ``targets`` by a `MaskedLinear` that keeps its weight's current zeros: the mask is ``weight != 0`` when the operation is materialized, and a reload restores the saved mask. Targets are explicit module paths, not globs; `nnx.prune.keep_masks` builds this operation from globs. A target with a hook of its own, an unbaked prune mask, a parametrization or a quantized torchao weight is refused, as for `low_rank`.
 
 
 #### `nnx.transforms.quant_linear`
@@ -11027,8 +11027,9 @@ Pools node rows into one row per graph: ``"mean"`` or ``"sum"`` over each graph'
 **Details**
 
 ```text
-float16 / bfloat16 rows are summed in float32. The result is float32
-under autocast and has the rows' dtype otherwise.
+float16 / bfloat16 rows are summed in float32: the result is float32
+under autocast and the rows' dtype otherwise. Other rows keep their dtype;
+a mean over integer rows is a float.
 ```
 
 ##### `nnx.graph_tasks.GraphPool.forward`
@@ -17353,7 +17354,8 @@ Raises:
         refuses, before anything changes: a runtime-only model, a target
         registered under two paths, read directly by its parent
         (``MultiheadAttention.out_proj``), carrying a hook, an unbaked
-        prune mask or a parametrization, or inside another operation's
+        prune mask, a parametrization or a quantized torchao weight, or inside
+        another operation's
         subtree (a LoRA target's ``base``).
 ```
 
@@ -17384,7 +17386,8 @@ Raises:
     TypeError: if ``model`` is not an ``NNModel``.
     ValueError: if a recorded target is no longer a ``MaskedLinear``
         (unrecorded surgery); if one has a hook, which the plain Linear
-        would lose; or if one shares its weight with another layer that
+        would lose; or if one has a quantized torchao weight; or if one shares its weight with another
+        layer that
         reads an entry baking would zero (a ``TransformerNN`` head tied
         to its embedding, whose training regrows the entries the head
         masks). Every check runs before anything changes.
@@ -17444,7 +17447,7 @@ Raises:
         divide; no Linear matches; a target whose weight is computed
         (a parametrization, a legacy ``weight_norm`` / ``spectral_norm``
         or an unbaked prune mask); a target with a quantized torchao
-        weight, or with ``"magnitude"`` or ``n_m`` an uninitialized
+        weight, or with ``"magnitude"`` an uninitialized
         ``nn.LazyLinear`` (run one forward pass first); anything
         :func:`nnx.capture.capture` raises as ``ValueError``.
     nnx.transforms.RecipeError: with ``keep_mask=True``, everything
@@ -17452,7 +17455,8 @@ Raises:
 
     Every check above runs before any weight changes, except a capture
     error found during a sequential pass, which leaves the Linears
-    pruned before it pruned.
+    pruned before it pruned. An uninitialized lazy layer under ``n_m`` is
+    initialized by one forward pass before its width is checked.
 
 A weight another module shares (a ``TransformerNN`` head tied to its
 embedding) is one tensor: scored for the matched Linear alone, its zeros
