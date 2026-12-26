@@ -17512,15 +17512,11 @@ Args:
 
 Returns:
     A new :class:`nn.Module` (same class as ``model``) with the
-    widened Linear in place. Forward output equals the original's
-    within ``atol=1e-5`` and ``rtol=1e-5`` in float32 while each unit has about 100 copies or fewer (a new
-    width about 100 times the old one or less), the consumer's sums of absolute terms, sum_j |w_ij h_j|, stay
-    around 10 or less, and the weighted sum of the widened layer's absolute terms, sum_j |w_ij| (sum_k
-    |W_jk x_k| + |b_j|), stays around 100 or less (the difference is some tens of roundoffs of the model's
-    dtype times the consumer's sums and under one roundoff times the weighted sum; float64 stays far inside;
-    a float16 or bfloat16 model differs by its own rounding) — in eval mode when
-    a ``Dropout`` sits between the target and its consumer, since a
-    stochastic training forward is not identical by construction.
+    widened Linear in place. Forward output equals the original's up to float rounding, in eval mode
+    when a ``Dropout`` sits between the target and its consumer (a stochastic training forward is not
+    identical by construction). In float32 the difference stays within ``atol=1e-5`` and ``rtol=1e-5``
+    while the sums of absolute terms that docs/surgery.md section 4 defines stay below the bounds given
+    there; those bounds are measured envelopes, not guarantees, and float64 stays far inside them.
 
 Raises:
     KeyError: if ``layer_name`` is not a submodule of ``model``.
