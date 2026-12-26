@@ -15,14 +15,14 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **Text generation works with `qk_norm=True` under autocast.** The second cached step was refused because keys and values had different dtypes, so GRPO and on-policy distillation failed in bf16.
 - **QAT converts a layer that its parent holds under two names.** The second name kept the full-precision layer.
 - **The `nnx` command refuses a mistyped key at every depth.** A mistyped `train.optim.grad_clip_norm`, for example, trained without gradient clipping.
-- **`plan_split` and `SplitManifest.resolve` refuse a set or a mapping as row values.** A set pairs ids with groups in an order that changes from one process to the next, and `groups={id: group}` split every group. `CategoricalParam` refuses a set, a mapping or a string as `choices` for the same reason.
+- **`plan_split` and `SplitManifest.resolve` refuse a set, a mapping or a string as row values.** A set pairs ids with groups in an order that changes from one process to the next, and `groups={id: group}` split every group. `CategoricalParam` refuses a set, a mapping or a string as `choices` for the same reason.
 - **`NNModelParams` refuses a `device` or `loss` that is not a `Devices` or `Losses` member, and `NNTrainParams` an `optim` or `scheduler` of the wrong type.** Each one failed later with an unrelated message. A loss class trained a run that could not be loaded.
 - **`ExperimentPlan.validate()` reports callbacks and components that share a name.** `fit()` refused them only after it had loaded the data, and a search spent its trials on them.
 - **An update event no longer counts the batches of a skipped window.** `UpdateEvent.microbatches` of the default step included the fully masked or fp16-skipped windows before the update.
 - **The support of the accuracy row in `VisUtils.classification_report` is the number of rows.** It repeated the accuracy.
 - **A calibration override travels with conformal results.** `PredictionSets` and the `AbstentionResult` of a `set_size` policy carry `calibration_override`, as the other results do.
 - **The `save` methods, `export_history_csv` and the JSON Lines writers never replace a FIFO, socket or device.** They refuse it, as the other exports do.
-- **Smaller corrections.** `quantize` keeps the train or eval mode of the layers it replaces. `widen` refuses a seed that is not an integer. `write_gguf` names a wrong network type. `flatten_dict` keeps the prefix of a key `0`.
+- **Smaller corrections.** `quantize`, QAT and `drop_layer` keep the train or eval mode of the layers they replace. `widen` refuses a seed that is not an integer. `write_gguf` names a wrong network type. `flatten_dict` keeps the prefix of a key `0`.
 
 ## [0.6.2](https://github.com/thekaveh/NNx/compare/v0.6.1...v0.6.2) (2026-12-25)
 

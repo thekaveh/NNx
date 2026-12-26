@@ -724,6 +724,28 @@ def test_a_linear_named_twice_by_one_parent_is_converted_under_both_names(tmp_pa
         assert torch.equal(reloaded(probe), net(probe))
 
 
+@pytest.mark.parametrize("training", [True, False])
+def test_every_qat_step_keeps_the_mode_of_the_layers_it_replaces(training):
+    """Prepare, convert and the replay of a checkpoint alike."""
+    from types import SimpleNamespace
+
+    from nnx.quantize.qat import _replay_conversion
+
+    def modes(net):
+        return {module.training for module in net.modules()}
+
+    model = _make_model()
+    model.net.train(training)
+    callback, ctx = QATLifecycleCallback(), SimpleNamespace(model=model)
+    callback.on_train_begin(ctx)
+    assert "FakeQuantizedLinear" in _types(model.net).values() and modes(model.net) == {training}
+    callback.on_train_end(ctx)
+    assert "Int8DynActInt4WeightLinear" in _types(model.net).values() and modes(model.net) == {training}
+    fresh = _make_model().net.train(training)
+    _replay_conversion(fresh, "8da4w", 32)
+    assert "Int8DynActInt4WeightLinear" in _types(fresh).values() and modes(fresh) == {training}
+
+
 class _RaisesOnTrainBegin(Callback):
     def on_train_begin(self, ctx) -> None:
         raise RuntimeError("a later callback failed")

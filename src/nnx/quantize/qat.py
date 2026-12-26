@@ -147,7 +147,8 @@ def _quantize(
     """Run one QATConfig step (``"prepare"`` or ``"convert"``) on ``net`` in
     place. torchao visits each distinct child of a parent once, so a layer the
     parent holds under several names is swapped under the first of them only:
-    the other names then get the same replacement."""
+    the other names then get the same replacement. Each replacement takes
+    the replaced layer's train / eval mode."""
     ao = _torchao_quantization()
     qat_config = require("torchao.quantization.qat", "QAT").QATConfig(base_config, step=step)
     slots = [(parent, attr, child) for _, parent, attr, child in registrations(net)]
@@ -159,7 +160,7 @@ def _quantize(
     }
     for parent, attr, child in slots:
         if (id(parent), id(child)) in replacements:
-            setattr(parent, attr, replacements[id(parent), id(child)])
+            setattr(parent, attr, replacements[id(parent), id(child)].train(child.training))
 
 
 def _swappable(groupsize: int) -> Callable[[nn.Module, str], bool]:
@@ -216,7 +217,7 @@ def _to_plain_buffers(net: nn.Module, groupsize: int) -> None:
             plain.zeros = weight.zero_point.detach().to(torch.float32).clone()
             if child.bias is not None:
                 plain.bias = child.bias
-            built[id(child)] = plain
+            built[id(child)] = plain.train(child.training)
         setattr(parent, attr, built[id(child)])
 
 
@@ -252,7 +253,7 @@ def _replay_conversion(net: nn.Module, qat_config: str, groupsize: int) -> None:
                     # The fresh layer's bias Parameter, as the converted layer
                     # holds the trained one: still trainable after a reload.
                     replacement.bias = child.bias
-                replacements[id(child)] = replacement
+                replacements[id(child)] = replacement.train(child.training)
             setattr(module, name, replacements[id(child)])
 
     visit(net)
