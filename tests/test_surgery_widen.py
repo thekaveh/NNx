@@ -490,4 +490,4 @@ def test_widen_counts_duplicates_past_a_low_precision_counter(dtype, width):
     x = torch.randn(5, 4, dtype=dtype)
     with torch.no_grad():
         before, after = net(x).float(), widened(x).float()
-    assert torch.allclose(before, after, atol=0.05, rtol=0.05)
+    assert torch.allclose(before, after, atol=1e-2, rtol=1e-2)

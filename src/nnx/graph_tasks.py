@@ -312,6 +312,26 @@ def _targets(batch: Any, n_graphs: int) -> Optional[torch.Tensor]:
 # --- pooling and the classifier ------------------------------------------------------------------------
 
 
+# the dtypes GraphPool pools: floats and complex64/128 exactly as they are, integers exactly through int64
+_POOLABLE = frozenset(
+    {
+        torch.float16,
+        torch.bfloat16,
+        torch.float32,
+        torch.float64,
+        torch.complex64,
+        torch.complex128,
+        torch.uint8,
+        torch.uint16,
+        torch.uint32,
+        torch.int8,
+        torch.int16,
+        torch.int32,
+        torch.int64,
+    }
+)
+
+
 class GraphPool(nn.Module):
     """Pools node rows into one row per graph: ``"mean"`` or ``"sum"`` over
     each graph's own nodes (graph-local, invariant to node order).
@@ -333,16 +353,12 @@ class GraphPool(nn.Module):
         self.mode = mode
 
     def forward(self, x: torch.Tensor, batch: torch.Tensor, num_graphs: int) -> torch.Tensor:
-        if x.dtype == torch.bool or str(x.dtype).startswith(
-            ("torch.complex32", "torch.bcomplex32", "torch.float8", "torch.float4")
-        ):
+        if x.dtype not in _POOLABLE:  # an allowlist: booleans, quantized, sub-byte and 8-bit float types are refused
             raise GraphTaskError(
-                f"GraphPool pools float16, bfloat16, float32, float64, complex64, complex128 or integer rows, "
-                f"not {x.dtype}; convert the rows first"
+                "GraphPool pools float16, bfloat16, float32, float64, complex64, complex128 or integer rows "
+                f"(not uint64), not {x.dtype}; convert the rows first"
             )
         if not (x.is_floating_point() or x.is_complex()):  # integer rows: a sum is exact in int64
-            if x.dtype == torch.uint64:  # values above int64's range would wrap in the sum
-                raise GraphTaskError("GraphPool cannot pool uint64 rows: convert them to int64 or float first")
             total = x.to(torch.int64)
             if x.device.type != "meta":  # the bound: each column's sum of |x|, in a wide float on the rows' device
                 bound_dtype = torch.float32 if x.device.type == "mps" else torch.float64  # MPS has no float64

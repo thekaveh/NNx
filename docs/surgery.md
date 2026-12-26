@@ -143,9 +143,9 @@ smaller = drop_layer(
 
 ## 4. The function-preservation contract
 
-Every test in `tests/test_surgery_*.py` for a function-preserving primitive compares the surged module's output with the original's on the same input. The `torch.allclose` checks pass `atol=1e-5` and keep its default `rtol=1e-5` (its default `atol` is `1e-8`). A test that uses `torch.testing.assert_close` passes its own tolerances, or none: its float32 defaults are `rtol=1.3e-6` and `atol=1e-5`.
+Every test in `tests/test_surgery_*.py` for a function-preserving primitive compares the surged module's output with the original's on the same input. The tests pass their own tolerances: usually `atol=1e-5` with the default `rtol=1e-5` of `torch.allclose` (whose default `atol` is `1e-8`), and looser ones for low-precision and some float64 checks. A `torch.testing.assert_close` check uses its own tolerances or its float32 defaults (`rtol=1.3e-6`, `atol=1e-5`).
 
-A change to `widen`, `deepen`, or `low_rank_factorize` (at max rank) can produce an output difference above `atol + rtol·|y|` (both `1e-5`) in float32 and float64 when the sums of absolute terms of the layer that recombines the units are large (about 10 or more); float16 and bfloat16 differ by their own rounding. If it does with those sums small, the surgery is broken — **do not relax the tolerance**. The whole point of these primitives is that the post-surgery model is *immediately* a good starting point for training. An accuracy cliff at step 0 defeats the construction.
+A change to `widen`, `deepen`, or `low_rank_factorize` (at max rank) can produce an output difference above `atol + rtol·|y|` (both `1e-5`) in float32 when the sums of absolute terms of the layer that recombines the units are large (about 10 or more), or when a widened unit has about 100 or more copies; float64 stays far inside, and float16 and bfloat16 differ by their own rounding. If it does with those sums and copies small, the surgery is broken — **do not relax the tolerance**. The whole point of these primitives is that the post-surgery model is *immediately* a good starting point for training. An accuracy cliff at step 0 defeats the construction.
 
 ## 5. When function-preservation doesn't hold
 
