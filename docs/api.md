@@ -17512,11 +17512,11 @@ Args:
 
 Returns:
     A new :class:`nn.Module` (same class as ``model``) with the
-    widened Linear in place. Forward output equals the original's up to float rounding: in float64 the two
-    agree to about 1e-13 in the measured cases, and in float32 the difference can exceed ``atol=1e-5`` and
-    ``rtol=1e-5`` when the duplicated units or the consumer's same-sign terms meet a bias that cancels the
-    output (the function-preservation contract in the model-surgery guide gives the measured sizes and the
-    float64 check). In eval mode when a ``Dropout`` sits between the target and its consumer, since a
+    widened Linear in place. Forward output equals the original's up to float rounding. In float64 it matches to
+    about 1e-12 for inputs of order 1000 or less on the backend measured; in float32 the difference can exceed
+    ``atol=1e-5`` and ``rtol=1e-5`` with large inputs, duplicated units, same-sign terms, or a bias that cancels
+    the output (the function-preservation contract in the model-surgery guide gives the float64 check and the
+    measured limits). Compare in eval mode: when a ``Dropout`` sits between the target and its consumer, a
     stochastic training forward is not identical by construction.
 
 Raises:
