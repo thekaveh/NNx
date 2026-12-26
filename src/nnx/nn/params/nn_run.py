@@ -259,10 +259,6 @@ def _create_exclusive(directory: str, prefix: str, suffix: str) -> tuple[io.File
     return _atomic_io.create_exclusive(directory, prefix, suffix)
 
 
-def _destination_mode(path: str) -> Optional[int]:
-    return _atomic_io.destination_mode(path)
-
-
 def _reserve_partial(path: str) -> str:
     return _atomic_io.reserve_partial(path)
 
