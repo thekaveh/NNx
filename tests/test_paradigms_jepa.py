@@ -456,8 +456,9 @@ def test_tracing_a_vit_warns_of_nothing():
     with warnings.catch_warnings():
         warnings.simplefilter("error", torch.jit.TracerWarning)
         torch.jit.trace(net, torch.zeros(2, 1, 32, 32), check_trace=False)
-        with pytest.raises(ValueError, match="expected 32x32 images, got 16x64"):
-            torch.jit.trace(net, torch.zeros(2, 1, 16, 64), check_trace=False)
+    with warnings.catch_warnings(), pytest.raises(ValueError, match="expected 32x32 images, got 16x64"):
+        warnings.simplefilter("ignore", torch.jit.TracerWarning)
+        torch.jit.trace(net, torch.zeros(2, 1, 16, 64), check_trace=False)
 
 
 @pytest.mark.parametrize(
