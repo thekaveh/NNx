@@ -8,6 +8,7 @@ import os
 import stat
 import sys
 import textwrap
+import threading
 import tomllib
 import zipfile
 from dataclasses import replace
@@ -791,6 +792,17 @@ def test_a_fitted_runs_run_yaml_validates_and_fits_as_written(workdir, capsys):
     assert _refused(["validate", "extra.yaml"], capsys) == (
         "nnx validate: extra.yaml: unknown top-level keys ['transforms']; expected model, net, train and data"
     )
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_a_configuration_can_come_through_a_pipe(workdir, capsys):
+    """`cat experiment.yaml | nnx validate /dev/stdin`: a pipe can be read once."""
+    os.mkfifo(workdir / "pipe")
+    writer = threading.Thread(target=(workdir / "pipe").write_text, args=(CONFIG,), daemon=True)
+    writer.start()
+    assert main(["validate", "pipe", "--set", "train.seed=1"]) == 0
+    writer.join(timeout=10)
+    assert _last_line(capsys) == "ok"
 
 
 def test_a_resumed_runs_run_yaml_resumes_and_fits_as_written(workdir, capsys):

@@ -156,6 +156,11 @@ def load_config(path: str, overrides: Sequence[str] = ()) -> dict[str, Any]:
     :class:`ConfigError`. So does a top-level key other than ``model``,
     ``net``, ``train`` and ``data``, except the ``id`` and ``salt`` a run's
     ``run.yaml`` records, which are ignored."""
+    return _with_overrides(_read_config(path), overrides)
+
+
+def _read_config(path: str) -> dict[str, Any]:
+    """The file's part of :func:`load_config`."""
     try:
         doc = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     except OSError as error:
@@ -171,6 +176,11 @@ def load_config(path: str, overrides: Sequence[str] = ()) -> dict[str, Any]:
     unknown = sorted(set(doc) - set(_SECTIONS) - _IGNORED, key=repr)  # YAML keys can be of any type (FIX-231)
     if unknown:
         raise ConfigError(f"{path}: unknown top-level keys {unknown}; expected model, net, train and data")
+    return doc
+
+
+def _with_overrides(doc: dict[str, Any], overrides: Sequence[str]) -> dict[str, Any]:
+    """``doc`` with :func:`load_config`'s ``key.path=value`` overrides applied to it."""
     for item in overrides:
         key, sep, raw = item.partition("=")
         parts = key.split(".")
@@ -335,9 +345,12 @@ def _load_for_plan(path: str, overrides: Sequence[str], *, resuming: bool) -> di
     resumes too, its parent, since a resume records its own source. The file
     as written says whether it is such a run's. A value set with ``--set``
     stays, for the plan to judge."""
-    doc, written = load_config(path, overrides), load_config(path).get("train")
+    doc = _read_config(path)  # once: the path may be a pipe
     train = doc.get("train")
-    if not isinstance(train, dict) or not isinstance(written, dict) or written.get("parent_run_id") is None:
+    resumed = isinstance(train, dict) and train.get("parent_run_id") is not None
+    doc = _with_overrides(doc, overrides)
+    train = doc.get("train")
+    if not resumed or not isinstance(train, dict):
         return doc
     given = {item.partition("=")[0] for item in overrides}
     for key in ("resume_epochs", *(("parent_run_id", "parent_checkpoint") if resuming else ())):
