@@ -340,10 +340,13 @@ def test_keep_masks_refuses_a_quantized_layer_before_anything_changes():
 def test_a_quantized_recorded_layer_is_refused_before_anything_changes():
     ao = pytest.importorskip("torchao.quantization")
     model = _model()
-    keep_masks(model, "layers.0")
-    ao.quantize_(model.net, ao.Int8WeightOnlyConfig(), filter_fn=lambda _, name: name == "layers.0")
+    keep_masks(model, "layers.0", "layers.1")  # both recorded; layers.1 is quantized below, layers.2 is fresh
+    ao.quantize_(model.net, ao.Int8WeightOnlyConfig(), filter_fn=lambda _, name: name == "layers.1")
+    recorded = len(model._topology_transforms)
     with pytest.raises(RecipeError, match="quantized torchao weight"):
         keep_masks(model, "layers.*")
+    assert type(model.net.get_submodule("layers.2")) is torch.nn.Linear  # no fresh layer was swapped first
     with pytest.raises(ValueError, match="quantized torchao weight"):
         bake_masks(model)
-    assert isinstance(model.net.get_submodule("layers.0"), MaskedLinear)
+    assert isinstance(model.net.get_submodule("layers.0"), MaskedLinear)  # nothing was baked before the refusal
+    assert len(model._topology_transforms) == recorded

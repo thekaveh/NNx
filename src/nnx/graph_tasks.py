@@ -318,7 +318,7 @@ class GraphPool(nn.Module):
 
     float16 / bfloat16 rows are summed in float32: the result is float32
     under autocast and the rows' dtype otherwise. Other rows keep their dtype;
-    a mean over integer rows is a float."""
+    a mean over integer rows is a float. Boolean and float8 rows are refused."""
 
     def __init__(self, mode: str = "mean") -> None:
         super().__init__()
@@ -327,6 +327,10 @@ class GraphPool(nn.Module):
         self.mode = mode
 
     def forward(self, x: torch.Tensor, batch: torch.Tensor, num_graphs: int) -> torch.Tensor:
+        if x.dtype == torch.bool or str(x.dtype).startswith("torch.float8"):
+            raise GraphTaskError(
+                f"GraphPool pools floating-point or integer rows, not {x.dtype}; convert the rows first"
+            )
         rows = full_precision(x)  # a float16 sum or node count above 65504 is inf
         pooled = rows.new_zeros((num_graphs, *rows.shape[1:])).index_add_(0, batch, rows)
         if self.mode == "mean":

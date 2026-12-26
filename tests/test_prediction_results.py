@@ -460,3 +460,18 @@ def test_an_explicit_spec_keeps_its_own_error_on_a_task_model():
         with pytest.raises(PredictionValidationError, match="ProbabilitySpec has 3 label") as caught:
             model.predict_proba(inp, spec)
         assert not isinstance(caught.value, TaskValidationError)
+
+
+def test_a_sharded_loader_warns_as_a_shuffled_one_does():
+    from nnx.distributed import RankPartition, ShardedLoader
+
+    model, dataset = _model(), TensorDataset(torch.from_numpy(_x(6)))
+    shard = ShardedLoader(dataset, 2, RankPartition(6, rank=1, world_size=2, kind="validation"))
+    with pytest.warns(UserWarning, match="shuffling or sharded loader"), model.iter_predict(shard) as out:
+        list(out)
+    whole = ShardedLoader(dataset, 2, RankPartition(6, rank=0, world_size=1, kind="validation"))
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        with model.iter_predict(whole) as out:
+            list(out)
+    assert not [w for w in record if "iteration positions" in str(w.message)]

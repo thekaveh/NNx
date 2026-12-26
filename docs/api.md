@@ -765,7 +765,7 @@ raised. The stream holds only the batch in flight; closing it drops
 its references to the loader's iterator and the model and ends the
 iteration, and a closed or consumed stream cannot be iterated again.
 An empty loader yields no batches (the eager calls raise instead).
-Over a shuffling ``DataLoader``, the first batch whose sample ids are
+Over a shuffling or sharded loader, the first batch whose sample ids are
 iteration positions warns (graph seed rows carry global node indices,
 graph-level rows their own graph ids). Without a spec, a model with a
 task checks the first batch's output against it, as :meth:`predict`
@@ -822,7 +822,7 @@ raw logits ``predict()`` returns, probabilities (softmax over
 ``"bernoulli"``), decoded values and ``sample_ids``: the row index
 for arrays, tensors and tuples; the position in iteration order for
 an ordinary ``DataLoader`` (the dataset index only when the loader
-does not shuffle — a shuffling loader warns); and the global node
+does not shuffle or shard — a shuffling or sharded loader warns); and the global node
 index for graph seed rows. A spec that does not fit the logits is
 rejected on the first loader batch. Without a spec, the task checks
 the output as :meth:`predict` does, an in-memory input's whole output
@@ -9547,7 +9547,7 @@ Replace each ``nn.Linear`` at ``targets`` by its rank-``rank`` factorization (``
 nnx.transforms.prune_mask(*targets: 'str') -> 'TransformOp'
 ```
 
-Replace each ``nn.Linear`` at ``targets`` by a `MaskedLinear` that keeps its weight's current zeros: the mask is ``weight != 0`` when the operation is materialized, and a reload restores the saved mask. Targets are explicit module paths, not globs; `nnx.prune.keep_masks` builds this operation from globs. A target with a hook of its own, an unbaked prune mask, a parametrization or a quantized torchao weight is refused, as for `low_rank`.
+Replace each ``nn.Linear`` at ``targets`` by a `MaskedLinear` that keeps its weight's current zeros: the mask is ``weight != 0`` when the operation is materialized, and a reload restores the saved mask. Targets are explicit module paths, not globs; `nnx.prune.keep_masks` builds this operation from globs. A target with a hook of its own, an unbaked prune mask or a parametrization is refused, as for `low_rank`; so is a quantized torchao weight, which cannot be masked.
 
 
 #### `nnx.transforms.quant_linear`
@@ -11029,7 +11029,7 @@ Pools node rows into one row per graph: ``"mean"`` or ``"sum"`` over each graph'
 ```text
 float16 / bfloat16 rows are summed in float32: the result is float32
 under autocast and the rows' dtype otherwise. Other rows keep their dtype;
-a mean over integer rows is a float.
+a mean over integer rows is a float. Boolean and float8 rows are refused.
 ```
 
 ##### `nnx.graph_tasks.GraphPool.forward`
@@ -17456,7 +17456,8 @@ Raises:
     Every check above runs before any weight changes, except a capture
     error found during a sequential pass, which leaves the Linears
     pruned before it pruned. An uninitialized lazy layer under ``n_m`` is
-    initialized by one forward pass before its width is checked.
+    initialized by one forward pass, which runs before the width check and any
+    keep_mask check: a call refused after it leaves that layer initialized.
 
 A weight another module shares (a ``TransformerNN`` head tied to its
 embedding) is one tensor: scored for the matched Linear alone, its zeros

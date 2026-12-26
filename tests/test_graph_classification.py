@@ -541,3 +541,9 @@ def test_integer_node_rows_keep_their_mean_as_a_float():
     """A mean over integer rows is a float, as a true division gives; only a half-precision model casts it back."""
     rows = torch.tensor([[1], [0], [1]])
     assert GraphPool("mean")(rows, torch.tensor([0, 0, 1]), 2).tolist() == [[0.5], [1.0]]
+
+
+def test_boolean_and_float8_rows_are_refused_rather_than_pooled_as_a_logical_or():
+    rows, batch = torch.tensor([[True], [False], [False], [False]]), torch.tensor([0, 0, 1, 1])
+    with pytest.raises(GraphTaskError, match="not torch.bool"):
+        GraphPool("mean")(rows, batch, 2)

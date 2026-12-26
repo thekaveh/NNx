@@ -30,3 +30,10 @@ def test_the_weights_digest_hashes_an_odd_stride_view_as_its_value():
     from nnx.benchmarking import _weights_digest
 
     assert _weights_digest(_buffered(_odd_view())) == _weights_digest(_buffered(torch.tensor([1.0])))
+
+
+def test_a_conjugate_view_has_the_weight_digest_of_its_value():
+    from nnx.benchmarking import _weights_digest
+
+    values = torch.tensor([1 + 2j, 3 - 4j])
+    assert _weights_digest(_buffered(values.conj())) == _weights_digest(_buffered(values.conj().resolve_conj()))

@@ -160,7 +160,7 @@ def _plan_masks(model: NNModel, patterns: tuple[str, ...]) -> _MaskPlan:
                     None,
                     PRUNE_MASK,
                     path,
-                    "has a quantized torchao weight, which cannot be masked: prune before you quantize",
+                    "has a quantized torchao weight, so its recorded mask cannot be narrowed on it",
                 )
                 for path in quantized
             ]
@@ -251,11 +251,16 @@ def bake_masks(model: NNModel) -> int:
         refuse_parametrized(module, path, "bake_masks")
         refuse_hooked(module, path, "the plain nn.Linear", "bake_masks")
     _refuse_shared_regrowth(model.net, cast("dict[str, MaskedLinear]", modules))
-    quantized = [path for path, module in modules.items() if _is_torchao_tensor(module.weight)]
+    quantized = [
+        path
+        for path, module in modules.items()
+        if isinstance(module, MaskedLinear) and _is_torchao_tensor(module.weight)
+    ]
     if quantized:
         raise ValueError(
             f"bake_masks: {', '.join(quantized[:5])} {'has' if len(quantized) == 1 else 'have'} a quantized torchao "
-            "weight, which cannot be multiplied by its mask; nothing was baked"
+            "weight, which cannot be multiplied by its mask: rebuild the model from its recipe, and bake before you "
+            "quantize. Nothing was baked."
         )
     for path, module in modules.items():
         masked = module

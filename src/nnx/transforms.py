@@ -321,8 +321,9 @@ def prune_mask(*targets: str) -> TransformOp:
     the mask is ``weight != 0`` when the operation is materialized, and a
     reload restores the saved mask. Targets are explicit module paths, not
     globs; :func:`nnx.prune.keep_masks` builds this operation from globs. A
-    target with a hook of its own, an unbaked prune mask, a
-    parametrization or a quantized torchao weight is refused, as for :func:`low_rank`."""
+    target with a hook of its own, an unbaked prune mask or a
+    parametrization is refused, as for :func:`low_rank`; so is a quantized
+    torchao weight, which cannot be masked."""
     return TransformOp(id=PRUNE_MASK, targets=tuple(targets), config={})
 
 

@@ -44,7 +44,7 @@ from .._update_engine import UpdateEvent, gradients_finite, scale_in_place, scal
 from .._warnings import _warn_at_user_frame, _warn_while_failing
 from ..compilation import REDRAWING_BACKENDS, CompileSpec, _CompileHolder, _CompileSession
 from ..components import ComponentRegistry
-from ..distributed import _refuse_multi_rank, agree, collectively
+from ..distributed import ShardedLoader, _refuse_multi_rank, agree, collectively
 from ..finetune.freezing import freeze as _freeze
 from ..finetune.freezing import unfreeze as _unfreeze
 from ..history import (
@@ -2434,6 +2434,8 @@ def _shuffles(X: Any) -> bool:
     ids cannot be joined back to the dataset. The sampler that orders the
     rows is looked up inside torch's own ``BatchSampler``; a batch sampler of
     another class has an unknown order, which does not count as shuffling."""
+    if isinstance(X, ShardedLoader):  # a shard's rows are the dataset's positions only as the whole, in-order set
+        return X.partition.world_size > 1 or (X.partition.kind == "train" and bool(X.partition.shuffle))
     if not isinstance(X, DataLoader):
         return False
     data = torch.utils.data
@@ -2447,9 +2449,9 @@ def _shuffles(X: Any) -> bool:
 
 def _warn_positional_ids(caller: str) -> None:
     _warn_at_user_frame(
-        f"{caller} over a shuffling or sharded DataLoader: sample_ids are iteration positions, not "
-        "dataset indices, so they cannot be joined back to the dataset; use a non-shuffled "
-        "loader (graph seed rows are exempt: their ids are global node indices)",
+        f"{caller} over a shuffling or sharded loader: sample_ids are iteration positions, not "
+        "dataset indices, so they cannot be joined back to the dataset; use an in-order loader over the "
+        "whole dataset (graph seed rows are exempt: their ids are global node indices)",
         UserWarning,
         once_per_location=True,  # like warnings.warn: a loop over one call site warns once
     )
@@ -4854,7 +4856,7 @@ class NNModel(_HubMixinBase):
         its references to the loader's iterator and the model and ends the
         iteration, and a closed or consumed stream cannot be iterated again.
         An empty loader yields no batches (the eager calls raise instead).
-        Over a shuffling ``DataLoader``, the first batch whose sample ids are
+        Over a shuffling or sharded loader, the first batch whose sample ids are
         iteration positions warns (graph seed rows carry global node indices,
         graph-level rows their own graph ids). Without a spec, a model with a
         task checks the first batch's output against it, as :meth:`predict`
@@ -4946,7 +4948,7 @@ class NNModel(_HubMixinBase):
         ``"bernoulli"``), decoded values and ``sample_ids``: the row index
         for arrays, tensors and tuples; the position in iteration order for
         an ordinary ``DataLoader`` (the dataset index only when the loader
-        does not shuffle — a shuffling loader warns); and the global node
+        does not shuffle or shard — a shuffling or sharded loader warns); and the global node
         index for graph seed rows. A spec that does not fit the logits is
         rejected on the first loader batch. Without a spec, the task checks
         the output as :meth:`predict` does, an in-memory input's whole output

@@ -19,7 +19,7 @@ from torch import nn
 from torch.nn.parameter import is_lazy
 
 from .._reparameterization import legacy_reparameterizations, weight_reparameterization
-from .._validation import require_finite_real, shown
+from .._validation import require_count, require_finite_real, shown
 from ._select import _matched_linears, _refuse_unmaskable
 from .masked import MaskedLinear
 
@@ -141,7 +141,8 @@ def prune(
         Every check above runs before any weight changes, except a capture
         error found during a sequential pass, which leaves the Linears
         pruned before it pruned. An uninitialized lazy layer under ``n_m`` is
-        initialized by one forward pass before its width is checked.
+        initialized by one forward pass, which runs before the width check and any
+        keep_mask check: a call refused after it leaves that layer initialized.
 
     A weight another module shares (a ``TransformerNN`` head tied to its
     embedding) is one tensor: scored for the matched Linear alone, its zeros
@@ -198,6 +199,8 @@ def prune(
         )
     _refuse_unmaskable(matched, _OWNER, allow_lazy=method == "wanda")
     if pairs is not None:
+        if max_batches is not None:  # refused before the forward pass below, which initializes lazy layers
+            require_count(max_batches, "max_batches", owner=_OWNER, minimum=1)
         if any(is_lazy(linear.weight) for _, linear in matched):
             # An uninitialized layer's in_features comes from its first forward pass: run one, so every width is
             # known before any layer is pruned. Only the uninitialized layers are initialized; no weight is pruned.
