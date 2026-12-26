@@ -145,7 +145,7 @@ smaller = drop_layer(
 
 Every test in `tests/test_surgery_*.py` for a function-preserving primitive compares the surged module's output with the original's on the same input. The tolerance is `atol=1e-5` (and `rtol=1e-5` where it uses `torch.testing.assert_close`).
 
-A change to `widen`, `deepen`, or `low_rank_factorize` (at max rank) can produce an output difference above `1e-5`. If it does, the surgery is broken — **do not relax the tolerance**. The whole point of these primitives is that the post-surgery model is *immediately* a good starting point for training. An accuracy cliff at step 0 defeats the construction.
+A change to `widen`, `deepen`, or `low_rank_factorize` (at max rank) can produce an output difference above `1e-5` at ordinary scales in float32 and float64 (float16 and bfloat16 differ by their own rounding). If it does, the surgery is broken — **do not relax the tolerance**. The whole point of these primitives is that the post-surgery model is *immediately* a good starting point for training. An accuracy cliff at step 0 defeats the construction.
 
 ## 5. When function-preservation doesn't hold
 

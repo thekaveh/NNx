@@ -321,7 +321,8 @@ class GraphPool(nn.Module):
     exactly: a sum is int64, and a mean is float32 computed from that sum, within one float32
     ulp of the exact mean (on MPS, which has no float64, a graph of more than 2**24 nodes can be
     a few ulp off). A column whose absolute sum could reach about 2**62 in some graph is
-    refused, since its sum could leave int64.
+    refused, since its sum could leave int64. On MPS the bound is a float32 sum that stops counting at
+    about 2**25 nodes of a graph, so a wrap is not refused there.
     Complex rows keep their dtype. Boolean, uint64, float8, float4, complex32 and bcomplex32 rows
     are refused."""
 
