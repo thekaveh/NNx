@@ -478,3 +478,16 @@ def test_widen_ignores_hooks_after_the_consumer():
     x = torch.randn(3, 4)
     widened = widen(model, layer_name="0", new_width=12).eval()
     torch.testing.assert_close(widened(x), model(x))
+
+
+@pytest.mark.parametrize(("dtype", "width"), [(torch.bfloat16, 914), (torch.float16, 4498)])
+def test_widen_counts_duplicates_past_a_low_precision_counter(dtype, width):
+    from nnx.surgery.widen import widen
+
+    torch.manual_seed(0)
+    net = torch.nn.Sequential(torch.nn.Linear(4, 2), torch.nn.ReLU(), torch.nn.Linear(2, 3)).to(dtype).eval()
+    widened = widen(net, layer_name="0", new_width=width)
+    x = torch.randn(5, 4, dtype=dtype)
+    with torch.no_grad():
+        before, after = net(x).float(), widened(x).float()
+    assert torch.allclose(before, after, atol=0.05, rtol=0.05)
