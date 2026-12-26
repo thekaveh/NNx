@@ -358,7 +358,7 @@ The documentation below covers the public API, architecture, extension contracts
 - [Direct Preference Optimization](docs/dpo.md) — fine-tune a language model on `(prompt, chosen, rejected)` preference pairs against a frozen reference policy, without reward modeling or RL.
 - [Typed decisions](docs/decisions.md) — ask `Choice`, `Boolean` or `Score` questions and get validated, labelled probabilities. Covers the providers, decision jobs and the provider benchmark.
 - [I-JEPA](docs/jepa.md) — self-supervised pretraining of a vision encoder by predicting masked patches in latent space.
-- [Experimental GGUF export](docs/gguf.md) — write and inspect an NNx-tagged GGUF file, and the current stock-runtime limits.
+- [Experimental GGUF export](docs/gguf.md) — write and inspect a GGUF file, and the current stock-runtime limits.
 - [HuggingFace Hub](docs/hub.md) — safetensors checkpoints and `save_pretrained` / `push_to_hub` / `from_pretrained` on `NNModel`.
 - [Embeddings + FAISS export](docs/embeddings.md) — train a text embedder with contrastive learning and export a FAISS index.
 - [Model surgery](docs/surgery.md) — the `nnx.surgery` primitives, their function-preservation contract, and the load, edit, refine and save workflow.

@@ -13,7 +13,9 @@ built-in step or an objective runs (and validation inside the fit), and nothing 
   callback runs *during* the fit goes through the wrapper).
 - **Scope.** Built-in nets (not graph nets or custom modules), FP32 or BF16 (FP16 is refused), the default train step or an objective (no ``train_step_fn``; an objective calls the net through ``ObjectiveContext.forward``), and no topology-changing callback
   (``QATLifecycleCallback`` and anything else declaring
-  ``checkpoint_transforms``):
+  ``checkpoint_transforms``), and no ``eager``, ``eager_debug`` or
+  ``eager_noexcept`` backend for a net with ``activation_checkpointing`` and
+  dropout (they redraw the masks in backward, which gives wrong gradients):
   each is refused before any run is reserved. Distributed (DDP) and
   quantized training are not covered, and **no speedup is guaranteed** —
   measure with :mod:`nnx.benchmarking`.
@@ -78,6 +80,10 @@ COMPILE_MODES: tuple[str, ...] = ("default", "reduce-overhead", "max-autotune", 
 
 COMPILE_FAILURE_POLICIES: tuple[str, ...] = ("error", "eager")
 """What a compile failure does: raise, or restart the forward eagerly."""
+
+REDRAWING_BACKENDS: tuple[str, ...] = ("eager", "eager_debug", "eager_noexcept")
+"""torch's debug backends that run dynamo's graph without AOTAutograd: a checkpointed region
+is recomputed with new dropout masks, so its gradients are wrong."""
 
 COMPILE_STATES: tuple[str, ...] = ("pending", "compiled", "eager", "failed")
 

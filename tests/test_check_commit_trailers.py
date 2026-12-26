@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from scripts.check_commit_trailers import main, offending_lines
+from tests._repo_files import repo_file
+
+# Repository-only: the sdist ships tests/ but not scripts/, so a packager
+# running its suite skips this module instead of failing collection.
+repo_file("scripts", "check_commit_trailers.py")
+
+from scripts.check_commit_trailers import main, offending_lines  # noqa: E402
 
 
 @pytest.mark.parametrize(

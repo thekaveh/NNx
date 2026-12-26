@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import sys
+from dataclasses import replace
 
 import pytest
 import torch
@@ -15,16 +16,25 @@ from nnx import (
     Devices,
     Logger,
     Losses,
+    LRMonitor,
     MLflowLogger,
     Nets,
     NNModel,
     NNModelParams,
     NNOptimParams,
     NNParams,
+    NNSchedulerParams,
     NNTrainParams,
+    Schedulers,
     TaskSpec,
     set_seed,
     supervised_objective,
+)
+from nnx.optimizers import (
+    NNOptimFactoryParams,
+    OptimizerFactorySpec,
+    register_optimizer_factory,
+    unregister_optimizer_factory,
 )
 from nnx.provenance import ExperimentManifest, load_provenance
 
@@ -169,3 +179,29 @@ def test_mlflow_logger_names_the_extra_when_mlflow_is_missing(monkeypatch):
     assert str(caught.value) == (
         "MLflowLogger needs mlflow: pip install \"thekaveh-nnx[mlflow]\" (or pip install 'mlflow-skinny>=3.0')"
     )
+
+
+def test_logger_gets_each_epochs_tensor_learning_rate_as_a_float():
+    """A tensor learning rate changes in place: a logger that kept it recorded the final rate for every epoch."""
+
+    def build(groups, config):
+        for group in groups:
+            group["lr"] = torch.tensor(float(group["lr"]))
+        return torch.optim.SGD(groups, foreach=False)
+
+    register_optimizer_factory("tests.tensor_lr", 1, build)
+    try:
+        params = replace(
+            _params(n_epochs=3),
+            optim=NNOptimFactoryParams(factory=OptimizerFactorySpec(id="tests.tensor_lr", version=1), max_lr=0.05),
+            scheduler=NNSchedulerParams(
+                kind=Schedulers.STEP, step_size=1, factor=0.5, min_lr=0.0, patience=1, cooldown=0, threshold=0.0
+            ),
+        )
+        logger, monitor = _Recording(), LRMonitor()
+        _model().train(params=params, callbacks=[logger, monitor])
+    finally:
+        unregister_optimizer_factory("tests.tensor_lr", 1)
+    lrs = [call[2]["lr"] for call in logger.calls if call[0] == "metrics"]
+    assert all(type(lr) is float for lr in lrs)
+    assert lrs == monitor.history == pytest.approx([0.025, 0.0125, 0.00625])  # after each epoch's step

@@ -41,6 +41,7 @@ from .._step_helpers import (
     finalize_step,
     finalize_task_step,
     freeze_apart,
+    full_precision,
     imperative_step,
     pinned_eval,
     predicted_labels,
@@ -378,12 +379,13 @@ def feature_kd_train_step_factory(
                     ) from e
 
                 # Capture by default-arg to bind the loop's current names
-                # rather than the closure's late-binding.
+                # rather than the closure's late-binding. Cloned: an in-place
+                # module after the layer would overwrite its output.
                 def _t_hook(_module, _inputs, output, _key=t_name):
-                    teacher_acts[_key] = output
+                    teacher_acts[_key] = output.clone()
 
                 def _s_hook(_module, _inputs, output, _key=t_name):
-                    student_acts[_key] = output
+                    student_acts[_key] = output.clone()
 
                 handles.append(teacher_layers[t_name].register_forward_hook(_t_hook))
                 handles.append(s_layer.register_forward_hook(_s_hook))
@@ -416,7 +418,8 @@ def feature_kd_train_step_factory(
                     "The v1 factory requires shape-matched paired layers; "
                     "the FeatureRegressor projector is deferred."
                 )
-            feature_loss = feature_loss + F.mse_loss(s_act, t_act)
+            # Widened: reduced-precision MSE is not on every CPU torch (2.4 has no bf16).
+            feature_loss = feature_loss + F.mse_loss(full_precision(s_act), full_precision(t_act))
         # Average across paired layers so beta's scale is invariant
         # to how many pairs the user provided.
         feature_loss = feature_loss / len(auxiliary_layers)

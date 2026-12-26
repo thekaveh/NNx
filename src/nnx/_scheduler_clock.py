@@ -140,13 +140,15 @@ def uses_update_clock(scheduler_params: Any) -> bool:
 def planned_updates(loader: Any, window: int, n_epochs: int) -> Optional[int]:
     """The run's planned committed updates when NNx owns the windows:
     ``ceil(len(loader) / window)`` per epoch (a short final window still
-    commits); ``None`` for a loader without a length. At least 1, so an
-    empty loader builds a valid schedule and the loop reports it."""
+    commits); ``None`` for a loader without a length. 2 for an empty loader,
+    the shortest horizon every schedule accepts, so the loop reports it."""
     try:
         batches = len(loader)
     except TypeError:
         return None
-    return max(1, n_epochs * math.ceil(batches / max(1, window)))
+    if not batches:
+        return 2
+    return n_epochs * math.ceil(batches / max(1, window))
 
 
 def update_horizon(scheduler_params: Any, planned: Optional[int] = None) -> Optional[int]:

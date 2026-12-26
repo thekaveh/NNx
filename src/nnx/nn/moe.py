@@ -32,6 +32,8 @@ the main supervised loss with a configurable weight.
 
 from __future__ import annotations
 
+from typing import Any
+
 import torch
 from torch import nn
 
@@ -76,7 +78,8 @@ class MoELinear(nn.Module):
         top_k: how many experts run per token.
         num_experts: total expert count.
         last_aux_loss: scalar ``torch.Tensor`` set after each
-            :meth:`forward`. ``None`` before the first forward.
+            :meth:`forward`. ``None`` before the first forward. A copy or a
+            pickle of the layer holds it detached, without its graph.
 
     Raises:
         ValueError: if ``in_features <= 0``, ``out_features <= 0``,
@@ -124,6 +127,13 @@ class MoELinear(nn.Module):
         # checkers see the pre-forward state correctly.
         self.last_aux_loss: torch.Tensor | None = None
 
+    def __getstate__(self) -> dict[str, Any]:
+        # copy.deepcopy refuses a tensor with a graph, which the last training forward leaves here.
+        state = self.__dict__.copy()
+        if self.last_aux_loss is not None:
+            state["last_aux_loss"] = self.last_aux_loss.detach()
+        return state
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # nn.Linear contract: accept (..., in_features) — including the
         # unbatched 1-D case. The routing / dispatch logic below is
@@ -165,7 +175,9 @@ class MoELinear(nn.Module):
                 mask = topk_idx[:, k] == e
                 if mask.any():
                     expert_out = self.experts[e](x[mask])
-                    out[mask] = out[mask] + gate_weights[mask, k : k + 1] * expert_out
+                    weighted = gate_weights[mask, k : k + 1] * expert_out
+                    # CUDA autocast runs softmax, so the gate, in float32 whatever dtype x has.
+                    out[mask] = out[mask] + weighted.to(out.dtype)
 
         # Switch-style load-balancing aux loss
         # ``α · N · Σ_i f_i · P_i`` where:

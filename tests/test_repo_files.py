@@ -142,3 +142,39 @@ def test_every_repository_only_guard_goes_through_repo_file():
             continue
         offenders += [f"{path.name}:{line}" for line in _inline_guard_lines(path.read_text(encoding="utf-8"))]
     assert offenders == []
+
+
+def _unguarded_scripts_import(source: str) -> bool:
+    """Whether ``source`` imports the repository's ``scripts`` package at
+    module level before any module-level ``repo_file`` call."""
+    import ast
+
+    for node in ast.parse(source).body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+            if any(name.split(".")[0] == "scripts" for name in names):
+                return True
+        elif isinstance(node, (ast.Expr, ast.Assign)) and any(
+            isinstance(call, ast.Call) and ast.unparse(call.func) == "repo_file" for call in ast.walk(node)
+        ):
+            return False
+    return False
+
+
+def test_the_scripts_import_scan_needs_the_guard_first():
+    guard = "repo_file('scripts', 'gate.py')\n"
+    assert _unguarded_scripts_import("from scripts.gate import main\n" + guard)
+    assert _unguarded_scripts_import("import scripts.gate as gate\n")
+    assert _unguarded_scripts_import("from scripts import gate\n")
+    assert not _unguarded_scripts_import(guard + "from scripts.gate import main\n")
+    assert not _unguarded_scripts_import("import json\n")
+
+
+def test_every_module_that_imports_scripts_calls_repo_file_first():
+    """The sdist has no ``scripts/``: an unguarded module-level import stops
+    the collection of the whole suite there instead of skipping one module."""
+    tests = Path(__file__).resolve().parent
+    offenders = [
+        path.name for path in sorted(tests.glob("*.py")) if _unguarded_scripts_import(path.read_text(encoding="utf-8"))
+    ]
+    assert offenders == []

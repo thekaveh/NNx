@@ -14,7 +14,7 @@ from __future__ import annotations
 import copy
 import math
 import numbers
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -23,8 +23,9 @@ from torch import nn
 
 from ._step_helpers import freeze_module, placement_in
 from ._validation import require_count
+from ._warnings import _warn_at_user_frame
 from .components import ComponentSpec
-from .nn.callbacks import Callback
+from .nn.callbacks import Callback, _changes_topology
 
 __all__ = ["EMACallback", "EMATeacher", "MomentumSchedule"]
 
@@ -190,7 +191,9 @@ class EMATeacher:
 
     Raises:
         TypeError: ``source`` is not an ``nn.Module``, or ``schedule`` not a ``MomentumSchedule``.
-        ValueError: a linear or cosine schedule without ``total_updates``.
+        ValueError: a linear or cosine schedule without ``total_updates``, or a
+            ``source`` with uninitialized (lazy) parameters or buffers: run one
+            forward pass first.
 
     Checkpointed as component ``"ema.teacher"`` (pass it in ``components=[...]``):
     the schedule, ``total_updates``, the copy's weights and the update count.
@@ -212,6 +215,14 @@ class EMATeacher:
             total_updates = require_count(total_updates, "total_updates", owner="EMATeacher", minimum=1)
         if schedule.kind != "constant" and total_updates is None:
             raise ValueError(f"EMATeacher with a {schedule.kind} momentum schedule needs total_updates")
+        # The copy never runs a forward, so its lazy tensors would stay uninitialized.
+        tensors = [*source.named_parameters(), *source.named_buffers()]
+        pending = [name for name, tensor in tensors if nn.parameter.is_lazy(tensor)]
+        if pending:
+            raise ValueError(
+                f"the EMA source has uninitialized (lazy) parameters or buffers {pending}, which a copy cannot "
+                "average: run one forward pass through it first"
+            )
         self.schedule = schedule
         self.total_updates = total_updates
         self.module = copy.deepcopy(source)
@@ -282,9 +293,22 @@ class EMACallback(Callback):
             parameters too; one that breaks off before its first update
             leaves the parameters ``model.net`` had.
 
+    The average moves only at an optimizer update NNx sees: a step function
+    must call ``ctx.report_update()`` after each one. A session that averages
+    nothing (no update reported, or fewer than ``every`` in the run) keeps its
+    trained parameters in ``model.net`` and warns.
+
+    With ``eval_with_ema``, list this callback after one that changes the
+    net's topology (``[QATLifecycleCallback(), EMACallback()]``).
+    ``on_train_end`` runs in reverse order, so the average is installed first
+    and then converted.
+
     Raises:
-        ValueError: ``decay`` outside ``[0, 1)``; ``every`` < 1; at
-            ``on_train_begin``, a run with more than one optimizer.
+        ValueError: ``decay`` outside ``[0, 1)``; ``every`` < 1; before
+            training, a topology-changing callback listed after this one with
+            ``eval_with_ema``; at ``on_train_begin``, a run with more than one
+            optimizer or a net with uninitialized (lazy) layers; at
+            ``on_train_end``, a net that lost averaged parameters.
 
     Checkpointed as component ``"ema.weights"``: ``decay``, ``every``, the
     averaged parameters, the counts and, after ``eval_with_ema`` swapped
@@ -301,6 +325,7 @@ class EMACallback(Callback):
         self.eval_with_ema = bool(eval_with_ema)
         self.teacher: Optional[EMATeacher] = None
         self.seen = 0  # committed updates seen in this run
+        self._resumed_seen = 0  # those of earlier sessions, which a stateful resume restored
         self._net: Optional[nn.Module] = None  # model.net of the current fit
         self._online: Optional[dict[str, torch.Tensor]] = None  # the online parameters eval_with_ema replaced
 
@@ -314,7 +339,7 @@ class EMACallback(Callback):
         net: nn.Module = ctx.model.net
         self._net = net
         self.teacher = EMATeacher(net, schedule=MomentumSchedule.constant(self.decay))
-        self.seen = 0
+        self.seen = self._resumed_seen = 0
         self._online = None
 
     def on_optimizer_update(self, ctx: Any, event: Any) -> None:
@@ -327,7 +352,22 @@ class EMACallback(Callback):
         if getattr(ctx, "failed_before_update", False):
             return  # nothing trained, and a failed resume has handed the caller's weights back
         if self.eval_with_ema and self.teacher is not None:
+            if self.teacher.updates == 0 or self.seen == self._resumed_seen:
+                # The teacher holds nothing of what this session trained.
+                _warn_at_user_frame(
+                    f"EMACallback averaged nothing: it saw {self.seen - self._resumed_seen} optimizer updates in "
+                    f"this session and averages every {self.every}, so model.net keeps its trained weights; a step "
+                    "function must call ctx.report_update() after each optimizer.step(), and every= must not "
+                    "exceed the run's updates"
+                )
+                return
             averaged = dict(self.teacher.module.named_parameters())
+            lost = sorted(averaged.keys() - dict(ctx.model.net.named_parameters()).keys())
+            if lost:
+                raise ValueError(
+                    f"model.net no longer has the averaged parameters {lost}: a callback listed after EMACallback "
+                    "changed the net as training ended; list EMACallback after it"
+                )
             online: dict[str, torch.Tensor] = {}
             with torch.no_grad():
                 for name, param in ctx.model.net.named_parameters():
@@ -374,7 +414,7 @@ class EMACallback(Callback):
         self.teacher.module.load_state_dict(state["weights"])
         freeze_module(self.teacher.module)
         self.teacher.updates = int(state["updates"])
-        self.seen = int(state["seen"])
+        self.seen = self._resumed_seen = int(state["seen"])
         online = state.get("online")
         if online is not None:  # a final LAST holds the averaged weights: train on from the online ones
             assert self._net is not None
@@ -387,3 +427,20 @@ class EMACallback(Callback):
             with torch.no_grad():
                 for name, value in online.items():
                     params[name].copy_(value)
+
+
+def _check_callback_order(callbacks: Optional[Sequence[Any]]) -> None:
+    """Refuse, before any run is reserved, a topology-changing callback listed
+    after an :class:`EMACallback` that installs its average: ``on_train_end``
+    runs in reverse order, so the average would meet the changed net."""
+    listed = list(callbacks or ())
+    for index, callback in enumerate(listed):
+        if not (isinstance(callback, EMACallback) and callback.eval_with_ema):
+            continue
+        changing = [type(later).__name__ for later in listed[index + 1 :] if _changes_topology(later)]
+        if changing:
+            raise ValueError(
+                f"EMACallback is listed before {changing}, which change model.net's topology as training ends "
+                "(on_train_end runs in reverse order), so the average could not be installed; list EMACallback "
+                "after them, or pass eval_with_ema=False"
+            )

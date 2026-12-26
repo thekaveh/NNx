@@ -629,7 +629,8 @@ def _epoch_scalars(ctx: _CallbackContext) -> dict[str, float]:
         values[f"val/{name}"] = v
     for tag, v in _summary_metric_iter(idp):
         values[tag] = v
-    values["lr"] = ctx.optimizer.param_groups[0]["lr"]
+    # A tensor learning rate is changed in place: read it now (#541).
+    values["lr"] = float(ctx.optimizer.param_groups[0]["lr"])
     return values
 
 

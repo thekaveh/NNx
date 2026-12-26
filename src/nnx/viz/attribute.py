@@ -82,7 +82,8 @@ def _attribution_to_figure(attr: torch.Tensor) -> go.Figure:
 
     The tensor is batched like the input: a 3-D / 4-D one renders its first
     sample (4-D also averaged over channels) and a 2-D one a row per
-    sample, so the result is always a 2-D heatmap.
+    sample, so the result is always a 2-D heatmap. An image's row 0 is
+    drawn at the top, as :func:`~nnx.viz.activation_map` draws it.
     """
     go = require("plotly.graph_objects", "nnx.viz.attribute")
     a = attr.detach().cpu().float()  # NumPy has no bfloat16
@@ -104,6 +105,8 @@ def _attribution_to_figure(attr: torch.Tensor) -> go.Figure:
         yaxis_title="batch / spatial index",
         margin=dict(l=40, r=20, t=60, b=40),
     )
+    if attr.dim() in (3, 4):
+        fig.update_yaxes(autorange="reversed")
     return fig
 
 
@@ -136,8 +139,9 @@ def attribute(
             `torch.Tensor` with the same shape as `x` (per Captum's standard
             return contract for these six methods) and `figure` is a Plotly
             `Heatmap` of the attribution: a 4-D input shows its first
-            sample mean-pooled over channels, a 3-D input its first sample,
-            and a 2-D ``(B, D)`` input one row per sample.
+            sample mean-pooled over channels, a 3-D input its first sample
+            (both with row 0 at the top), and a 2-D ``(B, D)`` input one row
+            per sample.
 
     Raises:
         ImportError: If `captum` is not installed. Install via

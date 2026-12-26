@@ -370,6 +370,19 @@ def test_repository_docs_validation_rejects_untracked_targets(tmp_path: Path):
         build_docs.validate_repository_sources(tmp_path, [source], {source.resolve()})
 
 
+def test_repository_docs_validation_reads_a_picture_inside_a_link(tmp_path: Path):
+    source = tmp_path / "README.md"
+    picture = tmp_path / "teaser.png"
+    source.write_text("[![Teaser](teaser.png)](#clip)\n\n# Clip\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="broken repo link"):
+        build_docs.validate_repository_sources(tmp_path, [source], {source.resolve()})
+    picture.write_bytes(b"png")
+    with pytest.raises(ValueError, match="untracked repo link"):
+        build_docs.validate_repository_sources(tmp_path, [source], {source.resolve()})
+    build_docs.validate_repository_sources(tmp_path, [source], {source.resolve(), picture.resolve()})
+
+
 def test_repository_docs_validation_rejects_untracked_sources(tmp_path: Path):
     source = tmp_path / "README.md"
     source.write_text("# Untracked source\n", encoding="utf-8")
@@ -1473,11 +1486,13 @@ def test_wiki_anchor_for_literal_html_code_heading(tmp_path: Path):
     validate_links(tmp_path, "wiki")
 
 
-def test_pyright_configuration_includes_documentation_scripts():
+def test_pyright_configuration_includes_every_script():
     config = build_docs.ROOT / "pyrightconfig.json"
-    included = __import__("json").loads(config.read_text(encoding="utf-8"))["include"]
+    included = [build_docs.ROOT / entry for entry in json.loads(config.read_text(encoding="utf-8"))["include"]]
+    scripts = sorted((build_docs.ROOT / "scripts").rglob("*.py"))
 
-    assert "scripts/docs" in included
+    assert scripts
+    assert [path for path in scripts if not any(path.is_relative_to(entry) for entry in included)] == []
 
 
 def test_diagram_extraction_balances_nested_svg(tmp_path: Path):

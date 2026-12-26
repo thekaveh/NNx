@@ -14,6 +14,7 @@ from tests._repo_files import repo_file
 # Repository-only: the sdist ships tests/ but not scripts/ or docs/.
 repo_file("scripts", "docs", "check_code_facts.py")
 
+import nnx  # noqa: E402
 import scripts.docs.build_docs as build_docs  # noqa: E402
 import scripts.docs.check_code_facts as code_facts  # noqa: E402
 
@@ -79,6 +80,28 @@ def test_every_extra_has_a_ledger_row():
         if not any(f"`{name.replace('_', '-').lower()}" in ledger for name in names):
             missing.append(extra)
     assert missing == []
+
+
+def test_the_ledger_and_concepts_name_the_interop_bridges():
+    """The Hugging Face bridges and the ``llama`` GGUF label shipped without
+    a ledger row or a word in Concepts §15 and §16."""
+    ledger = repo_file("docs", "external-contracts.md").read_text(encoding="utf-8")
+    for name in ("LlamaForCausalLM", "tests/test_interop_hf_llama.py", "from_hf_dataset", "tests/test_hf_datasets.py"):
+        assert name in ledger, name
+    concepts = repo_file("docs", "concepts.md").read_text(encoding="utf-8")
+    language_models = concepts[concepts.index("\n## 15. ") : concepts.index("\n## 16. ")]
+    assert 'architecture="llama"' in language_models and "write_hf_llama" in language_models
+    catalog = concepts[concepts.index("\n## 16. ") : concepts.index("\n## 17. ")]
+    for name in (name for name in nnx.interop.__all__ if name.islower()):
+        assert f"`{name}`" in catalog, name
+
+
+def test_the_concepts_paradigm_index_names_every_objective_and_step_factory():
+    concepts = repo_file("docs", "concepts.md").read_text(encoding="utf-8")
+    index = concepts[concepts.index("\n## 10. ") : concepts.index("\n## 11. ")]
+    entries = [name for name in nnx.paradigms.__all__ if name.endswith(("_objective", "_train_step_factory"))]
+    assert len(entries) > 10
+    assert [name for name in entries if name not in index] == []
 
 
 def test_the_docs_build_refuses_a_stale_page_before_rendering(monkeypatch):

@@ -654,6 +654,23 @@ def test_the_quantization_label_is_judged_before_gguf_is_required(monkeypatch, l
         write_gguf(_tiny_transformer(), None, "out.gguf", quantization=label)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize("writer", ["write_gguf", "write_hf_llama"])
+@pytest.mark.parametrize("tied", [True, False])
+def test_an_int8_quantized_net_is_refused_naming_its_layers(tmp_path, writer, tied):
+    """A quantize_int8 projection is still an nn.Linear, but its weight is a
+    torchao tensor: export failed inside torch without naming the layer."""
+    quantization = pytest.importorskip("torchao.quantization")
+    from nnx import interop
+
+    state = {**_tiny_transformer().params.state(), "tie_embeddings": tied}
+    net = TransformerNN(NNTransformerParams.from_state(state))
+    quantization.quantize_(net, quantization.Int8WeightOnlyConfig(version=2, set_inductor_config=False))
+    out = tmp_path / "out"
+    with pytest.raises(TypeError, match=r"blocks\.0\.attn\.w_qkv.*carry a torchao-quantized weight.*float model"):
+        getattr(interop, writer)(net, None, out)
+    assert not out.exists()
+
+
 def test_a_factorized_projection_is_refused_with_a_type_error():
     """A low-rank factorized projection is a Sequential with no weight of
     its own: refused like an adapter, not an AttributeError mid-export."""

@@ -577,6 +577,28 @@ def test_regression_targets_keep_their_dtype_under_reduced_precision_outputs():
     assert record.metrics["mae"] == pytest.approx((abs(float(output[0, 0]) - 70000.0) + 0.1) / 2, rel=1e-3)
 
 
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("masked", [False, True])
+@pytest.mark.parametrize(
+    "loss_fn",
+    [torch.nn.MSELoss(), torch.nn.L1Loss(), torch.nn.SmoothL1Loss(), torch.nn.HuberLoss()],
+    ids=lambda fn: type(fn).__name__,
+)
+def test_a_reduced_precision_regression_batch_takes_its_loss_in_full_precision(loss_fn, masked, dtype):
+    """A CPU torch may lack the reduced kernels (2.4 has no bf16 MSE), and a
+    reduced sum loses the small terms."""
+    adapter = task_adapter(TaskSpec.regression(2))
+    values = _fixed([[0.5, -1.0], [1.5, 0.25]])
+    target = _fixed([[0.0, 1.0], [1.0, math.nan if masked else 2.0]])
+    output = values.to(dtype).requires_grad_()
+    display, numerator, weight = adapter.loss_terms(loss_fn, *adapter.prepare(output, target.to(dtype)))
+    expected, _, expected_weight = adapter.loss_terms(loss_fn, *adapter.prepare(values, target))
+    assert display.dtype == numerator.dtype == torch.float32
+    assert weight == expected_weight and float(display) == pytest.approx(float(expected))
+    numerator.backward()
+    assert output.grad is not None and output.grad.dtype == dtype
+
+
 @pytest.mark.parametrize(
     ("task", "output", "target"),
     [

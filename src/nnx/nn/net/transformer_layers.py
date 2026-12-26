@@ -571,7 +571,9 @@ class TransformerBlock(nn.Module):
     ``activation_checkpointing=True`` runs the block under
     ``torch.utils.checkpoint`` (non-reentrant) when it trains with autograd
     on and no cache: its activations are recomputed during backward instead
-    of kept. Gradients are unchanged; dropout masks are replayed.
+    of kept. Gradients are unchanged; dropout masks are replayed. torch's
+    debug backends (``CompileSpec(backend="eager")``) redraw the masks, so
+    ``train(compile=...)`` refuses them for a block with dropout.
     """
 
     # Class-level default: a module pickled whole before the option existed

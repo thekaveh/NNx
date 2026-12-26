@@ -152,6 +152,9 @@ class OnPolicyDistillObjective(Objective):
             raise ValueError("onpolicy_distill_objective: a prompt has no valid token; every prompt needs at least one")
         model.net.train()
         mask = samples.completion_mask.to(torch.float32)
+        # Until torch 2.11 autocast caches the weights the no_grad rollout cast, without their gradient:
+        # drop them, or they would not train.
+        torch.clear_autocast_cache()
         student = _completion_logits(lambda ids: model._net_forward((ids,), {}), samples, ctx.full_precision)
         with pinned_eval(teacher.net), torch.no_grad(), _own_precision(ctx, teacher) as own:
             scored = _completion_logits(

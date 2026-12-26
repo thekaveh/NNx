@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import copy
+import pickle
+
 import pytest
 import torch
 from torch import nn
@@ -284,3 +287,37 @@ def test_moe_linear_names_a_malformed_count_with_a_value_error(value):
 
     with pytest.raises(ValueError, match="in_features"):
         MoELinear(value, 3, num_experts=2)
+
+
+# -------------------------------------------------------------------------
+# Copies and mixed precision
+# -------------------------------------------------------------------------
+
+
+def test_moe_linear_can_be_deep_copied_and_pickled_after_a_training_forward():
+    """The graph-attached last_aux_loss made copy.deepcopy(net) raise after a fit without a validation loader."""
+    set_seed(0)
+    layer = MoELinear(4, 3, num_experts=3)
+    layer(torch.randn(5, 4))
+    loss = layer.last_aux_loss
+    for twin in (copy.deepcopy(layer), pickle.loads(pickle.dumps(layer))):
+        assert not twin.last_aux_loss.requires_grad
+        assert torch.equal(twin.last_aux_loss, loss)
+        assert all(torch.equal(a, b) for a, b in zip(twin.parameters(), layer.parameters(), strict=True))
+    assert layer.last_aux_loss is loss
+    loss.backward()  # the live layer keeps its graph
+    assert layer.router.weight.grad is not None
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_moe_linear_follows_a_linear_when_autocast_runs_softmax_in_float32(monkeypatch, dtype):
+    """CUDA autocast runs softmax in float32; CPU autocast does not, so the rule is emulated here."""
+    softmax = torch.Tensor.softmax
+    monkeypatch.setattr(torch.Tensor, "softmax", lambda self, dim: softmax(self.float(), dim=dim))
+    set_seed(0)
+    net = nn.Sequential(nn.Linear(4, 8), MoELinear(8, 3, num_experts=3))
+    with torch.autocast("cpu", dtype=dtype):
+        out = net(torch.randn(6, 4))
+    assert out.dtype == dtype
+    out.float().sum().backward()
+    assert net[1].router.weight.grad is not None

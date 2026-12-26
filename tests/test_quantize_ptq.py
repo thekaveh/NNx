@@ -676,3 +676,22 @@ def test_quantize_int8_shares_a_materialized_lazy_modules_params():
     quantized = quantize_int8(model)
     assert quantized.params is model.params
     assert model.params.net == RuntimeModule.of(model.net)
+
+
+def test_quantize_int8_refuses_a_kept_prune_mask():
+    """The copy's every forward failed: MaskedLinear multiplies the weight by
+    its mask, which torchao's int8 tensor does not support."""
+    from nnx.prune import bake_masks, magnitude_prune
+
+    torch.manual_seed(0)
+    model = _make_model(hidden_dims=[64])
+    magnitude_prune(model, 0.5, keep_mask=True, layer_pattern="layers.0")
+    X = torch.randn(8, 32)
+    before = model.net(X).detach()
+    with pytest.raises(
+        ValueError, match=r"quantize_int8: layers\.0 carries a kept prune mask \(MaskedLinear\).*bake_masks\(model\)"
+    ):
+        quantize_int8(model)
+    assert torch.equal(model.net(X), before)
+    bake_masks(model)
+    quantize_int8(model).predict(X)

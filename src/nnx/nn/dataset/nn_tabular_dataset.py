@@ -288,6 +288,18 @@ class NNTabularDataset(NNDatasetBase):
             raise ValueError(
                 f"target_col {self.target_col!r} must not appear in feature_cols — that trains on the label."
             )
+        # A name the frame holds twice selects both columns, so input_dim, which
+        # counts names, would not match the features.
+        for argument, name in [
+            *(("feature_cols entry", c) for c in self.feature_cols),
+            ("target_col", self.target_col),
+        ]:
+            column = self.df[name]
+            if isinstance(column, pd.DataFrame) and column.shape[1] > 1:
+                raise ValueError(
+                    f"{argument} {name!r} names {column.shape[1]} DataFrame columns; it must name one: "
+                    "rename or drop the duplicates"
+                )
         # FEAT-017: resolve an explicit split before any conversion, so an id
         # or identity problem fails fast and no loader is ever built. Only the
         # planned rows are admitted, in split order: rows the plan excluded

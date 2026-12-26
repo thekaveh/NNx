@@ -10,7 +10,15 @@ finished run's ``runs/<id>/run.yaml`` is a valid starting point::
 
 A ``run.yaml``'s own top-level ``id`` and ``salt`` are ignored, so the file
 works as written: the fit computes a new id, and ``--attempt`` names the
-attempt.
+attempt. A resumed run's file also holds ``train.parent_run_id`` and
+``train.parent_checkpoint``, the source that run started from. ``resume``
+ignores them, because it records its own source. ``fit`` starts fresh and
+keeps them as declared lineage; ``--set train.parent_run_id=null`` removes it.
+
+``validate`` does not check that this host has ``model.device``, so a file can
+be checked here for a run elsewhere. ``fit`` and ``resume`` refuse a missing
+device before a data factory runs. ``export --format onnx`` of a run from a
+missing device rebuilds the network on the CPU in fp32.
 
 The network is a built-in one (``model.net`` names an ``nnx.Nets`` value).
 ``model``, ``net`` and ``train`` hold what ``NNModelParams.state()``,
@@ -50,8 +58,10 @@ import torch
 import yaml
 
 from ._onnx import example_inputs
+from .bundles import _missing_device
 from .components import ComponentRestoreError
 from .nn.enum.checkpoints import Checkpoints
+from .nn.enum.devices import Devices
 from .nn.net.graph_nn_base import GraphNNBase
 from .nn.net.transformer_nn import TransformerNN
 from .nn.nn_model import NNModel
@@ -61,6 +71,7 @@ from .nn.params.nn_params import NNParams
 from .nn.params.nn_run import RunExistsError
 from .nn.params.nn_train_params import NNTrainParams
 from .plans import ExperimentPlan, PlanError
+from .precision import PrecisionPolicy
 
 _SECTIONS = ("model", "net", "train", "data")
 # What a run.yaml records about its own fit, which a new fit does not take from the file: the run id, which
@@ -318,11 +329,25 @@ def _check_run_checkpoint(run_id: str, checkpoint: str, root: Optional[str] = No
     return label
 
 
+def _drop_recorded_parent(doc: dict[str, Any], overrides: Sequence[str]) -> None:
+    """Take the parent that a resumed run's ``run.yaml`` records out of
+    ``doc``: a resume records its own source. One set with ``--set`` stays,
+    and the plan refuses it."""
+    given = {item.partition("=")[0] for item in overrides}
+    if isinstance(doc.get("train"), dict):
+        for key in ("parent_run_id", "parent_checkpoint"):
+            if f"train.{key}" not in given:
+                doc["train"].pop(key, None)
+
+
 def _fit(args: argparse.Namespace) -> int:
     # FIX-233: stdout holds the run id and nothing else, so RUN_ID=$(nnx fit ...) works. What the data module
     # prints when it is imported or called, the run table and the "Run saved to" line go to stderr.
     with contextlib.redirect_stdout(sys.stderr):
-        plan = build_plan(load_config(args.config, args.set))
+        doc = load_config(args.config, args.set)
+        if args.command == "resume":
+            _drop_recorded_parent(doc, args.set)
+        plan = build_plan(doc)
         if args.command == "resume":
             _check_run_checkpoint(args.run_id, args.checkpoint)
             plan = plan.resuming(args.run_id, checkpoint=args.checkpoint, mode=args.mode, epochs=args.epochs)
@@ -390,7 +415,10 @@ def _export(args: argparse.Namespace) -> int:
         if not shape or min(shape) < 1:
             raise ConfigError(f"--example-shape {args.example_shape!r}: expected positive integers such as 1,8")
         try:
-            model = NNModel.from_checkpoint(checkpoint)
+            if _missing_device(checkpoint.model_params.device) is None:
+                model = NNModel.from_checkpoint(checkpoint)
+            else:  # the traced graph names no device and holds fp32 weights, so the CPU gives the same file
+                model = NNModel.from_checkpoint(checkpoint, Devices.CPU, precision=PrecisionPolicy("fp32"))
         except (ImportError, NotImplementedError, ValueError) as error:
             raise ConfigError(str(error)) from error
         if isinstance(model.net, GraphNNBase):  # FIX-230: forward(X, E) takes two inputs

@@ -22,7 +22,28 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 - **The support of the accuracy row in `VisUtils.classification_report` is the number of rows.** It repeated the accuracy.
 - **A calibration override travels with conformal results.** `PredictionSets` and the `AbstentionResult` of a `set_size` policy carry `calibration_override`, as the other results do.
 - **The `save` methods, `export_history_csv` and the JSON Lines writers never replace a FIFO, socket or device.** They refuse it, as the other exports do.
-- **Smaller corrections.** `quantize`, QAT and `drop_layer` keep the train or eval mode of the layers they replace. `widen` refuses a seed that is not an integer. `write_gguf` names a wrong network type. `flatten_dict` keeps the prefix of a key `0`.
+- **`EMACallback` keeps the trained weights when it averaged nothing.** A step function that never calls `ctx.report_update()`, or an `every` larger than the run's updates, put the weights from before training back into the model and LAST. The fit now keeps its trained weights and warns.
+- **`EMACallback` listed before `QATLifecycleCallback` is refused before training.** That order averaged the biases and quantized the online weights. List `EMACallback` last.
+- **GRPO and on-policy distillation train every weight in bf16 on torch before 2.11.** Attention and feed-forward weights silently stayed untrained.
+- **QAT refuses a layer whose mask, hook or own `forward` it would drop.** A model pruned with `keep_mask=True` trained without its masks. `nnx.quantize.quantize` makes the same checks on a plain `nn.Module`, and `quantize_int8` refuses kept prune masks. Call `nnx.prune.bake_masks` first.
+- **`merge_lora` and `init="pissa"` refuse a base layer with a forward hook or pre-hook.** The hook then acted on the adapter's part too, so the outputs changed. Remove a hook that only observes, and register it again afterwards.
+- **`load_pretrained` refuses differing values for one tied tensor.** An untied checkpoint loaded into a net with tied embeddings kept only one of the two weights and reported both as loaded.
+- **`freeze` and `unfreeze` match every name of a tied parameter.** `freeze(net, "lm_head.*")` on a net with tied embeddings froze nothing. It now freezes the shared weight.
+- **A one-step `ONE_CYCLE` schedule is refused.** With one epoch and the default `total_steps`, the whole run trained at `max_lr / 250000`.
+- **A net with `MoELinear` layers can be copied after training.** `copy.deepcopy`, `EMACallback`, `quantize_int8` and `born_again_train` failed when the fit had no validation loader. The layer also follows its input's dtype under CUDA autocast.
+- **`EMATeacher` and `EMACallback` refuse uninitialized lazy layers.** The fit failed after its first update.
+- **`Trainer.train(eval_step_fn=streaming_eval_step)` checks its limits before the run is reserved.** `extra_metrics` and stored-score metrics failed only after the first epoch.
+- **`train(compile=...)` refuses torch's `eager` backends with `activation_checkpointing` and dropout.** Those backends draw new dropout masks in the backward pass, so the gradients were wrong.
+- **bf16 nets predict, and train with elementwise losses on CPU torch 2.4.** `predict`, `predict_proba` and `iter_predict` return float32 logits. They raised `TypeError`.
+- **Feature distillation and `activation_map` use the named layer's own output.** An in-place module after the layer, such as `nn.ReLU(inplace=True)`, overwrote it. `attribute` now draws images upright.
+- **A stored search study is refused when the plan's objective differs.** Trials trained on different losses were ranked together. A study stored earlier over a plan with an objective is also refused.
+- **`nnx resume` accepts a resumed run's own `run.yaml`, and `nnx export --format onnx` works for a run from a device this host lacks.** The export rebuilds the network on the CPU in fp32.
+- **A plan refuses a model device this host lacks before any factory runs.** `fit()` and `probe()` raise `PlanError` at `model.device`. `validate()` does not report it.
+- **`StreamingMetrics.update` refuses bernoulli probabilities outside [0, 1] or not finite.** Logits passed by mistake gave plausible metrics. Use `update_logits` for them.
+- **`NNTabularDataset` refuses a feature or target name that the DataFrame holds twice, and `ViTNN` an image of another size.** Both gave wrong inputs without an error.
+- **A resume refuses a `FrozenModel` reference of another architecture before anything is restored.** The failed load left the reference partly overwritten.
+- **The sdist's test suite collects again.** Three test modules read files that the sdist does not ship.
+- **Smaller corrections.** Loggers receive a tensor learning rate as a float. `UpdateEvent.microbatches` is at least 1. `Standardizer` raises `PreprocessingError` for rows that form no matrix. GGUF and Hugging Face Llama export name the int8 layers they refuse. `quantize`, QAT and `drop_layer` keep the train or eval mode of the layers they replace. `widen` refuses a seed that is not an integer. `write_gguf` names a wrong network type. `flatten_dict` keeps the prefix of a key `0`.
 
 ## [0.6.2](https://github.com/thekaveh/NNx/compare/v0.6.1...v0.6.2) (2026-12-25)
 

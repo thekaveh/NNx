@@ -607,6 +607,28 @@ def test_round_seventeen_a_cuda_probe_starts_cuda_first_and_restores_it(monkeypa
     assert started["cuda"] and restored == [["streams before the probe"]]
 
 
+@pytest.mark.parametrize(
+    ("device", "backend"), [(Devices.CUDA, torch.cuda), (Devices.MPS, torch.backends.mps)], ids=["cuda", "mps"]
+)
+def test_a_device_this_host_lacks_is_refused_before_any_factory_runs(monkeypatch, device, backend):
+    """`fit()` called the data and callback factories and then raised torch's own error, as `probe()` did.
+    `validate()` does not report it: a plan may be checked on one host for a run on another."""
+    monkeypatch.setattr(backend, "is_available", lambda: False)
+    called: list[str] = []
+    plan = (
+        _plan()
+        .with_model(replace(MODEL, device=device))
+        .with_data(lambda: called.append("train"), val=lambda: called.append("val"))
+        .with_callback_factories(lambda: called.append("callback"))
+    )
+    assert plan.validate().ok and "another host" in " ".join((ExperimentPlan.validate.__doc__ or "").split())
+    for run in (plan.fit, lambda: plan.probe((X_TRAIN[:2], Y_TRAIN[:2]))):
+        with pytest.raises(PlanError, match=f"this host has no {device.name}") as caught:
+            run()
+        assert [d.path for d in caught.value.diagnostics] == ["model.device"]
+    assert called == []
+
+
 def test_round_seventeen_a_train_only_run_without_epochs_names_the_missing_val_data():
     from types import SimpleNamespace
 

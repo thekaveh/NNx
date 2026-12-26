@@ -417,3 +417,25 @@ def test_u2_save_phase_checkpoints_false_appears_in_state():
 def test_u4_version_string_present():
     assert isinstance(nnx.__version__, str)
     assert len(nnx.__version__) > 0
+
+
+def test_a_bfloat16_net_predicts_float32_logits():
+    """NumPy has no bfloat16: every predict call raised TypeError. float16 keeps its own dtype."""
+    model = _model()
+    model.net.to(torch.bfloat16)
+    X = torch.randn(6, 4)
+    with torch.no_grad():
+        expected = model.net(X.to(torch.bfloat16)).float().numpy()
+    loader = DataLoader(TensorDataset(X.to(torch.bfloat16)), batch_size=6)
+    spec = nnx.ProbabilitySpec("categorical")
+    streamed = [batch.logits for batch in model.iter_predict(loader)]
+    for logits in (
+        model.predict(X).logits,
+        model.predict(loader).logits,
+        model.predict_proba(X, spec).logits,
+        *streamed,
+    ):
+        assert logits.dtype == np.float32
+        np.testing.assert_array_equal(logits, expected)
+    model.net.to(torch.float16)
+    assert model.predict(X).logits.dtype == np.float16

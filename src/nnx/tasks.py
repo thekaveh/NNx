@@ -66,6 +66,7 @@ import numpy as np
 import torch
 
 from ._confusion import ConfusionCounts, average_scores, record_scores
+from ._dtypes import full_precision
 from ._probability import class_labels, read_array, row_ids
 from ._validation import checked, plain_str, require_finite_real, require_integer, shown
 from .monitors import _not_ignored
@@ -510,7 +511,8 @@ class TaskAdapter:
         """``(display loss, additive numerator, normalization weight)`` over
         the valid targets only — the same contract as the default step's
         loss terms, so accumulation windows normalize once by their valid
-        count. An all-masked batch contributes a differentiable zero with
+        count. A stock elementwise loss reads a float16 / bfloat16 batch as
+        float32. An all-masked batch contributes a differentiable zero with
         weight 0 and a NaN display loss."""
         from .nn.nn_model import _loss_terms
 
@@ -521,6 +523,9 @@ class TaskAdapter:
             # evaluated loss sum through a batch that adds no weight.
             zero = output.reshape(-1)[:0].sum()
             return zero + float("nan"), zero, 0.0
+        if _elementwise_form(loss_fn) is not None:
+            # Not every CPU torch has the reduced-precision kernels (2.4 has no bf16 MSE).
+            output, target = full_precision(output), full_precision(target)
         if n_valid == valid.numel():
             # Nothing masked: the loss sees the batch exactly as without a task.
             if _elementwise_form(loss_fn) is not None and getattr(loss_fn, "reduction", "mean") == "mean":

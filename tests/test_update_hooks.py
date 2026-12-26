@@ -282,3 +282,29 @@ def test_trainer_objective_listeners_see_one_committed_update_per_window():
     )
     Trainer(_model()).train(params=params, objective=supervised_objective(), callbacks=[counting])
     assert counting.seen == [1, 2, 3, 4]  # 8 batches, accumulated in windows of 2
+
+
+@pytest.mark.parametrize("loop", ["nnmodel", "trainer"])
+def test_every_update_reported_in_one_batch_counts_that_batch(loop):
+    """Several updates per batch (a GAN's critic steps): each after the first said microbatches=0."""
+    recorder = _Recorder()
+
+    def two_updates(ctx, report):
+        if ctx.batch_idx % 2 == 1:
+            report()
+            report()
+        return NNEvaluationDataPoint(loss=0.0, error=0.0)
+
+    if loop == "nnmodel":
+        _model().train(
+            params=_params(), train_step_fn=lambda ctx: two_updates(ctx, ctx.report_update), callbacks=[recorder]
+        )
+        events = recorder.events
+    else:
+        Trainer(_model()).train(
+            params=_two_optimizer_params(1),
+            trainer_step_fn=lambda ctx: two_updates(ctx, lambda: ctx.report_update("a")),
+            callbacks=[recorder],
+        )
+        events = [event for event in recorder.events if event.optimizer == "a"]
+    assert [(event.batch_idx, event.microbatches) for event in events] == [(b, n) for b in (1, 3, 5, 7) for n in (2, 1)]

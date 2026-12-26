@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests._repo_files import repo_file
+
 ROOT = Path(__file__).resolve().parents[1]
 DOMAIN = ("torchvision", "torch_geometric", "plotly")
 
@@ -70,7 +72,7 @@ def test_dependabot_offers_no_torch_that_the_graph_extra_refuses():
     """A bump past the cap fails and holds back the updates grouped with it; without the cap, nothing is held (#1507)."""
     extras = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]
     caps = [req.removeprefix("torch<") for req in extras["graph"] if req.startswith("torch<")]
-    config = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    config = yaml.safe_load(repo_file(".github", "dependabot.yml").read_text(encoding="utf-8"))
     (uv,) = (update for update in config["updates"] if update["package-ecosystem"] == "uv")
     assert uv.get("ignore", []) == [{"dependency-name": "torch", "versions": [f">={cap}"]} for cap in caps]
 

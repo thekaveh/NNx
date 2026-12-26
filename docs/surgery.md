@@ -277,7 +277,7 @@ check_optimizer(model, optimizer)
     - a `quant_linear` target whose `in_features` is not a multiple of `group_size`, or whose weight is not finite;
     - an unknown operation or version.
 
-    Loading a checkpoint does not apply this check: the replay rebuilds the saved factors, which carry no hook. A `lora` target keeps its hooks, since `LoRALinear` calls its base, so a hooked LoRA target is exact at init.
+    Loading a checkpoint does not apply this check: the replay rebuilds the saved factors, which carry no hook. A `lora` target keeps its hooks, since `LoRALinear` calls its base, so a hooked LoRA target is exact at init. `merge_lora` and `init="pissa"` move weight past that hook, so they refuse a base with a forward hook or forward pre-hook.
 
     They also reject any optimizer passed in `optimizers=` that already holds a target's parameters. The error instructs you to build the optimizer after the recipe.
 

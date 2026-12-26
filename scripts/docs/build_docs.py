@@ -470,6 +470,13 @@ def validate_repository_sources(root: Path, sources: list[Path], tracked_paths: 
         if fragment and candidate.suffix == ".md" and unquote(fragment) not in _anchors(candidate, "repo"):
             raise ValueError(f"broken repo anchor in {source}: {destination}")
 
+    def validate_text(source: Path, text: str) -> None:
+        for link in iter_inline_links(text):
+            destination, _ = _parse_target(link.target)
+            validate_destination(source, destination)
+            if not link.image:
+                validate_text(source, link.label)  # a picture inside the link
+
     for source in sources:
         if source.resolve() not in tracked:
             raise ValueError(f"untracked repo source: {source}")
@@ -514,9 +521,7 @@ def validate_repository_sources(root: Path, sources: list[Path], tracked_paths: 
                 label = usage.reference or usage.label
                 if _normalize_reference_label(label) not in definitions:
                     raise ValueError(f"undefined repo reference in {source}: {label}")
-            for link in iter_inline_links(prose):
-                destination, _ = _parse_target(link.target)
-                validate_destination(source, destination)
+            validate_text(source, prose)
 
 
 def validate_repository_docs() -> None:

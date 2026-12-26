@@ -10,6 +10,7 @@ import sys
 import textwrap
 import tomllib
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +29,7 @@ from nnx.nn.enum.nets import Nets
 from nnx.nn.nn_model import NNModel
 from nnx.nn.params.nn_checkpoint import NNCheckpoint
 from nnx.nn.params.nn_run import NNRun
+from nnx.precision import PrecisionPolicy
 
 DATA_MODULE = """
 import torch
@@ -170,6 +172,29 @@ def test_export_onnx_traces_the_dtype_each_net_consumes(workdir, capsys, monkeyp
         run_id = _last_line(capsys)
         assert main(["export", run_id, "--format", "onnx", "--out", "x.onnx", "--example-shape", shape]) == 0
     assert traced == [("FeedFwdNN", torch.float32, (2, 8)), ("TransformerNN", torch.int64, (1, 8))]
+
+
+@pytest.mark.parametrize("precision", [None, "fp16"], ids=["fp32", "fp16"])
+@pytest.mark.parametrize(("device", "backend"), [("cuda", torch.cuda), ("mps", torch.backends.mps)])
+def test_export_onnx_of_a_run_from_a_device_this_host_lacks(workdir, capsys, monkeypatch, device, backend, precision):
+    """The export rebuilt the network on the run's own device, so a run trained on CUDA or MPS ended in torch's
+    traceback on a host without it. The traced graph names no device: the export rebuilds on the CPU, in fp32."""
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+    checkpoint = NNCheckpoint.load(run_id, Checkpoints.BEST)
+    assert checkpoint is not None
+    policy = None if precision is None else PrecisionPolicy(precision)
+    params = replace(checkpoint.model_params, device=Devices(device), precision=policy)
+    elsewhere = replace(checkpoint, model_params=params)
+    monkeypatch.setattr(NNCheckpoint, "load", lambda *args, **kwargs: elsewhere)
+    monkeypatch.setattr(backend, "is_available", lambda: False)
+    exported: list[NNModel] = []
+    monkeypatch.setattr(NNModel, "to_onnx", lambda self, path, example, **kwargs: exported.append(self))
+    assert main(["export", run_id, "--format", "onnx", "--out", "x.onnx", "--example-shape", "1,8"]) == 0
+    (model,) = exported
+    assert model.params.device is Devices.CPU
+    for name, tensor in model.net.state_dict().items():
+        assert torch.equal(tensor, checkpoint.net_state[name])
 
 
 def test_export_onnx_of_a_transformer_run_runs_in_onnx_runtime(workdir, capsys):
@@ -766,6 +791,40 @@ def test_a_fitted_runs_run_yaml_validates_and_fits_as_written(workdir, capsys):
     assert _refused(["validate", "extra.yaml"], capsys) == (
         "nnx validate: extra.yaml: unknown top-level keys ['transforms']; expected model, net, train and data"
     )
+
+
+def test_a_resumed_runs_run_yaml_resumes_and_fits_as_written(workdir, capsys):
+    """A resumed run's `run.yaml` records its source as `train.parent_run_id`, and `nnx resume` refused the file
+    for it. A resume records its own source, so it leaves the recorded one out; a fit keeps it as lineage."""
+    assert main(["fit", "experiment.yaml"]) == 0
+    first = _last_line(capsys)
+    assert main(["resume", "experiment.yaml", first, "--epochs", "additional"]) == 0
+    second = _last_line(capsys)
+    recorded = (workdir / "runs" / second / "run.yaml").read_text()
+    assert f"parent_run_id: {first}" in recorded
+    (workdir / "from_run.yaml").write_text(recorded + "data: " + str(yaml.safe_load(CONFIG)["data"]) + "\n")
+    assert main(["resume", "from_run.yaml", second, "--epochs", "additional"]) == 0
+    third = NNRun.load(_last_line(capsys))
+    assert third.train.parent_run_id == second
+    assert main(["fit", "from_run.yaml"]) == 0
+    fresh = NNRun.load(_last_line(capsys))
+    assert fresh.train.parent_run_id == first
+    # a parent set on the command line is no leftover of the file: the plan still refuses it beside a resume
+    assert _refused(["resume", "from_run.yaml", second, "--set", "train.parent_run_id=other"], capsys).startswith(
+        "nnx resume: resume: conflicts with train.parent_run_id='other'"
+    )
+
+
+def test_a_device_this_host_lacks_exits_2_before_a_data_factory_runs(workdir, capsys, monkeypatch):
+    """`nnx fit` called the data factories and then ended in torch's traceback. `nnx validate` stays silent: the
+    file may be meant for another host."""
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    (workdir / "loud_data.py").write_text("def train_loader():\n    raise RuntimeError('the factory ran')\n")
+    data = ["--set", "data.train=loud_data:train_loader", "--set", "model.device=cuda"]
+    assert main(["validate", "experiment.yaml", *data]) == 0
+    assert _last_line(capsys) == "ok"
+    message = _refused(["fit", "experiment.yaml", *data], capsys)
+    assert message.startswith("nnx fit: model.device: ") and "CUDA" in message
 
 
 # --- FIX-233: fit and resume print the run id, and only it, on stdout ----------------------------

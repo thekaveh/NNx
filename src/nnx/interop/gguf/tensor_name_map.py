@@ -122,6 +122,24 @@ def _refuse_kept_prune_masks(net: torch.nn.Module) -> None:
         )
 
 
+def _refuse_int8_weights(net: torch.nn.Module) -> None:
+    """A ``quantize_int8`` layer is still an ``nn.Linear``, but its weight is a
+    torchao tensor, which numpy and GGUF's own quantizers cannot read."""
+    from nnx.peft.dora import _is_torchao_tensor
+
+    quantized = [
+        name
+        for name, module in net.named_modules()
+        if (weight := module._parameters.get("weight")) is not None and _is_torchao_tensor(weight)
+    ]
+    if quantized:
+        raise TypeError(
+            f"GGUF export needs plain float weights, but {_listed(quantized, 'a torchao-quantized weight')} "
+            "(nnx.quantize_int8). Export the float model it was made from; write_gguf quantizes that one itself with "
+            "quantization='Q8_0'."
+        )
+
+
 def _listed(names: list[str], what: str) -> str:
     """``names`` (the first five, and how many in all) and the verb ``carry``."""
     if len(names) == 1:
@@ -270,6 +288,8 @@ def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
             The error is also a ``TypeError``, so ``except TypeError`` still catches it.
         TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`); call
             :func:`nnx.prune.bake_masks` on the ``NNModel`` first.
+        TypeError: when a layer holds a torchao weight (:func:`nnx.quantize_int8`): export the
+            float model, with ``quantization="Q8_0"`` for an 8-bit GGUF file.
         TypeError: when the network carries a PEFT adapter, a projection
             is not a plain ``nn.Linear``, or any module carries an unbaked
             prune mask or a legacy ``weight_norm`` / ``spectral_norm``
@@ -285,6 +305,7 @@ def map_tensors(net: TransformerNN) -> dict[str, np.ndarray]:
     _refuse_kept_prune_masks(net)
     # A weight that a forward pre-hook recomputes is stale in storage.
     _refuse_reparameterized(net)
+    _refuse_int8_weights(net)
     # A tied head that no longer reads the embedding's weight has no GGUF slot.
     _refuse_untied_tied_weights(net)
     # The block count the writers record comes from the params, the tensors from net.blocks.

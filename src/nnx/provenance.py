@@ -9,7 +9,8 @@ missing:
   canonical bytes: the *declared intent* — task, label order, model
   descriptor, data and split identities, objective version and any other
   configuration. Two attempts at one plan share it.
-- **attempt id** — a fresh id for every ``train()`` call: *this execution*.
+- **attempt id** — a fresh id for every ``train()`` call that is given
+  ``provenance=``: *this execution*.
   Its record links the parent attempt and checkpoint generation on resume
   and ends ``completed``, ``failed`` or ``cancelled`` with the last
   committed checkpoint.

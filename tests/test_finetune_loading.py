@@ -440,3 +440,43 @@ def test_reshaped_keys_skips_lazy_and_keeps_key_order():
     source = {"a": torch.zeros(2), "b": torch.zeros(3), "c": torch.zeros(1)}
     target = {"a": torch.zeros(4), "b": torch.zeros(3), "c": nn.LazyLinear(2).weight}
     assert reshaped_keys(source, target, ["c", "a", "b"]) == [("a", (2,), (4,))]
+
+
+# --- one tensor under two names ------------------------------------------------
+
+
+class _Tied(nn.Module):
+    def __init__(self, tied: bool) -> None:
+        super().__init__()
+        self.embed = nn.Embedding(6, 4)
+        self.head = nn.Linear(4, 6, bias=False)
+        if tied:
+            self.head.weight = self.embed.weight
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_differing_source_values_for_a_tied_tensor_are_refused(strict):
+    """The shared tensor kept the value copied last, while both keys were reported as loaded."""
+    torch.manual_seed(0)
+    source, target = _Tied(tied=False), _Tied(tied=True)
+    before = target.embed.weight.clone()
+    with pytest.raises(ValueError, match=r"differing values for one tensor.*embed\.weight, head\.weight"):
+        load_pretrained(target, source, strict=strict)
+    assert torch.equal(target.embed.weight, before)
+    one = {"embed.weight": source.embed.weight}
+    assert load_pretrained(target, one).missing_keys == ["head.weight"]
+    assert torch.equal(target.head.weight, source.embed.weight)
+
+
+def test_equal_source_values_for_a_tied_tensor_load():
+    """A tied source, an untied one with equal values, and NaN in the same places."""
+    torch.manual_seed(0)
+    equal = _Tied(tied=False)
+    with torch.no_grad():
+        equal.embed.weight[0, 0] = float("nan")
+        equal.head.weight.copy_(equal.embed.weight)
+    for source in (_Tied(tied=True), equal):
+        target = _Tied(tied=True)
+        result = load_pretrained(target, source, strict=True)
+        assert result.loaded_keys == ["embed.weight", "head.weight"]
+        assert torch.equal(target.embed.weight.nan_to_num(), source.embed.weight.nan_to_num())

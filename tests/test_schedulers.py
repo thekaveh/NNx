@@ -396,3 +396,26 @@ def test_wsd_trains_on_the_update_clock(tmp_path, monkeypatch):
     )
     expected = [0.1 * _reference_wsd(s, warmup=2, total=8, fraction=0.25, shape="linear") for s in range(1, 9)]
     assert [lr for _, lr in monitor.update_history] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "n_epochs", "n_updates"),
+    [
+        ({}, 1, None),
+        ({"total_steps": 1}, 1, None),
+        ({"clock": "optimizer_update"}, 5, 1),
+        ({"clock": "optimizer_update", "total_steps": 1}, 1, None),
+    ],
+    ids=["default", "explicit", "update-clock", "update-clock-explicit"],
+)
+def test_one_cycle_refuses_a_single_step(overrides, n_epochs, n_updates):
+    """torch's one-step cycle starts at its end: the whole run trained at max_lr / 250000."""
+    params = _base_params(kind=Schedulers.ONE_CYCLE, max_lr=1e-2, **overrides)  # a saved run's params still load
+    with pytest.raises(ValueError, match=r"one_cycle needs total_steps >= 2, got 1"):
+        Schedulers.ONE_CYCLE(_make_optimizer(), params, n_epochs=n_epochs, n_updates=n_updates)
+
+
+def test_one_cycle_over_two_steps_trains_near_its_peak():
+    opt = _make_optimizer()
+    Schedulers.ONE_CYCLE(opt, _base_params(kind=Schedulers.ONE_CYCLE, max_lr=1e-2, total_steps=2), n_epochs=1)
+    assert opt.param_groups[0]["lr"] > 5e-3

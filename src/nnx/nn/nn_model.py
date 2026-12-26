@@ -23,9 +23,11 @@ from tqdm import tqdm
 
 from .. import _atomic_io
 from .._confusion import ConfusionCounts, LabelCounts, label_counts, label_kind, record_scores
+from .._dtypes import full_precision
 from .._metrics import _resolve_metric_with_provenance, _resolve_scheduler_metric, classification_edp
 from .._onnx import example_inputs, export_accepts_dynamo, export_default_is_dynamo, export_kwargs
 from .._optional import require, require_onnx, require_onnxscript
+from .._probability import to_numpy
 from .._scheduler_clock import (
     NO_UPDATE_REPORTER,
     SchedulerClock,
@@ -39,7 +41,7 @@ from .._scheduler_clock import (
 )
 from .._update_engine import UpdateEvent, gradients_finite, scale_in_place, scaler_step, warn_unowned_trainables
 from .._warnings import _warn_at_user_frame, _warn_while_failing
-from ..compilation import CompileSpec, _CompileHolder, _CompileSession
+from ..compilation import REDRAWING_BACKENDS, CompileSpec, _CompileHolder, _CompileSession
 from ..components import ComponentRegistry
 from ..distributed import _refuse_multi_rank, agree, collectively
 from ..finetune.freezing import freeze as _freeze
@@ -223,6 +225,7 @@ from .enum.checkpoints import Checkpoints, phase_tag
 from .enum.devices import Devices
 from .enum.nets import Nets
 from .enum.optims import uses_fused
+from .net.transformer_layers import TransformerBlock
 from .params.nn_checkpoint import (
     NNCheckpoint,
     NNCheckpointTransform,
@@ -645,6 +648,11 @@ def _loss_terms(
     target: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, Optional[float]]:
     """Return display loss, additive numerator, and its normalization weight."""
+    from ..tasks import _elementwise_form  # nnx.tasks imports this module's helpers
+
+    if _elementwise_form(loss_fn) is not None:
+        # Not every CPU torch has the reduced-precision kernels (2.4 has no bf16 MSE).
+        logits, target = full_precision(logits), full_precision(target)
     loss = loss_fn(_loss_input(loss_fn, logits), target)
     normalization_weight = _loss_normalization_weight(loss_fn, logits, target)
     if normalization_weight is None:
@@ -1256,7 +1264,29 @@ def _compile_session(
             f"callbacks {changing} change model.net's topology mid-run (e.g. QAT), which a compiled forward would "
             "not see; train without compile=, or without them"
         )
+    if spec.backend in REDRAWING_BACKENDS and _checkpoints_dropout(model.net):
+        raise ValueError(
+            f"compile= with backend {spec.backend!r} redraws the dropout masks of a block built with "
+            "activation_checkpointing=True during backward, so its gradients would be wrong; use backend "
+            "'inductor' or 'aot_eager', or train without dropout, activation_checkpointing or compile="
+        )
     return _CompileSession(model.net, spec)
+
+
+def _checkpoints_dropout(net: torch.nn.Module) -> bool:
+    """Whether a transformer block recomputes its activations and draws dropout
+    in them: its own attention or residual dropout, or a dropout layer inside
+    it (a LoRA adapter's)."""
+    return any(
+        block.resid_dropout > 0
+        or any(
+            getattr(module, "attn_dropout", 0.0) > 0
+            or (isinstance(module, torch.nn.modules.dropout._DropoutNd) and module.p > 0)
+            for module in block.modules()
+        )
+        for block in net.modules()
+        if isinstance(block, TransformerBlock) and block.activation_checkpointing
+    )
 
 
 def _warn_uncompiled(session: _CompileSession) -> None:
@@ -1918,7 +1948,8 @@ class _ReportUpdate:
                     update_idx=self.ctx.committed_updates + 1,
                     epoch_idx=self.epoch_idx,
                     batch_idx=self.batch_idx,
-                    microbatches=self.batch_idx - self.window_start + 1,
+                    # A further update in the same batch used that batch too.
+                    microbatches=max(1, self.batch_idx - self.window_start + 1),
                     losses={},
                     loss=None,
                 )
@@ -3790,7 +3821,8 @@ class NNModel(_HubMixinBase):
     def freeze(self, *patterns: str) -> int:
         """Freeze parameters under ``self.net`` matching any of ``patterns``
         (fnmatch globs against the dotted parameter name). Returns the
-        number of parameters newly frozen.
+        number of parameters newly frozen. A pattern matches every name of a
+        tied parameter or a shared module.
 
         Convenience wrapper around :func:`nnx.finetune.freezing.freeze`
         — use the standalone function when freezing a module that isn't
@@ -3937,6 +3969,9 @@ class NNModel(_HubMixinBase):
             callbacks = _writer_owned_callbacks(callbacks)
         _check_provenance(provenance)
         _check_history(history, callbacks)
+        from ..ema import _check_callback_order  # nnx.ema needs this module loaded
+
+        _check_callback_order(callbacks)
         # NNx owns the update with the default step or an objective.
         _topology_preflight(self, nnx_updates=train_step_fn in (None, default_train_step))
         if params is None:
@@ -4999,7 +5034,7 @@ class NNModel(_HubMixinBase):
 
             with torch.no_grad(), precision.autocast():
                 output = self._net_forward(args_t, kwargs_t)
-            Y_hat_logits = precision.output(output).cpu().numpy()
+            Y_hat_logits = to_numpy(precision.output(output), copy=False)  # bfloat16 as float32
             if check_first is not None:  # the whole output, as a loader's first batch (#533)
                 check_first(Y_hat_logits)
             return Y_hat_logits, np.arange(Y_hat_logits.shape[0], dtype=np.int64)
@@ -5036,7 +5071,7 @@ class NNModel(_HubMixinBase):
                 with torch.no_grad():
                     with precision.autocast():
                         output = self._inference_forward(batch)[0]  # predict discards labels
-                    logits = precision.output(output).cpu().numpy()
+                    logits = to_numpy(precision.output(output), copy=False)  # bfloat16 as float32
             finally:
                 if training_modes is not None:
                     _restore_training_modes(training_modes)

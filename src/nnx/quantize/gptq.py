@@ -32,7 +32,8 @@ from ..nn.nn_model import NNModel
 from ..prune._select import _matched_linears
 from ..surgery._utils import set_module
 from ..transforms import TransformRecipe, quant_linear
-from .qlinear import _BITS, QuantizedLinear
+from ._checks import replacement_problem, weight_reader
+from .qlinear import _BITS, QuantizedLinear, _check_layout
 
 __all__ = ["METHODS", "quantize"]
 
@@ -150,6 +151,27 @@ def _refusal(matched: list[tuple[str, nn.Linear]], net: nn.Module, group_size: i
     return None
 
 
+def _bare_refusal(matched: list[tuple[str, nn.Linear]], net: nn.Module, bits: int, group_size: int) -> Optional[str]:
+    """Why a matched Linear of a bare ``nn.Module`` cannot be quantized, or
+    ``None``. For an ``NNModel`` the ``quant_linear`` recipe checks this."""
+    slots = {path: (parent, attr) for path, parent, attr, _ in _registrations(net)}
+    for path, linear in matched:
+        shown_path = path or "<root>"
+        reader = weight_reader(*slots[path]) if path else None
+        if reader is not None:
+            return f"{shown_path} is read by its parent {reader}, which never calls it or can skip the call"
+        problem = replacement_problem(shown_path, linear, "quantize")
+        if problem is not None:
+            return problem
+        try:
+            _check_layout(linear.in_features, bits, group_size)
+        except ValueError as refused:
+            return f"{shown_path}: {refused}"
+        if linear.weight.device.type != "meta" and not bool(linear.weight.detach().isfinite().all()):
+            return f"{shown_path} has non-finite weights, which cannot be quantized"
+    return None
+
+
 def quantize(
     model: _M,
     targets: Union[str, Sequence[str]],
@@ -208,12 +230,23 @@ def quantize(
             parametrization, a legacy ``weight_norm`` / ``spectral_norm`` or an
             unbaked prune mask), an already quantized weight, a weight shared
             with another module (tied embeddings) or ``in_features`` that
-            ``group_size`` does not divide; a damped Hessian that is not
+            ``group_size`` does not divide; for an ``nn.Module``, a target
+            the quantized layer could not stand in for (below); a damped Hessian that is not
             positive definite; anything :func:`nnx.capture.capture` raises as
             ``ValueError``.
         nnx.transforms.RecipeError: for an ``NNModel``, everything the
             ``quant_linear`` operation refuses (a hooked target, a model that
             already records a train-end transform, ...).
+
+        An ``nn.Module`` has no recipe, so ``quantize`` refuses these targets
+        itself: a :class:`~nnx.prune.MaskedLinear`; a subclass with its own
+        ``forward`` (one that keeps ``nn.Linear.forward`` is quantized); a
+        parametrized bias; any hook of its own, one that only observes
+        included; a layer whose parent reads its weight
+        (``MultiheadAttention.out_proj``, ``linear1`` / ``linear2`` of a
+        ``TransformerEncoderLayer`` that can take the eval fast path, a
+        :class:`~nnx.peft.DoRALinear` base); ``in_features`` that do not fill
+        whole bytes of codes; non-finite weights.
 
         Every check except the Hessian's runs before any quantization; with
         ``sequential=True``, an error capturing a later Linear's inputs can come
@@ -262,6 +295,8 @@ def quantize(
     if not matched:
         raise ValueError(f"{_OWNER}: no nn.Linear of the net matches {list(patterns)}")
     refused = _refusal(matched, net, group_size)
+    if refused is None and not isinstance(out, NNModel):
+        refused = _bare_refusal(matched, net, bits, group_size)
     if refused is not None:
         raise ValueError(f"{_OWNER}: {refused}. Nothing was quantized.")
     recipe = None

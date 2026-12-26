@@ -353,6 +353,9 @@ class GRPOObjective(Objective):
         model = ctx.model
         model.net.train()
         samples, mask = cache["samples"], cache["mask"]
+        # Until torch 2.11 autocast caches the weights a no_grad forward cast, without their gradient:
+        # drop those of the rollout (and of a reward_fn that runs the policy), or they would not train.
+        torch.clear_autocast_cache()
         logp = _completion_logprobs(
             lambda ids: model._net_forward((ids,), {}), samples, self.temperature, ctx.full_precision
         )

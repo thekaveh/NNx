@@ -567,6 +567,10 @@ offline.
       one block's intermediates at a time. It costs about one extra
       forward pass per step. Loss and gradients are unchanged, dropout
       included; evaluation, `generate` and the KV cache are unaffected.
+      With dropout, `train(compile=...)` refuses torch's debug backends
+      `eager`, `eager_debug` and `eager_noexcept`. They redraw the dropout
+      masks during backward, which gives wrong gradients. The default
+      `inductor` and `aot_eager` replay them.
       The setting is recorded in `state()`, so it gives the run its own
       id; exports ignore it.
 - **Left-padded batches** — `TransformerNN.forward_with_cache(tokens, past_kvs,
@@ -614,7 +618,7 @@ The decoder-only LM path covers:
     - `dpo_train_step_factory` preference fine-tuning (see [`docs/dpo.md`](dpo.md)).
     - `grpo_objective` on-policy RL: GRPO, DAPO, Dr. GRPO, GSPO and CISPO (see [§8](#8-on-policy-rl-grpo-and-its-variants)).
     - `onpolicy_distill_objective` on-policy distillation from a frozen teacher (see [§9](#9-on-policy-distillation)).
-    - Experimental NNx-tagged GGUF export for inspection or patched runtimes (see
+    - Experimental GGUF export, NNx-tagged or as `llama`, and the Hugging Face Llama export (see
       [`docs/gguf.md`](gguf.md)).
 
 Out of scope:

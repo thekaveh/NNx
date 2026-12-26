@@ -65,6 +65,7 @@ import torch
 from ._frozen import FrozenMapping
 from ._scheduler_clock import planned_updates, uses_update_clock
 from ._validation import require_count
+from .bundles import _missing_device
 from .components import ComponentRegistry, StatefulComponent
 from .distributed import _refuse_multi_rank
 from .link_tasks import FACTORY_ID, _link_eval_problems
@@ -515,6 +516,10 @@ class ExperimentPlan:
         builds each declared metric's accumulator to check that it is
         bounded, and a link task's validation loader is checked against its
         evaluator (``nnx.link_tasks``: role, split and ``max_candidates``).
+
+        It does not report a model device that this host lacks: a plan may be
+        checked here for a run on another host. :meth:`fit` and :meth:`probe`
+        refuse such a device, as ``model.device``, before any factory runs.
         """
         found: list[Diagnostic] = []
 
@@ -759,6 +764,13 @@ class ExperimentPlan:
         except PrecisionUnsupportedError as exc:
             report("model.precision", str(exc))
             return None
+
+    def _check_device(self, report: Callable[[str, str], None]) -> None:
+        """Report a model device this host lacks. Only what builds a model
+        here checks it, never :meth:`validate`."""
+        missing = _missing_device(self.model.device) if isinstance(self.model, NNModelParams) else None
+        if missing is not None:
+            report("model.device", f"this host has no {missing}; set a device it has, such as cpu")
 
     def _check_steps(self, report: Callable[[str, str], None], precision: Optional[ResolvedPrecision]) -> None:
 
@@ -1113,7 +1125,8 @@ class ExperimentPlan:
         back as the build left them.
 
         A probe needs only the model, the network and the seed: when those
-        are invalid it raises :class:`PlanError` first (the data, callbacks
+        are invalid, or when this host lacks the model's device, it raises
+        :class:`PlanError` first (the data, callbacks
         and training parameters are :meth:`validate`'s and :meth:`fit`'s
         concern); a failing forward pass raises its own error — including a
         batch the training step cannot take either, such as a single example
@@ -1170,6 +1183,7 @@ class ExperimentPlan:
 
         self._check_model(report)
         self._check_precision(report)
+        self._check_device(report)
         self._check_seed(report, self.train if isinstance(self.train, NNTrainParams) else None)
         return PlanValidation(tuple(found))
 
@@ -1179,8 +1193,8 @@ class ExperimentPlan:
         """Train one attempt and return its :class:`FitResult`.
 
         The steps are the ones an equally seeded imperative script takes:
-        validate (an invalid plan raises :class:`PlanError` before
-        anything runs); seed; call each data factory and callback factory
+        validate (an invalid plan, or a model device this host lacks,
+        raises :class:`PlanError` before anything runs); seed; call each data factory and callback factory
         exactly once (what they return is checked next — the loaders, the
         callbacks and their monitors, and the update budget and
         ``optimizer_update``-clock horizon a data factory's loader decides —
@@ -1202,10 +1216,11 @@ class ExperimentPlan:
         """
 
         _refuse_multi_rank("ExperimentPlan.fit()")  # before seeding, a factory call or a run
-        found = self.validate().diagnostics
+        found = list(self.validate().diagnostics)
+        self._check_device(lambda path, message: found.append(Diagnostic(path, message)))
         if attempt is not None and (not isinstance(attempt, str) or not attempt.strip()):
-            found += (Diagnostic("attempt", f"must be a non-empty string, got {attempt!r}"),)
-        PlanValidation(found).raise_for_errors()
+            found.append(Diagnostic("attempt", f"must be a non-empty string, got {attempt!r}"))
+        PlanValidation(tuple(found)).raise_for_errors()
         attempt_id = uuid.uuid4().hex if attempt is None else attempt
         self._apply_seed()
         sources = self._sources(self.train)

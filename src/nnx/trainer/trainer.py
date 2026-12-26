@@ -54,6 +54,7 @@ from .._scheduler_clock import (
 from .._update_engine import UpdateEvent, check_scaler_ownership, warn_unowned_trainables
 from .._warnings import _warn_at_user_frame
 from ..components import ComponentRegistry
+from ..ema import _check_callback_order
 from ..history import HistoryJournal, _check_history, _dispatch_epoch_end, _training_history
 from ..monitors import MonitorRecord, MonitorSpec, MonitorTracker, _TrainEpochSummary
 from ..nn.enum.checkpoints import Checkpoints
@@ -75,6 +76,7 @@ from ..nn.nn_model import (
     _dispatch_update,
     _enumerate_with_last,
     _eval_step_validation,
+    _is_streaming_eval_step,
     _monitored_plateau,
     _monitoring_preflight,
     _objective_engine,
@@ -106,6 +108,7 @@ from ..precision import (
 )
 from ..provenance import ExperimentManifest
 from ..seeding import _capture_rng_state, _restore_rng_state
+from ..streaming import _streaming_preflight
 from ..transforms import _recipe_transforms
 from ..utils import Utils
 from .params import NNTrainerParams
@@ -377,7 +380,8 @@ class Trainer:
 
             eval_step_fn: optional once-per-epoch validation override that receives the complete validation
                 loader, as NNModel.train's: called as ``eval_step_fn(EvalStepContext(...))`` under no-grad in
-                eval mode, each module's training mode restored after.
+                eval mode, each module's training mode restored after. ``streaming_eval_step``'s limits are checked
+                before any run is reserved.
 
         Returns:
             NNRun with per-iteration idps, persisted under runs/<run.id>/
@@ -401,9 +405,10 @@ class Trainer:
                 or a recipe model's topology is not its base plus its recipe.
                 A trainer_step_fn run on a model without a recipe is not
                 checked. A link predictor (reading batches through its own
-                ``unpack_batch``) with a ``val_loader`` raises
-                ``LinkTaskError`` before any run is reserved: the default
-                evaluate path refuses its batches.
+                ``unpack_batch``) with a ``val_loader`` and no
+                ``eval_step_fn`` raises ``LinkTaskError`` before any run is
+                reserved: the default evaluate path refuses its batches. Pass
+                ``eval_step_fn=task.eval_step()``.
             RuntimeError: in a process group of more than one rank.
         """
         from ..distributed import _refuse_multi_rank
@@ -421,6 +426,7 @@ class Trainer:
         # and monitor preflights see (and bind) the real callbacks.
         callbacks = _writer_owned_callbacks(callbacks)
         _check_history(history, callbacks)
+        _check_callback_order(callbacks)
         # NNModel.train's preflight (#508, #536): NNx owns the update with an
         # objective; a trainer_step_fn owns its topology, as train_step_fn does.
         _topology_preflight(self.model, nnx_updates=objective is not None)
@@ -518,6 +524,9 @@ class Trainer:
             has_val_loader=params.val_loader is not None,
             owner="NNTrainerParams",
         )
+        # The streaming step checks what it can compute here, as in NNModel.train.
+        if params.val_loader is not None and _is_streaming_eval_step(eval_step_fn):
+            _streaming_preflight(self.model, params)
         if params.val_loader is not None:
             from ..link_tasks import _link_eval_preflight
 
@@ -758,7 +767,8 @@ class Trainer:
                     update_idx=reported[name],
                     epoch_idx=where["epoch"],
                     batch_idx=where["batch"],
-                    microbatches=where["batch"] - window_starts[name] + 1,
+                    # A further update in the same batch used that batch too.
+                    microbatches=max(1, where["batch"] - window_starts[name] + 1),
                     losses={},
                     loss=None,
                 )

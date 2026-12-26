@@ -32,6 +32,7 @@ import tomllib
 import types
 import urllib.error
 import urllib.request
+import warnings
 
 import pytest
 import yaml
@@ -188,13 +189,23 @@ def test_pre_commit_ruff_version_matches_frozen_ci_version():
     assert match.group(1) == ruff_packages[0]["version"]
 
 
-def test_pre_commit_ruff_hooks_touch_python_files_only_as_ci_does():
+def test_pre_commit_ruff_hooks_touch_python_files_and_notebooks_as_ci_does():
+    # CI runs ruff over examples/, and ruff reads the notebooks there too.
     config = yaml.safe_load(repo_file(*_PRE_COMMIT_CONFIG).read_text(encoding="utf-8"))
     (ruff_repo,) = [repo for repo in config["repos"] if repo["repo"].endswith("/ruff-pre-commit")]
     assert {hook["id"]: hook.get("types_or") for hook in ruff_repo["hooks"]} == {
-        "ruff": ["python", "pyi"],
-        "ruff-format": ["python", "pyi"],
+        "ruff": ["python", "pyi", "jupyter"],
+        "ruff-format": ["python", "pyi", "jupyter"],
     }
+
+
+@pytest.mark.parametrize("category", [DeprecationWarning, FutureWarning])
+@pytest.mark.parametrize("state", ["is deprecated.", "is not supported in Python 3.14+ and may break."])
+def test_pytest_hides_the_torchscript_deprecation(category, state):
+    # Torch changed both: the locked version raises a FutureWarning, with other words on Python 3.14.
+    with warnings.catch_warnings(record=True) as shown:  # keeps the filters of [tool.pytest.ini_options]
+        warnings.warn(f"`torch.jit.script` {state} Please switch to `torch.compile`.", category, stacklevel=1)
+    assert shown == []
 
 
 def test_package_uses_fresh_absolute_link_pypi_readme():

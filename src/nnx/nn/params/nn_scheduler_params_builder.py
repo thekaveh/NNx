@@ -199,7 +199,8 @@ class NNSchedulerParamsBuilder:
         threshold: float,
     ) -> NNSchedulerParamsBuilder:
         """torch.optim.lr_scheduler.OneCycleLR — Smith one-cycle schedule
-        with peak LR `max_lr` over `total_steps` steps.
+        with peak LR `max_lr` over `total_steps` steps. Training refuses
+        fewer than 2 steps: a one-step cycle would train at about zero LR.
         """
         self._set_variant(
             {

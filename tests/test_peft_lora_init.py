@@ -168,6 +168,21 @@ def test_pissa_refuses_before_changing_anything():
         apply_lora_to(tied, "out", r=2, init="pissa")
 
 
+def test_pissa_refuses_a_hooked_base_but_default_lora_wraps_it():
+    """PiSSA moves part of the weight outside the hook, so the output changed at step 0."""
+    torch.manual_seed(0)
+    net = _Block()
+    net.q.register_forward_hook(lambda module, args, out: out.clamp(-0.1, 0.1))
+    layer, weight = net.q, net.q.weight.clone()
+    with pytest.raises(ValueError, match=r"init='pissa'\) cannot initialize q: .*a forward hook, which"):
+        apply_lora_to(net, "q", r=2, init="pissa")
+    assert net.q is layer and torch.equal(layer.weight, weight) and layer.weight.requires_grad
+    x = torch.randn(3, layer.in_features)
+    before = layer(x)
+    apply_lora_to(net, "q", r=2)
+    assert torch.equal(net.q(x), before)
+
+
 def test_pissa_layers_refuse_an_adapter_only_save(tmp_path):
     net = _Block()
     apply_lora_to(net, "q", r=2, init="pissa")

@@ -216,6 +216,42 @@ def test_a_failed_restore_gives_the_reference_its_own_weights_back(tmp_path, mon
         assert torch.equal(value, before[key]), key
 
 
+def _wide_model(seed: int = 7) -> NNModel:
+    torch.manual_seed(seed)
+    return NNModel(
+        net_params=NNParams(input_dim=4, output_dim=5, hidden_dims=[8], dropout_prob=0.0, activation=Activations.RELU),
+        params=NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
+    )
+
+
+@pytest.mark.parametrize(
+    ("saved", "live"), [("once", "once"), ("once", "never"), ("every", "every"), ("every", "once")]
+)
+def test_a_reference_of_another_architecture_is_refused_before_anything_is_restored(saved, live, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    first = _model().train(params=_params(1), components=[FrozenModel(_model(1), save=saved)])
+    other = _wide_model()
+    before = {k: v.clone() for k, v in other.net.state_dict().items()}
+    with pytest.raises(ComponentRestoreError, match=r"do not fit this reference.*reshaped: "):
+        _model().train(params=_params(2, resume_from_run_id=first.id), components=[FrozenModel(other, save=live)])
+    for key, value in other.net.state_dict().items():
+        assert torch.equal(value, before[key]), key
+
+
+@pytest.mark.parametrize("save", ["once", "every", "never"])
+def test_a_load_that_fails_part_way_can_be_rolled_back(save):
+    """The replaced weights are kept before the load writes any tensor."""
+    component = FrozenModel(_wide_model(), save=save)
+    before = {k: v.clone() for k, v in component.model.net.state_dict().items()}
+    snapshot = copy.deepcopy(component.component_state())
+    weights = _model(1).net.state_dict()
+    with pytest.raises(RuntimeError, match="size mismatch"):
+        component.load_component_state({"digest": _state_digest(weights), "state_dict": weights}, version=1)
+    component.load_component_state(snapshot, version=1)
+    for key, value in component.model.net.state_dict().items():
+        assert torch.equal(value, before[key]), key
+
+
 # --- FIX-179: a FrozenModel reused across runs records each run's weights ---
 
 

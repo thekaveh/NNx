@@ -133,6 +133,15 @@ def check_frame(frame: Any, columns: Sequence[Any]) -> None:
         raise PreprocessingError(f"the frame's columns {bad} must be numeric (bool, int or float)")
 
 
+def _array(data: Any, what: str, expected: str) -> np.ndarray:
+    """``np.asarray(data)``; what NumPy or torch cannot convert (rows of
+    unequal length, tensors that require grad) is a :class:`PreprocessingError`."""
+    try:
+        return np.asarray(data)
+    except (TypeError, ValueError, RuntimeError) as exc:
+        raise PreprocessingError(f"{what} must be {expected}, but cannot be read as an array: {exc}") from exc
+
+
 def _matrix(data: Any, what: str) -> np.ndarray:
     """A 2-D float64 copy of rows (tensor, array or a sequence of rows)."""
     if isinstance(data, torch.Tensor):
@@ -140,7 +149,7 @@ def _matrix(data: Any, what: str) -> np.ndarray:
             raise PreprocessingError(f"{what} must be numeric (bool, int or float), got {data.dtype}")
         array = data.detach().cpu().to(torch.float64, copy=True).numpy()  # to the CPU first: MPS has no float64
     else:
-        array = np.asarray(data)
+        array = _array(data, what, "2-D rows of numbers of one length")
         if array.dtype.kind not in "biuf":
             raise PreprocessingError(f"{what} must be numeric (bool, int or float), got dtype {array.dtype}")
         array = array.astype(np.float64)  # always a copy
@@ -157,7 +166,7 @@ def _rows(rows: Iterable[Any], size: int) -> np.ndarray:
         items = list(rows)
         if any(isinstance(row, bool) for row in items):
             raise PreprocessingError("rows must be integer positions, not bools")
-        array = np.asarray(items)
+        array = _array(items, "rows", "a flat list of integer positions")
     if array.size == 0:
         raise PreprocessingError("rows is empty: a standardizer needs at least one training row")
     if array.ndim != 1 or array.dtype.kind not in "iu":
@@ -378,7 +387,7 @@ class Standardizer(JsonArtifact):
             return self.transform(sample)
         if isinstance(sample, torch.Tensor):
             return self.transform(sample.reshape(1, -1))[0] if sample.dim() == 1 else self.transform(sample)
-        array = np.asarray(sample)
+        array = _array(sample, "the input", "one row of numbers, or 2-D rows of one length")
         return self.transform(array.reshape(1, -1))[0] if array.ndim == 1 else self.transform(array)
 
     def _bad(self, values: np.ndarray) -> list[Any]:

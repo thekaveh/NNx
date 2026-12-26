@@ -16,7 +16,11 @@ imports Optuna or creates a study.
   are checked before any trial; reopening a stored study whose space,
   monitor or plan identity differs is refused before any trial too. A
   resuming plan's identity includes its effective resume (source run,
-  checkpoint, mode and epochs); a plan without one keeps its identity.
+  checkpoint, mode and epochs), and a plan with an objective includes that
+  objective as the run id records it: its name, ``nonfinite`` policy and
+  ``spec()``. A plan without them keeps its identity. Step functions,
+  ``extra_metrics``, callbacks, components and the batch adapter are not
+  part of it: use another ``study_name`` when you change one.
 - **Weights-only resumes.** A plan (or a plan ``apply`` returns) that
   resumes in any mode but ``"weights_only"`` — the default ``"auto"``,
   ``"stateful"``, or ``resume_epochs="planned"`` — is refused before any
@@ -46,10 +50,10 @@ imports Optuna or creates a study.
   ``apply`` raising or returning a plan the search cannot score, or a
   :class:`~nnx.plans.PlanError` from the trial's ``fit()`` — fails that
   trial (``reason="config_error:<type>"``) and stops the search. A
-  ``PlanError`` from ``fit()`` reports what the factories made (data and
-  callback factory output, a factory-made callback's monitor, the update
-  budget or scheduler horizon over a factory's loader), so it would fail
-  every trial alike. An ``apply`` that varies ``n_epochs``,
+  ``PlanError`` from ``fit()`` reports a model device this host lacks, or
+  what the factories made (data and callback factory output, a factory-made
+  callback's monitor, the update budget or scheduler horizon over a
+  factory's loader), so it would fail every trial alike. An ``apply`` that varies ``n_epochs``,
   ``warmup_steps`` or ``total_steps`` into a combination the scheduler
   refuses, or swaps in a factory whose output is invalid, stops the search
   at that trial. An exhausted sampler ends it (``stop_reason="exhausted"``).
@@ -422,8 +426,11 @@ class _TrialControl(Callback):
 def _plan_identity(plan: Any) -> str:
     """The plan configuration a stored study belongs to. The effective
     resume (source run, checkpoint, mode and epochs, from ``resuming()`` or
-    the training parameters) is part of it only when the plan resumes, so a
-    plan without one keeps the identity its stored studies were made with."""
+    the training parameters) is part of it only when the plan resumes, and
+    the objective only when the plan has one, so a plan without them keeps
+    the identity its stored studies were made with."""
+    from .objectives import _objective_identity
+
     parts = {
         "net": None if plan.net is None else plan.net.state(),
         "model": None if plan.model is None else plan.model.state(),
@@ -434,6 +441,8 @@ def _plan_identity(plan: Any) -> str:
     resume = plan._effective_resume()
     if resume is not None:
         parts["resume"] = resume
+    if plan.objective is not None:
+        parts["objective"] = _objective_identity(plan.objective)  # as the run id records it
     # Saved (a study's user attributes hold it, and search() refuses a stored study whose value differs):
     # json.dumps's default separators, ASCII-escaped, default=str, bare hex. Never change the form; new
     # artifacts use nnx._config._canonical_json and a "sha256:" prefix (see nnx._artifacts).

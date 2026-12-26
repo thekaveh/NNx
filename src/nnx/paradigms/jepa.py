@@ -43,6 +43,7 @@ from .._step_helpers import (
     finalize_step,
     first_input,
     freeze_module,
+    full_precision,
     imperative_step,
     require_real_or_scalar_tensor,
 )
@@ -468,7 +469,8 @@ def jepa_train_step_factory(
                 f"got {tuple(predicted_embeds.shape)}"
             )
 
-        loss = F.mse_loss(predicted_embeds, target_embeds)
+        # Widened: reduced-precision MSE is not on every CPU torch (2.4 has no bf16).
+        loss = F.mse_loss(full_precision(predicted_embeds), full_precision(target_embeds))
         loss_val = finalize_step(loss, ctx, paradigm="jepa")
         # EMA-update target encoder AFTER the optimizer has stepped
         # — finalize_step ran the optimizer, so model.net now reflects

@@ -83,6 +83,7 @@ def main():
         loss = F.mse_loss(reconstructed, X_in[0])
         loss.backward()
         ctx.optimizer.step()
+        ctx.report_update()  # update clocks, EMACallback and update listeners count on it
 
         loss_val = float(loss.detach())
         return NNEvaluationDataPoint(

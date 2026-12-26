@@ -21,6 +21,7 @@ from nnx import (
     MomentumSchedule,
     Nets,
     NNCheckpoint,
+    NNEvaluationDataPoint,
     NNModel,
     NNModelParams,
     NNOptimParams,
@@ -393,3 +394,138 @@ def test_a_fit_failing_after_an_update_still_leaves_the_average():
         model.train(params=_params(1), callbacks=[ema, Fails()])
     for param, averaged in zip(model.net.parameters(), ema.teacher.module.parameters(), strict=True):
         assert torch.equal(param, averaged)
+
+
+def _sgd_step(ctx, optimizer) -> NNEvaluationDataPoint:
+    X, Y = ctx.batch
+    optimizer.zero_grad()
+    loss = ctx.model.loss_fn(ctx.model.net(X), Y)
+    loss.backward()
+    optimizer.step()
+    return NNEvaluationDataPoint(loss=float(loss.detach()), error=float(loss.detach()))
+
+
+def _fit(loop, model, callbacks, *, silent=False, **resume):
+    """One epoch of three SGD updates; ``silent`` trains with a step function that never reports them."""
+    params = _params(1, **resume)
+    if loop == "nnmodel":
+        how = {"train_step_fn": lambda ctx: _sgd_step(ctx, ctx.optimizer)} if silent else {}
+        return model.train(params=params, callbacks=callbacks, **how)
+    trainer_params = NNTrainerParams(
+        n_epochs=1,
+        train_loader=params.train_loader,
+        optims={"main": params.optim},
+        save_phase_checkpoints=False,
+        overwrite_existing=True,
+        **resume,
+    )
+    how = (
+        {"trainer_step_fn": lambda ctx: _sgd_step(ctx, ctx.optimizers["main"])}
+        if silent
+        else {"objective": supervised_objective()}
+    )
+    return Trainer(model).train(params=trainer_params, callbacks=callbacks, **how)
+
+
+@pytest.mark.parametrize("loop", ["nnmodel", "trainer"])
+@pytest.mark.parametrize("silent", [True, False], ids=["unreported", "every-too-large"])
+def test_a_fit_that_averaged_nothing_keeps_the_trained_weights(loop, silent):
+    """The teacher still holds the weights from before training: installing them threw the training away."""
+    plain, model = _model(), _model()
+    _fit(loop, plain, [], silent=silent)
+    ema = EMACallback(0.9, every=1 if silent else 100)
+    with pytest.warns(RuntimeWarning, match=r"EMACallback averaged nothing.*ctx\.report_update.*every="):
+        run = _fit(loop, model, [ema], silent=silent)
+    assert ema.teacher.updates == 0
+    last = NNCheckpoint.load(run=run.id, type=Checkpoints.LAST)
+    for name, value in _clone(plain.net).items():
+        assert torch.equal(dict(model.net.named_parameters())[name], value)
+        assert torch.equal(last.net_state[name], value)
+
+
+@pytest.mark.parametrize("loop", ["nnmodel", "trainer"])
+def test_a_resumed_session_that_reports_no_update_keeps_its_training(loop):
+    """The restored average holds nothing of this session, so it must not replace what the session trained."""
+    first = _fit(loop, _model(), [EMACallback(0.9)])
+    model, ema, seen = _model(), EMACallback(0.9), {}
+
+    class Trained(Callback):
+        def on_epoch_end(self, ctx) -> None:
+            seen.update(_clone(ctx.model.net))
+
+    with pytest.warns(RuntimeWarning, match="EMACallback averaged nothing"):
+        _fit(loop, model, [ema, Trained()], silent=True, resume_from_run_id=first.id)
+    assert ema.teacher.updates == 3
+    for name, param in model.net.named_parameters():
+        assert torch.equal(param, seen[name])
+
+
+def test_a_resumed_session_shorter_than_every_still_installs_the_continued_average():
+    first = _fit("nnmodel", _model(), [EMACallback(0.9, every=2)])  # 3 updates, averaged at the 2nd
+    model, ema = _model(), EMACallback(0.9, every=2)
+    _fit("nnmodel", model, [ema], resume_from_run_id=first.id)
+    assert (ema.seen, ema.teacher.updates) == (6, 3)
+    _assert_params_close(model.net, _clone(ema.teacher.module))
+
+
+class _Renames(Callback):
+    """Moves the first layer's weight to a buffer as training ends, as a quantizing callback does."""
+
+    def on_train_end(self, ctx) -> None:
+        layer = ctx.model.net.layers[0]
+        weight = layer.weight.detach().clone()
+        del layer.weight
+        layer.register_buffer("weight", weight)
+
+
+class _Declared(_Renames):
+    def checkpoint_transforms(self):
+        return ()
+
+
+@pytest.mark.parametrize("loop", ["nnmodel", "trainer"])
+def test_a_topology_changing_callback_after_the_ema_is_refused_before_training(loop, tmp_path):
+    """on_train_end runs in reverse order: the change came first, and only the parameters it left were averaged."""
+    model = _model()
+    before = _clone(model.net)
+    with pytest.raises(ValueError, match=r"EMACallback is listed before \['_Declared'\].*list EMACallback after"):
+        _fit(loop, model, [EMACallback(0.9), _Declared()])
+    assert not (tmp_path / "runs").exists()
+    for name, param in model.net.named_parameters():
+        assert torch.equal(param, before[name])
+
+
+def test_a_topology_changing_callback_before_the_ema_or_without_the_swap_still_trains():
+    model, ema = _model(), EMACallback(0.9)
+    _fit("nnmodel", model, [_Declared(), ema])
+    assert torch.equal(model.net.layers[0].weight, ema.teacher.module.layers[0].weight)
+    _fit("nnmodel", _model(), [EMACallback(0.9, eval_with_ema=False), _Declared()])
+
+
+def test_an_undeclared_topology_change_at_train_end_is_an_error_not_a_mix():
+    model, ema = _model(), EMACallback(0.9)
+    with pytest.raises(ValueError, match=r"model\.net no longer has the averaged parameters \['layers\.0\.weight'\]"):
+        _fit("nnmodel", model, [ema, _Renames()])
+    averaged = dict(ema.teacher.module.named_parameters())
+    assert not torch.equal(model.net.layers[0].bias, averaged["layers.0.bias"])
+
+
+def test_the_teacher_refuses_an_uninitialized_lazy_module():
+    net = nn.Sequential(nn.LazyLinear(4), nn.ReLU(), nn.Linear(4, 1))
+    with pytest.raises(ValueError, match=r"uninitialized.*\['0\.weight', '0\.bias'\].*run one forward pass"):
+        EMATeacher(net)
+    net(torch.randn(2, 3))
+    EMATeacher(net).update(net)
+
+
+def test_the_callback_refuses_an_uninitialized_lazy_net_before_any_update():
+    set_seed(0)
+    model = NNModel(
+        module=nn.Sequential(nn.LazyLinear(4), nn.ReLU(), nn.Linear(4, 1)),
+        params=NNModelParams(device=Devices.CPU, loss=Losses.MEAN_SQUARED_ERROR),
+    )
+    head = _clone(model.net[2])
+    with pytest.raises(ValueError, match="run one forward pass"):
+        model.train(params=_params(1), callbacks=[EMACallback(0.9)])
+    for name, param in model.net[2].named_parameters():
+        assert torch.equal(param, head[name])

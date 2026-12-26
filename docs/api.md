@@ -521,7 +521,7 @@ Hub upload (``huggingface_hub.PyTorchModelHubMixin.push_to_hub``): `save_pretrai
 nnx.nn.nn_model.NNModel.freeze(self, *patterns: 'str') -> 'int'
 ```
 
-Freeze parameters under ``self.net`` matching any of ``patterns`` (fnmatch globs against the dotted parameter name). Returns the number of parameters newly frozen.
+Freeze parameters under ``self.net`` matching any of ``patterns`` (fnmatch globs against the dotted parameter name). Returns the number of parameters newly frozen. A pattern matches every name of a tied parameter or a shared module.
 
 **Details**
 
@@ -1223,7 +1223,8 @@ Args:
 
     eval_step_fn: optional once-per-epoch validation override that receives the complete validation
         loader, as NNModel.train's: called as ``eval_step_fn(EvalStepContext(...))`` under no-grad in
-        eval mode, each module's training mode restored after.
+        eval mode, each module's training mode restored after. ``streaming_eval_step``'s limits are checked
+        before any run is reserved.
 
 Returns:
     NNRun with per-iteration idps, persisted under runs/<run.id>/
@@ -1247,9 +1248,10 @@ Raises:
         or a recipe model's topology is not its base plus its recipe.
         A trainer_step_fn run on a model without a recipe is not
         checked. A link predictor (reading batches through its own
-        ``unpack_batch``) with a ``val_loader`` raises
-        ``LinkTaskError`` before any run is reserved: the default
-        evaluate path refuses its batches.
+        ``unpack_batch``) with a ``val_loader`` and no
+        ``eval_step_fn`` raises ``LinkTaskError`` before any run is
+        reserved: the default evaluate path refuses its batches. Pass
+        ``eval_step_fn=task.eval_step()``.
     RuntimeError: in a process group of more than one rank.
 ```
 
@@ -2174,7 +2176,7 @@ Validate one batch and return ``(output, target, valid)``: tensors shaped for th
 nnx.tasks.TaskAdapter.loss_terms(self, loss_fn: 'torch.nn.Module', output: 'torch.Tensor', target: 'torch.Tensor', valid: 'torch.Tensor') -> 'tuple[torch.Tensor, torch.Tensor, Optional[float]]'
 ```
 
-``(display loss, additive numerator, normalization weight)`` over the valid targets only — the same contract as the default step's loss terms, so accumulation windows normalize once by their valid count. An all-masked batch contributes a differentiable zero with weight 0 and a NaN display loss.
+``(display loss, additive numerator, normalization weight)`` over the valid targets only — the same contract as the default step's loss terms, so accumulation windows normalize once by their valid count. A stock elementwise loss reads a float16 / bfloat16 batch as float32. An all-masked batch contributes a differentiable zero with weight 0 and a NaN display loss.
 
 ##### `nnx.tasks.TaskAdapter.decode`
 
@@ -6067,7 +6069,11 @@ imports Optuna or creates a study.
   are checked before any trial; reopening a stored study whose space,
   monitor or plan identity differs is refused before any trial too. A
   resuming plan's identity includes its effective resume (source run,
-  checkpoint, mode and epochs); a plan without one keeps its identity.
+  checkpoint, mode and epochs), and a plan with an objective includes that
+  objective as the run id records it: its name, ``nonfinite`` policy and
+  ``spec()``. A plan without them keeps its identity. Step functions,
+  ``extra_metrics``, callbacks, components and the batch adapter are not
+  part of it: use another ``study_name`` when you change one.
 - **Weights-only resumes.** A plan (or a plan ``apply`` returns) that
   resumes in any mode but ``"weights_only"`` — the default ``"auto"``,
   ``"stateful"``, or ``resume_epochs="planned"`` — is refused before any
@@ -6097,10 +6103,10 @@ imports Optuna or creates a study.
   ``apply`` raising or returning a plan the search cannot score, or a
   :class:`~nnx.plans.PlanError` from the trial's ``fit()`` — fails that
   trial (``reason="config_error:<type>"``) and stops the search. A
-  ``PlanError`` from ``fit()`` reports what the factories made (data and
-  callback factory output, a factory-made callback's monitor, the update
-  budget or scheduler horizon over a factory's loader), so it would fail
-  every trial alike. An ``apply`` that varies ``n_epochs``,
+  ``PlanError`` from ``fit()`` reports a model device this host lacks, or
+  what the factories made (data and callback factory output, a factory-made
+  callback's monitor, the update budget or scheduler horizon over a
+  factory's loader), so it would fail every trial alike. An ``apply`` that varies ``n_epochs``,
   ``warmup_steps`` or ``total_steps`` into a combination the scheduler
   refuses, or swaps in a factory whose output is invalid, stops the search
   at that trial. An exhausted sampler ends it (``stop_reason="exhausted"``).
@@ -8658,6 +8664,10 @@ on a shallow copy; with ``nnx.streaming.streaming_eval_step`` it also
 builds each declared metric's accumulator to check that it is
 bounded, and a link task's validation loader is checked against its
 evaluator (``nnx.link_tasks``: role, split and ``max_candidates``).
+
+It does not report a model device that this host lacks: a plan may be
+checked here for a run on another host. :meth:`fit` and :meth:`probe`
+refuse such a device, as ``model.device``, before any factory runs.
 ```
 
 ##### `nnx.plans.ExperimentPlan.probe`
@@ -8688,7 +8698,8 @@ so initializes, CUDA even for a CPU model; its streams are then put
 back as the build left them.
 
 A probe needs only the model, the network and the seed: when those
-are invalid it raises :class:`PlanError` first (the data, callbacks
+are invalid, or when this host lacks the model's device, it raises
+:class:`PlanError` first (the data, callbacks
 and training parameters are :meth:`validate`'s and :meth:`fit`'s
 concern); a failing forward pass raises its own error — including a
 batch the training step cannot take either, such as a single example
@@ -8707,8 +8718,8 @@ Train one attempt and return its `FitResult`.
 
 ```text
 The steps are the ones an equally seeded imperative script takes:
-validate (an invalid plan raises :class:`PlanError` before
-anything runs); seed; call each data factory and callback factory
+validate (an invalid plan, or a model device this host lacks,
+raises :class:`PlanError` before anything runs); seed; call each data factory and callback factory
 exactly once (what they return is checked next — the loaders, the
 callbacks and their monitors, and the update budget and
 ``optimizer_update``-clock horizon a data factory's loader decides —
@@ -9089,6 +9100,8 @@ excluded too. Arrays and tensors are accepted.
 Categorical probabilities of the scored rows must be finite, in
 [0, 1] and sum to 1 within the input dtype's rounding bound; any
 other row raises ``ValueError`` before anything is accumulated.
+So does a scored bernoulli probability that is not finite or not in
+[0, 1]; pass raw logits to :meth:`update_logits`.
 
 A bernoulli ``nll`` term of target 0 reads ``1 - p`` from the
 probabilities given, so probabilities the caller already rounded to
@@ -11420,7 +11433,7 @@ The manifest is configuration (checked, not restored). The training negatives' s
 class nnx.link_tasks.LinkEval(task: 'LinkTask') -> 'None'
 ```
 
-The task's ``eval_step_fn``: every validation candidate materialised (at most ``max_candidates``), then exact metrics over the whole set — never per-batch averages — from the float64 logits, never rounded probabilities (`link_metrics` with ``from_logits=True``). The record (``kind="link"``) counts the candidates; its ``loss`` is the BCE (or NLL). With a `LinkTask.loader` as ``val_loader``, ``NNModel.train`` and ``ExperimentPlan.validate()`` make its role, split and ``max_candidates`` refusals before any run is reserved.
+The task's ``eval_step_fn``: every validation candidate materialised (at most ``max_candidates``), then exact metrics over the whole set — never per-batch averages — from the float64 logits, never rounded probabilities (`link_metrics` with ``from_logits=True``). The record (``kind="link"``) counts the candidates; its ``loss`` is the BCE (or NLL). With a `LinkTask.loader` as ``val_loader``, ``NNModel.train``, ``Trainer.train`` and ``ExperimentPlan.validate()`` make its role, split and ``max_candidates`` refusals before any run is reserved.
 
 
 #### `nnx.link_tasks.MetricValue`
@@ -11700,7 +11713,15 @@ finished run's ``runs/<id>/run.yaml`` is a valid starting point::
 
 A ``run.yaml``'s own top-level ``id`` and ``salt`` are ignored, so the file
 works as written: the fit computes a new id, and ``--attempt`` names the
-attempt.
+attempt. A resumed run's file also holds ``train.parent_run_id`` and
+``train.parent_checkpoint``, the source that run started from. ``resume``
+ignores them, because it records its own source. ``fit`` starts fresh and
+keeps them as declared lineage; ``--set train.parent_run_id=null`` removes it.
+
+``validate`` does not check that this host has ``model.device``, so a file can
+be checked here for a run elsewhere. ``fit`` and ``resume`` refuse a missing
+device before a data factory runs. ``export --format onnx`` of a run from a
+missing device rebuilds the network on the CPU in fp32.
 
 The network is a built-in one (``model.net`` names an ``nnx.Nets`` value).
 ``model``, ``net`` and ``train`` hold what ``NNModelParams.state()``,
@@ -12383,7 +12404,7 @@ torch.optim.lr_scheduler.CosineAnnealingLR — anneal LR over `T_max` steps.
 nnx.nn.params.nn_scheduler_params_builder.NNSchedulerParamsBuilder.one_cycle(self, *, max_lr: 'float', total_steps: 'int', min_lr: 'float', factor: 'float', patience: 'int', cooldown: 'int', threshold: 'float') -> 'NNSchedulerParamsBuilder'
 ```
 
-torch.optim.lr_scheduler.OneCycleLR — Smith one-cycle schedule with peak LR `max_lr` over `total_steps` steps.
+torch.optim.lr_scheduler.OneCycleLR — Smith one-cycle schedule with peak LR `max_lr` over `total_steps` steps. Training refuses fewer than 2 steps: a one-step cycle would train at about zero LR.
 
 ##### `nnx.nn.params.nn_scheduler_params_builder.NNSchedulerParamsBuilder.linear_warmup_decay`
 
@@ -14139,6 +14160,7 @@ through masked patches.
 ``__init__`` requires ``image_size``, ``patch_size``, and
 ``in_channels`` for the patch-embedding convolution. ``image_size``
 must be divisible by ``patch_size`` — validated at construction.
+``forward`` refuses an image of another height or width.
 ```
 
 ##### `nnx.nn.net.vit_nn.ViTNN.patch_positions`
@@ -14169,7 +14191,8 @@ Run the encoder.
 
 ```text
 Args:
-    x: (B, C, H, W) input image tensor.
+    x: (B, C, H, W) input image tensor, with H and W equal to
+        ``image_size``.
     mask: optional BoolTensor of shape ``(B, n_patches)`` —
         True positions are kept, False ones are dropped *before*
         attention. Per-sample masks may have different
@@ -14182,6 +14205,11 @@ Returns:
     ``(B, T_kept + 1, d_model)`` where T_kept is the number of
     kept patches (or ``n_patches`` when mask is None). The +1
     is the CLS token at position 0.
+
+Raises:
+    ValueError: if ``x`` is not 4-D or its height or width is not
+        ``image_size``, or if ``mask`` has another shape or keeps
+        a different number of patches per row.
 ```
 
 ##### `nnx.nn.net.vit_nn.ViTNN.unpack_batch`
@@ -14264,7 +14292,8 @@ Attributes:
     top_k: how many experts run per token.
     num_experts: total expert count.
     last_aux_loss: scalar ``torch.Tensor`` set after each
-        :meth:`forward`. ``None`` before the first forward.
+        :meth:`forward`. ``None`` before the first forward. A copy or a
+        pickle of the layer holds it detached, without its graph.
 
 Raises:
     ValueError: if ``in_features <= 0``, ``out_features <= 0``,
@@ -15573,9 +15602,22 @@ Args:
         parameters too; one that breaks off before its first update
         leaves the parameters ``model.net`` had.
 
+The average moves only at an optimizer update NNx sees: a step function
+must call ``ctx.report_update()`` after each one. A session that averages
+nothing (no update reported, or fewer than ``every`` in the run) keeps its
+trained parameters in ``model.net`` and warns.
+
+With ``eval_with_ema``, list this callback after one that changes the
+net's topology (``[QATLifecycleCallback(), EMACallback()]``).
+``on_train_end`` runs in reverse order, so the average is installed first
+and then converted.
+
 Raises:
-    ValueError: ``decay`` outside ``[0, 1)``; ``every`` < 1; at
-        ``on_train_begin``, a run with more than one optimizer.
+    ValueError: ``decay`` outside ``[0, 1)``; ``every`` < 1; before
+        training, a topology-changing callback listed after this one with
+        ``eval_with_ema``; at ``on_train_begin``, a run with more than one
+        optimizer or a net with uninitialized (lazy) layers; at
+        ``on_train_end``, a net that lost averaged parameters.
 
 Checkpointed as component ``"ema.weights"``: ``decay``, ``every``, the
 averaged parameters, the counts and, after ``eval_with_ema`` swapped
@@ -15658,7 +15700,9 @@ Args:
 
 Raises:
     TypeError: ``source`` is not an ``nn.Module``, or ``schedule`` not a ``MomentumSchedule``.
-    ValueError: a linear or cosine schedule without ``total_updates``.
+    ValueError: a linear or cosine schedule without ``total_updates``, or a
+        ``source`` with uninitialized (lazy) parameters or buffers: run one
+        forward pass first.
 
 Checkpointed as component ``"ema.teacher"`` (pass it in ``components=[...]``):
 the schedule, ``total_updates``, the copy's weights and the update count.
@@ -15801,6 +15845,11 @@ e.g., ``encoder.layer.5.weight``. So ``"encoder.*"`` matches every
 parameter under the encoder subtree, including deeply nested ones
 like ``encoder.layer.5.weight``.
 
+A tied parameter (or a shared module's) matches under each of its
+names and is counted once. It is one tensor, so freezing
+``"lm_head.*"`` of a net with tied embeddings freezes the embedding
+too.
+
 Args:
     module: any ``nn.Module``.
     *patterns: one or more fnmatch globs. If no patterns are
@@ -15819,7 +15868,7 @@ Returns:
 nnx.finetune.freezing.unfreeze(module: 'nn.Module', *patterns: 'str') -> 'int'
 ```
 
-Mirror of `freeze` — set ``requires_grad=True`` on matching parameters. Returns the count newly unfrozen.
+Mirror of `freeze` — set ``requires_grad=True`` on matching parameters, a tied one under any of its names. Returns the count newly unfrozen.
 
 
 #### `nnx.finetune.freezing.frozen`
@@ -15835,7 +15884,8 @@ List the dotted parameter names currently frozen under ``module``.
 ```text
 Returned list is sorted by name for stable test assertions. Useful
 for logging at ``train()`` entry so users can see exactly which
-parameters are excluded from training.
+parameters are excluded from training. A tied parameter is listed
+once, under its first name, as ``named_parameters()`` lists it.
 ```
 
 
@@ -15886,6 +15936,13 @@ Args:
 Returns:
     :class:`LoadPretrainedResult` with the loaded / missing /
     unexpected key sets.
+
+Raises:
+    ValueError: when ``prefix`` / ``key_map`` put two source keys with
+        differing values on one target key, or the source holds differing
+        values under two names of one target tensor (an untied source
+        into a net with tied embeddings). Nothing is loaded. Equal values
+        load.
 ```
 
 
@@ -16175,7 +16232,7 @@ Raises:
         empty, if a selected Linear is registered under more than one
         name, or if its parent reads its weight directly
         (``nn.MultiheadAttention.out_proj``, a torch Transformer layer's
-        ``linear1`` / ``linear2``), if ``init="pissa"`` meets a weight it cannot rewrite (tied, parametrized, pruned, quantized, on the meta device, NaN / infinite) or one with fewer rows or columns than ``r``, or if ``freeze_others=True`` finds no LoRA layer; nothing is modified.
+        ``linear1`` / ``linear2``), if ``init="pissa"`` meets a weight it cannot rewrite (tied, parametrized, pruned, quantized, under a forward hook or forward pre-hook, on the meta device, NaN / infinite) or one with fewer rows or columns than ``r``, or if ``freeze_others=True`` finds no LoRA layer; nothing is modified.
 
 **Idempotency note:** if a layer is already a :class:`LoRALinear`,
 its inner ``.base`` is skipped — re-applying ``apply_lora_to``
@@ -16303,7 +16360,11 @@ Every layer is checked before any weight changes. Raises:
     ValueError: a base weight cannot be rewritten in place (its
         layer has its own forward, the weight is parametrized, under
         a prune mask or legacy norm hook, quantized, or tied to
-        another parameter inside ``module``).
+        another parameter inside ``module``), or its layer has a
+        forward hook or forward pre-hook. Such a hook acts on the base
+        alone, and merging would run it on the adapter's part too. One
+        that only observes is refused as well, since NNx cannot tell:
+        remove it, merge, and register it again.
 
 Returns:
     The number of layers merged by this call.
@@ -17732,6 +17793,10 @@ Raises:
     ImportError: if ``torchao`` is not installed; the message names
         ``thekaveh-nnx[quantize]``. An installed torchao that fails to
         import raises its own error.
+    ValueError: if ``model.net`` holds a :class:`~nnx.prune.MaskedLinear`
+        (a kept prune mask), whose forward multiplies the weight by its
+        mask, which an int8 weight does not support. Call
+        :func:`nnx.prune.bake_masks` first; the zeros stay.
 ```
 
 
@@ -17826,8 +17891,23 @@ base of a :class:`~nnx.peft.DoRALinear` (use LoRA there) and
 would skip their fake quantization; and ``linear1`` / ``linear2`` of a
 torch ``TransformerEncoderLayer`` that can take the eval fast path
 (``batch_first``, a relu or gelu activation, an even head count), which
-reads their weights, so the converted net's eval forward would fail. A
-fit that fails before its first update gets its unprepared net back,
+reads their weights, so the converted net's eval forward would fail.
+
+QAT rebuilds each swapped Linear from its weight and bias. So it also
+refuses, before ``prepare``, a swapped Linear that is more than that:
+
+- a kept prune mask (:class:`~nnx.prune.MaskedLinear`): call
+  :func:`nnx.prune.bake_masks` first. QAT then trains the pruned entries
+  again, since nothing holds them at zero;
+- an ``nn.Linear`` subclass or instance with its own ``forward`` (a
+  subclass that keeps ``nn.Linear.forward`` is swapped);
+- a parametrization, a legacy ``weight_norm`` / ``spectral_norm`` or an
+  unbaked prune mask;
+- a forward or backward hook or pre-hook on the Linear itself, one that
+  only observes included, since it would stop running. A hook on a LoRA or
+  IA3 wrapper, or on a layer QAT leaves alone, stays.
+
+A fit that fails before its first update gets its unprepared net back,
 unconverted.
 
 A completed conversion also contributes a versioned checkpoint transform
@@ -17863,8 +17943,10 @@ Raises:
     ValueError: if QAT would swap ``nn.MultiheadAttention.out_proj``
         (never called) or ``linear1`` / ``linear2`` of a
         ``TransformerEncoderLayer`` that can take the eval fast path
-        (which reads them), or if it would swap nothing. The net is
-        unchanged after each refusal.
+        (which reads them), or a Linear with a kept or unbaked prune
+        mask, its own ``forward``, a parametrization, a legacy norm or
+        a hook, which the swap would drop; or if it would swap
+        nothing. The net is unchanged after each refusal.
 ```
 
 ##### `nnx.quantize.qat.QATLifecycleCallback.on_train_end`
@@ -17954,12 +18036,23 @@ Raises:
         parametrization, a legacy ``weight_norm`` / ``spectral_norm`` or an
         unbaked prune mask), an already quantized weight, a weight shared
         with another module (tied embeddings) or ``in_features`` that
-        ``group_size`` does not divide; a damped Hessian that is not
+        ``group_size`` does not divide; for an ``nn.Module``, a target
+        the quantized layer could not stand in for (below); a damped Hessian that is not
         positive definite; anything :func:`nnx.capture.capture` raises as
         ``ValueError``.
     nnx.transforms.RecipeError: for an ``NNModel``, everything the
         ``quant_linear`` operation refuses (a hooked target, a model that
         already records a train-end transform, ...).
+
+    An ``nn.Module`` has no recipe, so ``quantize`` refuses these targets
+    itself: a :class:`~nnx.prune.MaskedLinear`; a subclass with its own
+    ``forward`` (one that keeps ``nn.Linear.forward`` is quantized); a
+    parametrized bias; any hook of its own, one that only observes
+    included; a layer whose parent reads its weight
+    (``MultiheadAttention.out_proj``, ``linear1`` / ``linear2`` of a
+    ``TransformerEncoderLayer`` that can take the eval fast path, a
+    :class:`~nnx.peft.DoRALinear` base); ``in_features`` that do not fill
+    whole bytes of codes; non-finite weights.
 
     Every check except the Hessian's runs before any quantization; with
     ``sequential=True``, an error capturing a later Linear's inputs can come
@@ -21170,6 +21263,8 @@ Raises:
     TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`, from
         ``keep_mask=True`` or :func:`nnx.prune.keep_masks`). Call :func:`nnx.prune.bake_masks`
         on the ``NNModel`` first.
+    TypeError: when a layer holds a torchao weight (:func:`nnx.quantize_int8`). Export the
+        float model instead, with ``quantization="Q8_0"`` for 8-bit weights.
     TypeError: when the number of blocks differs from ``NNTransformerParams.n_layers`` (a block
         removed or added by hand): GGUF's ``block_count`` is written from the params.
     TypeError: when the network carries a PEFT adapter (LoRA / DoRA /
@@ -21246,6 +21341,8 @@ Raises:
         The error is also a ``TypeError``, so ``except TypeError`` still catches it.
     TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`); call
         :func:`nnx.prune.bake_masks` on the ``NNModel`` first.
+    TypeError: when a layer holds a torchao weight (:func:`nnx.quantize_int8`): export the
+        float model, with ``quantization="Q8_0"`` for an 8-bit GGUF file.
     TypeError: when the network carries a PEFT adapter, a projection
         is not a plain ``nn.Linear``, or any module carries an unbaked
         prune mask or a legacy ``weight_norm`` / ``spectral_norm``
@@ -22541,8 +22638,9 @@ Returns:
         `torch.Tensor` with the same shape as `x` (per Captum's standard
         return contract for these six methods) and `figure` is a Plotly
         `Heatmap` of the attribution: a 4-D input shows its first
-        sample mean-pooled over channels, a 3-D input its first sample,
-        and a 2-D ``(B, D)`` input one row per sample.
+        sample mean-pooled over channels, a 3-D input its first sample
+        (both with row 0 at the top), and a 2-D ``(B, D)`` input one row
+        per sample.
 
 Raises:
     ImportError: If `captum` is not installed. Install via

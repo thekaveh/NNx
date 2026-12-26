@@ -24,6 +24,7 @@ from nnx.nn.params.nn_model_params import NNModelParams  # noqa: E402
 from nnx.nn.params.nn_optim_params import NNOptimParams  # noqa: E402
 from nnx.nn.params.nn_params import NNParams  # noqa: E402
 from nnx.nn.params.nn_train_params import NNTrainParams  # noqa: E402
+from nnx.objectives import LossTerm, Objective, ObjectiveResult  # noqa: E402
 from nnx.plans import ExperimentPlan  # noqa: E402
 from nnx.search import (  # noqa: E402
     CategoricalParam,
@@ -338,6 +339,37 @@ def test_the_plan_identity_keeps_its_saved_form():
     assert "donn\\u00e9es" in saved and ", " in saved and ": " in saved
     assert _plan_identity(resuming) == hashlib.sha256(saved.encode("utf-8")).hexdigest()
     assert _plan_identity(resuming) != hashlib.sha256(_canonical_json(parts)).hexdigest()  # the form new artifacts use
+
+
+class _Scaled(Objective):
+    """The model's own loss times ``factor``, which its ``spec()`` records."""
+
+    def __init__(self, factor: float) -> None:
+        self.factor = factor
+
+    def __call__(self, ctx) -> ObjectiveResult:
+        x, y = ctx.batch
+        loss = torch.nn.functional.cross_entropy(ctx.model.net(x), y, reduction="sum")
+        return ObjectiveResult([LossTerm("scaled", self.factor * loss, float(y.numel()))])
+
+    def spec(self) -> dict[str, float]:
+        return {"factor": self.factor}
+
+
+def test_a_stored_study_over_another_objective_is_refused_before_any_trial(tmp_path):
+    """The study identity left the objective out, so trials trained on different losses were ranked together.
+    It joins only when the plan has one, so a plan without an objective keeps its pinned identity above."""
+
+    def scaled(factor: float) -> ExperimentPlan:
+        return plan().with_objective(_Scaled(factor))
+
+    storage = f"sqlite:///{tmp_path / 'objective.db'}"
+    run(scaled(1.0), storage=storage, name="objective", budget=SearchBudget(trials=1))
+    for other in (scaled(2.0), plan()):
+        with pytest.raises(ValueError, match=r"belongs to a different search \(plan differ\)"):
+            run(other, storage=storage, name="objective", budget=SearchBudget(trials=3))
+    assert len(optuna.load_study(study_name="objective", storage=storage).trials) == 1
+    assert run(scaled(1.0), storage=storage, name="objective", budget=SearchBudget(trials=2)).asked == 1
 
 
 def epochs_search(base: ExperimentPlan, *, name: str, storage=None):

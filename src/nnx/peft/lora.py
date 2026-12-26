@@ -328,7 +328,7 @@ def apply_lora_to(
             empty, if a selected Linear is registered under more than one
             name, or if its parent reads its weight directly
             (``nn.MultiheadAttention.out_proj``, a torch Transformer layer's
-            ``linear1`` / ``linear2``), if ``init="pissa"`` meets a weight it cannot rewrite (tied, parametrized, pruned, quantized, on the meta device, NaN / infinite) or one with fewer rows or columns than ``r``, or if ``freeze_others=True`` finds no LoRA layer; nothing is modified.
+            ``linear1`` / ``linear2``), if ``init="pissa"`` meets a weight it cannot rewrite (tied, parametrized, pruned, quantized, under a forward hook or forward pre-hook, on the meta device, NaN / infinite) or one with fewer rows or columns than ``r``, or if ``freeze_others=True`` finds no LoRA layer; nothing is modified.
 
     **Idempotency note:** if a layer is already a :class:`LoRALinear`,
     its inner ``.base`` is skipped — re-applying ``apply_lora_to``
@@ -636,6 +636,7 @@ def _weight_rewrite_problem(base: nn.Linear) -> str | None:
     """Why rewriting ``base.weight`` in place would not act like the LoRA
     residual; ``None`` when it would. Shared by :func:`merge_lora` and
     ``apply_lora_to(init="pissa")``."""
+    from ..surgery._utils import hook_kinds  # keeps the surgery primitives out of an nnx.peft import
     from .dora import _is_torchao_tensor  # dora imports lora at module level: a top-level import would cycle
 
     if type(base).forward is not nn.Linear.forward or "forward" in base.__dict__:
@@ -645,6 +646,13 @@ def _weight_rewrite_problem(base: nn.Linear) -> str | None:
     masks, norms = legacy_reparameterizations(base)
     if masks or norms:
         return "the weight is recomputed by a prune mask or a legacy weight_norm / spectral_norm hook"
+    # A backward hook changes no output, so only these two count.
+    hooks = [kind for kind in hook_kinds(base) if kind.startswith("forward")]
+    if hooks:
+        return (
+            f"the layer has a {' and a '.join(hooks)}, which acts on the base alone and would act on the adapter's "
+            "part too. NNx cannot tell a hook that only observes: remove such a hook first and register it again after"
+        )
     weight = base._parameters.get("weight")
     if weight is None or _is_torchao_tensor(weight) or not weight.is_floating_point():
         return "the weight is not a plain floating-point tensor (a quantized weight, say)"
@@ -725,7 +733,11 @@ def merge_lora(module: nn.Module) -> int:
         ValueError: a base weight cannot be rewritten in place (its
             layer has its own forward, the weight is parametrized, under
             a prune mask or legacy norm hook, quantized, or tied to
-            another parameter inside ``module``).
+            another parameter inside ``module``), or its layer has a
+            forward hook or forward pre-hook. Such a hook acts on the base
+            alone, and merging would run it on the adapter's part too. One
+            that only observes is refused as well, since NNx cannot tell:
+            remove it, merge, and register it again.
 
     Returns:
         The number of layers merged by this call.

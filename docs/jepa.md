@@ -160,10 +160,9 @@ The full example with an optional CIFAR-10 download lives in
 ### 4.1. Why a separate `ViTNN` instead of reusing `TransformerNN`
 
 `TransformerNN` (the LM path; see [`docs/lm.md`](lm.md)) is a decoder-only LM stack. Its
-`MultiHeadCausalAttention` hard-codes a causal mask + RoPE on Q/K;
-both are wrong for vision tokens (bidirectional attention, learned
-absolute positions). A parameter in the causal path would be one that
-vision callers have to remember to flip. Instead, `ViTNN`
+`MultiHeadCausalAttention` is causal by default and always applies RoPE to
+Q/K. `causal=False` removes the mask, but not RoPE. `ViTNN` needs
+bidirectional attention with learned absolute positions instead. So it
 ships a sibling `_MultiHeadSelfAttention` and reuses the parts that
 generalize (`RMSNorm`, `SwiGLU`).
 

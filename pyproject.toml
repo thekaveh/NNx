@@ -98,8 +98,9 @@ dependencies = [
     "filelock>=3.13",
 ]
 # Removed from `dependencies`:
-#   * `scipy` — not imported anywhere in src/tests/examples; still
-#     installed transitively via scikit-learn.
+#   * `scipy` — only `nnx.diffusion.flow`'s OT coupling imports it, on
+#     demand; the `flow-ot` extra (below) declares the range it needs.
+#     scikit-learn installs scipy transitively.
 #   * `kaleido` — plotly's static-image export backend. We never call
 #     `fig.write_image` / `fig.to_image`; only `fig.show()` which needs
 #     no kaleido. Users who want static export can `pip install kaleido`.
@@ -278,7 +279,9 @@ filterwarnings = [
     # legacy TorchScript path (and by some torchvision / pyg transforms).
     # No first-party `torch.jit.script` usage in nnx; this filter exists
     # purely to keep pytest output focused on nnx-relevant warnings.
-    "ignore:`torch.jit.script` is deprecated:DeprecationWarning",
+    # No category: torch has used DeprecationWarning and FutureWarning. The
+    # second wording is the one Python 3.14 gets.
+    "ignore:`torch.jit.script` is (deprecated|not supported)",
     # `torch.onnx.export` legacy TorchScript path emits a DeprecationWarning
     # in torch >= 2.8. Tests that select it (`dynamo=False`, netron_export,
     # the TorchScript conformance profiles) keep it out of pytest output.

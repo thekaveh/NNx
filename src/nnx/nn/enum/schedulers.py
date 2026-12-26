@@ -219,6 +219,9 @@ def _horizon_problem(
       LINEAR_WARMUP_DECAY's decay clamp silently trains the rest at LR=0. On
       the epoch clock NNx steps once per EPOCH (not per batch, the HF habit);
       on the optimizer_update clock once per committed update.
+    - A ONE_CYCLE of one step (one epoch, on the epoch clock's default):
+      ``OneCycleLR`` starts at the cycle's end, so the run would train at
+      ``max_lr / 250000``.
     - A warm-up longer than the resolved ``total_steps`` (a default one
       too): the schedule would never reach the optimizer's LR, nor decay.
     """
@@ -240,6 +243,13 @@ def _horizon_problem(
         return (
             f"total_steps ({total_steps}) must be >= n_epochs ({horizon}) — "
             "NNx schedulers step once per epoch, not per batch."
+        )
+    if kind is Schedulers.ONE_CYCLE and total_steps < 2:
+        unit = "optimizer updates" if updates else "epochs"
+        remedy = "" if updates else ', or set clock="optimizer_update" to step once per update'
+        return (
+            f"one_cycle needs total_steps >= 2, got {total_steps}: a one-step cycle trains at its final learning "
+            f"rate, about zero. Set total_steps to at least 2 {unit}{remedy}"
         )
     if kind is Schedulers.LINEAR_WARMUP_DECAY:
         warmup_steps = _warmup_steps(params, total_steps, n_epochs=n_epochs)

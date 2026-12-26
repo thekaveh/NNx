@@ -1409,12 +1409,12 @@ def _publish(root: str, manifest: str) -> None:
 
 
 def _missing_device(device: Any) -> Optional[str]:
-    """Why this host cannot build on ``device`` (a ``Devices`` member), if it cannot."""
+    """The name of ``device`` (a ``Devices`` member) when this host lacks it, else ``None``."""
     value = getattr(device, "value", device)
     if value == "cuda" and not torch.cuda.is_available():
-        return "the bundle's model runs on CUDA, which this host lacks; pass device=Devices.CPU"
+        return "CUDA"
     if value == "mps" and not torch.backends.mps.is_available():
-        return "the bundle's model runs on MPS, which this host lacks; pass device=Devices.CPU"
+        return "MPS"
     return None
 
 
@@ -1466,7 +1466,7 @@ def reconstruct_bundle(
     problems: list[str] = []
     missing_device = _missing_device(model_params.device)
     if missing_device is not None:
-        problems.append(missing_device)
+        problems.append(f"the bundle's model runs on {missing_device}, which this host lacks; pass device=Devices.CPU")
     net = model_params.net
     if factories is not None:
         factories = dict(factories)

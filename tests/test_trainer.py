@@ -987,7 +987,7 @@ def test_trainer_multi_optim_without_param_groups_raises(tmp_path, monkeypatch):
 
 
 def test_trainer_plateau_never_receives_nonfinite_metric(tmp_path, monkeypatch):
-    """FIX-009 on the Trainer path: Trainer has no eval_step_fn, so the
+    """FIX-009 on the Trainer path: without an eval_step_fn, the
     validation signal is scripted through ``model.evaluate`` and the
     training signal through the step fn. Plateau schedulers only ever
     receive finite values, skip entirely when nothing finite exists, and

@@ -18,6 +18,7 @@ from nnx import (
     NNOptimParams,
     NNTrainParams,
     NNTransformerParams,
+    PrecisionPolicy,
     set_seed,
 )
 from nnx.objectives import LossTerm
@@ -183,7 +184,7 @@ def test_grpo_api_is_public():
 TARGETS = torch.tensor([4, 5, 6, 7])
 
 
-def _policy(seed: int = 0) -> GenerativeNNModel:
+def _policy(seed: int = 0, **model) -> GenerativeNNModel:
     """A 1-layer transformer over a 16-token vocabulary; no tokenizer is needed to sample from it."""
     set_seed(seed)
     tp = NNTransformerParams(
@@ -197,7 +198,8 @@ def _policy(seed: int = 0) -> GenerativeNNModel:
         hidden_dims=None,
         dropout_prob=0.0,
     )
-    return GenerativeNNModel(net_params=tp, params=NNModelParams(net=Nets.TRANSFORMER, loss=Losses.CROSS_ENTROPY))
+    params = NNModelParams(net=Nets.TRANSFORMER, loss=Losses.CROSS_ENTROPY, **model)
+    return GenerativeNNModel(net_params=tp, params=params)
 
 
 def _reward(samples, batch):
@@ -234,6 +236,27 @@ def test_grpo_objective_raises_the_reward(loss_type, tmp_path, monkeypatch):
     assert objective.rollouts == 40
     first, last = sum(rewards[:5]) / 5, sum(rewards[-5:]) / 5
     assert last > first + 0.2, (first, last)
+
+
+@pytest.mark.parametrize("probe", [False, True], ids=["rollout", "reward_fn_forward"])
+def test_every_policy_parameter_gets_a_gradient_in_bf16(probe, tmp_path, monkeypatch):
+    """Until torch 2.11 autocast reuses the weights that a no_grad forward cast,
+    without their gradient: the rollout, or a reward_fn that runs the policy,
+    left every attention and FFN weight untrained."""
+    monkeypatch.chdir(tmp_path)
+    policy = _policy(precision=PrecisionPolicy("bf16"))
+
+    def reward(samples, batch):
+        if probe:
+            with torch.no_grad():
+                policy.net(samples.prompt_ids)
+        return _reward(samples, batch)
+
+    reached = set()
+    for name, parameter in policy.net.named_parameters():
+        parameter.register_hook(lambda grad, name=name: reached.add(name))
+    _train(policy, grpo_objective(reward, num_generations=4, max_new_tokens=2), _batches(n=1))
+    assert reached == {name for name, _ in policy.net.named_parameters()}
 
 
 def test_kl_penalty_uses_the_frozen_reference(tmp_path, monkeypatch):

@@ -203,6 +203,8 @@ def write_gguf(
         TypeError: when a layer keeps a prune mask (:class:`~nnx.prune.MaskedLinear`, from
             ``keep_mask=True`` or :func:`nnx.prune.keep_masks`). Call :func:`nnx.prune.bake_masks`
             on the ``NNModel`` first.
+        TypeError: when a layer holds a torchao weight (:func:`nnx.quantize_int8`). Export the
+            float model instead, with ``quantization="Q8_0"`` for 8-bit weights.
         TypeError: when the number of blocks differs from ``NNTransformerParams.n_layers`` (a block
             removed or added by hand): GGUF's ``block_count`` is written from the params.
         TypeError: when the network carries a PEFT adapter (LoRA / DoRA /
