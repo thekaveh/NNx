@@ -196,7 +196,7 @@ Each replacement module also takes the train/eval mode of the module it replaces
 
 `widen`, `low_rank_factorize` and `expand_embedding` refuse a module with a `weight_norm` / `spectral_norm` or an unbaked prune mask, which a rebuilt plain module would drop silently. Remove it first: `torch.nn.utils.parametrize.remove_parametrizations` for the parametrization form, `remove_weight_norm` / `remove_spectral_norm` for the legacy hooks, `torch.nn.utils.prune.remove` for a mask.
 
-`low_rank_factorize` and `expand_embedding` also refuse a source with any other hook of its own — a forward hook, forward pre-hook, backward hook or backward pre-hook — which would stay on the discarded original. The source and its hooks are left as they were.
+`low_rank_factorize` refuses a quantized torchao weight whose values torch cannot read, with a `ValueError` that names it. `low_rank_factorize` and `expand_embedding` also refuse a source with any other hook of its own — a forward hook, forward pre-hook, backward hook or backward pre-hook — which would stay on the discarded original. The source and its hooks are left as they were.
 
 Remove the hook (its handle's `.remove()`), run the primitive, and re-register it on the returned module if it should still apply there. `widen` refuses hooks on the path from its target to the consumer (§5).
 

@@ -3194,7 +3194,7 @@ NNModel.train(eval_step_fn=streaming_eval_step) ──► the default validation
 - **Batch types and edge cases.** Each batch is the `PredictionResult` that
   `predict_proba()` would build for it. That holds with a `ProbabilitySpec`,
   or with `rich=True` for a model with a task. An empty loader yields no batches,
-  where the eager calls raise. Over a shuffling or sharded loader, the first batch
+  where the eager calls raise. Over a loader known to shuffle or shard its rows, the first batch
   whose sample ids are iteration positions warns, as `predict_proba()` does over a
   `DataLoader` known to shuffle or shard its rows. `iter_predict()` warns the same way over a `ShardedLoader`,
   which the eager calls do not read.

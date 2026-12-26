@@ -125,6 +125,13 @@ def widen(
 
     new_model = copy.deepcopy(model)
     layer = cast(nn.Linear, get_module(new_model, layer_name))
+    from ..peft.dora import _is_torchao_tensor  # local: nnx.peft imports nnx.transforms
+
+    if _is_torchao_tensor(layer.weight):
+        raise ValueError(
+            f"widen cannot read the weight of {layer_name!r} as values: it is a quantized "
+            f"{type(layer.weight).__name__}; widen before you quantize"
+        )
 
     # Pick q indices (with replacement) of existing units to duplicate.
     # A local generator keeps the surgery reproducible without touching
@@ -171,6 +178,11 @@ def widen(
 
     # --- Adjust the downstream Linear so the forward is preserved -----
     down_layer = cast(nn.Linear, get_module(new_model, down_name))
+    if _is_torchao_tensor(down_layer.weight):
+        raise ValueError(
+            f"widen cannot read the weight of the downstream Linear {down_name!r} as values: it is a quantized "
+            f"{type(down_layer.weight).__name__}; widen before you quantize"
+        )
     if down_layer.in_features != cur:
         raise ValueError(
             f"downstream Linear {down_name!r} has in_features={down_layer.in_features}, "

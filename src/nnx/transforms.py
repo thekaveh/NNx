@@ -791,6 +791,8 @@ def _validate(
                         QUANT_LINEAR: "which cannot be quantized again: quantize the float model",
                     }[op.id]
                     problems.append((index, op.id, path, f"has a quantized torchao weight, {why}"))
+                if op.id == QUANT_LINEAR and module.weight.is_complex():
+                    problems.append((index, op.id, path, "has a complex weight, which quant_linear cannot quantize"))
             if op.id == QUANT_LINEAR and not _config_problems(index, op):
                 from .quantize.qlinear import _check_layout  # cycle: nnx.quantize
 

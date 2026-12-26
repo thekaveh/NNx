@@ -369,14 +369,42 @@ def test_low_rank_and_quant_linear_refuse_a_quantized_weight_as_a_recipe_error(o
         TransformRecipe((operation,)).validate(model)
 
 
-def test_the_low_rank_and_quantize_primitives_name_a_torchao_weight_they_cannot_read():
+@pytest.mark.parametrize("config", ["Int8WeightOnlyConfig", "IntxWeightOnlyConfig"])
+def test_the_low_rank_and_quantize_primitives_name_a_torchao_weight_they_cannot_read(config):
     from nnx.quantize.qlinear import QuantizedLinear
     from nnx.surgery.low_rank import low_rank_factorize
 
     ao = pytest.importorskip("torchao.quantization")
-    net = torch.nn.Sequential(torch.nn.Linear(8, 8))
-    ao.quantize_(net, ao.Int8WeightOnlyConfig())
+    net = torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.Linear(8, 8))
+    ao.quantize_(net, getattr(ao, config)())
     with pytest.raises(ValueError, match="cannot read the weight"):
         low_rank_factorize(net[0], rank=2)
     with pytest.raises(ValueError, match="quantize the float model"):
         QuantizedLinear.from_float(net[0], bits=4, group_size=8)
+    from nnx.prune import MaskedLinear
+    from nnx.surgery.widen import widen
+
+    with pytest.raises(ValueError, match="cannot read the weight"):
+        MaskedLinear.from_linear(net[0])
+    with pytest.raises(ValueError, match="cannot read the weight"):
+        widen(net, layer_name="0", new_width=12)
+
+
+def test_a_complex_weight_factors_exactly_at_full_rank():
+    from nnx.surgery.low_rank import low_rank_factorize
+
+    linear = torch.nn.Linear(4, 3)
+    linear.weight = torch.nn.Parameter(torch.randn(3, 4, dtype=torch.complex64))
+    linear.bias = torch.nn.Parameter(torch.randn(3, dtype=torch.complex64))
+    x = torch.randn(5, 4, dtype=torch.complex64)
+    assert torch.allclose(low_rank_factorize(linear, rank=3)(x), linear(x), atol=1e-5)
+
+
+def test_from_float_refuses_a_complex_weight():
+    from nnx.quantize.qlinear import QuantizedLinear
+
+    linear = torch.nn.Linear(8, 8)
+    linear.weight = torch.nn.Parameter(torch.randn(8, 8, dtype=torch.complex64))
+    linear.bias = torch.nn.Parameter(torch.zeros(8, dtype=torch.complex64))
+    with pytest.raises(ValueError, match="complex"):
+        QuantizedLinear.from_float(linear, bits=4, group_size=8)

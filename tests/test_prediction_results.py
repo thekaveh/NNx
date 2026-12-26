@@ -350,7 +350,10 @@ def test_every_loader_known_to_shuffle_warns(kind):
         list(out)
 
 
-@pytest.mark.parametrize("kind", ["in_order", "in_order_batch_sampler", "own_batch_sampler", "in_order_distributed"])
+@pytest.mark.parametrize(
+    "kind",
+    ["in_order", "in_order_batch_sampler", "own_batch_sampler", "in_order_distributed", "in_order_rank_partition"],
+)
 def test_a_loader_in_order_or_of_unknown_order_does_not_warn(kind):
     with warnings.catch_warnings():
         warnings.simplefilter("error")

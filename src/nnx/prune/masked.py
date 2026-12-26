@@ -72,7 +72,13 @@ class MaskedLinear(nn.Linear):
         if linear.bias is not None:
             masked.bias = linear.bias
         with torch.no_grad():
-            masked.mask = weight.detach() != 0
+            try:
+                masked.mask = weight.detach() != 0
+            except (NotImplementedError, AssertionError) as error:  # torchao's error for a weight torch cannot read
+                raise ValueError(
+                    f"MaskedLinear.from_linear cannot read the weight of a {type(weight).__name__} as values; "
+                    "prune before you quantize"
+                ) from error
         masked.train(linear.training)
         return masked
 

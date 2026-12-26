@@ -337,8 +337,12 @@ class GraphPool(nn.Module):
             summed = total.new_zeros((num_graphs, *total.shape[1:])).index_add_(0, batch, total)
             if self.mode == "sum":
                 return summed
-            counts = torch.bincount(batch, minlength=num_graphs).clamp(min=1).to(torch.float32)
-            return summed.to(torch.float32) / counts.reshape(-1, *([1] * (total.ndim - 1)))
+            # the mean as quotient + remainder / count: float32 never rounds the whole sum
+            shape = (-1, *([1] * (total.ndim - 1)))
+            counts = torch.bincount(batch, minlength=num_graphs).clamp(min=1).reshape(shape)
+            quotient = torch.div(summed, counts, rounding_mode="floor")
+            remainder = summed - quotient * counts
+            return quotient.to(torch.float32) + remainder.to(torch.float32) / counts.to(torch.float32)
         rows = full_precision(x)  # a float16 sum or node count above 65504 is inf
         pooled = rows.new_zeros((num_graphs, *rows.shape[1:])).index_add_(0, batch, rows)
         if self.mode == "mean":

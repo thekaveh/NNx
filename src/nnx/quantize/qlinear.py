@@ -121,6 +121,8 @@ class QuantizedLinear(nn.Module):
         if type(linear) is not nn.Linear:
             raise TypeError(f"QuantizedLinear.from_float takes an nn.Linear, got a {type(linear).__name__}")
         _check_layout(linear.in_features, bits, group_size)
+        if linear.weight.is_complex():
+            raise ValueError("QuantizedLinear.from_float quantizes real weights; this weight is complex")
         try:
             with torch.no_grad():
                 weight = linear.weight.detach().to(torch.float32)

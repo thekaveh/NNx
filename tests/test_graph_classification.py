@@ -566,3 +566,9 @@ def test_integer_means_are_float32_and_complex_rows_pool_as_complex_values():
     batch = torch.tensor([0, 0, 1])
     assert GraphPool("sum")(rows, batch, 2).tolist() == [[4 + 2j], [3 - 1j]]
     assert GraphPool("mean")(rows, batch, 2).tolist() == [[2 + 1j], [3 - 1j]]
+
+
+def test_integer_means_round_once_above_float32s_exact_range():
+    """999 rows of 30001 sum to 29969999, past 2**24: the mean is 30001, not a rounded sum divided."""
+    mean = GraphPool("mean")(torch.full((999, 1), 30001, dtype=torch.int16), torch.zeros(999, dtype=torch.long), 1)
+    assert mean.tolist() == [[30001.0]]

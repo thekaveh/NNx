@@ -17672,6 +17672,9 @@ Raises:
         backward pre-hook, which would stay on the discarded Linear
         (remove it and, if it should still apply, re-register it on the
         returned factors). ``linear`` and its hooks are left unchanged.
+
+A quantized torchao weight that torch cannot read as values is refused with a
+``ValueError`` that names it, chained to torchao's error.
 ```
 
 

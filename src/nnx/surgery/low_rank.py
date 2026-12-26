@@ -70,6 +70,9 @@ def low_rank_factorize(
             backward pre-hook, which would stay on the discarded Linear
             (remove it and, if it should still apply, re-register it on the
             returned factors). ``linear`` and its hooks are left unchanged.
+
+    A quantized torchao weight that torch cannot read as values is refused with a
+    ``ValueError`` that names it, chained to torchao's error.
     """
     if not stock_forward(linear, nn.Linear):  # a subclass's own forward would be dropped
         raise TypeError(f"low_rank_factorize requires an nn.Linear, got {type(linear).__name__}")
@@ -97,7 +100,8 @@ def low_rank_factorize(
     # factors back onto the layer's device).
     work = W.detach().to("cpu") if W.device.type == "mps" else W
     try:
-        U, S, Vh = torch.linalg.svd(work.to(torch.float64), full_matrices=False)
+        wide = torch.complex128 if work.is_complex() else torch.float64  # a complex weight keeps its imaginary part
+        U, S, Vh = torch.linalg.svd(work.to(wide), full_matrices=False)
     except (NotImplementedError, AssertionError) as error:  # torchao's error for a weight torch cannot read
         raise ValueError(
             f"low_rank_factorize cannot read the weight of a {type(linear.weight).__name__} as values; "
