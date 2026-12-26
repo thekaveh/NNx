@@ -2429,9 +2429,17 @@ def _is_streaming_eval_step(eval_step_fn: Any) -> bool:
 
 
 def _shuffles(X: Any) -> bool:
-    """Whether ``X`` is a shuffling DataLoader, whose positional sample ids
-    cannot be joined back to the dataset."""
-    return isinstance(X, DataLoader) and isinstance(X.sampler, torch.utils.data.RandomSampler)
+    """Whether ``X`` is a DataLoader known to shuffle, whose positional sample
+    ids cannot be joined back to the dataset. The sampler that orders the
+    rows is looked up inside torch's own ``BatchSampler``; a batch sampler of
+    another class has an unknown order, which does not count as shuffling."""
+    if not isinstance(X, DataLoader):
+        return False
+    data = torch.utils.data
+    sampler: Any = X.batch_sampler if type(X.batch_sampler) is data.BatchSampler else X.sampler
+    while type(sampler) is data.BatchSampler:
+        sampler = sampler.sampler
+    return isinstance(sampler, (data.RandomSampler, data.SubsetRandomSampler, data.WeightedRandomSampler))
 
 
 def _warn_positional_ids(caller: str) -> None:

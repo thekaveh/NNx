@@ -33,7 +33,7 @@ class NNSchedulerParams:
     # Kind-specific config. Each variant uses a subset; unused fields stay None.
     step_size: Optional[int] = None  # STEP
     T_max: Optional[int] = None  # COSINE_ANNEALING
-    max_lr: Optional[float] = None  # ONE_CYCLE
+    max_lr: Optional[float] = None  # ONE_CYCLE (which also cycles momentum / beta1 between 0.85 and 0.95)
     total_steps: Optional[int] = None  # ONE_CYCLE, LINEAR_WARMUP_DECAY
     warmup_steps: Optional[int] = None  # LINEAR_WARMUP_DECAY
 

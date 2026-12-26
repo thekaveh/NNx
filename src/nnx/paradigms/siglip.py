@@ -26,6 +26,7 @@ run's optimizer trains them and checkpoints save them with the net::
 
 from __future__ import annotations
 
+import contextlib
 import math
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -46,12 +47,18 @@ _TERM = "sigmoid_pair"
 def _pair_loss_sum(
     z1: torch.Tensor, z2: torch.Tensor, logit_scale: torch.Tensor | float, logit_bias: torch.Tensor | float
 ) -> torch.Tensor:
-    """``-sum log sigmoid(label * logit)`` over the ``B * B`` pairs (not divided by ``B``)."""
-    z1, z2 = F.normalize(z1, dim=-1), F.normalize(z2, dim=-1)
-    scale = logit_scale.exp() if isinstance(logit_scale, torch.Tensor) else math.exp(logit_scale)
-    logits = scale * z1 @ z2.T + logit_bias
-    labels = 2 * torch.eye(z1.shape[0], device=logits.device, dtype=logits.dtype) - 1
-    return -F.logsigmoid(labels * logits).sum()
+    """``-sum log sigmoid(label * logit)`` over the ``B * B`` pairs (not divided by ``B``).
+    Computed in full precision: autocast would cast the matrix product back
+    to half precision, and the sum with it, so it is suspended here."""
+    z1, z2 = full_precision(z1), full_precision(z2)
+    device = z1.device.type  # "meta" has no autocast to suspend
+    suspended = torch.amp.is_autocast_available(device)
+    with torch.autocast(device, enabled=False) if suspended else contextlib.nullcontext():
+        z1, z2 = F.normalize(z1, dim=-1), F.normalize(z2, dim=-1)
+        scale = logit_scale.exp() if isinstance(logit_scale, torch.Tensor) else math.exp(logit_scale)
+        logits = scale * z1 @ z2.T + logit_bias
+        labels = 2 * torch.eye(z1.shape[0], device=logits.device, dtype=logits.dtype) - 1
+        return -F.logsigmoid(labels * logits).sum()
 
 
 def _check_pair(z1: Any, z2: Any, owner: str) -> None:
@@ -86,6 +93,7 @@ def sigmoid_contrastive_loss(
 
     Returns:
         Scalar loss tensor: ``-sum_{i,j} log sigmoid(label_ij * logit_ij) / B``.
+        Half-precision embeddings are scored in float32, under autocast too.
 
     Raises:
         TypeError: ``z1`` or ``z2`` is not a tensor.
@@ -136,7 +144,8 @@ class SigLIPObjective(Objective):
     and must return the two ``(B, D)`` embeddings ``(z_a, z_b)``. Each
     microbatch returns one ``"sigmoid_pair"`` term (the pair-loss sum over
     ``B``) and the metrics ``siglip_scale`` (``exp(logit_scale)``) and
-    ``siglip_bias``.
+    ``siglip_bias``. ``NNTrainParams.extra_metrics`` do not score the
+    training batches; they score the validation split only.
 
     Batch-coupled (``batch_coupled = True``): every row is a negative for
     every other row of its microbatch, so the engine refuses
@@ -188,9 +197,7 @@ class SigLIPObjective(Objective):
             raise ValueError(f"siglip_objective needs model.net(a, b) to return (z_a, z_b), got {type(out).__name__}")
         z_a, z_b = out
         _check_pair(z_a, z_b, "siglip_objective")
-        total = _pair_loss_sum(
-            full_precision(z_a), full_precision(z_b), self.scale_bias.logit_scale, self.scale_bias.logit_bias
-        )
+        total = _pair_loss_sum(z_a, z_b, self.scale_bias.logit_scale, self.scale_bias.logit_bias)
         term = LossTerm(_TERM, total, z_a.shape[0], "mean")
         value = term.value
         assert value is not None  # a batch of >= 2 pairs

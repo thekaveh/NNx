@@ -110,6 +110,9 @@ class Schedulers(Enum):
                     optimizer,
                     max_lr=max_lr,
                     total_steps=total_steps,
+                    # torch cycles the momentum (or beta1) by default, and
+                    # refuses to for an optimizer that has neither.
+                    cycle_momentum="momentum" in optimizer.defaults or "betas" in optimizer.defaults,
                 )
             case Schedulers.LINEAR_WARMUP_DECAY:
                 total_steps = budget(params.total_steps, "total_steps")

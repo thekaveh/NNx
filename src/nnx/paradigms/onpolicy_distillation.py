@@ -39,21 +39,28 @@ _MODES = ("reverse_kl", "gkd")
 _STATE_KEYS = {"spec", "rollouts"}
 
 
+def _kl_terms(p_logp: torch.Tensor, q_logp: torch.Tensor) -> torch.Tensor:
+    """The elementwise terms ``p · (log p − log q)`` of ``KL(p ‖ q)``, 0 where ``p`` is 0."""
+    zero = torch.isneginf(p_logp)
+    return F.kl_div(q_logp.masked_fill(zero, 0.0), p_logp.masked_fill(zero, 0.0), reduction="none", log_target=True)
+
+
 def generalized_jsd(student_logp: torch.Tensor, teacher_logp: torch.Tensor, beta: float) -> torch.Tensor:
     """Per-token generalized JSD summed over the vocabulary, ``(N, C)``:
     ``beta=0`` is ``KL(teacher ‖ student)``, ``beta=1`` is
     ``KL(student ‖ teacher)``, otherwise ``beta · KL(teacher ‖ m) +
-    (1 − beta) · KL(student ‖ m)`` with ``m = (1 − beta) · student + beta · teacher``."""
+    (1 − beta) · KL(student ‖ m)`` with ``m = (1 − beta) · student + beta · teacher``.
+    A token of probability 0 (``-inf``) under a KL's first distribution adds 0 to it."""
+    banned = torch.isneginf(student_logp) & torch.isneginf(teacher_logp)  # by both: 0 in every term
+    student_logp, teacher_logp = student_logp.masked_fill(banned, 0.0), teacher_logp.masked_fill(banned, 0.0)
     if beta == 0.0:
-        jsd = F.kl_div(student_logp, teacher_logp, reduction="none", log_target=True)
+        jsd = _kl_terms(teacher_logp, student_logp)
     elif beta == 1.0:
-        jsd = F.kl_div(teacher_logp, student_logp, reduction="none", log_target=True)
+        jsd = _kl_terms(student_logp, teacher_logp)
     else:
         b = torch.tensor(beta, dtype=student_logp.dtype, device=student_logp.device)
         mixture = torch.logsumexp(torch.stack([student_logp + torch.log1p(-b), teacher_logp + torch.log(b)]), dim=0)
-        jsd = b * F.kl_div(mixture, teacher_logp, reduction="none", log_target=True) + (1 - b) * F.kl_div(
-            mixture, student_logp, reduction="none", log_target=True
-        )
+        jsd = b * _kl_terms(teacher_logp, mixture) + (1 - b) * _kl_terms(student_logp, mixture)
     return jsd.sum(-1)
 
 
@@ -169,8 +176,9 @@ class OnPolicyDistillObjective(Objective):
         student_logp = F.log_softmax(student / self.temperature, dim=-1)
         teacher_logp = F.log_softmax(scored.to(student.device, torch.float32) / self.temperature, dim=-1)
         targets = samples.completion_ids.to(student.device).unsqueeze(-1)
-        s_token = student_logp.gather(-1, targets).squeeze(-1)
-        t_token = teacher_logp.gather(-1, targets).squeeze(-1)
+        padding = mask == 0  # replaced, not multiplied by 0: a net that bans its pad id gives -inf there
+        s_token = student_logp.gather(-1, targets).squeeze(-1).masked_fill(padding, 0.0)
+        t_token = teacher_logp.gather(-1, targets).squeeze(-1).masked_fill(padding, 0.0)
         tokens = float(mask.sum())
         if self.mode == "reverse_kl":
             advantage = (t_token - s_token).detach()  # -(log student - log teacher) per token, discount 0

@@ -486,6 +486,34 @@ def test_provenance_files_still_load_and_keep_their_documented_errors(tmp_path):
         load_provenance("a" * 32, root=str(tmp_path))
 
 
+@pytest.mark.parametrize("stored", ["nnx.provenance/99", None, "absent"])
+def test_an_attempt_of_an_unsupported_format_is_refused(tmp_path, stored):
+    """``load_provenance`` checked the format of ``provenance.json`` only, and read any ``attempt.json`` as this one."""
+    from nnx.provenance import ATTEMPT_FILE, MANIFEST_FILE, Attempt, load_provenance
+
+    run = tmp_path / "runs" / ("a" * 32)
+    run.mkdir(parents=True)
+    document = {"format": FORMAT, "manifest": BASE.state(), "fingerprint": BASE.fingerprint()}
+    (run / MANIFEST_FILE).write_text(json.dumps(document), encoding="utf-8")
+    attempt = Attempt(
+        attempt_id="b" * 32,
+        fingerprint=BASE.fingerprint(),
+        run_id="a" * 32,
+        status="completed",
+        started_at="2026-01-01T00:00:00+00:00",
+    )
+    state = attempt.state()
+    (run / ATTEMPT_FILE).write_text(json.dumps(state), encoding="utf-8")
+    assert load_provenance("a" * 32, root=str(tmp_path)).attempt == attempt
+    if stored == "absent":
+        del state["format"]
+    else:
+        state["format"] = stored
+    (run / ATTEMPT_FILE).write_text(json.dumps(state), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"unsupported provenance format .* in .*attempt\.json"):
+        load_provenance("a" * 32, root=str(tmp_path))
+
+
 # --- FIX-082 (#550): manifest labels follow the shared rule ----------------------------------------
 
 

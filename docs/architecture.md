@@ -251,7 +251,7 @@ rank's own stream, matching one process only in distribution.
 
 Out of scope: multi-node or elastic runs, FSDP / DeepSpeed, mixed precision,
 `compile=`, custom train or validation steps and objectives, history journals,
-graph neighbour sampling. `ExperimentPlan.fit`, `nnx.search.search`,
+built-in graph nets. `ExperimentPlan.fit`, `nnx.search.search`,
 `Trainer.train` and `NNModel.train` without `distributed=DDP()` train in one
 process and refuse a group of more than one rank. See
 [`examples/ddp_supervised.py`](https://github.com/thekaveh/NNx/blob/main/examples/ddp_supervised.py).

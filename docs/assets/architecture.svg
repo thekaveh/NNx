@@ -126,7 +126,7 @@
         <rect x="480" y="190" width="120" height="50" rx="6" fill="#0f172a"/>
         <rect x="480" y="190" width="120" height="50" rx="6" fill="rgba(251, 146, 60, 0.3)" stroke="#fb923c" stroke-width="1.5"/>
         <text x="540" y="210" fill="white" font-size="11" font-weight="600" text-anchor="middle">trainer_step_fn</text>
-        <text x="540" y="226" fill="#fb923c" font-size="9" text-anchor="middle">hook (required)</text>
+        <text x="540" y="226" fill="#fb923c" font-size="8" text-anchor="middle">hook (or objective=)</text>
 
         <!-- Layer 4: Hook-producing modules and shared step helpers (amber) -->
         <rect x="660" y="100" width="150" height="50" rx="6" fill="#0f172a"/>

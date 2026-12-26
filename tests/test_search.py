@@ -12,7 +12,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 optuna = pytest.importorskip("optuna")
 
-from nnx.monitors import MonitorSpec  # noqa: E402
+from nnx.monitors import MetricSpec, MonitorSpec  # noqa: E402
 from nnx.nn.callbacks import Callback  # noqa: E402
 from nnx.nn.enum.activations import Activations  # noqa: E402
 from nnx.nn.enum.checkpoints import Checkpoints  # noqa: E402
@@ -296,6 +296,33 @@ def test_a_changed_search_identity_is_refused_before_any_trial(tmp_path):
     with pytest.raises(ValueError, match="plan"):
         run(plan(n_epochs=3), storage=storage, name="id", budget=SearchBudget(trials=3))
     assert len(optuna.load_study(study_name="id", storage=storage).trials) == 1
+
+
+@pytest.mark.parametrize("directions", [["maximize"], ["minimize", "minimize"]], ids=["opposite", "two-objectives"])
+def test_an_empty_study_with_another_direction_is_refused_untouched(tmp_path, directions):
+    """create_study(load_if_exists=True) keeps an existing study's directions, so the sampler and the pruner
+    optimised the wrong way."""
+    storage = f"sqlite:///{tmp_path / 'made.db'}"
+    optuna.create_study(study_name="made", storage=storage, directions=directions)
+    with pytest.raises(ValueError, match=r"study 'made' .*'minimize'.*study_name"):
+        run(storage=storage, name="made")
+    study = optuna.load_study(study_name="made", storage=storage)
+    assert not study.trials and not study.user_attrs and runs_on_disk() == []
+
+
+def test_an_empty_study_with_the_monitors_direction_is_searched(tmp_path):
+    storage = f"sqlite:///{tmp_path / 'made.db'}"
+    for name, direction, monitor in (("low", "minimize", LOSS), ("high", "maximize", MonitorSpec("accuracy"))):
+        optuna.create_study(study_name=name, storage=storage, direction=direction)
+        for total in (1, 2):  # the second call reopens the study
+            result = run(
+                plan().with_metrics([MetricSpec("accuracy")], monitor=monitor),
+                storage=storage,
+                name=name,
+                monitor=monitor,
+                budget=SearchBudget(trials=total),
+            )
+            assert result.asked == 1 and result.direction == direction
 
 
 def test_a_plan_without_a_resume_keeps_its_stored_identity():

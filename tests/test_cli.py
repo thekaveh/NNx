@@ -511,12 +511,42 @@ def test_a_corrupted_checkpoint_without_a_manifest_exits_2(workdir, capsys):
     assert not (workdir / "x.safetensors").exists()
 
 
+_MARKING_DATA_MODULE = (
+    "from pathlib import Path\n\nfrom cli_toy_data import train_loader as _train_loader\n\n\n"
+    "def train_loader():\n    Path('factory_ran.txt').touch()\n    return _train_loader()\n"
+)
+
+
+@pytest.mark.parametrize("content", ["foreign-zip", "bad-pickle", "other-object"])
+@pytest.mark.parametrize("mode", ["stateful", "weights_only"])
+def test_resume_refuses_an_archive_that_is_no_checkpoint_before_any_data_factory_runs(workdir, capsys, content, mode):
+    """Without a manifest, only a load can tell that a zip archive is not a checkpoint. `nnx export` refused one in
+    one line; `nnx resume` called the data factories and ended in a traceback."""
+    (workdir / "cli_marking_data.py").write_text(_MARKING_DATA_MODULE)
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+    last = workdir / "runs" / run_id / "checkpoints" / "last.pt"
+    (last.parent / "last.pt.manifest.json").unlink()
+    if content == "other-object":
+        torch.save({"not": "a checkpoint"}, last)
+    else:
+        with zipfile.ZipFile(last) as archive:
+            members = {name: archive.read(name) for name in archive.namelist()}
+        if content == "foreign-zip":
+            members = {"notes.txt": b"not a checkpoint"}
+        with zipfile.ZipFile(last, "w") as archive:
+            for name, data in members.items():
+                archive.writestr(name, b"garbage" if name.endswith("data.pkl") else data)
+    export = ["export", run_id, "--format", "safetensors", "--out", "x.safetensors", "--checkpoint", "last"]
+    refusal = _refused(export, capsys).removeprefix("nnx export: ")
+    argv = ["resume", "experiment.yaml", run_id, "--mode", mode, "--set", "data.train=cli_marking_data:train_loader"]
+    assert _refused(argv, capsys) == f"nnx resume: {refusal}"
+    assert not (workdir / "factory_ran.txt").exists()
+
+
 def test_a_corrupted_checkpoint_is_refused_before_any_data_factory_runs(workdir, capsys):
     """FIX-230: `nnx resume` called the data factories before training refused the checkpoint's digest."""
-    (workdir / "cli_marking_data.py").write_text(
-        "from pathlib import Path\n\nfrom cli_toy_data import train_loader as _train_loader\n\n\n"
-        "def train_loader():\n    Path('factory_ran.txt').touch()\n    return _train_loader()\n"
-    )
+    (workdir / "cli_marking_data.py").write_text(_MARKING_DATA_MODULE)
     assert main(["fit", "experiment.yaml"]) == 0
     run_id = _last_line(capsys)
     last = workdir / "runs" / run_id / "checkpoints" / "last.pt"
@@ -623,6 +653,37 @@ def test_unusable_config_values_exit_2(workdir, capsys, config, start, end):
     (workdir / "bad.yaml").write_text(config)
     line = _refused(["validate", "bad.yaml"], capsys)
     assert line.startswith(start) and line.endswith(end)
+
+
+_TAG_MISMATCH = "a value does not match its YAML type tag"
+
+
+@pytest.mark.parametrize(
+    ("scalar", "reason"),
+    [
+        ("2026-13-45", "month must be in 1..12"),
+        ("2026-02-30", "day is out of range for month"),  # newer Pythons say which days the month has
+        ("0x_", "invalid literal for int() with base 16: ''"),
+        ("!!bool x", _TAG_MISMATCH),
+        ("!!timestamp x", _TAG_MISMATCH),
+        ("!!int ''", _TAG_MISMATCH),
+        ("1" + ":0" * 200 + ".0", "int too large to convert to float"),
+    ],
+    ids=["month", "day", "hex", "bool-tag", "timestamp-tag", "int-tag", "sexagesimal-overflow"],
+)
+def test_a_yaml_scalar_pyyaml_cannot_build_exits_2(workdir, capsys, scalar, reason):
+    """PyYAML raises plain ValueError, KeyError, AttributeError, IndexError or OverflowError for these, not a
+    YAMLError, so each ended in a traceback with exit status 1: the status of a plan with problems."""
+    (workdir / "bad.yaml").write_text(CONFIG.replace("identity: toy-v1", f"identity: {scalar}"))
+    override = f"data.identity={scalar}"
+    for argv, where in (
+        (["validate", "bad.yaml"], "bad.yaml"),
+        (["fit", "bad.yaml"], "bad.yaml"),
+        (["validate", "experiment.yaml", "--set", override], f"--set {override!r}"),
+    ):
+        line = _refused(argv, capsys)
+        assert line.startswith(f"nnx {argv[0]}: {where}: not valid YAML: ")
+        assert scalar == "2026-02-30" or line.endswith(reason)
 
 
 def test_an_override_nested_too_deeply_exits_2(workdir, capsys):

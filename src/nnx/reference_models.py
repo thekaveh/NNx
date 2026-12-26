@@ -279,7 +279,13 @@ class FrozenModel:
         if not isinstance(run_id, str):
             raise ValueError(f"malformed saved state: run_id must be a run id string, got {run_id!r}")
         path = os.path.join(_runs_root(), _validate_run_id(run_id), _COMPONENTS_DIR, f"{self.name}.pt")
-        payload = torch.load(path, map_location="cpu", weights_only=True)
+        try:
+            payload = torch.load(path, map_location="cpu", weights_only=True)
+        except OSError:
+            raise  # a missing or unreadable file says so itself
+        except Exception as error:  # damaged bytes raise RuntimeError, EOFError, KeyError, UnpicklingError, ...
+            reason = f"{type(error).__name__}: {error}".splitlines()[0]
+            raise ValueError(f"{path} is not a readable FrozenModel weights file ({reason})") from error
         if not isinstance(payload, Mapping) or not isinstance(payload.get("state_dict"), Mapping):
             raise ValueError(f"{path} is not a FrozenModel weights file")
         found = _state_digest(payload["state_dict"])

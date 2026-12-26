@@ -37,14 +37,19 @@ def offending_lines(message: str) -> list[str]:
 
 
 def _comment_prefix() -> str:
-    """Git's comment character here: ``core.commentChar`` when it names one, else git's default ``#``."""
+    """Git's comment prefix here: ``core.commentChar`` or its other name ``core.commentString`` (git 2.45),
+    whichever is set last, else git's default ``#``."""
     try:
         done = subprocess.run(
-            ["git", "config", "--get", "core.commentChar"], capture_output=True, text=True, check=False
+            ["git", "config", "-z", "--get-regexp", r"^core\.comment(char|string)$"],
+            capture_output=True,
+            text=True,
+            check=False,
         )
     except OSError:  # no git on PATH: the script is being run by hand
         return "#"
-    value = done.stdout.strip()
+    # -z ends each "key\nvalue" with NUL, so the value keeps a trailing space, which is part of the prefix
+    value = done.stdout.rstrip("\0").rpartition("\0")[2].partition("\n")[2]
     # "auto" lets git choose per message; "#" is its first choice
     return value if value and value != "auto" else "#"
 

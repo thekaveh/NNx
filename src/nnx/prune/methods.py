@@ -19,7 +19,7 @@ from torch import nn
 
 from .._reparameterization import legacy_reparameterizations, weight_reparameterization
 from .._validation import require_finite_real, shown
-from ._select import _matched_linears
+from ._select import _matched_linears, _refuse_unmaskable
 from .masked import MaskedLinear
 
 if TYPE_CHECKING:
@@ -130,8 +130,10 @@ def prune(
             ``1 - n / m``, or a target whose ``in_features`` ``m`` does not
             divide; no Linear matches; a target whose weight is computed
             (a parametrization, a legacy ``weight_norm`` / ``spectral_norm``
-            or an unbaked prune mask); anything :func:`nnx.capture.capture`
-            raises as ``ValueError``.
+            or an unbaked prune mask); a target with a quantized torchao
+            weight, or with ``"magnitude"`` an uninitialized
+            ``nn.LazyLinear`` (run one forward pass first); anything
+            :func:`nnx.capture.capture` raises as ``ValueError``.
         nnx.transforms.RecipeError: with ``keep_mask=True``, everything
             :func:`keep_masks` refuses.
 
@@ -192,6 +194,7 @@ def prune(
             f"{_OWNER}: {', '.join(computed)} {'have' if len(computed) > 1 else 'has'} a computed weight, which "
             "this function cannot zero; bake or remove it first. Nothing was modified."
         )
+    _refuse_unmaskable(matched, _OWNER, allow_lazy=method == "wanda")
     if pairs is not None:
         uneven = [path or "<root>" for path, linear in matched if linear.in_features % pairs[1]]
         if uneven:

@@ -14,7 +14,8 @@ imports Optuna or creates a study.
   plan's own ``NNTrainParams.monitor`` so the BEST checkpoint is chosen the
   same way) and the plan (validation data, data and callbacks as factories)
   are checked before any trial; reopening a stored study whose space,
-  monitor or plan identity differs is refused before any trial too. A
+  monitor or plan identity differs is refused before any trial too, as is an
+  empty study you created with another direction than the monitor's. A
   resuming plan's identity includes its effective resume (source run,
   checkpoint, mode and epochs), and a plan with an objective includes that
   objective as the run id records it: its name, ``nonfinite`` policy and
@@ -606,10 +607,18 @@ def search(
     if stored is None:
         if study.trials:
             raise ValueError(f"study {study_name!r} holds trials NNx did not run: refusing to search it")
-        study.set_user_attr(_STUDY_ATTR, identity)
     elif stored != identity:
         changed = sorted(key for key in identity if stored.get(key) != identity[key])
         raise ValueError(f"study {study_name!r} belongs to a different search ({', '.join(changed)} differ)")
+    # load_if_exists=True ignores direction= for a study made elsewhere, whose sampler and pruner follow its own.
+    directions = [str(made.name).lower() for made in study.directions]
+    if directions != [direction]:
+        raise ValueError(
+            f"study {study_name!r} was created with directions {directions}, but monitor {resolved.metric!r} needs "
+            f"{direction!r}: create it with direction={direction!r}, or use another study_name"
+        )
+    if stored is None:
+        study.set_user_attr(_STUDY_ATTR, identity)
 
     start = clock()
     deadline = None if budget.deadline_seconds is None else start + budget.deadline_seconds

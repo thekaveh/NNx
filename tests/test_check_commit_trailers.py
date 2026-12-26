@@ -109,16 +109,28 @@ def test_a_message_given_on_the_command_line_is_checked_in_full(tmp_path, monkey
     assert "  # see https://claude.ai/code/session_example\n" in capsys.readouterr().err
 
 
-def test_the_configured_comment_character_marks_the_comments_and_the_scissors_line(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("key", "comment"),
+    [
+        ("core.commentChar", ";"),
+        ("core.commentString", ";"),
+        ("core.commentString", "//"),
+        ("core.commentString", "% "),  # git adds its own space after the one in the setting
+    ],
+)
+def test_the_configured_comment_character_marks_the_comments_and_the_scissors_line(tmp_path, monkeypatch, key, comment):
+    """``core.commentString`` is git's other name for ``core.commentChar`` (git 2.45); the last one set counts."""
     message = tmp_path / "COMMIT_EDITMSG"
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", ";")
-    edited = "\n".join(";" + line[1:] if line.startswith("#") else line for line in _EDITED.splitlines())
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    monkeypatch.setenv("GIT_CONFIG_KEY_1", key)
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", comment)
+    edited = "\n".join(comment + line[1:] if line.startswith("#") else line for line in _EDITED.splitlines())
     message.write_text(edited + "\n", encoding="utf-8")
     assert main([str(message)]) == 0
-    # with ";" as the comment character, git records a line that starts with "#"
+    # with another comment character, git records a line that starts with "#"
     message.write_text("fix: a thing\n\n# see https://claude.ai/code/session_example\n", encoding="utf-8")
     assert main([str(message)]) == 1
     # "auto" lets git choose per message; the guard assumes git's first choice, "#"
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "auto")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", "auto")
     message.write_text(_EDITED, encoding="utf-8")
     assert main([str(message)]) == 0

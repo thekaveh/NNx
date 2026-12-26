@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import io
+import math
 
 import pytest
 import torch
@@ -479,3 +480,33 @@ def test_a_bidirectional_reference_is_refused(tmp_path, monkeypatch):
         _train(policy, objective, _batches(n=1))
     assert all(p.requires_grad for p in ref.net.parameters())  # refused before the reference is frozen
     assert not (tmp_path / "runs").exists()
+
+
+@pytest.mark.parametrize("loss_type", ["grpo", "dapo", "dr_grpo", "cispo"])
+def test_a_net_that_bans_its_pad_token_trains_on_padded_completions(loss_type, tmp_path, monkeypatch):
+    """The padding after a row's stop token is replaced, not multiplied by 0: its log-probability is -inf here."""
+    monkeypatch.chdir(tmp_path)
+    policy, ref = _policy(), _policy()
+    ban = torch.zeros(16).index_fill(0, torch.tensor([0]), float("-inf"))  # sample()'s pad id
+    for model in (policy, ref):
+        model.net.lm_head.register_forward_hook(lambda module, args, out: out + ban)
+    lengths = []
+
+    def reward(samples, batch):
+        lengths.extend(samples.completion_mask.sum(dim=1).tolist())
+        return _reward(samples, batch)
+
+    beta = 0.0 if loss_type == "cispo" else 0.04
+    objective = grpo_objective(
+        reward,
+        ref if beta else None,
+        num_generations=4,
+        max_new_tokens=3,
+        loss_type=loss_type,
+        beta=beta,
+        stop_token_ids=range(4, 12),
+    )
+    run = _train(policy, objective, _batches(n=3))
+    assert min(lengths) < 3  # some completions stopped early
+    for idp in run.idps:
+        assert math.isfinite(idp.train_edp.loss) and all(math.isfinite(v) for v in idp.train_edp.extra.values())

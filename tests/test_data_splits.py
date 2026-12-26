@@ -516,6 +516,70 @@ def test_numpy_datetimes_dates_and_timezones():
         plan_split(IDS, strategy="chronological", times=aware, cutoffs=(datetime(2024, 1, 3), None))
 
 
+def test_aware_datetimes_of_one_zone_compare_as_instants_across_a_clock_change():
+    """Python compares datetimes that share a tzinfo by wall clock and ignores fold; America/New_York repeats
+    01:00-02:00 on 2024-11-03."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    zone = ZoneInfo("America/New_York")
+    utc = [datetime(2024, 11, 3, 4, 30, tzinfo=UTC) + timedelta(minutes=30 * i) for i in range(8)]
+    local = [t.astimezone(zone) for t in utc]
+    assert {t.fold for t in local} == {0, 1}
+
+    def plan(times, start, stop, gap=None):
+        return plan_split(
+            [f"r{i}" for i in range(8)], strategy="chronological", times=times, cutoffs=(start, stop), gap=gap
+        )
+
+    for hours, first in ((None, 1), (1, 3), (2, 5)):  # an earlier start leaves no training row
+        gap = None if hours is None else timedelta(hours=hours)
+        for start in range(first, 7):
+            want = plan(utc, utc[start], utc[7], gap)
+            for times in (local, [pd.Timestamp(t) for t in local]):
+                got = plan(times, local[start], local[7], gap)
+                assert members(got) == members(want) and got.excluded == want.excluded
+                # The record keeps the cutoffs as given, so the digest of a plan that was right is unchanged.
+                assert got.parameters["cutoffs"] == (local[start].isoformat(), local[7].isoformat())
+    # The order check compares instants too: 01:30 before the change comes before 01:10 after it.
+    before, after = (utc[2] + timedelta(minutes=m) for m in (0, 40))
+    assert members(plan(local, before.astimezone(zone), after.astimezone(zone))) == members(plan(utc, before, after))
+    with pytest.raises(ValueError, match="cutoffs must be ordered"):
+        plan(local, local[3], local[2])
+
+
+def test_aware_datetimes_at_the_edge_of_the_calendar_still_plan():
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    zone = ZoneInfo("America/New_York")  # datetime.max there has no UTC datetime
+    last = datetime.max.replace(tzinfo=zone)
+    times = [datetime(2024, 1, 1, tzinfo=zone), datetime(2024, 1, 3, tzinfo=zone), last]
+    manifest = plan_split(
+        ["a", "b", "c"],
+        strategy="chronological",
+        times=times,
+        cutoffs=(datetime(2024, 1, 2, tzinfo=zone), last),
+        gap=timedelta(hours=1),
+    )
+    assert members(manifest) == ({"a"}, {"b"}, {"c"})
+
+
+def test_the_digest_of_an_aware_plan_is_pinned():
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    zone = ZoneInfo("Europe/Paris")
+    manifest = plan_split(
+        IDS,
+        strategy="chronological",
+        times=[datetime(2024, 1, d, tzinfo=zone) for d in TIMES],
+        cutoffs=(datetime(2024, 1, 3, tzinfo=zone), datetime(2024, 1, 5, tzinfo=zone)),
+        gap=timedelta(hours=2),
+    )
+    assert manifest.digest() == "sha256:faf2d5b3cc139abf820efdfe8b033858825288aace130db615e2dfcf425dfda2"
+
+
 def test_repr_summarizes_instead_of_listing_every_id():
     big = plan_split(
         [f"r{i}" for i in range(5000)],

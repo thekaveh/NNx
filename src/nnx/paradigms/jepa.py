@@ -168,9 +168,11 @@ def random_block_mask(
 
     # Sample block scale and aspect. ``torch.rand`` accepts a
     # generator directly; ``Tensor.uniform_`` does not, which is why
-    # we go through rand here instead of uniform_.
-    u_scale = torch.rand(1, generator=generator).item()
-    u_aspect = torch.rand(1, generator=generator).item()
+    # we go through rand here instead of uniform_. Drawn on the generator's
+    # device: torch refuses a generator of another one.
+    draw_on = None if generator is None else generator.device
+    u_scale = torch.rand(1, generator=generator, device=draw_on).item()
+    u_aspect = torch.rand(1, generator=generator, device=draw_on).item()
     scale = block_scale[0] + (block_scale[1] - block_scale[0]) * u_scale
     aspect = block_aspect[0] + (block_aspect[1] - block_aspect[0]) * u_aspect
     block_area = scale * n_patches
@@ -179,8 +181,8 @@ def random_block_mask(
     h = min(h, grid_size)
     w = min(w, grid_size)
     # Sample top-left corner. The block must fit inside the grid.
-    top = int(torch.randint(0, grid_size - h + 1, (1,), generator=generator).item())
-    left = int(torch.randint(0, grid_size - w + 1, (1,), generator=generator).item())
+    top = int(torch.randint(0, grid_size - h + 1, (1,), generator=generator, device=draw_on).item())
+    left = int(torch.randint(0, grid_size - w + 1, (1,), generator=generator, device=draw_on).item())
 
     if h * w == n_patches:
         # Rounding and clipping can reach the whole grid even for

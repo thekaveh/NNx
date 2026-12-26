@@ -777,6 +777,15 @@ def _check_metric_inputs(
 _WIDE_UNSIGNED = (torch.uint16, torch.uint32, torch.uint64)
 
 
+def _host_floats(tensor: torch.Tensor) -> np.ndarray:
+    """``tensor`` on the host, as float32 when that holds its floats and as
+    float64 otherwise (float64 or integers): rounded to float32, two large
+    values lose the difference an error metric reads."""
+    tensor = tensor.cpu()  # first: MPS has no float64
+    exact = tensor.is_floating_point() and tensor.dtype != torch.float64
+    return (tensor.float() if exact else tensor.double()).numpy()
+
+
 def _batch_inputs(
     domain: str,
     target: torch.Tensor,
@@ -812,7 +821,8 @@ def _batch_inputs(
         if "labels" in needed:
             inputs["labels"] = output.argmax(dim=1).cpu().numpy()
         if "probabilities" in needed:
-            inputs["probabilities"] = torch.softmax(output.float(), dim=1).cpu().numpy()
+            logits = output if output.dtype == torch.float64 else output.float()
+            inputs["probabilities"] = torch.softmax(logits, dim=1).cpu().numpy()
         return target.long().cpu().numpy(), inputs
     if target.dtype in _WIDE_UNSIGNED:
         target = target.double()  # torch 2.4 cannot index uint16/32/64; float64 keeps every 0/1 decision
@@ -829,7 +839,7 @@ def _batch_inputs(
             # about 16.6, so a target-0 term -log(1 - p) read the 1e-12 floor, not its logit.
             inputs["probabilities"] = torch.sigmoid(output.cpu().double()).numpy()
         return (target >= 0.5).long().cpu().numpy(), inputs
-    return target.float().cpu().numpy(), {"continuous": output.float().cpu().numpy()}
+    return _host_floats(target), {"continuous": _host_floats(output)}
 
 
 class _MetricSet:

@@ -176,6 +176,43 @@ def test_a_token_cap_splits_calls_when_the_provider_counts_tokens():
         Job.collect(_questions(2)).run(Counting(), state=TEXTS, limits=Limits(max_tokens=5))
 
 
+class _PerQuestionTokens(TextProvider):
+    """Counts 50 tokens for a question that mentions "huge", 1 for any other."""
+
+    def count_tokens(self, questions, texts):
+        return sum(50 if q.prompt == "Mentions huge" else 1 for q in questions)
+
+
+def test_a_question_cap_and_a_token_cap_together_send_every_question_once_in_full_calls():
+    job = Job.collect(_questions(5))
+    # (max_tokens, max_questions, question numbers per call): the question cap decides, then the token cap.
+    for tokens, cap, sizes in ((100, 2, [(0, 1), (2, 3), (4,)]), (2, 4, [(0, 1), (2, 3), (4,)])):
+        for runner in ("run", "arun"):
+            provider = _PerQuestionTokens()
+            limits = Limits(max_tokens=tokens, max_questions=cap)
+            result = (
+                job.run(provider, state=TEXTS, limits=limits)
+                if runner == "run"
+                else asyncio.run(job.arun(provider, state=TEXTS, limits=limits))
+            )
+            assert [prompts for prompts, _ in provider.calls] == [
+                tuple(f"Mentions word{i}" for i in call) for call in sizes
+            ]
+            assert result.calls == 3 and list(result.value) == [f"q{i}" for i in range(5)]
+
+
+def test_a_later_question_that_alone_exceeds_the_token_cap_is_refused_before_any_call():
+    job = Job.collect(
+        {"small": Job.ask(TOPIC, id="small"), "huge": Job.ask(Boolean("Mentions huge"), id="huge")},
+    )
+    provider = _PerQuestionTokens()
+    with pytest.raises(InvalidJob, match="question 'huge' alone exceeds max_tokens=10"):
+        job.run(provider, state=TEXTS, limits=Limits(max_tokens=10))
+    with pytest.raises(InvalidJob, match="question 'huge' alone exceeds max_tokens=10"):
+        asyncio.run(job.arun(provider, state=TEXTS, limits=Limits(max_tokens=10)))
+    assert provider.calls == []
+
+
 # --- AC3: dependent continuations ------------------------------------------------------------------------
 
 
@@ -438,6 +475,20 @@ def test_serialisation_rejected():
         pure._node = None  # type: ignore[misc]
 
 
+def test_an_unpickled_job_keeps_its_abstention_policy():
+    policy = AbstentionPolicy(
+        "max_probability", 0.7, labels=("t-sport", "t-econ"), model_id="text-v1", tuning_split_id="v"
+    )
+    job = Job.collect({"topic": Job.ask(TOPIC, id="topic", policy=policy, model_id="text-v1")})
+    restored = pickle.loads(pickle.dumps(job))
+    assert restored.state() == job.state()
+    texts = ["the striker scored a goal", "nothing relevant here"]
+    for each in (job, restored):
+        result = each.run(TextProvider(), state=texts)
+        assert [row.kind for row in result.outcomes["topic"].rows] == ["answered", "abstained"]
+        assert result.value["topic"][1].outcome.status == "abstained"
+
+
 def test_logits_chain_is_untouched():
     from nnx.generation import LogitsChain
 
@@ -566,6 +617,33 @@ def test_a_limit_lets_calls_in_flight_finish_and_reports_every_outcome():
         "q3": ("skipped", False),
     }
     assert len(provider.calls) == 3
+
+
+def test_a_limit_between_calls_of_run_reports_the_questions_never_sent_as_skipped(monkeypatch):
+    from types import SimpleNamespace
+
+    from nnx.decisions import jobs
+
+    clock = [0.0]
+    monkeypatch.setattr(jobs, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    class Slow(TextProvider):  # its first call outlasts the timeout, by the run's own clock
+        def decide_many(self, questions, texts):
+            clock[0] += 10.0
+            return super().decide_many(questions, texts)
+
+    for error, provider, limits in (
+        (JobLimitExceeded, TextProvider(), Limits(max_questions=1, max_requests=1)),
+        (JobTimeout, Slow(), Limits(max_questions=1, timeout=5.0)),
+    ):
+        with pytest.raises(error) as caught:
+            Job.collect(_questions(3)).run(provider, state=TEXTS, limits=limits)
+        assert {q: (o.kind, o.sent) for q, o in caught.value.outcomes.items()} == {
+            "q0": ("answered", True),
+            "q1": ("skipped", False),
+            "q2": ("skipped", False),
+        }
+        assert set(caught.value.completed) == {"q0"} and len(provider.calls) == 1
 
 
 def test_an_abstention_policy_that_does_not_fit_its_question_is_refused_at_ask():
@@ -949,6 +1027,25 @@ def test_answers_must_be_of_the_question_kind_and_its_options_in_order():
         with pytest.raises(JobFailed) as caught:
             Job.ask(TOPIC, id="t").run(Wrong(batching=False), state=TEXTS)
         assert type(caught.value.__cause__).__name__ == "InvalidDecisionResponse"
+
+
+def test_answers_to_another_question_with_the_same_options_are_refused():
+    """Only the digest tells them apart: kind, options and row count all fit."""
+    other = Choice("Main topic?", tuple((o.id, o.description) for o in TOPIC.options))
+    job = Job.collect({"a": Job.ask(TOPIC, id="a"), "b": Job.ask(other, id="b")})
+
+    class Swapped(TextProvider):
+        def decide_many(self, questions, texts):
+            return list(reversed(super().decide_many(questions, texts)))
+
+    for runner in ("run", "arun"):
+        with pytest.raises(JobFailed) as caught:
+            if runner == "run":
+                job.run(Swapped(), state=TEXTS)
+            else:
+                asyncio.run(job.arun(Swapped(), state=TEXTS))
+        assert type(caught.value.__cause__).__name__ == "InvalidDecisionResponse"
+        assert "do not answer it" in str(caught.value.__cause__) and caught.value.failed == ("a", "b")
 
 
 def test_an_unpicklable_raw_answer_is_dropped_when_the_error_pickles():

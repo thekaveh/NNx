@@ -170,3 +170,39 @@ def test_uneven_n_m_and_keep_mask_on_a_net_are_refused():
     model.net.get_submodule("layers.0").register_forward_hook(lambda m, i, o: o)
     with pytest.raises(RecipeError, match="forward hook"):
         prune(model, 0.5, "layers.*", method="magnitude", keep_mask=True)
+
+
+@pytest.mark.parametrize("kind", ["lazy", "int8"])
+def test_magnitude_refuses_a_weight_it_cannot_zero_before_any_layer_is_pruned(kind):
+    """The Linear before it used to be pruned already."""
+    net = _second_unmaskable(kind)
+    first = net[0].weight.detach().clone()
+    with pytest.raises(
+        ValueError, match=r"nnx\.prune\.prune: 1 (is an uninitialized|has a quantized).*Nothing was modified"
+    ):
+        prune(net, 0.5, "*", method="magnitude")
+    assert torch.equal(net[0].weight, first)
+
+
+@pytest.mark.parametrize("sequential", [True, False])
+def test_wanda_refuses_a_quantized_weight_but_prunes_a_lazy_layer(sequential):
+    """A sequential run calibrates the Linear before the lazy one first, which gives it its weight."""
+    data = torch.randn(16, 8, generator=torch.Generator().manual_seed(0))
+    net = _second_unmaskable("int8")
+    first = net[0].weight.detach().clone()
+    with pytest.raises(ValueError, match="1 has a quantized weight"):
+        prune(net, 0.5, "*", data=data, sequential=sequential)
+    assert torch.equal(net[0].weight, first)
+    lazy = _second_unmaskable("lazy")
+    assert prune(lazy, 0.5, "*", data=data) == 2
+    assert [float((layer.weight == 0).float().mean()) for layer in lazy] == [0.5, 0.5]
+
+
+def _second_unmaskable(kind: str) -> nn.Sequential:
+    torch.manual_seed(0)
+    if kind == "lazy":
+        return nn.Sequential(nn.Linear(8, 8), nn.LazyLinear(8))
+    ao = pytest.importorskip("torchao.quantization")
+    net = nn.Sequential(nn.Linear(8, 8), nn.Linear(8, 8))
+    ao.quantize_(net, ao.Int8WeightOnlyConfig(), filter_fn=lambda _, name: name == "1")
+    return net

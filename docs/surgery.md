@@ -16,7 +16,7 @@ This is the unique compositional payoff of pairing surgery primitives with a tra
 |---|---|---|---|
 | `widen(model, *, layer_name, new_width, rng_seed=0)` | Net2WiderNet — grow `out_features`, rescale the consumer's incoming columns | yes — for a Linear inside `nn.Sequential` or `FeedFwdNN.layers` whose path to the next Linear holds only elementwise ops (activations, `Dropout`, `Identity`). Parity is in eval mode when dropout > 0. Softmax / LayerNorm / BatchNorm boundaries, other containers and aliased modules are rejected. | fresh `nn.Module` |
 | `deepen(model, *, after_layer_name)` | Net2DeeperNet — identity-init Linear after a ReLU | yes (ReLU only) | fresh `nn.Module` |
-| `drop_layer(model, *, layer_name, importance=None)` | Replace named layer with `nn.Identity` | no — chain-preserving only | fresh `nn.Module` |
+| `drop_layer(model, *, layer_name, importance=None)` | Replace the named layer, or the lowest-scoring of several candidates (§3.4), with `nn.Identity` | no — chain-preserving only | fresh `nn.Module` |
 | `low_rank_factorize(linear, *, rank, method='svd')` | SVD truncation: Linear → `Sequential(Linear, Linear)` | yes at max rank, approximate below | fresh `nn.Sequential` |
 | `expand_embedding(emb, *, new_num_embeddings, init=...)` | Resize Embedding; preserve original rows | yes on original token IDs | `(nn.Embedding, frozen_mask)` |
 
@@ -128,6 +128,16 @@ The breakeven rank below which factoring saves parameters is `k* = (out·in) / (
 ### 3.4. `drop_layer` and `expand_embedding`
 
 `drop_layer` replaces a submodule with `nn.Identity`, so parameter count drops by the entire dropped layer. For example, dropping a square `Linear(d, d)` removes `d² + d` parameters.
+
+`layer_name` takes one dotted name, or a list of candidates together with `importance=fn`. `fn` receives each candidate module and returns a number. The candidate with the lowest score is dropped. `importance=` with a single name raises `ValueError`, as does a list without it.
+
+```python
+smaller = drop_layer(
+    model.net,
+    layer_name=["layers.1", "layers.2"],
+    importance=lambda layer: layer.weight.abs().mean().item(),
+)
+```
 
 `expand_embedding` grows row count from `old_num` to `new_num`. Parameter count grows by `(new_num − old_num) · embedding_dim` — exactly the new-row weights, regardless of `init`.
 

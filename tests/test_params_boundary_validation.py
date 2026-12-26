@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 
+import numpy as np
 import pytest
 import torch
 
@@ -567,6 +568,23 @@ def test_model_checkpoint_epochs_that_never_match_are_refused(epochs):
     with pytest.raises(ValueError, match="epochs"):
         ModelCheckpoint(epochs=epochs)
     assert ModelCheckpoint(epochs=[0, 2]).epochs == {0, 2}
+
+
+@pytest.mark.parametrize(
+    ("epochs", "saved"),
+    [
+        (np.array([0]), {0}),
+        (np.array([0, 2]), {0, 2}),
+        (np.array([], dtype=int), set()),
+        (range(3), {0, 1, 2}),
+        ([], set()),
+        (None, set()),
+    ],
+)
+def test_model_checkpoint_reads_epochs_from_an_array_as_from_a_list(epochs, saved):
+    from nnx.nn.callbacks import ModelCheckpoint
+
+    assert ModelCheckpoint(epochs=epochs).epochs == saved
 
 
 def test_public_moe_and_vit_constructors_refuse_float_and_bool_sizes():

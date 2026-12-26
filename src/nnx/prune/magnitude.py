@@ -37,7 +37,7 @@ from torch import nn
 from .._module_paths import WEIGHT_READING_PARENTS
 from .._reparameterization import weight_reparameterization
 from .._validation import require_finite_real, shown
-from ._select import _matched_linears, _patterns
+from ._select import _matched_linears, _patterns, _refuse_unmaskable
 from .masked import MaskedLinear
 
 if TYPE_CHECKING:
@@ -79,7 +79,8 @@ def magnitude_prune(
             :func:`torch.nn.utils.prune.remove` immediately after each
             layer is pruned. The mask is baked into a plain ``weight``
             tensor, the reparameterization is dropped, and the
-            ``state_dict`` keys stay identical to the pre-prune layout.
+            ``state_dict`` keys and the parameter order stay identical to
+            the pre-prune layout, so an optimizer state still fits.
             When ``False``, the reparameterization stays in place — the
             ``state_dict`` carries ``<name>.weight_orig`` +
             ``<name>.weight_mask`` instead of ``<name>.weight``. Use
@@ -107,7 +108,9 @@ def magnitude_prune(
             ``parametrizations.weight_norm`` / ``spectral_norm`` /
             ``orthogonal``, or a legacy ``torch.nn.utils.weight_norm`` /
             ``spectral_norm`` hook), which torch's pruning cannot mask
-            (the message lists every such Linear); or if ``bake=False``
+            (the message lists every such Linear); if a matched Linear is an
+            uninitialized ``nn.LazyLinear`` or holds a quantized torchao
+            weight; or if ``bake=False``
             selects a Linear whose parent reads its weight directly
             (``nn.MultiheadAttention``'s ``out_proj``, or the ``base`` of
             a :class:`~nnx.peft.DoRALinear`); or if ``keep_mask=True`` is
@@ -187,6 +190,7 @@ def magnitude_prune(
             "remove_parametrizations, or torch.nn.utils.remove_weight_norm / remove_spectral_norm for the legacy "
             f"hooks){exclude}. Nothing was modified."
         )
+    _refuse_unmaskable(targets, "magnitude_prune")
     if not bake:
         # The mask is applied by a forward pre-hook, which never runs when a
         # parent reads the Linear's weight directly (MultiheadAttention's
@@ -239,6 +243,7 @@ def magnitude_prune(
         # registers the reparameterization but the mask is all-ones.
         # Calling remove afterwards (bake=True) restores the original
         # plain `weight` tensor with no change.
+        names = list(mod._parameters)
         torch_prune.l1_unstructured(mod, name="weight", amount=sparsity)
         if bake:
             # Bake the mask into a plain weight tensor. After this call
@@ -246,6 +251,12 @@ def magnitude_prune(
             # nn.Linear's (weight + bias), so pruned checkpoints stay
             # shape-compatible with unpruned-network code.
             torch_prune.remove(mod, "weight")
+            # torch registers the weight again, behind the bias. An optimizer
+            # state is matched by parameter order, so put the weight back in
+            # its place (first, when an earlier unbaked mask had moved it).
+            place = names.index("weight") if "weight" in names else 0
+            for name in [name for name in mod._parameters if name != "weight"][place:]:
+                mod._parameters[name] = mod._parameters.pop(name)
 
     if plan is not None:
         from .masked import _apply_masks

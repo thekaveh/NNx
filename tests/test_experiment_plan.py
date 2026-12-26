@@ -162,6 +162,26 @@ def test_validate_reports_conflicts_statically():
     assert extra.validate().paths == ("train.extra_metrics['bad']",)
 
 
+def test_validate_reports_an_update_owner_passed_as_the_other_kind():
+    from nnx.objectives import kd_objective, supervised_objective
+    from nnx.paradigms import kd_train_step_factory
+
+    teacher = task_steps.model(None, loss=Losses.CROSS_ENTROPY, seed=1)
+    for hook, path, message in (
+        ({"train_step_fn": supervised_objective()}, "train_step_fn", "pass it as objective="),
+        ({"train_step_fn": kd_objective(teacher)}, "train_step_fn", "pass it as objective="),
+        ({"objective": kd_train_step_factory(teacher)}, "objective", "Pass it as the step function"),
+    ):
+        report = _hooked(_plan(), hook).validate()
+        assert report.paths == (path,) and message in report.diagnostics[0].message
+
+
+@pytest.mark.parametrize("train", [object(), {"n_epochs": 2}, NNTrainParams])
+def test_validate_reports_training_parameters_of_another_type(train):
+    report = dataclasses.replace(_plan(), train=train).validate()
+    assert report.diagnostics == (Diagnostic("train", f"must be NNTrainParams, got {type(train).__name__}"),)
+
+
 def test_validate_checks_the_network_descriptor():
     from nnx.models import ModelSpec
 

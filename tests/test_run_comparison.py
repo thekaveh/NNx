@@ -142,6 +142,19 @@ def test_failed_and_nonfinite_attempts_stay_visible_and_counted():
     assert {row["value"] for row in rows if row["row"] == "observation"} >= {"NaN", "Infinity", None}
 
 
+def test_a_failed_attempt_with_a_finite_value_is_never_averaged():
+    """A run that fails after an epoch keeps that epoch's value: it is listed, not summarized."""
+    group = summarize([*replicates([1.0, 3.0]), obs(100.0, replicate="seed=2", status="failed")]).pooled()
+    assert (group.n, group.n_attempts, group.n_failed, group.n_nonfinite) == (2, 3, 1, 0)
+    assert group.mean == 2.0 and group.std == pytest.approx(math.sqrt(2))
+    a = replicates([1.0, 3.0])
+    b = [obs(1.5, config="cfg-b"), obs(100.0, config="cfg-b", replicate="seed=1", status="failed")]
+    for left, right, delta in ((a, b, 0.5), (b, a, -0.5)):  # the failed side as b, then as a
+        paired = compare(left, right, pairing="same seed")
+        assert [pair.delta for pair in paired.pairs] == [delta, None]
+        assert (paired.n, paired.mean) == (1, delta)
+
+
 def test_duplicate_attempt_ids_are_rejected():
     with pytest.raises(ComparisonError, match="duplicate attempt ids.*att-x"):
         summarize([obs(0.5, attempt="att-x"), obs(0.6, replicate="seed=1", attempt="att-x")])

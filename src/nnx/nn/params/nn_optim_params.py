@@ -145,6 +145,8 @@ class NNOptimParams:
       - For ADAM / ADAM_AMSGRAD / ADAMW: a (beta1, beta2) tuple, passed as
         the `betas=` argument. The name is retained for backwards
         compatibility — `is_valid()` enforces the per-optim shape.
+    A ONE_CYCLE scheduler replaces the SGD momentum or beta1 during training:
+    it cycles the value between 0.85 and 0.95, as torch's OneCycleLR does.
 
     `weight_decay` follows the chosen optimizer: ADAM / ADAM_AMSGRAD add it
     to the gradient (coupled L2 penalty, rescaled by the adaptive

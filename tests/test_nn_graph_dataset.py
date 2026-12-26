@@ -265,3 +265,31 @@ def test_valid_n_neighbors_keep_their_state(n_neighbors):
 def test_the_full_sampler_still_ignores_the_neighbor_fields():
     ds = NNGraphDataset(ds_class=_TinyGraph, sampler="full", n_neighbors="ignored", n_workers=-1)
     assert "n_workers" not in ds.state() and "n_neighbors" not in ds.state()
+
+
+@pytest.mark.parametrize("sampler", ["neighbor", "full"])
+@pytest.mark.parametrize("split", ["train_mask", "val_mask", "test_mask"])
+@pytest.mark.parametrize(
+    ("change", "got"),
+    [
+        (lambda mask: mask.long(), r"torch\.int64 of shape \(8,\)"),
+        (lambda mask: mask.to(torch.uint8), r"torch\.uint8 of shape \(8,\)"),
+        (lambda mask: mask.float(), r"torch\.float32 of shape \(8,\)"),
+        (lambda mask: mask[:7], r"torch\.bool of shape \(7,\)"),
+        (lambda mask: mask[:, None].repeat(1, 10), r"torch\.bool of shape \(8, 10\).*transform="),
+        (lambda mask: mask.numpy(), "ndarray"),
+    ],
+    ids=["int64", "uint8", "float32", "short", "ten-splits", "numpy"],
+)
+def test_a_split_mask_that_is_not_one_bool_per_node_is_refused(sampler, split, change, got):
+    """PyG reads any other tensor as node ids: a 0/1 integer mask trained and scored nodes 0 and 1 only."""
+    ds_class = _graph_class(train=[0, 1, 2, 3], val=[4, 5], test=[6, 7])
+    ds_class.data[split] = change(ds_class.data[split])
+    with pytest.raises(ValueError, match=rf"{split} to be a bool tensor of shape \(8,\).*{got}"):
+        NNGraphDataset(ds_class=ds_class, sampler=sampler, **_mode_kwargs(sampler))
+
+
+def test_the_neighbor_loaders_seed_the_nodes_their_masks_select():
+    ds = NNGraphDataset(ds_class=_graph_class(train=[4, 5, 6], val=[1], test=[7]), n_neighbors=[2], n_workers=0)
+    seeds = [loader.input_data.node.tolist() for loader in (ds.train_loader, ds.val_loader, ds.test_loader)]
+    assert seeds == [[4, 5, 6], [1], [7]]

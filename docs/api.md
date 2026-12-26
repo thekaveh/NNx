@@ -2300,7 +2300,7 @@ where ``valid`` is true (every cell when it is ``None``; NaN when none is).
 The factor 2 makes the loss at the single level 0.5 the absolute error.
 
 Raises:
-    ValueError: ``output`` has no axis 1 of length ``len(quantiles)``,
+    ValueError: a level is not strictly between 0 and 1, ``output`` has no axis 1 of length ``len(quantiles)``,
         ``target`` is not ``output`` without that axis, or ``valid`` is not
         a boolean mask of the target's shape.
 ```
@@ -2313,6 +2313,13 @@ class nnx.losses.PinballLoss(quantiles: 'Optional[Sequence[float]]' = None) -> '
 ```
 
 The pinball loss as a module: ``pinball_loss(output, target, quantiles)``.
+
+**Details**
+
+```text
+Raises:
+    ValueError: a level is not strictly between 0 and 1.
+```
 
 ##### `nnx.losses.PinballLoss.forward`
 
@@ -5266,7 +5273,7 @@ Strict JSON: a non-finite bound is written as MetricValue writes it.
 nnx.decisions.benchmark.compare_reports(a: 'Union[BenchmarkReport, Mapping[str, Any]]', b: 'Union[BenchmarkReport, Mapping[str, Any]]', *, same_records: 'bool' = True) -> 'dict[str, dict[str, Optional[float]]]'
 ```
 
-``b - a`` per slice and metric, for two reports of the same split and metric identity and — when both record it — the same sample set (a `BenchmarkReport` or a saved report's state). With ``same_records=True`` (the default) the scored records must also carry the same model revisions and prompt identities; ``same_records=False`` skips that check, to compare two models or two prompts on the same samples. Anything else raises `BenchmarkError`. A metric unavailable on either side has no delta.
+``b - a`` per slice and metric, for two reports of the same split and metric identity and — when both record it — the same sample set (a `BenchmarkReport` or a saved report's state). With ``same_records=True`` (the default) the scored records must also carry the same model revisions and prompt identities; ``same_records=False`` skips that check, to compare two models or two prompts on the same samples. Anything else raises `BenchmarkError`. A metric unavailable on either side has no delta (``None``). Nor has one that is not finite on either side, such as an exact NLL of ``+inf``: read the two reports' own values, or pass ``epsilon=`` to `evaluate` for a finite NLL.
 
 **Details**
 
@@ -6067,7 +6074,8 @@ imports Optuna or creates a study.
   plan's own ``NNTrainParams.monitor`` so the BEST checkpoint is chosen the
   same way) and the plan (validation data, data and callbacks as factories)
   are checked before any trial; reopening a stored study whose space,
-  monitor or plan identity differs is refused before any trial too. A
+  monitor or plan identity differs is refused before any trial too, as is an
+  empty study you created with another direction than the monitor's. A
   resuming plan's identity includes its effective resume (source run,
   checkpoint, mode and epochs), and a plan with an objective includes that
   objective as the run id records it: its name, ``nonfinite`` policy and
@@ -6503,7 +6511,7 @@ A run's provenance: the declared manifest, its fingerprint and the attempt that 
 nnx.provenance.load_provenance(run_id: 'str', root: 'Optional[str]' = None) -> 'Optional[ProvenanceRecord]'
 ```
 
-Read a run's provenance files; ``None`` when it has none (absent). Raises ``ValueError`` for an unsupported format, a fingerprint that does not match its manifest, or JSON nested too deeply to read; a malformed entry (a missing key, a non-object entry) raises ``KeyError`` or ``TypeError``. ``run_id="best"`` (or a case variant the filesystem opens as ``runs/best``) reads the run the ``runs/best`` pointer names, in the symlink and the ``best/POINTER.txt`` layout alike; ``None`` when no run holds it.
+Read a run's provenance files; ``None`` when it has none (absent). Raises ``ValueError`` for an unsupported format in either file, a fingerprint that does not match its manifest, or JSON nested too deeply to read; a malformed entry (a missing key, a non-object entry) raises ``KeyError`` or ``TypeError``. ``run_id="best"`` (or a case variant the filesystem opens as ``runs/best``) reads the run the ``runs/best`` pointer names, in the symlink and the ``best/POINTER.txt`` layout alike; ``None`` when no run holds it.
 
 
 #### `nnx.provenance.compare`
@@ -7730,6 +7738,12 @@ nnx.abstention.AbstentionPolicy.from_conformal(sets: 'Any', *, max_set_size: 'in
 ```
 
 A set_size policy that accepts a row when its conformal set holds 1 to ``max_set_size`` labels.
+
+**Details**
+
+```text
+APS sets need a sample id of its own for each row: see :meth:`nnx.conformal.ConformalSets.predict`.
+```
 
 ##### `nnx.abstention.AbstentionPolicy.id`
 
@@ -9482,7 +9496,7 @@ Validate the whole recipe (as `validate`), then apply it — to ``model`` itself
 class nnx.transforms.TransformOp(id: 'str', targets: 'tuple[str, ...]', config: 'Mapping[str, Any]' = <factory>, version: 'int' = 1) -> 'None'
 ```
 
-One recorded operation: ``id`` (``"lora"``, ``"low_rank"``, ``"prune_mask"`` or ``"quant_linear"``), ``version``, the explicit ``targets`` (dotted paths under ``model.net``) and an immutable ``config``. Build one with `lora`, `low_rank`, `prune_mask` or `quant_linear`, or with the id and version of an operation `register_transform_op` registered.
+One recorded operation: ``id`` (``"lora"``, ``"low_rank"``, ``"prune_mask"`` or ``"quant_linear"``), ``version``, the explicit ``targets`` (dotted paths under ``model.net``) and an immutable ``config``. Build one with `lora`, `low_rank`, `prune_mask` or `quant_linear`, or with the id and version of an operation `register_transform_op` registered. A whole-number ``version`` (``numpy.int64(1)``, ``1.0``) is stored as the plain ``int``.
 
 ##### `nnx.transforms.TransformOp.state`
 
@@ -11010,6 +11024,13 @@ class nnx.graph_tasks.GraphPool(mode: 'str' = 'mean') -> 'None'
 
 Pools node rows into one row per graph: ``"mean"`` or ``"sum"`` over each graph's own nodes (graph-local, invariant to node order).
 
+**Details**
+
+```text
+float16 / bfloat16 rows are summed in float32. The result is float32
+under autocast and has the rows' dtype otherwise.
+```
+
 ##### `nnx.graph_tasks.GraphPool.forward`
 
 ```python
@@ -11527,6 +11548,14 @@ nnx.conformal.fit_conformal_sets(source: 'Any', targets: 'Any', *, score: 'str',
 
 Fit split-conformal prediction sets on a held-out conformal calibration split.
 
+**Details**
+
+```text
+``score="aps"`` draws one uniform number per row from ``(seed, sample
+id)``, here and in :meth:`ConformalSets.predict`: each row needs a sample
+id of its own there, or the coverage does not hold.
+```
+
 
 #### `nnx.conformal.ConformalSets`
 
@@ -11569,6 +11598,15 @@ nnx.conformal.ConformalSets.predict(self, source: 'Any', *, labels: 'Optional[Se
 ```
 
 The conformal set of every row of ``source``: each label whose score is at most ``qhat``.
+
+**Details**
+
+```text
+With ``score="aps"``, give each row a sample id of its own across all
+calls: ``sample_ids=``, or the ids a prediction carries. The default
+ids ``0..N-1`` start again in every call, so rows predicted one at a
+time share one draw and the sets can miss the ``1 - alpha`` coverage.
+```
 
 ##### `nnx.conformal.ConformalSets.state`
 
@@ -11933,7 +11971,9 @@ hash to the same `run.id`.
 classification training step calls each per batch, and `evaluate()`
 (the default validation pass) calls each once on the aggregate
 predictions; a custom `train_step_fn` / `eval_step_fn` decides whether
-and how to call them. Runtime-only: not part of `state()`.
+and how to call them. The built-in objectives that score no labels
+(self-supervised, diffusion, preference and offline distillation) call
+them on the validation split only. Runtime-only: not part of `state()`.
 
 `metrics` declares named, registered metrics (:class:`~nnx.MetricSpec`)
 computed over the full sample of each epoch — on the validation set by
@@ -11994,6 +12034,8 @@ Optimizer config.
   - For ADAM / ADAM_AMSGRAD / ADAMW: a (beta1, beta2) tuple, passed as
     the `betas=` argument. The name is retained for backwards
     compatibility — `is_valid()` enforces the per-optim shape.
+A ONE_CYCLE scheduler replaces the SGD momentum or beta1 during training:
+it cycles the value between 0.85 and 0.95, as torch's OneCycleLR does.
 
 `weight_decay` follows the chosen optimizer: ADAM / ADAM_AMSGRAD add it
 to the gradient (coupled L2 penalty, rescaled by the adaptive
@@ -12405,6 +12447,15 @@ nnx.nn.params.nn_scheduler_params_builder.NNSchedulerParamsBuilder.one_cycle(sel
 ```
 
 torch.optim.lr_scheduler.OneCycleLR — Smith one-cycle schedule with peak LR `max_lr` over `total_steps` steps. Training refuses fewer than 2 steps: a one-step cycle would train at about zero LR.
+
+**Details**
+
+```text
+As in torch, the cycle also moves the SGD momentum or Adam beta1:
+from 0.95 down to 0.85 at the peak LR and back. It replaces the
+configured `NNOptimParams.momentum`, which `run.yaml` still records.
+An optimizer with neither setting keeps only the LR cycle.
+```
 
 ##### `nnx.nn.params.nn_scheduler_params_builder.NNSchedulerParamsBuilder.linear_warmup_decay`
 
@@ -14429,6 +14480,10 @@ contract the tabular / preference wrappers already follow, which
 its resolved size is ``0`` (derived from absence, never an accepted
 explicit zero) and ``state()`` reports ``"0"``. An empty ``train_mask``
 raises ``ValueError`` at construction. The caller's masks are only read.
+
+Each mask is a bool tensor of shape ``(num_nodes,)``; anything else
+raises ``ValueError`` naming the mask. For a dataset that ships several
+splits as ``(num_nodes, n_splits)`` masks, select one with ``transform=``.
 ```
 
 
@@ -15309,7 +15364,8 @@ warm-start from one; ``resume_mode="stateful"`` rejects it before
 anything is restored.
 
 Args:
-    epochs: list of 0-indexed epoch numbers at which to save. Empty /
+    epochs: 0-indexed epoch numbers at which to save, as a list or
+        another iterable of integers (a range, a NumPy array). Empty /
         None means the callback never fires (and never saves anything).
     tag: prefix in the filename, defaults to ``"custom"``.
 ```
@@ -16110,7 +16166,9 @@ pass tensors through the layer don't change.
 ``lora_A`` / ``lora_B`` are allocated with the base weight's dtype
 and device, so convert or move the base *before* wrapping and the
 adapter composes immediately (a meta-device base yields meta
-adapters). The base is never moved, recast or replaced.
+adapters). The base is never moved, recast or replaced. An
+uninitialized ``nn.LazyLinear`` has no shape yet, so it is refused
+(``ValueError``).
 
 The wrapper and its dropout inherit the base layer's train/eval mode
 at construction, so wrapping an eval layer keeps inference
@@ -16234,7 +16292,9 @@ Raises:
         empty, if a selected Linear is registered under more than one
         name, or if its parent reads its weight directly
         (``nn.MultiheadAttention.out_proj``, a torch Transformer layer's
-        ``linear1`` / ``linear2``), if ``init="pissa"`` meets a weight it cannot rewrite (tied, parametrized, pruned, quantized, under a forward hook or forward pre-hook, on the meta device, NaN / infinite) or one with fewer rows or columns than ``r``, or if ``freeze_others=True`` finds no LoRA layer; nothing is modified.
+        ``linear1`` / ``linear2``), if a selected Linear is an
+        uninitialized ``nn.LazyLinear`` (run one forward pass first),
+        if ``init="pissa"`` meets a weight it cannot rewrite (tied, parametrized, pruned, quantized, under a forward hook or forward pre-hook, on the meta device, NaN / infinite) or one with fewer rows or columns than ``r``, or if ``freeze_others=True`` finds no LoRA layer; nothing is modified.
 
 **Idempotency note:** if a layer is already a :class:`LoRALinear`,
 its inner ``.base`` is skipped — re-applying ``apply_lora_to``
@@ -16324,6 +16384,13 @@ raises ``ValueError`` before anything is copied, as does a malformed
 record or a newer record version. A file without the record (saved
 before NNx wrote it) loads as before, with one ``UserWarning`` per call
 site; a plain dict source is not warned about.
+
+A source with the record is an adapter trained on an unchanged base, so
+a layer of ``module`` wrapped with ``init="pissa"`` refuses its factors
+with ``ValueError``: PiSSA moved part of that base weight into its own
+factors. A source without the record is not checked. The full
+``state_dict()`` of a PiSSA net belongs only on the same base, wrapped
+the same way.
 ```
 
 
@@ -16493,6 +16560,7 @@ Raises:
     TypeError: if ``base`` is not an :class:`nn.Linear`, or carries one
         of the features above (at forward too, when added after
         wrapping). Nothing is frozen by a refused construction.
+    ValueError: if ``base`` is an uninitialized ``nn.LazyLinear``.
 ```
 
 ##### `nnx.peft.dora.DoRALinear.forward`
@@ -16555,7 +16623,8 @@ Raises:
         :func:`nnx.peft.apply_lora_to`), if ``name_patterns`` is
         empty, if a selected Linear is read directly by its parent
         (``nn.MultiheadAttention.out_proj``, a torch Transformer layer's
-        ``linear1`` / ``linear2``), or if it is registered under more
+        ``linear1`` / ``linear2``), if it is an uninitialized
+        ``nn.LazyLinear``, or if it is registered under more
         than one name — the whole matched set is validated before any
         wrapper is built, so nothing is modified. A Linear inside a
         shared container is one slot and is wrapped once; tied tensors
@@ -16759,7 +16828,9 @@ from the model's ``params`` — there's no per-block override, since
 every block in a TransformerNN shares the same attention shape.
 
 Each layer's prefix takes the dtype and device of that block's
-``attn.w_qkv`` weight. A projection already adapted by
+``attn.w_qkv`` weight. A quantized projection has no floating weight and
+returns its input's dtype, so its prefix takes the token embedding's
+dtype. A projection already adapted by
 :class:`~nnx.peft.LoRALinear` / :class:`~nnx.peft.DoRALinear` /
 :class:`~nnx.peft.IA3Linear` (``apply_*_to`` before wrapping) is
 resolved to the :class:`nn.Linear` it wraps; the adapter stays in the
@@ -17087,7 +17158,8 @@ Args:
         :func:`torch.nn.utils.prune.remove` immediately after each
         layer is pruned. The mask is baked into a plain ``weight``
         tensor, the reparameterization is dropped, and the
-        ``state_dict`` keys stay identical to the pre-prune layout.
+        ``state_dict`` keys and the parameter order stay identical to
+        the pre-prune layout, so an optimizer state still fits.
         When ``False``, the reparameterization stays in place — the
         ``state_dict`` carries ``<name>.weight_orig`` +
         ``<name>.weight_mask`` instead of ``<name>.weight``. Use
@@ -17115,7 +17187,9 @@ Raises:
         ``parametrizations.weight_norm`` / ``spectral_norm`` /
         ``orthogonal``, or a legacy ``torch.nn.utils.weight_norm`` /
         ``spectral_norm`` hook), which torch's pruning cannot mask
-        (the message lists every such Linear); or if ``bake=False``
+        (the message lists every such Linear); if a matched Linear is an
+        uninitialized ``nn.LazyLinear`` or holds a quantized torchao
+        weight; or if ``bake=False``
         selects a Linear whose parent reads its weight directly
         (``nn.MultiheadAttention``'s ``out_proj``, or the ``base`` of
         a :class:`~nnx.peft.DoRALinear`); or if ``keep_mask=True`` is
@@ -17309,7 +17383,11 @@ Returns:
 Raises:
     TypeError: if ``model`` is not an ``NNModel``.
     ValueError: if a recorded target is no longer a ``MaskedLinear``
-        (unrecorded surgery), before anything changes.
+        (unrecorded surgery); if one has a hook, which the plain Linear
+        would lose; or if one shares its weight with another layer that
+        reads an entry baking would zero (a ``TransformerNN`` head tied
+        to its embedding, whose training regrows the entries the head
+        masks). Every check runs before anything changes.
 ```
 
 
@@ -17365,8 +17443,10 @@ Raises:
         ``1 - n / m``, or a target whose ``in_features`` ``m`` does not
         divide; no Linear matches; a target whose weight is computed
         (a parametrization, a legacy ``weight_norm`` / ``spectral_norm``
-        or an unbaked prune mask); anything :func:`nnx.capture.capture`
-        raises as ``ValueError``.
+        or an unbaked prune mask); a target with a quantized torchao
+        weight, or with ``"magnitude"`` an uninitialized
+        ``nn.LazyLinear`` (run one forward pass first); anything
+        :func:`nnx.capture.capture` raises as ``ValueError``.
     nnx.transforms.RecipeError: with ``keep_mask=True``, everything
         :func:`keep_masks` refuses.
 
@@ -18451,6 +18531,9 @@ The denoiser's return value is read through the model's batch
 adapter's ``output()``, so a module returning something else (a
 diffusers ``UNet2DOutput``) needs an adapter that extracts the noise.
 
+``NNTrainParams.extra_metrics`` do not score the training batches; they
+score the validation split only.
+
 Args:
     schedule: the :class:`NoiseSchedule` (any device; the coefficients
         are indexed on the model's device).
@@ -18557,7 +18640,8 @@ Callable as an objective and a checkpointable component named
 ``"flow_matching.objective"``: its state is the objective spec and the
 generator's state, so a stateful resume draws what an uninterrupted
 run would have drawn. A resume with other settings is refused before
-anything is restored.
+anything is restored. ``NNTrainParams.extra_metrics`` do not score the
+training batches; they score the validation split only.
 
 Args:
     prediction: ``"velocity"`` (the net predicts ``x_1 - x_0``) or
@@ -18909,6 +18993,8 @@ Args:
         call. Generation zero uses it unchanged. Each later generation
         records the preceding run as its parent, producing a distinct
         content-addressed run with independent history and BEST tracking.
+        Only generation zero resumes a ``resume_from_run_id``; the later
+        generations train ``n_epochs`` epochs each from the initial weights.
     **kd_kwargs: forwarded to :func:`kd_train_step_factory` for
         generations ≥ 1 (``alpha``, ``temperature``). Ignored on
         generation 0 (no teacher).
@@ -18930,8 +19016,12 @@ Raises:
         range or not real numbers (a ``bool`` included), the head has a
         single output with ``alpha > 0`` (no class distribution to
         distill; the width is read from the net's ``params.output_dim``
-        or from the last layer of an ``nn.Sequential``), or the net is a
-        ``TransformerNN`` (sequence output). Nothing is trained then.
+        or from the last layer of an ``nn.Sequential``), the net is a
+        ``TransformerNN`` (sequence output), ``monitor`` follows a
+        training-split metric other than the loss or the error, an
+        ``optimizer_update``-clock scheduler has no explicit budget, or
+        ``extra_metrics`` are set with ``alpha=1`` and no declared task.
+        Nothing is trained then.
         Another module's single-output head is refused by the KD step
         at generation 1, after generation 0 trained.
     TaskValidationError: (a ``ValueError``) if ``generations > 1`` and
@@ -19151,6 +19241,9 @@ Terms (both normalized by the microbatch's rows — one shared mask and
 denominator): ``"teacher_kl"`` (weight ``alpha``, omitted when
 ``alpha == 0``) and ``"hard_ce"`` (weight ``1 − alpha``, omitted when
 ``alpha == 1``).
+
+``NNTrainParams.extra_metrics`` do not score the training batches; they
+score the validation split only.
 ```
 
 ##### `nnx.paradigms.offline_distillation.OfflineDistillationObjective.spec`
@@ -19450,6 +19543,7 @@ Args:
 
 Returns:
     Scalar loss tensor: ``-sum_{i,j} log sigmoid(label_ij * logit_ij) / B``.
+    Half-precision embeddings are scored in float32, under autocast too.
 
 Raises:
     TypeError: ``z1`` or ``z2`` is not a tensor.
@@ -19483,7 +19577,8 @@ The net is called ``model.net(a, b)`` on the two sides of each pair
 and must return the two ``(B, D)`` embeddings ``(z_a, z_b)``. Each
 microbatch returns one ``"sigmoid_pair"`` term (the pair-loss sum over
 ``B``) and the metrics ``siglip_scale`` (``exp(logit_scale)``) and
-``siglip_bias``.
+``siglip_bias``. ``NNTrainParams.extra_metrics`` do not score the
+training batches; they score the validation split only.
 
 Batch-coupled (``batch_coupled = True``): every row is a negative for
 every other row of its microbatch, so the engine refuses
@@ -19863,6 +19958,9 @@ Both encoders' return values, the online net's and the EMA target's,
 are read through the model's batch adapter's ``output()``, so a net
 returning a non-tensor needs an adapter that extracts the embeddings.
 
+``NNTrainParams.extra_metrics`` do not score the training batches; they
+score the validation split only.
+
 Before any run is reserved (:meth:`check_run`) the objective refuses:
 a net without the ViT patch contract (``n_patches``,
 ``patch_positions()``); a predictor that is not a submodule of
@@ -20187,6 +20285,8 @@ SIGReg's directions come from the objective's own checkpointed CPU
 generator (:class:`~nnx.StochasticObjective`; component
 ``"lejepa.objective"``), so a stateful resume draws the same slices.
 Batch-coupled (``batch_coupled = True``): accumulation is refused.
+``NNTrainParams.extra_metrics`` do not score the training batches; they
+score the validation split only.
 
 Args:
     lam: the SIGReg weight, in ``(0, 1)``; required. The paper recommends
@@ -20486,6 +20586,8 @@ Returns:
     (and ``"rpo_nll"`` when ``rpo_alpha > 0``), each normalised by the
     number of pairs, with the record's ``reward_chosen``,
     ``reward_rejected``, ``reward_accuracy`` and ``reward_margin``.
+    ``NNTrainParams.extra_metrics`` do not score its training batches,
+    which have no labels; they score the validation split only.
 
 Raises:
     ValueError: for an unknown ``loss_type``; a ``ref_model`` with
@@ -20594,6 +20696,8 @@ Returns:
     (normalised by the number of rows) and a record with ``kl`` (the
     batch's ``z0``), ``reward_desirable`` and ``reward_undesirable``
     (the mean ``β · r`` of each label present in the microbatch).
+    ``NNTrainParams.extra_metrics`` do not score its training batches,
+    whose labels are preferences; they score the validation split only.
 
 Raises:
     TypeError: if ``ref_model`` has no ``net`` module.
@@ -20856,7 +20960,7 @@ No public description is currently available.
 nnx.paradigms.onpolicy_distillation.generalized_jsd(student_logp: 'torch.Tensor', teacher_logp: 'torch.Tensor', beta: 'float') -> 'torch.Tensor'
 ```
 
-Per-token generalized JSD summed over the vocabulary, ``(N, C)``: ``beta=0`` is ``KL(teacher ‖ student)``, ``beta=1`` is ``KL(student ‖ teacher)``, otherwise ``beta · KL(teacher ‖ m) + (1 − beta) · KL(student ‖ m)`` with ``m = (1 − beta) · student + beta · teacher``.
+Per-token generalized JSD summed over the vocabulary, ``(N, C)``: ``beta=0`` is ``KL(teacher ‖ student)``, ``beta=1`` is ``KL(student ‖ teacher)``, otherwise ``beta · KL(teacher ‖ m) + (1 − beta) · KL(student ‖ m)`` with ``m = (1 − beta) · student + beta · teacher``. A token of probability 0 (``-inf``) under a KL's first distribution adds 0 to it.
 
 
 ## 15. Embeddings (`nnx.embeddings`)

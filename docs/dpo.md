@@ -229,6 +229,8 @@ Specifically:
   (§9) adds cDPO, IPO, robust DPO, the SLiC hinge, a length-normalised
   sigmoid, SimPO, ORPO and RPO. There is no offline reference log-prob
   cache and no PEFT integration (no LoRA-DPO).
+- `NNTrainParams.extra_metrics` do not score DPO or KTO training batches,
+  which have no class labels. They score the validation split only.
 - Mixed precision and gradient accumulation are explicitly **not**
   supported by `dpo_train_step_factory` (the
   [paradigm finalize_step](https://github.com/thekaveh/NNx/blob/main/src/nnx/_step_helpers.py)
@@ -361,6 +363,10 @@ combine with `"orpo"`, whose loss already holds that term.
 - The record carries `reward_chosen`, `reward_rejected`,
   `reward_accuracy` and `reward_margin`: the implicit rewards
   `b·(P - R)`, or `b·P/n` for `"simpo"` and `"orpo"`.
+- The policy and the reference are each called through their own batch
+  adapter, so a net that returns an object with `.logits` trains when its
+  adapter's `output()` extracts them. `train(compile=...)` compiles the
+  policy's forwards. Both hold for `kto_objective` (§10) too.
 - `dpo_train_step_factory` is unchanged. The default `dpo_objective`
   (`"sigmoid"`, no smoothing) trains exactly as the factory does.
 

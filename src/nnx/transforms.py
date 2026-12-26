@@ -242,7 +242,8 @@ class TransformOp:
     ``targets`` (dotted paths under ``model.net``) and an immutable
     ``config``. Build one with :func:`lora`, :func:`low_rank`,
     :func:`prune_mask` or :func:`quant_linear`, or with the id and version
-    of an operation :func:`register_transform_op` registered."""
+    of an operation :func:`register_transform_op` registered. A whole-number
+    ``version`` (``numpy.int64(1)``, ``1.0``) is stored as the plain ``int``."""
 
     id: str
     targets: tuple[str, ...]
@@ -253,6 +254,10 @@ class TransformOp:
         if isinstance(self.targets, (str, bytes)):
             raise TypeError(f"targets must be a sequence of module paths, got the string {self.targets!r}")
         object.__setattr__(self, "targets", tuple(self.targets))
+        version = self.version  # 1, np.int64(1) and 1.0 are one recipe, with one run id
+        if isinstance(version, numbers.Real) and not isinstance(version, bool) and _finite(version):
+            if version == int(version):
+                object.__setattr__(self, "version", int(version))
         config = dict(self.config)
         # A NumPy integer count (a grid over np.arange) is the plain int.
         for key in ("r", "rank", "bits", "group_size"):
@@ -434,7 +439,7 @@ def _config_problems(index: Optional[int], op: TransformOp) -> list[_Problem]:
             "nnx.transforms.register_transform_op)"
         )
         return problems
-    if isinstance(op.version, bool) or op.version not in _versions(op.id):
+    if isinstance(op.version, bool) or not isinstance(op.version, int) or op.version not in _versions(op.id):
         problem(f"unknown version {op.version!r}; this NNx replays versions {list(_versions(op.id))}")
         return problems
     if not op.targets:

@@ -26,6 +26,19 @@ def _pinball_terms(output: torch.Tensor, target: torch.Tensor, quantiles: Sequen
     return (2.0 * torch.maximum(levels * diff, (levels - 1.0) * diff)).sum(dim=1)
 
 
+def _checked_levels(quantiles: Sequence[float], owner: str) -> tuple[float, ...]:
+    """``quantiles`` as plain floats; ``ValueError`` for one outside ``(0, 1)``,
+    where the loss has no minimum (percentages such as 90 are)."""
+    levels = tuple(float(level) for level in quantiles)
+    for i, level in enumerate(levels):
+        if not 0.0 < level < 1.0:  # NaN too
+            raise ValueError(
+                f"{owner} needs quantile levels strictly between 0 and 1, got quantiles[{i}]={level}; "
+                "write the 90th percentile as 0.9"
+            )
+    return levels
+
+
 def pinball_loss(
     output: torch.Tensor,
     target: torch.Tensor,
@@ -43,10 +56,11 @@ def pinball_loss(
     The factor 2 makes the loss at the single level 0.5 the absolute error.
 
     Raises:
-        ValueError: ``output`` has no axis 1 of length ``len(quantiles)``,
+        ValueError: a level is not strictly between 0 and 1, ``output`` has no axis 1 of length ``len(quantiles)``,
             ``target`` is not ``output`` without that axis, or ``valid`` is not
             a boolean mask of the target's shape.
     """
+    quantiles = _checked_levels(quantiles, "pinball_loss")
     if output.ndim < 2 or output.size(1) != len(quantiles):
         raise ValueError(
             f"pinball_loss needs an output with the {len(quantiles)} quantile levels along axis 1, "
@@ -68,11 +82,17 @@ def pinball_loss(
 
 
 class PinballLoss(torch.nn.Module):
-    """The pinball loss as a module: ``pinball_loss(output, target, quantiles)``."""
+    """The pinball loss as a module: ``pinball_loss(output, target, quantiles)``.
+
+    Raises:
+        ValueError: a level is not strictly between 0 and 1.
+    """
 
     def __init__(self, quantiles: Optional[Sequence[float]] = None) -> None:
         super().__init__()
-        self.quantiles: Optional[tuple[float, ...]] = None if quantiles is None else tuple(float(q) for q in quantiles)
+        self.quantiles: Optional[tuple[float, ...]] = (
+            None if quantiles is None else _checked_levels(quantiles, "PinballLoss")
+        )
 
     def forward(self, output: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         """``pinball_loss(output, target, self.quantiles)``; ``ValueError`` when the module has no levels."""

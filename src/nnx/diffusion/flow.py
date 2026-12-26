@@ -107,7 +107,8 @@ class FlowMatchingObjective(StochasticObjective):
     ``"flow_matching.objective"``: its state is the objective spec and the
     generator's state, so a stateful resume draws what an uninterrupted
     run would have drawn. A resume with other settings is refused before
-    anything is restored.
+    anything is restored. ``NNTrainParams.extra_metrics`` do not score the
+    training batches; they score the validation split only.
 
     Args:
         prediction: ``"velocity"`` (the net predicts ``x_1 - x_0``) or
@@ -197,7 +198,7 @@ class FlowMatchingObjective(StochasticObjective):
         else:
             # Noise first, then times, both on the CPU generator: the stream is
             # the same on every device.
-            x_0 = torch.randn(x_1.shape, generator=self.generator, dtype=x_1.dtype)
+            x_0 = torch.randn(x_1.shape, generator=self.generator, device=self.generator.device, dtype=x_1.dtype)
             t = self.time_sampler.draw(x_1.shape[0], self.generator)
         if t.shape != (x_1.shape[0],) or x_0.shape != x_1.shape or x_0.dtype != x_1.dtype:
             raise ValueError(
@@ -255,7 +256,8 @@ class FlowMatchingObjective(StochasticObjective):
             labels = None if labels is None else labels[cols]
         null_label = self.null_label
         if labels is not None and null_label is not None and self.label_dropout > 0.0:
-            drop = torch.rand(labels.shape[0], generator=self.generator).to(labels.device) < self.label_dropout
+            draws = torch.rand(labels.shape[0], generator=self.generator, device=self.generator.device)
+            drop = draws.to(labels.device) < self.label_dropout
             labels = torch.where(drop, torch.full_like(labels, null_label), labels)
         t_b = t.view(-1, *([1] * (x_1.dim() - 1)))
         x_t = t_b * x_1 + (1 - t_b) * x_0

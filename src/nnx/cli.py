@@ -134,8 +134,15 @@ class _Section(dict):
         return found
 
 
-def _yaml_problem(error: yaml.YAMLError) -> str:
-    """One line for a YAML error: what is wrong and where (FIX-193)."""
+# What yaml.safe_load raises for text it cannot use. PyYAML builds a scalar with int(), float() and datetime(),
+# whose own errors are no YAMLError: an impossible date, 0x_, or a value that does not match its !!tag.
+_YAML_ERRORS = (yaml.YAMLError, ValueError, LookupError, AttributeError, OverflowError)
+
+
+def _yaml_problem(error: Exception) -> str:
+    """One line for one of ``_YAML_ERRORS``: what is wrong and, when the error says so, where (FIX-193)."""
+    if isinstance(error, (LookupError, AttributeError)):  # their text names PyYAML's internals
+        return "a value does not match its YAML type tag"
     if isinstance(error, yaml.MarkedYAMLError) and error.problem is not None:
         mark = error.problem_mark
         where = "" if mark is None else f" at line {mark.line + 1}, column {mark.column + 1}"
@@ -167,7 +174,7 @@ def _read_config(path: str) -> dict[str, Any]:
         raise ConfigError(f"cannot read {path}: {error.strerror}") from error
     except UnicodeDecodeError as error:
         raise ConfigError(f"{path}: not UTF-8 text: {error.reason} at byte {error.start}") from error
-    except yaml.YAMLError as error:
+    except _YAML_ERRORS as error:
         raise ConfigError(f"{path}: not valid YAML: {_yaml_problem(error)}") from error
     except RecursionError as error:  # PyYAML recurses once per nesting level; not a YAMLError (FIX-231)
         raise ConfigError(f"{path}: not valid YAML: nested too deeply") from error
@@ -190,7 +197,7 @@ def _with_overrides(doc: dict[str, Any], overrides: Sequence[str]) -> dict[str, 
             raise ConfigError(f"--set {item!r}: {parts[0]!r} is not one of model, net, train, data")
         try:
             value = yaml.safe_load(raw)
-        except yaml.YAMLError as error:
+        except _YAML_ERRORS as error:
             raise ConfigError(f"--set {item!r}: not valid YAML: {_yaml_problem(error)}") from error
         except RecursionError as error:
             raise ConfigError(f"--set {key}: not valid YAML: nested too deeply") from error
@@ -310,14 +317,15 @@ def _validate(args: argparse.Namespace) -> int:
     return 0 if report.ok else 1
 
 
-def _check_run_checkpoint(run_id: str, checkpoint: str, root: Optional[str] = None) -> str:
+def _check_run_checkpoint(run_id: str, checkpoint: str, root: Optional[str] = None) -> tuple[str, bool]:
     """Refuse the checkpoint ``resume`` and ``export`` read, before a data
     factory runs or anything is unpickled: a run id that would leave
     ``runs/``, a run without the ``checkpoint`` file (FIX-193), a checkpoint
     its manifest refuses as torn, mixed or corrupted, and one without a
     manifest that is not the zip archive ``torch.save`` writes (FIX-230).
     Returns the label the refusals name it by, ``<run id>/<checkpoint>``,
-    with the run the ``runs/best`` pointer names when ``run_id`` is ``best``."""
+    with the run the ``runs/best`` pointer names when ``run_id`` is ``best``,
+    and whether a manifest vouches for the file."""
     kind = Checkpoints(checkpoint)
     try:
         found = _existing_checkpoint(run_id, kind, root=root)
@@ -336,7 +344,23 @@ def _check_run_checkpoint(run_id: str, checkpoint: str, root: Optional[str] = No
         # Checkpoints written before manifests (NNx < 0.4.0), or whose manifest is gone, have no digest to
         # check. torch.save has written a zip archive since torch 1.6, so anything else is not a checkpoint.
         raise ConfigError(f"{label}: cannot read {checkpoint}.pt: not the zip archive torch.save writes")
-    return label
+    return label, manifest is not None
+
+
+def _load_run_checkpoint(run_id: str, checkpoint: str, label: str, root: Optional[str] = None) -> NNCheckpoint:
+    """Load (unpickle) a checkpoint :func:`_check_run_checkpoint` accepted
+    under ``label``. One that cannot be read raises :class:`ConfigError`."""
+    try:
+        loaded = NNCheckpoint.load(run_id, Checkpoints(checkpoint), root=root)
+    except ValueError as error:  # a file NNCheckpoint.from_file refuses
+        raise ConfigError(str(error)) from error
+    except OSError as error:  # FIX-212: a checkpoint file this process cannot read
+        raise ConfigError(f"cannot read run {run_id!r}: {error.strerror or error}") from error
+    except (RuntimeError, EOFError, pickle.UnpicklingError) as error:  # FIX-230: an archive torch cannot read
+        raise ConfigError(f"{label}: cannot read {checkpoint}.pt: {_first_line(error)}") from error
+    if loaded is None:
+        raise ConfigError(f"run {run_id!r} has no {checkpoint!r} checkpoint")
+    return loaded
 
 
 def _load_for_plan(path: str, overrides: Sequence[str], *, resuming: bool) -> dict[str, Any]:
@@ -365,7 +389,9 @@ def _fit(args: argparse.Namespace) -> int:
     with contextlib.redirect_stdout(sys.stderr):
         plan = build_plan(_load_for_plan(args.config, args.set, resuming=args.command == "resume"))
         if args.command == "resume":
-            _check_run_checkpoint(args.run_id, args.checkpoint)
+            label, has_manifest = _check_run_checkpoint(args.run_id, args.checkpoint)
+            if not has_manifest:  # only a load tells whether torch can read it: before a data factory runs
+                _load_run_checkpoint(args.run_id, args.checkpoint, label)
             plan = plan.resuming(args.run_id, checkpoint=args.checkpoint, mode=args.mode, epochs=args.epochs)
         try:
             result = plan.fit(attempt=args.attempt)
@@ -403,17 +429,8 @@ def _forward_problem(model: NNModel, example: torch.Tensor) -> Optional[str]:
 
 def _export(args: argparse.Namespace) -> int:
     # FIX-193, FIX-230: a missing, torn, corrupted or non-archive checkpoint is refused as a resume refuses it
-    label = _check_run_checkpoint(args.run_id, args.checkpoint, root=args.root)
-    try:
-        checkpoint = NNCheckpoint.load(args.run_id, Checkpoints(args.checkpoint), root=args.root)
-    except ValueError as error:  # a file NNCheckpoint.from_file refuses
-        raise ConfigError(str(error)) from error
-    except OSError as error:  # FIX-212: a checkpoint file this process cannot read
-        raise ConfigError(f"cannot read run {args.run_id!r}: {error.strerror or error}") from error
-    except (RuntimeError, EOFError, pickle.UnpicklingError) as error:  # FIX-230: an archive torch cannot read
-        raise ConfigError(f"{label}: cannot read {args.checkpoint}.pt: {_first_line(error)}") from error
-    if checkpoint is None:
-        raise ConfigError(f"run {args.run_id!r} has no {args.checkpoint!r} checkpoint")
+    label, _ = _check_run_checkpoint(args.run_id, args.checkpoint, root=args.root)
+    checkpoint = _load_run_checkpoint(args.run_id, args.checkpoint, label, root=args.root)
     if args.format == "safetensors":
         try:
             checkpoint.to_file(args.out, format="safetensors")

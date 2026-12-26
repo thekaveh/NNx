@@ -455,7 +455,7 @@ history as diagnostics.
 ### 2.12. Graph datasets with an empty validation split
 
 `NNGraphDataset` reads the split sizes from the graph's `train_mask` /
-`val_mask` / `test_mask`. An empty optional mask is an *absent* split: that
+`val_mask` / `test_mask`. Each mask is a bool tensor with one entry per node. An empty optional mask is an *absent* split: that
 loader is `None` (resolved `batch_sizes` entry `0`, `"0"` in `state()`).
 Passing it to `train()` skips validation instead of scoring zero seed rows.
 `NNTabularDataset`, `NNPreferenceDataset` and `NNUnpairedPreferenceDataset`
@@ -807,7 +807,7 @@ takes node features and an edge index: export it from Python with
 `NNModel.to_onnx(path, (x, edge_index), dynamic_batch=False)`.
 
 Values are written the way `state()` writes them: a sequence is a quoted
-Python literal (`hidden_dims: '[16]'`, `--set net.hidden_dims=[32,16]`), and
+Python literal (`hidden_dims: '[16]'`, `--set 'net.hidden_dims=[32,16]'`), and
 a float needs a decimal point (`3.0e-4`; YAML reads `3e-4` as text). A
 missing `train.optim` or `train.scheduler` is the `NNTrainParams` default,
 taken whole: to change one optimizer value, write the whole `optim` mapping.

@@ -18,6 +18,7 @@ from nnx import (
     NNOptimParams,
     NNParams,
     NNTrainParams,
+    NNTransformerParams,
 )
 from nnx import prune as nnx_prune
 from nnx.prune import MaskedLinear, bake_masks, keep_masks
@@ -195,3 +196,133 @@ def test_a_second_prune_ranks_the_masked_weight():
     nnx_prune.magnitude_prune(model, 0.75, "layers.0", keep_mask=True)
     assert int(layer.mask.sum()) == round(0.25 * layer.mask.numel())
     assert int((layer.weight != 0).sum()) == int(layer.mask.sum())
+
+
+@pytest.mark.parametrize("keep_mask", [False, True])
+def test_a_run_trained_after_a_baked_prune_resumes_from_its_checkpoint(keep_mask, tmp_path, monkeypatch):
+    """The prune moved each weight behind its bias, so the resume refused the optimizer state."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
+    model = _model()
+    nnx_prune.magnitude_prune(model, 0.25, keep_mask=keep_mask)
+    nnx_prune.magnitude_prune(model, 0.5, keep_mask=keep_mask)  # with keep_mask, this narrows the masks
+    run = _fit(model, salt="pruned")
+    rebuilt = NNModel.from_checkpoint(NNCheckpoint.load(run=run.id, type=Checkpoints.LAST))
+    resumed = rebuilt.train(
+        NNTrainParams(
+            n_epochs=1,
+            train_loader=_loader(),
+            optim=NNOptimParams.builder().adamw(max_lr=1e-2).build(),
+            resume_from_run_id=run.id,
+            resume_from_checkpoint="last",
+        ),
+        salt="resumed",
+    )
+    assert resumed.resume_status.mode == "stateful"
+
+
+def _tied(tie: bool = True) -> NNModel:
+    torch.manual_seed(0)
+    return NNModel(
+        net_params=NNTransformerParams(
+            input_dim=20,
+            output_dim=20,
+            dropout_prob=0.0,
+            n_heads=2,
+            vocab_size=20,
+            n_layers=1,
+            d_model=8,
+            max_seq_len=16,
+            tie_embeddings=tie,
+        ),
+        params=NNModelParams(net=Nets.TRANSFORMER, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
+    )
+
+
+def _regrow(model: NNModel, tokens: torch.Tensor) -> None:
+    optimizer = torch.optim.SGD(model.net.parameters(), lr=0.5)
+    for _ in range(3):
+        optimizer.zero_grad()
+        torch.nn.functional.cross_entropy(model.net(tokens).flatten(0, 1), tokens.flatten()).backward()
+        optimizer.step()
+
+
+def test_bake_masks_refuses_a_tied_weight_that_regrew_through_the_embedding():
+    """The masked head leaves the shared tensor's pruned entries to the embedding, which trains them."""
+    model = _tied()
+    tokens = torch.randint(0, 20, (2, 6), generator=torch.Generator().manual_seed(0))
+    nnx_prune.magnitude_prune(model, 0.5, keep_mask=True)
+    _regrow(model, tokens)
+    before = {key: value.clone() for key, value in model.net.state_dict().items()}
+    with pytest.raises(
+        ValueError, match=r"bake_masks: lm_head shares its weight with tok_embed\.weight.*nothing was baked"
+    ):
+        bake_masks(model)
+    assert all(torch.equal(before[key], value) for key, value in model.net.state_dict().items())
+    assert [t.name for t in model._topology_transforms] == ["prune_mask"]
+    # The remedy the message gives: accept the change of the embedding first.
+    head = model.net.get_submodule("lm_head")
+    with torch.no_grad():
+        head.weight.mul_(head.mask)
+        expected = model.net(tokens)
+        bake_masks(model)
+        assert torch.equal(model.net(tokens), expected)
+
+
+@pytest.mark.parametrize("case", ["tied, not trained", "tied, embedding frozen", "untied"])
+def test_bake_masks_bakes_a_net_whose_outputs_stay_the_same(case):
+    model = _tied(tie=case != "untied")
+    tokens = torch.randint(0, 20, (2, 6), generator=torch.Generator().manual_seed(0))
+    nnx_prune.magnitude_prune(model, 0.5, keep_mask=True)
+    if case == "tied, embedding frozen":
+        model.net.get_submodule("lm_head").weight.requires_grad_(False)
+    if case != "tied, not trained":
+        _regrow(model, tokens)
+    with torch.no_grad():
+        expected = model.net(tokens)
+        assert bake_masks(model) == 6
+        assert torch.equal(model.net(tokens), expected)
+
+
+def test_bake_masks_compares_two_masked_layers_that_share_a_weight():
+    """Each layer's own mask hides its entries; baking applies both masks to both layers."""
+    model = NNModel(
+        net_params=NNParams(input_dim=8, output_dim=8, hidden_dims=[8], dropout_prob=0.0, activation=Activations.RELU),
+        params=NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
+    )
+    first, second = model.net.get_submodule("layers.0"), model.net.get_submodule("layers.1")
+    second.weight = first.weight
+    nnx_prune.magnitude_prune(model, 0.5, keep_mask=True)
+    probe = torch.randn(4, 8)
+    masks = [model.net.get_submodule(f"layers.{i}").mask for i in range(2)]
+    assert torch.equal(*masks)
+    with torch.no_grad():
+        model.net.get_submodule("layers.0").weight.add_(1.0)  # regrown, but hidden by both masks
+        expected = model.net(probe)
+    kept = masks[1].nonzero()[0]
+    masks[1][tuple(kept)] = False  # layers.0 still reads this entry
+    with pytest.raises(ValueError, match="shares its weight with"):
+        bake_masks(model)
+    masks[1][tuple(kept)] = True
+    assert bake_masks(model) == 2
+    with torch.no_grad():
+        assert torch.equal(model.net(probe), expected)
+
+
+@pytest.mark.parametrize(
+    ("register", "kind"),
+    [
+        (lambda layer: layer.register_forward_hook(lambda m, i, o: o * 2), "forward hook"),
+        (lambda layer: layer.register_forward_pre_hook(lambda m, i: (i[0] * 2,)), "forward pre-hook"),
+        (lambda layer: layer.register_full_backward_hook(lambda m, i, o: None), "backward hook"),
+    ],
+)
+def test_bake_masks_refuses_a_hooked_layer_before_anything_is_baked(register, kind):
+    model = _model()
+    nnx_prune.magnitude_prune(model, 0.5, keep_mask=True)
+    handle = register(model.net.get_submodule("layers.1"))
+    with pytest.raises(ValueError, match=f"layers\\.1 has a {kind}, which bake_masks would drop"):
+        bake_masks(model)
+    assert all(isinstance(model.net.get_submodule(f"layers.{i}"), MaskedLinear) for i in range(3))
+    handle.remove()
+    assert bake_masks(model) == 3

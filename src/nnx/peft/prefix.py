@@ -83,7 +83,9 @@ class PrefixTuner(nn.Module):
     every block in a TransformerNN shares the same attention shape.
 
     Each layer's prefix takes the dtype and device of that block's
-    ``attn.w_qkv`` weight. A projection already adapted by
+    ``attn.w_qkv`` weight. A quantized projection has no floating weight and
+    returns its input's dtype, so its prefix takes the token embedding's
+    dtype. A projection already adapted by
     :class:`~nnx.peft.LoRALinear` / :class:`~nnx.peft.DoRALinear` /
     :class:`~nnx.peft.IA3Linear` (``apply_*_to`` before wrapping) is
     resolved to the :class:`nn.Linear` it wraps; the adapter stays in the
@@ -188,14 +190,17 @@ class PrefixTuner(nn.Module):
                 proj = proj.base
             # The first floating tensor gives the placement: a factorized
             # projection (low_rank: a Sequential) has no `.weight` of its own,
-            # and a converted QAT layer's weight is an integer buffer.
+            # and a quantized layer's weight is an integer buffer.
             floating = [t for t in (*proj.parameters(), *proj.buffers()) if t.is_floating_point()]
             if not floating:
                 raise TypeError(f"PrefixTuner: block {i}'s w_qkv has no floating weight to place a prefix by")
             placement = floating[0]
-            return nn.Parameter(
-                torch.empty(n_prefix, n_heads, head_dim, dtype=placement.dtype, device=placement.device)
-            )
+            # Without a floating parameter those are a quantized layer's
+            # float32 scales, whatever the net's dtype: its forward returns
+            # the input's dtype, which the embedding sets.
+            has_weight = any(p.is_floating_point() for p in proj.parameters())
+            dtype = placement.dtype if has_weight else model.tok_embed.weight.dtype
+            return nn.Parameter(torch.empty(n_prefix, n_heads, head_dim, dtype=dtype, device=placement.device))
 
         self.prefix_keys = nn.ParameterList([_prefix(i) for i in range(n_layers)])
         self.prefix_values = nn.ParameterList([_prefix(i) for i in range(n_layers)])

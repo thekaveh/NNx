@@ -1238,6 +1238,23 @@ def test_a_malformed_epoch_row_falls_back_to_the_window():
         assert run._epoch_series()["epochs"] == [1, 2]
 
 
+def test_a_lost_epoch_row_is_corruption_and_the_chart_falls_back_to_the_window():
+    """The rows left are whole and valid: only the committed length tells that one is missing."""
+    run = _fit("model", HistoryJournal(retention=7, chunk_size=2))
+    rows = os.path.join(run.history, "epochs.jsonl")
+    with open(rows, "rb") as handle:
+        lines = handle.read().splitlines(keepends=True)
+    assert len(lines) == 3 and run._epoch_series()["epochs"] == [0, 1, 2]
+    with open(rows, "wb") as handle:
+        handle.write(b"".join(lines[:-1]))
+    with pytest.raises(HistoryCorruptionError, match="epoch rows .* shorter than its committed"):
+        history_module._JournalReader(run.history, index=False).epoch_rows(None)
+    with pytest.warns(RuntimeWarning, match="journal is unreadable"):
+        assert run._epoch_series()["epochs"] == [1, 2]
+    with pytest.warns(RuntimeWarning, match="journal is unreadable"):
+        assert "<table" in run._repr_html_()
+
+
 @pytest.mark.parametrize("journal", [False, True], ids=["eager", "journal"])
 def test_ctx_idps_is_the_live_running_list_during_an_epoch(journal):
     held: dict = {}

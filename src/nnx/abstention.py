@@ -584,7 +584,9 @@ class AbstentionPolicy(JsonArtifact):
 
     @staticmethod
     def from_conformal(sets: Any, *, max_set_size: int = 1) -> AbstentionPolicy:
-        """A set_size policy that accepts a row when its conformal set holds 1 to ``max_set_size`` labels."""
+        """A set_size policy that accepts a row when its conformal set holds 1 to ``max_set_size`` labels.
+
+        APS sets need a sample id of its own for each row: see :meth:`nnx.conformal.ConformalSets.predict`."""
         from .conformal import ConformalSets
 
         if not isinstance(sets, ConformalSets):

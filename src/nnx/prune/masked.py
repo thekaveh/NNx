@@ -167,6 +167,31 @@ def _apply_masks(model: NNModel, plan: _MaskPlan) -> int:
     return len(narrowed) + (len(recipe.operations[0].targets) if recipe is not None else 0)
 
 
+def _refuse_shared_regrowth(net: nn.Module, targets: dict[str, MaskedLinear]) -> None:
+    """Raise ``ValueError`` when baking ``targets`` would zero an entry of a
+    shared weight that some holder of it still reads as nonzero. A masked
+    holder reads only the entries of its own mask, any other holder reads all."""
+    holders: dict[int, list[tuple[str, nn.Module]]] = {}
+    for path, module in net.named_modules():
+        for name, parameter in module._parameters.items():
+            if parameter is not None:
+                holders.setdefault(id(parameter), []).append((f"{path}.{name}" if path else name, module))
+    for path, target in targets.items():
+        shared = holders[id(target.weight)]
+        if len(shared) == 1 or target.weight.is_meta:
+            continue
+        zeroed = (target.weight != 0) & ~target.mask
+        for name, holder in shared:
+            read = zeroed & holder.mask if isinstance(holder, MaskedLinear) else zeroed
+            if bool(read.any()):
+                raise ValueError(
+                    f"bake_masks: {path} shares its weight with {name}, which reads {int(read.sum())} nonzero "
+                    f"entries that {path}'s mask removes, so baking would change the model's outputs; nothing was "
+                    "baked. Prune a net with untied weights (tie_embeddings=False), or accept the change first: "
+                    f"multiply {path}.weight by {path}.mask in place under torch.no_grad()"
+                )
+
+
 def bake_masks(model: NNModel) -> int:
     """Fold every recorded ``prune_mask`` operation back into plain Linears.
 
@@ -184,10 +209,14 @@ def bake_masks(model: NNModel) -> int:
     Raises:
         TypeError: if ``model`` is not an ``NNModel``.
         ValueError: if a recorded target is no longer a ``MaskedLinear``
-            (unrecorded surgery), before anything changes.
+            (unrecorded surgery); if one has a hook, which the plain Linear
+            would lose; or if one shares its weight with another layer that
+            reads an entry baking would zero (a ``TransformerNN`` head tied
+            to its embedding, whose training regrows the entries the head
+            masks). Every check runs before anything changes.
     """
     from ..nn.nn_model import NNModel
-    from ..surgery._utils import set_module
+    from ..surgery._utils import refuse_hooked, refuse_parametrized, set_module
     from ..transforms import PRUNE_MASK
 
     if not isinstance(model, NNModel):
@@ -200,6 +229,10 @@ def bake_masks(model: NNModel) -> int:
             f"bake_masks: {', '.join(wrong[:5])} recorded by a prune_mask operation are not MaskedLinear layers "
             "(unrecorded surgery?); nothing was baked"
         )
+    for path, module in modules.items():
+        refuse_parametrized(module, path, "bake_masks")
+        refuse_hooked(module, path, "the plain nn.Linear", "bake_masks")
+    _refuse_shared_regrowth(model.net, cast("dict[str, MaskedLinear]", modules))
     for path, module in modules.items():
         masked = module
         assert isinstance(masked, MaskedLinear)

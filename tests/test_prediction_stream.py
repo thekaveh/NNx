@@ -161,6 +161,21 @@ def test_graph_streams_keep_seed_rows_and_global_node_ids():
     np.testing.assert_array_equal(concatenate_predictions(batches).logits, eager.logits)  # type: ignore[union-attr]
 
 
+@pytest.mark.parametrize("n_ids", [3, 9], ids=["fewer", "more"])
+def test_a_network_that_names_another_number_of_rows_is_refused(n_ids):
+    class Named(torch.nn.Linear):
+        def sample_ids(self, batch):
+            return torch.arange(n_ids)
+
+    model = NNModel(params=NNModelParams(loss=Losses.CROSS_ENTROPY, device=Devices.CPU), module=Named(4, 3))
+    loader = _loader(n=8, batch_size=8)
+    message = f"gave {n_ids} sample ids for 8 rows"
+    with pytest.raises(ValueError, match=message):
+        _collect(model.iter_predict(loader))
+    with pytest.raises(ValueError, match=message):
+        model.predict_proba(loader, spec=ProbabilitySpec(kind="categorical", class_axis=1))
+
+
 # --- lifecycle ------------------------------------------------------------------------------------------
 
 

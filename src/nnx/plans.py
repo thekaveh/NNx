@@ -879,8 +879,8 @@ class ExperimentPlan:
     def _check_resume_horizon(
         report: Callable[[str, str], None], train: Optional[NNTrainParams], resume: Optional[_Resume]
     ) -> None:
-        """The loop's refusals of a stateful resume of a one-cycle /
-        warmup-decay schedule that need no checkpoint (#506): no explicit
+        """The loop's refusals of a stateful resume of a one-cycle,
+        warmup-decay or warmup-stable-decay schedule that need no checkpoint (#506): no explicit
         ``total_steps``, or an epoch-clock warm-up left to its per-session
         default outside a planned resume. ``NNModel.train``'s own check,
         run with no start epoch (the overrun past ``total_steps`` needs the

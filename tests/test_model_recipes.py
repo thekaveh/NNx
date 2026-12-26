@@ -1281,6 +1281,32 @@ def test_numpy_integer_counts_are_plain_ints_in_a_recipe():
     assert type(numpy[0].config["r"]) is int
 
 
+@pytest.mark.parametrize("kind", ["np.int64", "float", "np.float64"])
+def test_an_equal_version_is_the_plain_int_and_trains_one_run_id(kind):
+    """np.int64(1) materialized and then failed train() (not JSON); 1.0 trained under another run id."""
+    import numpy as np
+
+    given = {"np.int64": np.int64(1), "float": 1.0, "np.float64": np.float64(1)}[kind]
+    config = {"rank": 2, "method": "svd"}
+    ops = [TransformOp(id="low_rank", targets=("layers.1",), config=config, version=v) for v in (1, given)]
+    assert type(ops[1].version) is int and ops[1] == ops[0]
+    runs = [_train(TransformRecipe([op]).materialize(_model()), n_epochs=1, overwrite_existing=True) for op in ops]
+    assert runs[0].id == runs[1].id
+    # A checkpoint an earlier NNx recorded with version 1.0 still replays.
+    recorded = NNCheckpointTransform(name="low_rank", version=given, options=ops[0].state())
+    assert TransformOp.from_checkpoint_transform(recorded) == ops[0]
+
+
+@pytest.mark.parametrize("version", [True, 1.5, float("nan"), float("inf"), "1", None, "np.True_"])
+def test_a_version_that_is_no_whole_number_is_refused(version):
+    import numpy as np
+
+    version = np.True_ if version == "np.True_" else version
+    op = TransformOp(id="low_rank", targets=("layers.1",), config={"rank": 2, "method": "svd"}, version=version)
+    with pytest.raises(RecipeError, match="unknown version"):
+        TransformRecipe([op])
+
+
 def test_numpy_lora_hyperparameters_are_plain_floats():
     import numpy as np
 

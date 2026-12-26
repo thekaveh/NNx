@@ -100,6 +100,23 @@ def test_pinball_loss_matches_the_studys_formula_and_a_hand_count():
     assert float(pinball_loss(output, target, LEVELS, valid=valid)) == pytest.approx(by_hand / 19)
 
 
+@pytest.mark.parametrize("levels", [(10, 50, 90), (0.0,), (1.0,), (-0.5,), (math.nan,), (0.5, 1.5)])
+def test_pinball_levels_outside_0_1_are_refused(levels):
+    with pytest.raises(ValueError, match=r"PinballLoss needs quantile levels strictly between 0 and 1.*quantiles\["):
+        PinballLoss(levels)
+    with pytest.raises(ValueError, match=r"pinball_loss needs quantile levels strictly between 0 and 1.*quantiles\["):
+        pinball_loss(torch.zeros(2, len(levels)), torch.zeros(2), levels)
+
+
+def test_pinball_levels_may_be_a_tensor_an_array_or_unordered():
+    output, target = torch.randn(4, 3), torch.randn(4)
+    want = pinball_loss(output, target, [0.25, 0.5, 0.75])
+    for levels in (torch.tensor([0.25, 0.5, 0.75]), np.array([0.25, 0.5, 0.75])):
+        assert torch.equal(pinball_loss(output, target, levels), want)
+        assert torch.equal(PinballLoss(levels)(output, target), want)
+    torch.testing.assert_close(PinballLoss((0.75, 0.5, 0.25))(output.flip(1), target), want)
+
+
 def test_an_unbound_pinball_loss_refuses_to_score():
     loss = Losses.PINBALL()
     assert isinstance(loss, PinballLoss) and loss.quantiles is None

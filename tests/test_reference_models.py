@@ -155,6 +155,27 @@ def test_a_saved_weights_file_that_is_gone_or_altered_is_reported(tmp_path, monk
         _model().train(params=_params(2, resume_from_run_id=first.id), components=[FrozenModel(_model(7))])
 
 
+@pytest.mark.parametrize("damage", ["truncated", "empty", "text", "zeros"])
+def test_a_saved_weights_file_torch_cannot_read_is_reported(damage, tmp_path, monkeypatch):
+    """torch.load raises RuntimeError, EOFError, KeyError or UnpicklingError on these; the resume reports each
+    as the component's problem, and nothing is restored."""
+    monkeypatch.chdir(tmp_path)
+    first = _model().train(params=_params(1), components=[FrozenModel(_model(1))])
+    path = os.path.join("runs", first.id, "components", "reference.pt")
+    with open(path, "rb") as file:
+        whole = file.read()
+    with open(path, "wb") as file:
+        file.write({"truncated": whole[: len(whole) // 2], "empty": b"", "text": b"hello", "zeros": b"\0" * 64}[damage])
+    other = _model(7)
+    before = _state_digest(other.net.state_dict())
+    with pytest.raises(
+        ComponentRestoreError,
+        match=r"'reference'.*its saved weights cannot be read back: .*reference\.pt is not a readable FrozenModel",
+    ):
+        _model().train(params=_params(2, resume_from_run_id=first.id), components=[FrozenModel(other)])
+    assert _state_digest(other.net.state_dict()) == before
+
+
 def test_an_object_registers_its_nested_components():
     class Owner:  # an objective-like object that is not a component itself
         def __init__(self, reference):

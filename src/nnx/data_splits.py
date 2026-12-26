@@ -20,7 +20,9 @@ Strategies:
   ``gap`` before each cutoff (``cutoff - gap <= t < cutoff``). Either cutoff
   may be ``None`` to leave that split empty. Times are numbers, dates, or
   naive or tz-aware datetimes (``numpy.datetime64`` included), one kind per
-  plan; a date plan takes a whole-day ``timedelta`` gap.
+  plan; a date plan takes a whole-day ``timedelta`` gap. Tz-aware datetimes
+  are compared as instants, and ``gap`` is elapsed time, across a
+  daylight-saving change too.
 - ``"stratified"`` — per class, ids are ranked by seed and cut by the largest
   remainder, carrying the rounding across classes so the totals follow
   ``proportions``; every class reaches every active split, and that one-row
@@ -49,7 +51,7 @@ import os
 import secrets
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import cached_property
 from typing import Any, Optional, Union
 
@@ -537,6 +539,17 @@ def _time_kind(value: Any) -> str:
     return "date" if isinstance(value, date) else "number"
 
 
+def _instant(value: Any) -> Any:
+    """A tz-aware datetime in UTC, any other time as it is. Python compares
+    two datetimes that share a tzinfo by wall clock and ignores ``fold``."""
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        return value
+    try:
+        return value.astimezone(UTC)
+    except OverflowError:  # at the edge of the calendar (datetime.max as a sentinel)
+        return value
+
+
 def _time_parameter(value: Any) -> Any:
     if isinstance(value, date):
         return value.isoformat()
@@ -561,7 +574,7 @@ def _chronological_members(
     for index, value in enumerate(bounds):
         if value is not None and _time_kind(value) != kind:
             raise TypeError(f"cutoffs[{index}] is a {_time_kind(value)} but times are {kind} values")
-    start_val, start_test = bounds
+    start_val, start_test = (_instant(value) for value in bounds)
     if start_val is not None and start_test is not None and start_val > start_test:
         raise ValueError(f"cutoffs must be ordered (validation_start <= test_start), got {cutoffs!r}")
     if gap is None:
@@ -582,7 +595,7 @@ def _chronological_members(
         gap = int(gap) if isinstance(gap, numbers.Integral) else real
     members: list[list[SampleId]] = [[], [], []]
     excluded: list[SampleId] = []
-    for key, value in zip(keys, values, strict=True):
+    for key, value in zip(keys, map(_instant, values), strict=True):
         if start_test is not None and value >= start_test:
             split, boundary = 2, None
         elif start_val is not None and value >= start_val:

@@ -19,6 +19,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from nnx import (
     Activations,
+    Callback,
     Devices,
     Losses,
     Nets,
@@ -30,6 +31,7 @@ from nnx import (
     NNSchedulerParams,
     NNTrainParams,
     Optims,
+    Schedulers,
     TaskSpec,
     TaskValidationError,
     born_again_train,
@@ -369,3 +371,96 @@ def test_born_again_takes_no_update_on_an_all_ignored_batch_in_any_generation(tm
     runs = born_again_train(model, generations=2, train_params=params, alpha=0.0)
     assert [(task_steps.record(run).status, task_steps.record(run).loss) for run in runs] == [("empty", None)] * 2
     assert torch.equal(task_steps.weights(model), initial)  # generation 1 (the KD step) left them unchanged
+
+
+# --- settings only the KD generations refuse ---------------------------------------------------
+
+
+def test_born_again_resumes_generation_zero_to_its_plan_and_starts_the_others_afresh(tmp_path, monkeypatch):
+    import dataclasses
+
+    monkeypatch.chdir(tmp_path)
+    set_seed(0)
+
+    class Interrupt(Callback):
+        def on_epoch_begin(self, ctx):
+            if ctx.epoch == 1:
+                raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        _make_classifier().train(params=_train_params(n_epochs=2), callbacks=[Interrupt()])
+    (source,) = {path.resolve().parent.name for path in (tmp_path / "runs").glob("*/run.yaml")}  # best is a link
+    planned = dataclasses.replace(
+        _train_params(n_epochs=2), resume_from_run_id=source, resume_epochs="planned", resume_mode="stateful"
+    )
+    runs = born_again_train(_make_classifier(), generations=2, train_params=planned)
+    assert runs[0].train.resume_epochs == "planned" and runs[1].train.resume_epochs == "additional"
+    assert {idp.epoch_idx for idp in runs[1].idps} == {0, 1}  # a fresh student trains every epoch
+
+
+def _late_refusals():
+    from nnx import MetricSpec, MonitorSpec
+
+    clock = dict(min_lr=0.0, factor=0.5, patience=2, cooldown=1, threshold=1e-3, clock="optimizer_update")
+    return {
+        "train_monitor": (
+            dict(metrics=(MetricSpec("accuracy"),), monitor=MonitorSpec("accuracy", split="train")),
+            {},
+            "monitor 'train.accuracy' needs",
+        ),
+        "one_cycle": (
+            dict(scheduler=NNSchedulerParams(kind=Schedulers.ONE_CYCLE, max_lr=0.1, **clock)),
+            {},
+            "needs an explicit total_steps",
+        ),
+        "cosine": (
+            dict(scheduler=NNSchedulerParams(kind=Schedulers.COSINE_ANNEALING, **clock)),
+            {},
+            "needs an explicit T_max",
+        ),
+        "placeholder_metrics": (
+            dict(extra_metrics={"rows": lambda y_true, y_pred: float(len(y_true))}),
+            {"alpha": 1.0},
+            r"born_again_train\(alpha=1\) does not score labels",
+        ),
+    }
+
+
+@pytest.mark.parametrize("case", ["train_monitor", "one_cycle", "cosine", "placeholder_metrics"])
+def test_born_again_refuses_what_the_kd_generations_refuse_before_generation_zero(case, tmp_path, monkeypatch):
+    import dataclasses
+
+    monkeypatch.chdir(tmp_path)
+    fields, kd_kwargs, message = _late_refusals()[case]
+    params = dataclasses.replace(_train_params(), **fields)
+    with pytest.raises(ValueError, match=message):
+        born_again_train(_make_classifier(), generations=2, train_params=params, **kd_kwargs)
+    assert not (tmp_path / "runs").exists()
+    assert len(born_again_train(_make_classifier(), generations=1, train_params=params, **kd_kwargs)) == 1
+
+
+def test_born_again_keeps_the_settings_the_kd_generations_accept(tmp_path, monkeypatch):
+    import dataclasses
+
+    from nnx import MetricSpec, MonitorSpec
+
+    monkeypatch.chdir(tmp_path)
+    params = dataclasses.replace(
+        _train_params(),
+        val_loader=_classification_loader(),
+        metrics=(MetricSpec("accuracy"),),
+        monitor=MonitorSpec("accuracy"),
+        extra_metrics={"rows": lambda y_true, y_pred: float(len(y_true))},
+        scheduler=NNSchedulerParams(
+            kind=Schedulers.ONE_CYCLE,
+            max_lr=0.1,
+            total_steps=2,
+            min_lr=0.0,
+            factor=0.5,
+            patience=2,
+            cooldown=1,
+            threshold=1e-3,
+            clock="optimizer_update",
+        ),
+    )
+    assert len(born_again_train(_make_classifier(), generations=2, train_params=params)) == 2

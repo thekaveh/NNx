@@ -253,3 +253,59 @@ def test_default_options_keep_the_seeded_init():
     b = _Block()
     apply_lora_to(b, "q", r=2, use_rslora=False, init="default", freeze_others=False)
     assert all(torch.equal(v, b.state_dict()[k]) for k, v in a.state_dict().items())
+
+
+def test_an_adapter_file_refuses_a_pissa_target_and_loads_into_a_default_one(tmp_path):
+    """PiSSA moved the top directions out of the base, so the file's factors give another model there."""
+    torch.manual_seed(0)
+    source = _Block().eval()
+    pretrained = {key: value.clone() for key, value in source.state_dict().items()}
+    apply_lora_to(source, "q", "out", r=2, alpha=4.0)
+    nn.init.normal_(source.q.lora_B)
+    path = save_lora_weights(source, tmp_path / "a.pt")
+    tokens = torch.randint(0, 10, (4, 5))
+    target = _Block().eval()
+    target.load_state_dict(pretrained)
+    apply_lora_to(target, "q", r=2, alpha=4.0, init="pissa")
+    apply_lora_to(target, "out", r=2, alpha=4.0)
+    before = {key: value.clone() for key, value in target.state_dict().items()}
+    for given in (path, torch.load(path, weights_only=True)):
+        with pytest.raises(
+            ValueError, match=r"load_lora_weights: q .*init='pissa'.*nothing was loaded.*init='default'"
+        ):
+            load_lora_weights(target, given)
+    assert all(torch.equal(before[key], value) for key, value in target.state_dict().items())
+    plain = _Block().eval()
+    plain.load_state_dict(pretrained)
+    apply_lora_to(plain, "q", "out", r=2, alpha=4.0)
+    assert load_lora_weights(plain, path) == 4
+    assert torch.equal(plain(tokens), source(tokens))
+
+
+def test_an_adapter_file_without_the_pissa_layer_still_loads(tmp_path):
+    source = _Block()
+    apply_lora_to(source, "out", r=2, alpha=4.0)
+    path = save_lora_weights(source, tmp_path / "a.pt")
+    target = _Block()
+    apply_lora_to(target, "q", r=2, alpha=4.0, init="pissa")
+    apply_lora_to(target, "out", r=2, alpha=4.0)
+    assert load_lora_weights(target, path) == 2
+
+
+@pytest.mark.filterwarnings("ignore:load_lora_weights")
+@pytest.mark.parametrize("as_file", [False, True])
+def test_a_pissa_state_dict_loads_into_the_same_pissa_base(tmp_path, as_file):
+    torch.manual_seed(0)
+    source = _Block().eval()
+    target = _Block().eval()
+    target.load_state_dict(source.state_dict())
+    for net in (source, target):
+        apply_lora_to(net, "q", "out", r=2, alpha=4.0, init="pissa")
+    with torch.no_grad():
+        source.q.lora_B.add_(1.0)
+    state = source.state_dict()
+    if as_file:
+        torch.save(state, tmp_path / "full.pt")
+    assert load_lora_weights(target, tmp_path / "full.pt" if as_file else state) == 4
+    tokens = torch.randint(0, 10, (4, 5))
+    assert torch.equal(target(tokens), source(tokens))

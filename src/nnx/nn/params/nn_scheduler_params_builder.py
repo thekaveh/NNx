@@ -201,6 +201,11 @@ class NNSchedulerParamsBuilder:
         """torch.optim.lr_scheduler.OneCycleLR — Smith one-cycle schedule
         with peak LR `max_lr` over `total_steps` steps. Training refuses
         fewer than 2 steps: a one-step cycle would train at about zero LR.
+
+        As in torch, the cycle also moves the SGD momentum or Adam beta1:
+        from 0.95 down to 0.85 at the peak LR and back. It replaces the
+        configured `NNOptimParams.momentum`, which `run.yaml` still records.
+        An optimizer with neither setting keeps only the LR cycle.
         """
         self._set_variant(
             {

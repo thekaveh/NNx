@@ -484,7 +484,8 @@ class ModelCheckpoint(Callback):
     anything is restored.
 
     Args:
-        epochs: list of 0-indexed epoch numbers at which to save. Empty /
+        epochs: 0-indexed epoch numbers at which to save, as a list or
+            another iterable of integers (a range, a NumPy array). Empty /
             None means the callback never fires (and never saves anything).
         tag: prefix in the filename, defaults to ``"custom"``.
     """
@@ -502,7 +503,7 @@ class ModelCheckpoint(Callback):
         # Entries that never match an epoch (strings, negatives) would save nothing silently.
         self.epochs = {
             require_count(epoch, f"epochs[{i}]", owner="ModelCheckpoint", minimum=0)
-            for i, epoch in enumerate(epochs or [])
+            for i, epoch in enumerate(() if epochs is None else epochs)
         }
         self.tag = tag
 

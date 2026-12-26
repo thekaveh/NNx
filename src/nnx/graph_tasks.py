@@ -49,6 +49,7 @@ from typing import Any, Optional
 import torch
 from torch import nn
 
+from ._dtypes import full_precision
 from ._optional import require
 from ._validation import shown
 
@@ -313,7 +314,10 @@ def _targets(batch: Any, n_graphs: int) -> Optional[torch.Tensor]:
 
 class GraphPool(nn.Module):
     """Pools node rows into one row per graph: ``"mean"`` or ``"sum"`` over
-    each graph's own nodes (graph-local, invariant to node order)."""
+    each graph's own nodes (graph-local, invariant to node order).
+
+    float16 / bfloat16 rows are summed in float32. The result is float32
+    under autocast and has the rows' dtype otherwise."""
 
     def __init__(self, mode: str = "mean") -> None:
         super().__init__()
@@ -322,11 +326,15 @@ class GraphPool(nn.Module):
         self.mode = mode
 
     def forward(self, x: torch.Tensor, batch: torch.Tensor, num_graphs: int) -> torch.Tensor:
-        pooled = x.new_zeros((num_graphs, *x.shape[1:])).index_add_(0, batch, x)
-        if self.mode == "sum":
-            return pooled
-        counts = torch.bincount(batch, minlength=num_graphs).clamp(min=1).to(x.dtype)
-        return pooled / counts.reshape(-1, *([1] * (x.ndim - 1)))
+        rows = full_precision(x)  # a float16 sum or node count above 65504 is inf
+        pooled = rows.new_zeros((num_graphs, *rows.shape[1:])).index_add_(0, batch, rows)
+        if self.mode == "mean":
+            counts = torch.bincount(batch, minlength=num_graphs).clamp(min=1).to(rows.dtype)
+            pooled = pooled / counts.reshape(-1, *([1] * (rows.ndim - 1)))
+        device = x.device.type  # "meta" has no autocast
+        if torch.amp.is_autocast_available(device) and torch.is_autocast_enabled(device):
+            return pooled  # autocast casts it where the head needs it
+        return pooled.to(x.dtype)  # a half-precision model's head reads its own dtype
 
     def extra_repr(self) -> str:
         return f"mode={self.mode!r}"

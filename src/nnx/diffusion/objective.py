@@ -77,6 +77,9 @@ class DiffusionObjective(StochasticObjective):
     adapter's ``output()``, so a module returning something else (a
     diffusers ``UNet2DOutput``) needs an adapter that extracts the noise.
 
+    ``NNTrainParams.extra_metrics`` do not score the training batches; they
+    score the validation split only.
+
     Args:
         schedule: the :class:`NoiseSchedule` (any device; the coefficients
             are indexed on the model's device).
@@ -120,8 +123,10 @@ class DiffusionObjective(StochasticObjective):
         else:
             # Drawn on the CPU generator, then moved: the stream is the same on
             # every device, so a resume may change devices.
-            t = torch.randint(0, self.schedule.T, (x_0.shape[0],), generator=self.generator)
-            eps = torch.randn(x_0.shape, generator=self.generator, dtype=x_0.dtype)
+            t = torch.randint(
+                0, self.schedule.T, (x_0.shape[0],), generator=self.generator, device=self.generator.device
+            )
+            eps = torch.randn(x_0.shape, generator=self.generator, device=self.generator.device, dtype=x_0.dtype)
         t, eps = t.to(x_0.device), eps.to(x_0.device)
         if t.shape != (x_0.shape[0],) or eps.shape != x_0.shape or eps.dtype != x_0.dtype:
             raise ValueError(

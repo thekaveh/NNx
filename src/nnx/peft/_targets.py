@@ -28,6 +28,7 @@ import fnmatch
 from collections.abc import Callable
 
 from torch import nn
+from torch.nn.parameter import is_lazy
 
 from .._module_paths import MAX_LISTED_PATHS, WEIGHT_READING_PARENTS, listed_paths, registrations
 from ..seeding import _global_rng_state, _restore_rng_state
@@ -39,6 +40,17 @@ _listed = listed_paths
 
 _Slot = tuple[int, str]
 
+_LAZY_REMEDY = "run one forward pass through the net first"
+
+
+def refuse_lazy_base(base: nn.Linear, owner: str) -> None:
+    """Raise ``ValueError`` for an uninitialized ``nn.LazyLinear``: it has no
+    shape yet to size ``lora_A`` by."""
+    if any(is_lazy(parameter) for parameter in base.parameters()):
+        raise ValueError(
+            f"{owner} cannot wrap a {type(base).__name__} that is uninitialized: {_LAZY_REMEDY}. Nothing was modified."
+        )
+
 
 def select_linear_slots(
     module: nn.Module,
@@ -46,6 +58,7 @@ def select_linear_slots(
     *,
     skip_inside: type[nn.Module] | tuple[type[nn.Module], ...],
     refuse_inside: tuple[type[nn.Module], ...] = (),
+    refuse_lazy: bool = False,
     helper: str,
 ) -> list[tuple[nn.Module, str]]:
     """Return the ``(parent, attr)`` slots of the ``nn.Linear`` layers to wrap.
@@ -56,8 +69,9 @@ def select_linear_slots(
     The root module itself is never a slot. Raises ``ValueError`` — before
     any mutation — when ``name_patterns`` is empty, a selected layer is
     registered in more than one slot, its parent reads its weight directly
-    (``WEIGHT_READING_PARENTS``), or it is the ``.base`` of a
-    ``refuse_inside`` wrapper.
+    (``WEIGHT_READING_PARENTS``), it is the ``.base`` of a
+    ``refuse_inside`` wrapper, or with ``refuse_lazy`` it is an
+    uninitialized ``nn.LazyLinear``.
     """
     if not name_patterns:
         raise ValueError(f"{helper} requires at least one name pattern")
@@ -136,6 +150,17 @@ def select_linear_slots(
             "select only unaliased layers. Tied tensors between distinct modules are not covered "
             "by this check."
         )
+    if refuse_lazy:
+        lazy = [
+            slots[slot][1][0]
+            for slot in matched
+            if any(is_lazy(parameter) for parameter in getattr(slots[slot][0], slot[1]).parameters())
+        ]
+        if lazy:
+            raise ValueError(
+                f"{helper}: {listed_paths(lazy)} {'is' if len(lazy) == 1 else 'are'} uninitialized (nn.LazyLinear): "
+                f"{_LAZY_REMEDY}. Nothing was modified."
+            )
     return [(slots[slot][0], slot[1]) for slot in matched]
 
 
@@ -145,6 +170,7 @@ def wrap_selected_linears(
     *,
     skip_inside: type[nn.Module] | tuple[type[nn.Module], ...],
     refuse_inside: tuple[type[nn.Module], ...] = (),
+    refuse_lazy: bool = False,
     helper: str,
     wrap: Callable[[nn.Linear], nn.Module],
 ) -> int:
@@ -162,7 +188,12 @@ def wrap_selected_linears(
     if the failed call had never run (as ``TransformRecipe.materialize``).
     """
     targets = select_linear_slots(
-        module, name_patterns, skip_inside=skip_inside, refuse_inside=refuse_inside, helper=helper
+        module,
+        name_patterns,
+        skip_inside=skip_inside,
+        refuse_inside=refuse_inside,
+        refuse_lazy=refuse_lazy,
+        helper=helper,
     )
     bases = [getattr(parent, attr) for parent, attr in targets]
     flags = [(p, p.requires_grad) for base in bases for p in base.parameters()]

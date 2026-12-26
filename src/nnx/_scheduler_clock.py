@@ -153,8 +153,9 @@ def planned_updates(loader: Any, window: int, n_epochs: int) -> Optional[int]:
 
 def update_horizon(scheduler_params: Any, planned: Optional[int] = None) -> Optional[int]:
     """The hard budget an update-clock scheduler may not step past: a
-    one-cycle / warmup-decay schedule's ``total_steps``, or the planned
-    updates it defaults to (``None`` for the open-ended kinds)."""
+    one-cycle, warmup-decay or warmup-stable-decay schedule's
+    ``total_steps``, or the planned updates it defaults to (``None`` for the
+    open-ended kinds)."""
     if str(getattr(scheduler_params, "kind", None)) not in HORIZON_KINDS:
         return None
     if scheduler_params.total_steps is not None:

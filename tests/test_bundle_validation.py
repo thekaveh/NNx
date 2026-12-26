@@ -481,6 +481,24 @@ def _traversal_source_run_id(path):
     _rehash(path, "state.json")
 
 
+def _dropped_calibrator_name(path):
+    """The state no longer names a calibrator the manifest still lists."""
+    target = os.path.join(_generation_dir(path), "state.json")
+    with open(target, encoding="utf-8") as handle:
+        state = json.load(handle)
+    assert state["calibrators"] == ["calibrator-0.json"]
+    state["calibrators"] = []
+    with open(target, "w", encoding="utf-8") as handle:
+        json.dump(state, handle)
+    _rehash(path, "state.json")
+
+
+def _generation_path(path):
+    """A generation id that leads out of its own directory and back: only its form can tell."""
+    generation = os.path.basename(_generation_dir(path))
+    _rewrite_manifest(path, lambda manifest: manifest.update({"generation": f"{generation[2:]}/../{generation}"}))
+
+
 TAMPERING = {
     "removed payload": (_remove, "missing"),
     "unlisted file": (_extra, "unlisted"),
@@ -512,6 +530,8 @@ TAMPERING = {
     "relabelled calibrator": (_relabelled_calibrator, "fitted for the labels"),
     "huge tensor dimension": (_huge_dimension, "malformed entry for tensor 'empty'"),
     "oversized manifest": (_oversized_manifest, "more than a bundle ever holds"),
+    "calibrator the state does not name": (_dropped_calibrator_name, r"names the calibrators \[\], the manifest"),
+    "generation id that is a path": (_generation_path, "malformed generation id"),
 }
 
 

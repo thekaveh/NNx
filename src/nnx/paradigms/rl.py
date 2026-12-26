@@ -125,10 +125,13 @@ def _completion_logprobs(
     temperature: float,
     output: Callable[[torch.Tensor], torch.Tensor],
 ) -> torch.Tensor:
-    """``(N, C)`` log-probabilities of each completion token at ``logits / temperature``."""
+    """``(N, C)`` log-probabilities of each completion token at ``logits /
+    temperature``, and 0 at the padding: a net that bans its pad id gives
+    ``-inf`` there, which the loss's mask would turn into NaN."""
     picked = _completion_logits(forward, samples, output) / temperature
     targets = samples.completion_ids.to(picked.device).unsqueeze(-1)
-    return picked.gather(-1, targets).squeeze(-1) - picked.logsumexp(dim=-1)
+    logps = picked.gather(-1, targets).squeeze(-1) - picked.logsumexp(dim=-1)
+    return logps.masked_fill(~samples.completion_mask.to(picked.device).bool(), 0.0)
 
 
 def _prompts_of(batch: Any, *, owner: str) -> torch.Tensor:

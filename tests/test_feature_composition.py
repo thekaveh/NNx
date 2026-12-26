@@ -349,6 +349,38 @@ def test_a_collection_error_is_reported_as_one_not_as_stale_references(tmp_path)
         fc.collect(["tests/test_broken.py::test_x"], root=tmp_path)
 
 
+def test_a_removed_test_file_is_a_stale_reference_beside_the_others(tmp_path, monkeypatch, capsys):
+    """pytest collects nothing when one file it is given is missing, so `--check` named no scenario and hid the
+    second stale reference. A row whose optional dependency is missing here still reports a missing file."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_kept.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+    monkeypatch.setattr(fc, "KNOWN_DEPENDENCIES", {*fc.KNOWN_DEPENDENCIES, "nonexistent_module_xyz"})
+
+    def row(id, *tests, needs=()):
+        return {"id": id, "status": "verified", "profile": {"dependencies": list(needs)}, "tests": list(tests)}
+
+    registry = {
+        "scenarios": [
+            row("TC-01", "tests/test_gone.py::test_x"),
+            row("TC-02", "tests/test_kept.py::test_x", "tests/test_kept.py::test_renamed"),
+            row(
+                "TC-03",
+                "tests/test_gone.py::test_y",
+                "tests/test_kept.py::test_skipped",
+                needs=["nonexistent_module_xyz"],
+            ),
+        ]
+    }
+    collected = fc.collect(fc.scenario_tests(registry), root=tmp_path)
+    assert collected == {"tests/test_kept.py::test_x"}
+    assert fc.stale_references(registry, collected, root=tmp_path) == [
+        "TC-01: tests/test_gone.py::test_x is not collected (renamed or removed?)",
+        "TC-02: tests/test_kept.py::test_renamed is not collected (renamed or removed?)",
+        "TC-03: tests/test_gone.py::test_y is not collected (renamed or removed?)",
+    ]
+    assert fc.collect(["tests/test_gone.py::test_x"], root=tmp_path) == set()  # not the whole suite
+
+
 def test_a_pytest_crash_is_reported_plainly(registry, tmp_path, monkeypatch):
     monkeypatch.setattr(fc.subprocess, "run", lambda *args, **kwargs: None)  # no phase record written
     with pytest.raises(RuntimeError, match="no phase record"):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import math
 
 import pytest
 import torch
@@ -1467,3 +1468,113 @@ def test_response_logprobs_refuses_a_bidirectional_net(tmp_path):
     for scored in (net, PromptTuner(net, n_prompt_tokens=2)):
         with pytest.raises(ValueError, match=_BIDIRECTIONAL.format(owner="response_logprobs", role="net")):
             response_logprobs(scored, ids, ids, None)
+
+
+class _LogitsDict(torch.nn.Module):
+    """A language model whose forward returns ``{"logits": ...}``, not a tensor."""
+
+    def __init__(self, inner):
+        super().__init__()
+        self.inner = inner
+
+    def forward(self, ids):
+        return {"logits": self.inner(ids)}
+
+
+def _dict_model(tokenizer):
+    """``_make_model``'s net behind ``_LogitsDict``, read through a batch adapter's ``output()``."""
+    from tests._adapter_outputs import Extract
+
+    return NNModel(
+        module=_LogitsDict(_make_model(tokenizer).net),
+        params=NNModelParams(loss=Losses.CROSS_ENTROPY),
+        batch_adapter=Extract("logits"),
+    )
+
+
+@pytest.mark.parametrize("mode", ["factory", "dpo_objective", "kto_objective"])
+def test_the_policy_and_the_reference_are_scored_through_their_batch_adapters(mode, tmp_path, monkeypatch):
+    from nnx import dpo_objective, kto_objective
+
+    monkeypatch.chdir(tmp_path)
+    tokenizer = _make_tokenizer(tmp_path)
+    loader = _preference_loader(tokenizer, n_pairs=8, batch_size=4)
+    if mode == "kto_objective":
+        loader = [(prompt, chosen, torch.tensor([True, False, True, False])) for prompt, chosen, _ in loader]
+    weights = []
+    for make in (_make_model, _dict_model):
+        set_seed(0)
+        policy = make(tokenizer)
+        set_seed(1)
+        reference = make(tokenizer)
+        fit = {"objective": None, "train_step_fn": None}
+        if mode == "factory":
+            fit["train_step_fn"] = dpo_train_step_factory(reference, pad_token_id=1)
+        else:
+            build = dpo_objective if mode == "dpo_objective" else kto_objective
+            fit["objective"] = build(reference, pad_token_id=1)
+        policy.train(
+            params=NNTrainParams(
+                n_epochs=1,
+                seed=0,
+                overwrite_existing=True,
+                train_loader=loader,
+                optim=NNOptimParams(name=Optims.SGD, max_lr=0.05, momentum=0.0, weight_decay=0.0),
+            ),
+            **fit,
+        )
+        weights.append(getattr(policy.net, "inner", policy.net).state_dict())
+    plain, adapted = weights
+    for key, value in plain.items():
+        torch.testing.assert_close(adapted[key], value, rtol=0.0, atol=1e-6)
+
+
+@pytest.mark.parametrize("prompt_packing", [True, False])
+def test_a_net_that_bans_its_pad_token_scores_padded_rows(prompt_packing, tmp_path):
+    """A pad logit of -inf leaves the scored tokens finite: unscored positions are replaced, not multiplied by 0."""
+    from nnx import dpo_objective
+    from nnx.paradigms.dpo import response_logprobs
+
+    set_seed(0)
+    policy = _make_model(_make_tokenizer(tmp_path))
+    reference = copy.deepcopy(policy)
+    ban = torch.zeros(policy.net_params.vocab_size).index_fill(0, torch.tensor([1]), float("-inf"))
+    for model in (policy, reference):
+        model.net.register_forward_hook(lambda module, args, out: out + ban)
+    token_logps, mask = response_logprobs(
+        policy.net, _LP_PROMPTS, _LP_RESPONSES, 1, prompt_packing=prompt_packing, per_token=True
+    )
+    summed = response_logprobs(policy.net, _LP_PROMPTS, _LP_RESPONSES, 1, prompt_packing=prompt_packing)
+    assert torch.all(token_logps[~mask] == 0) and torch.isfinite(token_logps).all()
+    torch.testing.assert_close(token_logps.sum(dim=1), summed, rtol=0.0, atol=1e-5)
+
+    objective = dpo_objective(reference, pad_token_id=1, prompt_packing=prompt_packing)
+    result = _objective_result(objective, policy, (_LP_PROMPTS, _LP_RESPONSES, _LP_RESPONSES.flip(0)))
+    result.terms[0].numerator.backward()
+    assert result.loss() == pytest.approx(math.log(2), abs=1e-5)  # the reference is the policy: every margin is 0
+    assert all(torch.isfinite(p.grad).all() for p in policy.net.parameters() if p.grad is not None)
+
+
+def test_extra_metrics_of_a_dpo_objective_run_score_the_validation_split_only(tmp_path, monkeypatch):
+    from nnx import dpo_objective
+
+    monkeypatch.chdir(tmp_path)
+    tokenizer = _make_tokenizer(tmp_path)
+    set_seed(0)
+    policy = _make_model(tokenizer)
+    tokens = torch.randint(2, 40, (4, 9))
+    run = policy.train(
+        params=NNTrainParams(
+            n_epochs=1,
+            seed=0,
+            overwrite_existing=True,
+            train_loader=_preference_loader(tokenizer, n_pairs=4, batch_size=4),
+            val_loader=[(tokens[:, :-1], tokens[:, 1:])],
+            optim=NNOptimParams(name=Optims.SGD, max_lr=0.05, momentum=0.0, weight_decay=0.0),
+            extra_metrics={"rows": lambda y_true, y_pred: float(len(y_true))},
+        ),
+        objective=dpo_objective(copy.deepcopy(policy), pad_token_id=1),
+    )
+    record = run.idps[-1]
+    assert "rows" not in record.train_edp.extra
+    assert record.val_edp.extra == {"rows": 32.0}

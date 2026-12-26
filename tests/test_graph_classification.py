@@ -510,3 +510,28 @@ def test_round_two_unlabeled_y_subset_iterators_and_unshuffled_seeds():
     for bad in (2**64, -1, 10**5000):  # 10**5000: past the int-to-str limit, still named
         with pytest.raises(GraphTaskError, match=r"seed must be an integer in \[0, 18446744073709551615\]"):
             collection.loader(batch_size=1, shuffle=True, seed=bad)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_pooling_accumulates_half_precision_rows_in_full_precision(dtype):
+    """The sum of 7000 rows of 10 and the count of 70000 nodes pass float16's largest value, 65504."""
+    big, many = torch.full((7000, 2), 10.0, dtype=dtype), torch.full((70000, 1), 0.5, dtype=dtype)
+    zeros = torch.zeros(70000, dtype=torch.long)
+    mean = GraphPool("mean")
+    assert mean(big, zeros[:7000], 1).tolist() == [[10.0, 10.0]] and mean(many, zeros, 1).tolist() == [[0.5]]
+    assert mean(big, zeros[:7000], 1).dtype == dtype  # a half-precision model's head reads its own dtype
+    with torch.autocast("cpu", dtype=dtype):
+        total = GraphPool("sum")(big, zeros[:7000], 1)
+    assert total.dtype == torch.float32 and total.tolist() == [[70000.0, 70000.0]]
+
+
+def test_a_half_precision_classifier_with_a_head_still_runs():
+    net = GraphClassifier(Identity(), "mean", nn.Linear(1, 2)).to(torch.bfloat16)
+    collection = GraphCollection([_graph(2, 1), _graph(5, 2)], [0, 1], targets=[0, 1])
+    (batch,) = list(collection.loader(batch_size=2))
+    assert net(batch.x, batch.edge_index, batch.batch, batch.ptr).dtype == torch.bfloat16
+
+
+def test_pooling_runs_on_the_meta_device():
+    x = torch.empty(3, 2, device="meta")
+    assert GraphPool("sum")(x, torch.zeros(3, dtype=torch.long, device="meta"), 2).shape == (2, 2)

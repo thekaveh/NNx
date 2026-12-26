@@ -9,6 +9,8 @@ are unchanged.
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pytest
 import torch
@@ -280,6 +282,49 @@ def test_shuffling_loader_warns_that_ids_are_positions():
             DataLoader(TensorDataset(x), batch_size=4, shuffle=True), ProbabilitySpec(kind="categorical")
         )
     assert result.sample_ids.tolist() == list(range(6))
+
+
+def _loader_over(dataset, kind: str) -> DataLoader:
+    from torch.utils.data import BatchSampler, RandomSampler, Sampler, SubsetRandomSampler, WeightedRandomSampler
+
+    class Pairs(Sampler):
+        """A batch sampler of its own: its order cannot be known."""
+
+        sampler = RandomSampler(dataset)
+
+        def __iter__(self):
+            return iter([[0, 1], [2, 3], [4, 5]])
+
+    n = len(dataset)
+    return {
+        "subset": lambda: DataLoader(dataset, batch_size=4, sampler=SubsetRandomSampler(range(n))),
+        "weighted": lambda: DataLoader(dataset, batch_size=4, sampler=WeightedRandomSampler([1.0] * n, n)),
+        "batch_sampler": lambda: DataLoader(dataset, batch_sampler=BatchSampler(RandomSampler(dataset), 4, False)),
+        "bulk_sampler": lambda: DataLoader(
+            dataset, sampler=BatchSampler(RandomSampler(dataset), 4, False), batch_size=None
+        ),
+        "in_order": lambda: DataLoader(dataset, batch_size=4),
+        "in_order_batch_sampler": lambda: DataLoader(dataset, batch_sampler=BatchSampler(range(n), 4, False)),
+        "own_batch_sampler": lambda: DataLoader(dataset, batch_sampler=Pairs()),
+    }[kind]()
+
+
+@pytest.mark.parametrize("kind", ["subset", "weighted", "batch_sampler", "bulk_sampler"])
+def test_every_loader_known_to_shuffle_warns(kind):
+    model, dataset = _model(), TensorDataset(torch.from_numpy(_x(6)))
+    with pytest.warns(UserWarning, match="iteration positions"):
+        model.predict_proba(_loader_over(dataset, kind), ProbabilitySpec(kind="categorical"))
+    with pytest.warns(UserWarning, match="iteration positions"), model.iter_predict(_loader_over(dataset, kind)) as out:
+        list(out)
+
+
+@pytest.mark.parametrize("kind", ["in_order", "in_order_batch_sampler", "own_batch_sampler"])
+def test_a_loader_in_order_or_of_unknown_order_does_not_warn(kind):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _model().predict_proba(
+            _loader_over(TensorDataset(torch.from_numpy(_x(6))), kind), ProbabilitySpec(kind="categorical")
+        )
 
 
 def test_spec_is_rejected_on_the_first_loader_batch():

@@ -141,6 +141,14 @@ def test_fixture_metrics():
     bins = report.slices["in_family"].bins
     assert sum(b.count for b in bins) == 4 and len(bins) == 10
     assert metric(report, "ece").denominator == 4
+    # Top-1 confidences 0.8, 0.9, 0.6 (right) and 0.7 (wrong), one row per bin: (0.2 + 0.1 + 0.4 + 0.7) / 4.
+    assert metric(report, "ece").value == pytest.approx(0.35)
+    assert sorted((b.confidence, b.accuracy) for b in bins if b.count) == [
+        (pytest.approx(0.6), 1.0),
+        (pytest.approx(0.7), 0.0),
+        (pytest.approx(0.8), 1.0),
+        (pytest.approx(0.9), 1.0),
+    ]
     unavailable = metric(report, "selective_risk")
     assert unavailable.value is None and unavailable.reason == "no abstention policy given"
 
@@ -588,6 +596,24 @@ def test_a_cut_short_batch_keeps_the_stop_reason_and_refusals_spend_no_budget():
     collection = collect(head, mixed, provider_id="head", budget=Budget(max_calls=1))
     assert collection.complete and collection.calls == 1  # the refused farm batch spent nothing
     assert [r.status for r in collection.records] == ["unsupported", "answered", "answered"]
+
+
+def test_a_provider_without_check_is_never_sent_a_question_its_capabilities_exclude():
+    class BooleanOnly(KeywordProvider):
+        def capabilities(self):
+            return replace(super().capabilities(), primitives=frozenset({"boolean"}))
+
+    provider = BooleanOnly()
+    assert not hasattr(provider, "check")
+    samples = [
+        Sample("c0", TOPIC, "the striker scored a goal", "sport"),
+        Sample("b0", Boolean("Mentions goal"), "the striker scored a goal", True),
+    ]
+    collection = collect(provider, samples, provider_id="boolean-only", budget=Budget(max_calls=5))
+    choice, boolean = collection.records
+    assert choice.status == "unsupported" and choice.reason.startswith("UnsupportedCapability")
+    assert boolean.status == "answered"
+    assert collection.calls == 1 == provider.calls  # the refused question was neither sent nor budgeted
 
 
 def test_perturbation_ids_never_collide():
@@ -1377,6 +1403,46 @@ def test_report_state_carries_revisions_only_when_records_record_them():
         compare_reports(bare, stamped)
 
 
+def _nested(kind, depth: int = 200_000):
+    value = kind()
+    for _ in range(depth):
+        value = kind([value])
+    return value
+
+
+def test_a_perturbation_of_an_input_with_no_stable_digest_asks_for_an_id():
+    sample = Sample("s", AB, torch.eye(2).to_sparse(), "a")
+    with pytest.raises(BenchmarkError, match="no stable digest to derive a sample id from; pass id="):
+        permute_options(sample, ["b", "a"])
+    assert permute_options(sample, ["b", "a"], id="mine").id == "mine"
+
+
+def test_a_conjugate_or_negative_view_has_the_digest_of_its_values():
+    from nnx.decisions._bench_samples import _fingerprint
+
+    z = torch.tensor([1 + 2j, 3 - 4j])
+    assert _fingerprint(z.conj()) == _fingerprint(z.conj().resolve_conj()) != _fingerprint(z)
+    negative = z.conj().imag
+    assert negative.is_neg() and _fingerprint(negative) == _fingerprint(negative.resolve_neg())
+    # The digest is part of saved sample sets and derived ids: it never changes.
+    assert (
+        _fingerprint(torch.tensor([[1.0, 2.0]])) == "1c1073f5db9cf49d54ce22c4012ae8c71d5c191bb275bf2318b2a2190c72be41"
+    )
+    assert _fingerprint(z) == "5e5b20eb830c3db912aa3282345e92d5c8f4562f73a1ea3c431bd9ad241f9389"
+
+
+def test_an_infinite_metric_has_no_delta():
+    """A documented limit: inf - inf is no number, and a delta is a finite float or None."""
+    samples, records = fixture()
+    wrong = replace(records[0], distribution=(("a", 0.0), ("b", 1.0)))
+    finite, infinite = (evaluate(samples, r, split="x") for r in (records, [wrong, *records[1:]]))
+    assert metric(infinite, "nll").value == math.inf
+    for a, b in ((finite, infinite), (infinite, finite), (infinite, infinite)):
+        assert compare_reports(a, b)["in_family"]["nll"] is None
+    a, b = (evaluate(samples, r, split="x", epsilon=1e-12) for r in (records, [wrong, *records[1:]]))
+    assert compare_reports(a, b)["in_family"]["nll"] > 0
+
+
 def test_evaluate_names_a_sample_whose_input_has_no_stable_digest():
     """NNx 0.5.0 scored such samples, and the sample-set digest made evaluate() fail on them. The report now
     records no sample set, and the warning names the sample and the caller's line."""
@@ -1392,8 +1458,30 @@ def test_evaluate_names_a_sample_whose_input_has_no_stable_digest():
 
 @pytest.mark.parametrize(
     "value",
-    [{"x": np.float32(1.0)}, [1.0, float("nan")], b"raw bytes", [torch.zeros(2)], "lone \ud83d surrogate"],
-    ids=["numpy-scalar-dict", "nan-list", "bytes", "tensor-list", "lone-surrogate"],
+    [
+        {"x": np.float32(1.0)},
+        [1.0, float("nan")],
+        b"raw bytes",
+        [torch.zeros(2)],
+        "lone \ud83d surrogate",
+        torch.eye(2).to_sparse(),
+        torch.zeros(2, device="meta"),
+        (torch.zeros(2), torch.eye(2).to_sparse_csr()),
+        _nested(list),
+        _nested(tuple),
+    ],
+    ids=[
+        "numpy-scalar-dict",
+        "nan-list",
+        "bytes",
+        "tensor-list",
+        "lone-surrogate",
+        "sparse",
+        "meta",
+        "sparse-part",
+        "deep-list",
+        "deep-tuple",
+    ],
 )
 def test_evaluate_scores_samples_whose_inputs_have_no_stable_digest(value):
     samples, records = fixture()

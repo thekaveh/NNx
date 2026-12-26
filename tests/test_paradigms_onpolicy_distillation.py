@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import io
+import math
 
 import pytest
 import torch
@@ -257,3 +258,23 @@ def test_a_bidirectional_teacher_is_refused(tmp_path):
         _train(student, objective, _batches(n=1))
     assert all(p.requires_grad for p in teacher.net.parameters())  # refused before the teacher is frozen
     assert not (tmp_path / "runs").exists()
+
+
+@pytest.mark.parametrize("banning", ["both", "student"])
+@pytest.mark.parametrize(("mode", "beta"), [("reverse_kl", None), ("gkd", 1.0), ("gkd", 0.5)])
+def test_a_net_that_bans_its_pad_token_trains_on_padded_completions(mode, beta, banning):
+    """Its log-probability of the padding is -inf: masked positions, and tokens of probability 0, add exactly 0."""
+    student, teacher = _lm(0), _lm(5)
+    ban = torch.zeros(16).index_fill(0, torch.tensor([0]), float("-inf"))  # sample()'s pad id
+    for model in (student, teacher) if banning == "both" else (student,):
+        model.net.lm_head.register_forward_hook(lambda module, args, out: out + ban)
+    before = [p.detach().clone() for p in student.net.parameters()]
+    objective = onpolicy_distill_objective(
+        teacher, mode=mode, beta=beta, num_generations=4, max_new_tokens=3, stop_token_ids=range(4, 12)
+    )
+    run = _train(student, objective, _batches(n=3))
+    assert min(idp.train_edp.extra["completion_length"] for idp in run.idps) < 3  # some completions stopped early
+    assert all(math.isfinite(idp.train_edp.loss) for idp in run.idps)
+    assert all(math.isfinite(idp.train_edp.extra["sampled_reverse_kl"]) for idp in run.idps)
+    assert all(torch.isfinite(p).all() for p in student.net.parameters())
+    assert any(not torch.equal(p, old) for p, old in zip(student.net.parameters(), before, strict=True))

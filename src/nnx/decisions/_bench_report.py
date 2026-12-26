@@ -386,7 +386,10 @@ def compare_reports(
     the same model revisions and prompt identities; ``same_records=False``
     skips that check, to compare two models or two prompts on the same
     samples. Anything else raises :class:`BenchmarkError`. A metric
-    unavailable on either side has no delta.
+    unavailable on either side has no delta (``None``). Nor has one that is
+    not finite on either side, such as an exact NLL of ``+inf``: read the two
+    reports' own values, or pass ``epsilon=`` to :func:`evaluate` for a
+    finite NLL.
 
     A report saved before ``report_version`` 2 (NNx 0.5.0 or earlier) did not
     digest sample inputs or record revisions and prompt identities: compared
