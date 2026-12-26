@@ -77,11 +77,12 @@ def widen(
 
     Returns:
         A new :class:`nn.Module` (same class as ``model``) with the
-        widened Linear in place. Forward output equals the original's up to float rounding, in eval mode
-        when a ``Dropout`` sits between the target and its consumer (a stochastic training forward is not
-        identical by construction). In float32 the difference stays within ``atol=1e-5`` and ``rtol=1e-5``
-        while the sums of absolute terms that docs/surgery.md section 4 defines stay below the bounds given
-        there; those bounds are measured envelopes, not guarantees, and float64 stays far inside them.
+        widened Linear in place. Forward output equals the original's up to float rounding: in float64 the two
+        agree to about 1e-13 in the measured cases, and in float32 the difference can exceed ``atol=1e-5`` and
+        ``rtol=1e-5`` when the duplicated units or the consumer's same-sign terms meet a bias that cancels the
+        output (the function-preservation contract in the model-surgery guide gives the measured sizes and the
+        float64 check). In eval mode when a ``Dropout`` sits between the target and its consumer, since a
+        stochastic training forward is not identical by construction.
 
     Raises:
         KeyError: if ``layer_name`` is not a submodule of ``model``.

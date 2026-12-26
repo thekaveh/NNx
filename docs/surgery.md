@@ -255,11 +255,14 @@ frozen rows do not change during training while the new rows learn.
 
 ## 8. Recorded recipes: surgery that checkpoints can rebuild
 
-The primitives above edit a module and record nothing, so a model they changed cannot be rebuilt from its descriptor. When NNx owns the update, it refuses such a net before any run is reserved: `NNModel.train` with the default step or an `objective`, and `Trainer.train(objective=...)`. It refuses:
+The primitives above edit a module without recording an operation that NNx can replay, so a model they changed may not be rebuilt from its descriptor. When NNx owns the update, it refuses some such nets before any run is reserved: `NNModel.train` with the default step or an `objective`, and `Trainer.train(objective=...)`. It refuses:
 
 - unrecorded low-rank surgery;
 - unbaked prune masks;
-- `weight_norm` / `spectral_norm` parametrizations, and the legacy hooks.
+- `weight_norm` / `spectral_norm` parametrizations, and the legacy hooks;
+- a changed module class, as `deepen` and `drop_layer` make, in a model without a recipe.
+
+For a model without a recipe it does not refuse a widened net: `widen` changes only shapes, so `NNModel.train` trains the widened net under the descriptor it was built with, and `NNModel.from_checkpoint` then cannot load that checkpoint. Never assign the widened net beneath the old descriptor; section 2 shows the rebuild.
 
 The check covers only reparameterized or replaced versions of the descriptor's own tensors, so a composite net substituted into `model.net` still trains. A custom step (`NNModel.train(train_step_fn=...)`, `Trainer.train(trainer_step_fn=...)`) owns its topology and is not checked, which keeps the GAN composite idiom working. A recipe model is checked in both loops, custom step included (see **Training** below).
 
