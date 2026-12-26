@@ -601,6 +601,9 @@ def test_integer_rows_whose_sums_could_leave_int64_or_uint64_are_refused():
     big = torch.full((6, 1), 2**60, dtype=torch.int64)
     with pytest.raises(GraphTaskError, match="beyond 2\\*\\*62"):
         GraphPool("sum")(big, torch.zeros(6, dtype=torch.long), 1)
+    minimum = torch.tensor([[-(2**63)], [-1]], dtype=torch.int64)
+    with pytest.raises(GraphTaskError, match="beyond 2\\*\\*62"):
+        GraphPool("sum")(minimum, torch.zeros(2, dtype=torch.long), 1)
     with pytest.raises(GraphTaskError, match="uint64"):
         GraphPool("mean")(torch.zeros(2, 1, dtype=torch.uint64), torch.zeros(2, dtype=torch.long), 1)
 
@@ -616,3 +619,18 @@ def test_the_torch_twins_of_the_refused_dtypes_are_refused_too(name):
         pytest.skip(f"torch cannot allocate {name} tensors here")
     with pytest.raises(GraphTaskError, match="not torch"):
         GraphPool("mean")(rows, torch.tensor([0, 0, 1, 1]), 2)
+
+
+def test_one_node_with_wide_columns_sums_exactly_and_empty_batches_are_zeros():
+    one = GraphPool("sum")(torch.full((1, 4), 2**60, dtype=torch.int64), torch.zeros(1, dtype=torch.long), 1)
+    assert one.tolist() == [[2**60] * 4]
+    columns = GraphPool("sum")(torch.full((2, 1000), 2**53, dtype=torch.int64), torch.zeros(2, dtype=torch.long), 1)
+    assert columns.tolist() == [[2**54] * 1000]
+    empty = GraphPool("sum")(torch.zeros(0, 3, dtype=torch.int64), torch.zeros(0, dtype=torch.long), 2)
+    assert empty.tolist() == [[0, 0, 0], [0, 0, 0]]
+
+
+def test_integer_rows_on_the_meta_device_are_shaped_without_a_check():
+    rows = torch.zeros(4, 1, dtype=torch.int64, device="meta")
+    out = GraphPool("sum")(rows, torch.zeros(4, dtype=torch.long, device="meta"), 2)
+    assert out.shape == (2, 1) and out.device.type == "meta"

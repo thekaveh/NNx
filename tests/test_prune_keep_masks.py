@@ -501,3 +501,10 @@ def test_widen_refuses_a_zero_width_target_before_anything_is_copied(monkeypatch
     monkeypatch.setattr(copy, "deepcopy", no_copy)
     with pytest.raises(ValueError, match="no output units"):
         widen(net, layer_name="0", new_width=3)
+
+
+def test_expand_embedding_refuses_copy_mean_over_a_table_with_no_rows():
+    from nnx.surgery.embedding import expand_embedding
+
+    with pytest.raises(ValueError, match="copy_mean"):
+        expand_embedding(torch.nn.Embedding(0, 4), new_num_embeddings=2, init="copy_mean")

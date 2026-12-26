@@ -64,6 +64,7 @@ def expand_embedding(
         TypeError: if ``emb`` is not :class:`nn.Embedding` (or a subclass
             with its own ``forward``).
         ValueError: if ``emb`` holds a quantized torchao weight, which cannot be read as values;
+            or if ``init`` is ``"copy_mean"`` and ``emb`` has no rows to average;
             if ``new_num_embeddings`` is not an integer strictly greater,
             if ``init`` is unknown, or if ``emb`` carries a parametrization, a
             legacy ``weight_norm`` / ``spectral_norm`` hook or an unbaked prune
@@ -86,6 +87,8 @@ def expand_embedding(
     # The hook would stay on the source table, not run on the new one.
     refuse_hooked(emb, f"expand_embedding's {emb!r}")
     old_num = emb.num_embeddings
+    if init == "copy_mean" and old_num == 0:
+        raise ValueError("expand_embedding with init='copy_mean' needs at least one original row to average")
     new_num_embeddings = require_count(new_num_embeddings, "new_num_embeddings", owner="expand_embedding", minimum=1)
     if new_num_embeddings <= old_num:
         raise ValueError(f"new_num_embeddings must be > current ({old_num}); got {new_num_embeddings}")

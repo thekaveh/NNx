@@ -101,9 +101,9 @@ def widen(
             path from the target to its consumer has hooks; or if the
             target or its consumer is registered under more than one
             path (an alias used in several places); or if the consumer's ``in_features``
-            is not the target's ``out_features``; or if the target or its consumer is a
-            quantized torchao weight, which widen cannot read as values. Validation runs on
-            the source
+            is not the target's ``out_features``; or if the target has no output units; or if
+            a quantized torchao weight is on the target or on its consumer, which widen cannot
+            read as values. Validation runs on the source
             before anything is copied or allocated, so a rejected call
             leaves the model, its module identities and the RNG untouched.
     """

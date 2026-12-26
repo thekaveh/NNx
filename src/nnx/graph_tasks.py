@@ -318,8 +318,9 @@ class GraphPool(nn.Module):
 
     float16 / bfloat16 rows are summed in float32: the result is float32
     under autocast and the rows' dtype otherwise. Integer rows are pooled
-    exactly: a sum is int64 (a sum that could leave int64 in some graph is refused), and a
-    mean is float32 computed from that sum.
+    exactly: a sum is int64, and a mean is float32 computed from that sum, within one float32
+    rounding of the exact mean. A column whose absolute sum could reach 2**62 in some graph is
+    refused, since its sum could leave int64.
     Complex rows keep their dtype. Boolean, uint64, float8, float4, complex32 and bcomplex32 rows
     are refused."""
 
@@ -341,12 +342,16 @@ class GraphPool(nn.Module):
             if x.dtype == torch.uint64:  # values above int64's range would wrap in the sum
                 raise GraphTaskError("GraphPool cannot pool uint64 rows: convert them to int64 or float first")
             total = x.to(torch.int64)
-            flat = total.reshape(total.shape[0], -1)
-            bound = torch.zeros(num_graphs, dtype=torch.float64).index_add_(0, batch, flat.abs().double().sum(-1))
-            if bool((bound >= 2.0**62).any()):  # a sum this large could leave int64's range, which wraps silently
-                raise GraphTaskError(
-                    "GraphPool's integer rows sum beyond 2**62 in some graph; scale the rows or convert them to float"
-                )
+            if x.device.type != "meta":  # the bound: each column's sum of |x|, in a wide float on the rows' device
+                bound_dtype = torch.float32 if x.device.type == "mps" else torch.float64  # MPS has no float64
+                magnitude = total.to(bound_dtype).abs_()
+                bound = torch.zeros((num_graphs, *total.shape[1:]), dtype=bound_dtype, device=x.device)
+                bound.index_add_(0, batch, magnitude)
+                if bool((bound >= 2.0**62).any()):  # a sum this large could leave int64's range, which wraps silently
+                    raise GraphTaskError(
+                        "GraphPool's integer rows sum beyond 2**62 in some graph and feature; "
+                        "scale the rows or convert them to float"
+                    )
             summed = total.new_zeros((num_graphs, *total.shape[1:])).index_add_(0, batch, total)
             if self.mode == "sum":
                 return summed
@@ -363,7 +368,7 @@ class GraphPool(nn.Module):
                     (quotient - quotient32.to(torch.int64)).to(torch.float32)
                     + remainder.to(torch.float32) / counts.to(torch.float32)
                 )
-            else:  # float64 carries the fraction; the mean rounds from it once (a second rounding is possible beyond 2**53)
+            else:  # float64 carries the fraction: the mean is one float64 value cast to float32
                 split = (quotient.to(torch.float64) + remainder.to(torch.float64) / counts.to(torch.float64)).to(
                     torch.float32
                 )
