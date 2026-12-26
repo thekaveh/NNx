@@ -209,7 +209,7 @@ def prune(
         if uneven:
             raise ValueError(
                 f"{_OWNER}: n_m={pairs!r} needs in_features divisible by {pairs[1]}; {', '.join(uneven)} "
-                "are not. No weight was pruned."
+                f"{'is' if len(uneven) == 1 else 'are'} not. No weight was pruned."
             )
     plan = _plan_masks(model_, patterns) if keep_mask and model_ is not None else None
 

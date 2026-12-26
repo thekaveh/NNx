@@ -543,7 +543,17 @@ def test_integer_node_rows_keep_their_mean_as_a_float():
     assert GraphPool("mean")(rows, torch.tensor([0, 0, 1]), 2).tolist() == [[0.5], [1.0]]
 
 
-def test_boolean_and_float8_rows_are_refused_rather_than_pooled_as_a_logical_or():
-    rows, batch = torch.tensor([[True], [False], [False], [False]]), torch.tensor([0, 0, 1, 1])
-    with pytest.raises(GraphTaskError, match="not torch.bool"):
-        GraphPool("mean")(rows, batch, 2)
+@pytest.mark.parametrize("dtype", [torch.bool, torch.float8_e4m3fn])
+def test_boolean_and_float8_rows_are_refused_rather_than_pooled_as_a_logical_or(dtype):
+    rows = torch.zeros(4, 1).to(dtype)
+    with pytest.raises(GraphTaskError, match="not torch"):
+        GraphPool("mean")(rows, torch.tensor([0, 0, 1, 1]), 2)
+
+
+def test_narrow_integer_rows_pool_exactly():
+    """uint8 and int8 sums and counts wrapped in their own dtype: 256 nodes of 2 gave NaN, 128 gave -0.0."""
+    one_graph = torch.zeros(256, dtype=torch.long)
+    assert GraphPool("mean")(torch.full((256, 1), 2, dtype=torch.uint8), one_graph, 1).tolist() == [[2.0]]
+    assert GraphPool("mean")(torch.full((128, 1), 2, dtype=torch.int8), one_graph[:128], 1).tolist() == [[2.0]]
+    total = GraphPool("sum")(torch.full((256, 1), 2, dtype=torch.uint8), one_graph, 1)
+    assert total.dtype == torch.int64 and total.tolist() == [[512]]

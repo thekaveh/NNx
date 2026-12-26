@@ -37,6 +37,7 @@ from nnx import (
     ProbabilitySpec,
     prediction_from_logits,
 )
+from nnx.distributed import RankPartition
 
 LABELS = ("low", "mid", "high")
 
@@ -313,13 +314,31 @@ def _loader_over(dataset, kind: str) -> DataLoader:
         "sharded": lambda: DataLoader(
             dataset, batch_size=4, sampler=DistributedSampler(dataset, num_replicas=2, rank=1, shuffle=False)
         ),
+        "rank_partition": lambda: DataLoader(
+            dataset, batch_size=4, sampler=RankPartition(n, rank=1, world_size=2, kind="validation")
+        ),
+        "rank_partition_train": lambda: DataLoader(
+            dataset, batch_size=4, sampler=RankPartition(n, rank=0, world_size=1, kind="train", shuffle=True)
+        ),
         "in_order": lambda: DataLoader(dataset, batch_size=4),
         "in_order_batch_sampler": lambda: DataLoader(dataset, batch_sampler=BatchSampler(range(n), 4, False)),
         "own_batch_sampler": lambda: DataLoader(dataset, batch_sampler=Pairs()),
     }[kind]()
 
 
-@pytest.mark.parametrize("kind", ["subset", "weighted", "batch_sampler", "bulk_sampler", "distributed", "sharded"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "subset",
+        "weighted",
+        "batch_sampler",
+        "bulk_sampler",
+        "distributed",
+        "sharded",
+        "rank_partition",
+        "rank_partition_train",
+    ],
+)
 def test_every_loader_known_to_shuffle_warns(kind):
     model, dataset = _model(), TensorDataset(torch.from_numpy(_x(6)))
     with pytest.warns(UserWarning, match="iteration positions"):
@@ -468,6 +487,9 @@ def test_a_sharded_loader_warns_as_a_shuffled_one_does():
     model, dataset = _model(), TensorDataset(torch.from_numpy(_x(6)))
     shard = ShardedLoader(dataset, 2, RankPartition(6, rank=1, world_size=2, kind="validation"))
     with pytest.warns(UserWarning, match="shuffling or sharded loader"), model.iter_predict(shard) as out:
+        list(out)
+    train = ShardedLoader(dataset, 2, RankPartition(6, rank=0, world_size=1, kind="train", shuffle=True))
+    with pytest.warns(UserWarning, match="shuffling or sharded loader"), model.iter_predict(train) as out:
         list(out)
     whole = ShardedLoader(dataset, 2, RankPartition(6, rank=0, world_size=1, kind="validation"))
     with warnings.catch_warnings(record=True) as record:

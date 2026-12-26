@@ -124,8 +124,7 @@ def keep_masks(model: NNModel, *layer_patterns: str, layer_pattern: Optional[str
             refuses, before anything changes: a runtime-only model, a target
             registered under two paths, read directly by its parent
             (``MultiheadAttention.out_proj``), carrying a hook, an unbaked
-            prune mask, a parametrization or a quantized torchao weight, or inside
-            another operation's
+            prune mask, a parametrization or a quantized torchao weight, or inside another operation's
             subtree (a LoRA target's ``base``).
     """
     from ..nn.nn_model import NNModel
@@ -160,7 +159,7 @@ def _plan_masks(model: NNModel, patterns: tuple[str, ...]) -> _MaskPlan:
                     None,
                     PRUNE_MASK,
                     path,
-                    "has a quantized torchao weight, so its recorded mask cannot be narrowed on it",
+                    "has a quantized torchao weight, and its recorded mask cannot be applied to it: rebuild the model from its recipe, then quantize",
                 )
                 for path in quantized
             ]
@@ -226,8 +225,7 @@ def bake_masks(model: NNModel) -> int:
         TypeError: if ``model`` is not an ``NNModel``.
         ValueError: if a recorded target is no longer a ``MaskedLinear``
             (unrecorded surgery); if one has a hook, which the plain Linear
-            would lose; or if one has a quantized torchao weight; or if one shares its weight with another
-            layer that
+            would lose; or if one has a quantized torchao weight; or if one shares its weight with another layer that
             reads an entry baking would zero (a ``TransformerNN`` head tied
             to its embedding, whose training regrows the entries the head
             masks). Every check runs before anything changes.

@@ -11028,8 +11028,8 @@ Pools node rows into one row per graph: ``"mean"`` or ``"sum"`` over each graph'
 
 ```text
 float16 / bfloat16 rows are summed in float32: the result is float32
-under autocast and the rows' dtype otherwise. Other rows keep their dtype;
-a mean over integer rows is a float. Boolean and float8 rows are refused.
+under autocast and the rows' dtype otherwise. Integer rows are pooled
+exactly: a sum is int64, a mean float64. Boolean and float8 rows are refused.
 ```
 
 ##### `nnx.graph_tasks.GraphPool.forward`
@@ -17354,8 +17354,7 @@ Raises:
         refuses, before anything changes: a runtime-only model, a target
         registered under two paths, read directly by its parent
         (``MultiheadAttention.out_proj``), carrying a hook, an unbaked
-        prune mask, a parametrization or a quantized torchao weight, or inside
-        another operation's
+        prune mask, a parametrization or a quantized torchao weight, or inside another operation's
         subtree (a LoRA target's ``base``).
 ```
 
@@ -17386,8 +17385,7 @@ Raises:
     TypeError: if ``model`` is not an ``NNModel``.
     ValueError: if a recorded target is no longer a ``MaskedLinear``
         (unrecorded surgery); if one has a hook, which the plain Linear
-        would lose; or if one has a quantized torchao weight; or if one shares its weight with another
-        layer that
+        would lose; or if one has a quantized torchao weight; or if one shares its weight with another layer that
         reads an entry baking would zero (a ``TransformerNN`` head tied
         to its embedding, whose training regrows the entries the head
         masks). Every check runs before anything changes.

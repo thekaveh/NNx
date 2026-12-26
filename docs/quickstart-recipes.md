@@ -545,8 +545,8 @@ language-model logits. Class-first outputs such as `(N, C, H, W)` need
 axis, or NaN / ±inf logits raise `PredictionValidationError`.
 
 For an ordinary `DataLoader`, `sample_ids` are positions in iteration order.
-They are the dataset index only when the loader does not shuffle (a shuffling
-loader warns). For graph loaders only seed rows are returned, and
+They are the dataset index only when the loader does not shuffle or shard (a
+shuffling or sharded loader warns). For graph loaders only seed rows are returned, and
 `sample_ids` holds their global node indices.
 
 A spec serializes with `spec.state()` / `ProbabilitySpec.from_state(...)`,

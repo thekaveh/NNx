@@ -44,7 +44,7 @@ from .._update_engine import UpdateEvent, gradients_finite, scale_in_place, scal
 from .._warnings import _warn_at_user_frame, _warn_while_failing
 from ..compilation import REDRAWING_BACKENDS, CompileSpec, _CompileHolder, _CompileSession
 from ..components import ComponentRegistry
-from ..distributed import ShardedLoader, _refuse_multi_rank, agree, collectively
+from ..distributed import RankPartition, ShardedLoader, _refuse_multi_rank, agree, collectively
 from ..finetune.freezing import freeze as _freeze
 from ..finetune.freezing import unfreeze as _unfreeze
 from ..history import (
@@ -2429,19 +2429,27 @@ def _is_streaming_eval_step(eval_step_fn: Any) -> bool:
     return eval_step_fn is streaming_eval_step
 
 
+def _partition_shuffles(partition: RankPartition) -> bool:
+    """Whether a rank's rows come out other than as the dataset's positions: a shard of several ranks, or a
+    shuffled train partition."""
+    return partition.world_size > 1 or (partition.kind == "train" and bool(partition.shuffle))
+
+
 def _shuffles(X: Any) -> bool:
     """Whether ``X`` is a DataLoader known to shuffle or shard its rows, whose positional sample
     ids cannot be joined back to the dataset. The sampler that orders the
     rows is looked up inside torch's own ``BatchSampler``; a batch sampler of
     another class has an unknown order, which does not count as shuffling."""
     if isinstance(X, ShardedLoader):  # a shard's rows are the dataset's positions only as the whole, in-order set
-        return X.partition.world_size > 1 or (X.partition.kind == "train" and bool(X.partition.shuffle))
+        return _partition_shuffles(X.partition)
     if not isinstance(X, DataLoader):
         return False
     data = torch.utils.data
     sampler: Any = X.batch_sampler if type(X.batch_sampler) is data.BatchSampler else X.sampler
     while type(sampler) is data.BatchSampler:
         sampler = sampler.sampler
+    if isinstance(sampler, RankPartition):  # NNx's own sampler: the rule of a ShardedLoader over it
+        return _partition_shuffles(sampler)
     if isinstance(sampler, DistributedSampler):  # a shard's positions are not dataset indices, shuffled or not
         return bool(sampler.shuffle) or sampler.num_replicas > 1
     return isinstance(sampler, (data.RandomSampler, data.SubsetRandomSampler, data.WeightedRandomSampler))

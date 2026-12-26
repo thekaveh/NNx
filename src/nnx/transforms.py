@@ -779,12 +779,16 @@ def _validate(
                     refuse_hooked(module, "the nn.Linear", replacement)
                 except ValueError as refused:
                     problems.append((index, op.id, path, str(refused)))
-            if op.id == PRUNE_MASK:
+            if op.id in (PRUNE_MASK, LOW_RANK, QUANT_LINEAR):
                 from .peft.dora import _is_torchao_tensor  # local: nnx.peft imports nnx.transforms
 
                 if _is_torchao_tensor(module.weight):
-                    reason = "has a quantized torchao weight, which cannot be masked: prune before you quantize"
-                    problems.append((index, op.id, path, reason))
+                    why = {
+                        PRUNE_MASK: "which cannot be masked: prune before you quantize",
+                        LOW_RANK: "which cannot be factored: factor before you quantize",
+                        QUANT_LINEAR: "which cannot be quantized again",
+                    }[op.id]
+                    problems.append((index, op.id, path, f"has a quantized torchao weight, {why}"))
             if op.id == QUANT_LINEAR and not _config_problems(index, op):
                 from .quantize.qlinear import _check_layout  # cycle: nnx.quantize
 
@@ -793,7 +797,12 @@ def _validate(
                 except ValueError as refused:
                     problems.append((index, op.id, path, str(refused)))
                 weight = module.weight
-                if not replay and weight.device.type != "meta" and not bool(weight.detach().isfinite().all()):
+                if (
+                    not replay
+                    and weight.device.type != "meta"
+                    and not _is_torchao_tensor(weight)  # refused above, as an operation that reads its values
+                    and not bool(weight.detach().isfinite().all())
+                ):
                     problems.append((index, op.id, path, "has non-finite weights, which cannot be quantized"))
             if op.id not in _VERSIONS and not _config_problems(index, op):
                 # A dry run on the meta device: what apply_fn refuses for this

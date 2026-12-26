@@ -162,7 +162,7 @@ def test_refusals_change_nothing(make, kwargs, error, match):
 
 def test_uneven_n_m_and_keep_mask_on_a_net_are_refused():
     net = nn.Sequential(nn.Linear(6, 4), nn.ReLU(), nn.Linear(4, 2))
-    with pytest.raises(ValueError, match=r"needs in_features divisible by 4; 0 are not"):
+    with pytest.raises(ValueError, match=r"needs in_features divisible by 4; 0 is not"):
         prune(net, 0.5, "*", method="magnitude", n_m=(2, 4))
     with pytest.raises(TypeError, match="pass the model, not its net"):
         prune(net, 0.5, "*", method="magnitude", keep_mask=True)
@@ -233,6 +233,17 @@ def test_wanda_refuses_a_lazy_layer_whose_width_breaks_n_m_before_anything_is_pr
     torch.manual_seed(0)
     net = nn.Sequential(nn.Linear(8, 6), nn.LazyLinear(6))
     first = net[0].weight.detach().clone()
-    with pytest.raises(ValueError, match=r"needs in_features divisible by 4; 1 are not\. No weight was pruned"):
+    with pytest.raises(ValueError, match=r"needs in_features divisible by 4; 1 is not\. No weight was pruned"):
         prune(net, 0.5, "*", method="wanda", data=data, n_m=(2, 4))
     assert torch.equal(net[0].weight, first)
+
+
+@pytest.mark.parametrize("max_batches", [0, -1, 1.0, True])
+def test_wanda_n_m_refuses_a_bad_max_batches_before_a_lazy_layer_is_initialized(max_batches):
+    from torch.nn.parameter import is_lazy
+
+    data = torch.randn(16, 8, generator=torch.Generator().manual_seed(0))
+    net = nn.Sequential(nn.Linear(8, 8), nn.LazyLinear(8))
+    with pytest.raises((TypeError, ValueError), match="max_batches"):
+        prune(net, 0.5, "*", method="wanda", data=data, n_m=(2, 4), max_batches=max_batches)
+    assert is_lazy(net[1].weight)

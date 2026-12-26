@@ -341,12 +341,29 @@ def test_a_quantized_recorded_layer_is_refused_before_anything_changes():
     ao = pytest.importorskip("torchao.quantization")
     model = _model()
     keep_masks(model, "layers.0", "layers.1")  # both recorded; layers.1 is quantized below, layers.2 is fresh
+    first = model.net.get_submodule("layers.0")
+    with torch.no_grad():  # a new zero in a kept entry: narrowing layers.0 would change its mask
+        first.weight[tuple(first.mask.nonzero()[0].tolist())] = 0.0
+    mask_before = first.mask.clone()
     ao.quantize_(model.net, ao.Int8WeightOnlyConfig(), filter_fn=lambda _, name: name == "layers.1")
     recorded = len(model._topology_transforms)
     with pytest.raises(RecipeError, match="quantized torchao weight"):
         keep_masks(model, "layers.*")
     assert type(model.net.get_submodule("layers.2")) is torch.nn.Linear  # no fresh layer was swapped first
+    assert torch.equal(model.net.get_submodule("layers.0").mask, mask_before)  # the narrowing never ran
     with pytest.raises(ValueError, match="quantized torchao weight"):
         bake_masks(model)
     assert isinstance(model.net.get_submodule("layers.0"), MaskedLinear)  # nothing was baked before the refusal
     assert len(model._topology_transforms) == recorded
+
+
+@pytest.mark.parametrize("op", ["low_rank", "quant_linear"])
+def test_low_rank_and_quant_linear_refuse_a_quantized_weight_as_a_recipe_error(op):
+    from nnx.transforms import low_rank, quant_linear
+
+    ao = pytest.importorskip("torchao.quantization")
+    model = _model()
+    ao.quantize_(model.net, ao.Int8WeightOnlyConfig(), filter_fn=lambda _, name: name == "layers.0")
+    operation = low_rank("layers.0", rank=2) if op == "low_rank" else quant_linear("layers.0", bits=4, group_size=8)
+    with pytest.raises(RecipeError, match="quantized torchao weight"):
+        TransformRecipe((operation,)).validate(model)

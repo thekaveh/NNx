@@ -3195,7 +3195,8 @@ NNModel.train(eval_step_fn=streaming_eval_step) ──► the default validation
   `predict_proba()` would build for it. That holds with a `ProbabilitySpec`,
   or with `rich=True` for a model with a task. An empty loader yields no batches,
   where the eager calls raise. Over a shuffling or sharded loader, the first batch
-  whose sample ids are iteration positions warns, as `predict_proba()` does.
+  whose sample ids are iteration positions warns, as `predict_proba()` does over a
+  `DataLoader`. `iter_predict()` warns the same way over a `ShardedLoader`, which the eager calls do not read.
   Graph seed rows carry global node indices and never warn.
 - **Mode restoration.** Each batch's forward pass runs in eval mode under
   `no_grad`. Every submodule's training mode is restored right after it,
