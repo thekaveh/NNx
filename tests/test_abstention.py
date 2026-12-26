@@ -256,6 +256,13 @@ def test_hard_label_consumers_see_only_accepted_rows():
     assert report.accepted_ids.tolist() == [10, 12]
 
 
+def test_coverage_report_ids_are_read_only_copies():
+    given = np.array([10, 11])
+    report = CoverageReport(policy_id=None, total=2, accepted=1, incorrect=0, sample_ids=given, accepted_ids=given[:1])
+    assert not report.sample_ids.flags.writeable and not report.accepted_ids.flags.writeable
+    assert given.flags.writeable
+
+
 def test_chunked_aggregation_matches_one_eager_report():
     policy = _policy(threshold=0.6)
     eager = _apply(policy, sample_ids=[0, 1, 2, 3]).report(Y)

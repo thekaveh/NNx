@@ -319,7 +319,7 @@ Construction then calls the factory with Python's `random`, NumPy and torch all 
 
 **Runtime modules.** `NNModel(module=m, params=NNModelParams(...))` wraps the instance itself: `model.net is m`, and no tensor or RNG state changes. It fills `params.net` with a `RuntimeModule` descriptor. The descriptor holds the class's qualified name (`module="pkg.Class"`) and a `topology` fingerprint of the parameter names, shapes and dtypes and the module's `repr`. So identical architectures share a run id and different ones do not, layer hyperparameters such as dropout rates included (for lazy layers, see below).
 
-As with built-in nets, the id reflects the architecture, not the weights. Give differently-initialized instances of one architecture distinct `data_id` / `salt` values. Lazy layers (`nn.LazyLinear`) may be wrapped and trained uninitialized, except with `EMACallback`. Materialize them (one forward) before a warm resume, whose parameter-topology check needs shapes.
+As with built-in nets, the id reflects the architecture, not the weights. Give differently-initialized instances of one architecture distinct `data_id` / `salt` values. Lazy layers (`nn.LazyLinear`) may be wrapped and trained uninitialized, except with `EMACallback` or `QATLifecycleCallback`. Materialize them (one forward) before a warm resume, whose parameter-topology check needs shapes.
 
 **Lazy layers and the descriptor.** A lazy layer (`nn.LazyLinear` and its kin) gets its shapes at its first forward, and its `repr` changes with them. The descriptor follows that change:
 
@@ -712,7 +712,7 @@ Its best value, patience counter and selected monitor are written into every che
 
 The component is optional: resuming from a checkpoint without it keeps the fresh patience. A resumed callback configured with a different `monitor` or `mode` is reported before anything is restored. `ModelCheckpoint` files are weights-only and record `training_state_present: false`. Pass a file's `<tag>_e<epoch>` stem (e.g. `"custom_e3"`) as `resume_from_checkpoint` to warm-start from its weights. `resume_mode="stateful"` rejects such a file before anything is restored.
 
-`EMACallback(decay=0.999, *, every=1, eval_with_ema=True)` (`nnx.ema`) keeps an exponential moving average of `model.net`'s parameters: after every `every`-th committed optimizer update, `ema ← decay · ema + (1 − decay) · online`. With `eval_with_ema=True` it copies the average into `model.net` when training ends, so `evaluate`, `predict`, export and the final LAST checkpoint use it; validation during training, BEST and the LAST files written during training use the online weights. A fit that fails or is interrupted after an update also leaves the average in the net. A fit that breaks off before its first update leaves the net's own weights. An entry that equals its online weight keeps exactly that value, so frozen weights do not drift. A session that averaged nothing keeps its trained weights and warns: a custom step must call `ctx.report_update()` after each update, and `every` must not exceed the run's updates. List `EMACallback` after a callback that changes the net's topology, such as `QATLifecycleCallback`; the other order is refused. A lazy module needs one forward pass first. The average (and, in the final LAST, the online weights) is component `ema.weights` (§14.1): a stateful resume continues the average from the online weights, and a resume with another `decay` or `every` is refused. A run with several optimizers is refused. `EMATeacher(source, *, schedule=MomentumSchedule.cosine(0.996, 1.0), total_updates=K)` is the same average as a frozen, eval-mode teacher module for self-distillation objectives; `teacher.check(model.net, optimizers)` refuses a teacher inside or sharing the net, owned by an optimizer, or out of step with the net's parameter names, shapes, devices and dtypes.
+`EMACallback(decay=0.999, *, every=1, eval_with_ema=True)` (`nnx.ema`) keeps an exponential moving average of `model.net`'s parameters: after every `every`-th committed optimizer update, `ema ← decay · ema + (1 − decay) · online`. With `eval_with_ema=True` it copies the average into `model.net` when training ends, so `evaluate`, `predict`, export and the final LAST checkpoint use it; validation during training, BEST and the LAST files written during training use the online weights. A fit that fails or is interrupted after an update also leaves the average in the net. A fit that breaks off before its first update leaves the net's own weights. An entry that equals its online weight keeps exactly that value, so frozen weights do not drift. A custom step must call `ctx.report_update()` after each update. A session that reports no update, or a run that never reaches `every` updates, keeps its trained weights and warns. A resumed session shorter than `every` installs the average so far, as an uninterrupted run would. List `EMACallback` after a callback that changes the net's topology, such as `QATLifecycleCallback`; the other order is refused. A lazy module needs one forward pass first. The average (and, in the final LAST, the online weights) is component `ema.weights` (§14.1): a stateful resume continues the average from the online weights, and a resume with another `decay` or `every` is refused. A run with several optimizers is refused. `EMATeacher(source, *, schedule=MomentumSchedule.cosine(0.996, 1.0), total_updates=K)` is the same average as a frozen, eval-mode teacher module for self-distillation objectives; `teacher.check(model.net, optimizers)` refuses a teacher inside or sharing the net, owned by an optimizer, or out of step with the net's parameter names, shapes, devices and dtypes.
 
 **Loggers.** `Logger` (a `Callback`) is the base of NNx's experiment loggers: `TensorBoardCallback`, `WandbCallback` and `CSVLogger(path)` (`nnx.loggers`). A logger implements `log_metrics(step, values)` and, if its backend stores them, `log_hparams(run_id, hparams, tags)` and `finalize(status)`. NNx calls `log_hparams` at `on_train_begin` with the run's flattened `NNRun.state()` (dotted keys) and the tags `nnx.run_id`, plus `nnx.provenance_fingerprint` and `nnx.attempt_id` when the fit records a provenance manifest; `log_metrics` at every `on_epoch_end` with the epoch index and the `train/…`, `val/…`, summary and `lr` scalars; and `finalize` at `on_train_end` with `"completed"`, `"failed"` or `"cancelled"`. `CSVLogger` writes one `step,name,value` row per scalar and runs on the writer rank under DDP. `MLflowLogger(experiment, run_name=None, tracking_uri=None)` (`mlflow` extra) creates one MLflow run per fit: the flattened `NNRun.state()` as params, the epoch scalars as metrics at `step=epoch_idx`, the NNx tags, and `FINISHED` / `FAILED` / `KILLED` at the end. A param key or metric name MLflow refuses is logged under a new name, with a `UserWarning`: each character other than a letter, digit, `_`, `-`, `.`, space or `/` becomes `_` (`trainer.optims.main(1).max_lr` is logged as `trainer.optims.main_1_.max_lr`), and the `MLflowLogger` docstring gives the whole rule. When logging the params raises at `on_train_begin`, the run ends `FAILED`. MLflow 3 refuses a `file:` tracking URI unless `MLFLOW_ALLOW_FILE_STORE=true` is set; a tracking server (`http://…`) needs nothing.
 
@@ -1444,8 +1444,8 @@ trainer = Trainer(model=model)   # `model.net` wraps both G and D as sub-modules
 
 def gan_step(ctx: TrainerStepContext) -> NNEvaluationDataPoint:
     opt_G, opt_D = ctx.optimizers["G"], ctx.optimizers["D"]
-    # ... D step: opt_D.zero_grad() → d_loss.backward() → opt_D.step()
-    # ... G step: opt_G.zero_grad() → g_loss.backward() → opt_G.step()
+    # ... D step: opt_D.zero_grad() → d_loss.backward() → opt_D.step() → ctx.report_update("D")
+    # ... G step: opt_G.zero_grad() → g_loss.backward() → opt_G.step() → ctx.report_update("G")
     return NNEvaluationDataPoint(loss=..., error=..., ...)
 
 run = trainer.train(
@@ -3021,7 +3021,8 @@ ExperimentPlan ──with_*──► new ExperimentPlan (the source is unchanged
       task, output width).
     - It reports, as `train.scheduler`, the horizons the scheduler's build
       refuses, with the build's own check and message: a one-cycle or
-      warmup-decay `total_steps` shorter than `n_epochs` (on the
+      warmup-decay `total_steps` shorter than `n_epochs`, a one-cycle of one
+      step (on the
       `optimizer_update` clock, than the planned updates over a borrowed
       loader with a length), and a `warmup_steps` longer than the resolved
       `total_steps`, a default one included.
@@ -3910,8 +3911,9 @@ deliberately narrow and **guarantees no speedup**:
 - **Scope.** Compilation requires built-in non-graph nets, the default train step or an objective (no `train_step_fn`), and FP32 or BF16 (FP16 is refused). An objective must call the net through `ctx.forward(...)`; an objective that calls `model.net` directly trains eager, and the fit warns after its first epoch. It also
   requires no topology-changing callback: `QATLifecycleCallback`, or anything
   else that declares `checkpoint_transforms`. Anything else is refused before
-  a run is reserved. DDP, quantization and the KV-cache generation path are
-  not covered.
+  a run is reserved. So are torch's `eager` backends with
+  `activation_checkpointing` and dropout ([Language modeling](lm.md)). DDP,
+  quantization and the KV-cache generation path are not covered.
 - **The canonical module stays canonical.** The compiled wrapper is built per
   `train()` call beside `model.net`, never assigned to it, and dropped when
   the fit ends. Optimizers own `model.net`'s parameters. Checkpoints hold its
@@ -4109,8 +4111,8 @@ validate (space, budget, monitor = plan's val monitor, factories, weights-only r
   resuming plan's identity includes its effective resume: the source run,
   checkpoint, mode and epochs. A study over a fine-tune of one run is
   therefore never continued with a fine-tune of another, of another
-  checkpoint, or with no resume. A plan without a resume keeps its earlier
-  identity. A study over a resuming plan stored before this rule is refused
+  checkpoint, or with no resume. A plan with neither a resume nor an
+  objective keeps its earlier identity. A study over a resuming plan stored before this rule is refused
   when reopened.
 - **Caps.** `SearchBudget(updates_per_trial=N)` stops a trial right after its
   N-th committed optimizer update; a partial accumulation window is not one.

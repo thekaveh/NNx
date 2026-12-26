@@ -292,7 +292,9 @@ def build_plan(doc: dict[str, Any]) -> ExperimentPlan:
 
 
 def _validate(args: argparse.Namespace) -> int:
-    report = build_plan(load_config(args.config, args.set)).validate()
+    doc = load_config(args.config, args.set)
+    _drop_recorded_resume(doc, args.set, resuming=False)
+    report = build_plan(doc).validate()
     for diagnostic in report.diagnostics:
         print(f"{diagnostic.path}: {diagnostic.message}", file=sys.stderr)
     if report.ok:
@@ -329,15 +331,18 @@ def _check_run_checkpoint(run_id: str, checkpoint: str, root: Optional[str] = No
     return label
 
 
-def _drop_recorded_parent(doc: dict[str, Any], overrides: Sequence[str]) -> None:
-    """Take the parent that a resumed run's ``run.yaml`` records out of
-    ``doc``: a resume records its own source. One set with ``--set`` stays,
-    and the plan refuses it."""
+def _drop_recorded_resume(doc: dict[str, Any], overrides: Sequence[str], *, resuming: bool) -> None:
+    """Take what a resumed run's ``run.yaml`` records about its own resume
+    out of ``doc``: how it counted epochs and, when this command resumes too,
+    its parent, since a resume records its own source. A value set with
+    ``--set`` stays, for the plan to judge."""
+    train = doc.get("train")
+    if not isinstance(train, dict) or train.get("parent_run_id") is None:
+        return
     given = {item.partition("=")[0] for item in overrides}
-    if isinstance(doc.get("train"), dict):
-        for key in ("parent_run_id", "parent_checkpoint"):
-            if f"train.{key}" not in given:
-                doc["train"].pop(key, None)
+    for key in ("resume_epochs", *(("parent_run_id", "parent_checkpoint") if resuming else ())):
+        if f"train.{key}" not in given:
+            train.pop(key, None)
 
 
 def _fit(args: argparse.Namespace) -> int:
@@ -345,8 +350,7 @@ def _fit(args: argparse.Namespace) -> int:
     # prints when it is imported or called, the run table and the "Run saved to" line go to stderr.
     with contextlib.redirect_stdout(sys.stderr):
         doc = load_config(args.config, args.set)
-        if args.command == "resume":
-            _drop_recorded_parent(doc, args.set)
+        _drop_recorded_resume(doc, args.set, resuming=args.command == "resume")
         plan = build_plan(doc)
         if args.command == "resume":
             _check_run_checkpoint(args.run_id, args.checkpoint)

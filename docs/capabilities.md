@@ -230,7 +230,7 @@ clipping.
   norm over calibration batches (Wanda), and `n_m=(2, 4)` makes the result 2:4.
   `keep_mask=True` (or `nnx.prune.keep_masks`) keeps the zeros through
   fine-tuning as `MaskedLinear` layers that checkpoints and Hub saves rebuild;
-  `bake_masks` folds them back into plain Linears before a GGUF or Hugging
+  `bake_masks` folds them back into plain Linears before `quantize_int8`, QAT, or a GGUF or Hugging
   Face Llama export.
 - **Calibration statistics.** `nnx.capture.capture(model, data, targets, stats)`
   runs calibration batches through a model and returns, for each `nn.Linear`

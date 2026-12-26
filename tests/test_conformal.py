@@ -211,6 +211,21 @@ def test_coverage_refuses_out_of_range_targets():
         result.coverage(np.full(100, 7))
 
 
+def test_the_arrays_of_prediction_sets_are_read_only():
+    p, y = _pool(100, seed=11)
+    result = _fit(p, y).predict(p, labels=LABELS, model_id="m")
+    for name in ("sets", "probabilities", "decoded", "sample_ids"):
+        assert not getattr(result, name).flags.writeable, name
+    assert p.flags.writeable  # the caller's own array is left alone
+
+
+def test_coverage_of_zero_rows_is_refused():
+    p, y = _pool(100, seed=11)
+    result = _fit(p, y).predict(p[:0], labels=LABELS, model_id="m")
+    with pytest.raises(ConformalError, match="coverage needs at least one row"):
+        result.coverage([])
+
+
 def test_conformal_imports_numpy_only():
     tree = ast.parse(Path(conformal.__file__).read_text())
     top = {

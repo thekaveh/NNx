@@ -28,7 +28,7 @@ pip install "thekaveh-nnx[gguf-write,lm]"
 
 | Symbol | Notes |
 |---|---|
-| `nnx.interop.write_gguf` | Write an NNx-tagged `.gguf` from a `TransformerNN` and tokenizer. F16, F32, BF16, Q8_0 and Q4_0 are written directly. |
+| `nnx.interop.write_gguf` | Write a `.gguf`, NNx-tagged by default or as `llama` (§5), from a `TransformerNN` and tokenizer. F16, F32, BF16, Q8_0 and Q4_0 are written directly. |
 | `nnx.interop.export_ollama_modelfile` | Generate `model.gguf` plus a syntactically valid Modelfile. This does not add stock Ollama runtime support. |
 | `nnx.interop.gguf.SUPPORTED_QUANTIZATIONS` | Direct writer modes: `("F32", "F16", "BF16", "Q8_0", "Q4_0")`. |
 | `nnx.interop.gguf.SUPPORTED_ARCHITECTURES` | `("nnx_transformer", "llama")`; see §5. |

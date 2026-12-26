@@ -860,6 +860,25 @@ def test_saturated_logits_keep_an_exact_categorical_nll():
     assert link_metrics(prediction.logits, prediction.targets, from_logits=True)["nll"].value == record.loss
 
 
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        ({"encoder": "gcn"}, "encoder must be one of .* got 'gcn'"),
+        ({"hidden_dims": []}, r"hidden_dims must be a non-empty list of layer widths, got \[\]"),
+        ({"dropout": 1.0}, r"dropout must be in \[0, 1\), got 1.0"),
+        ({"dropout": -0.1}, r"dropout must be in \[0, 1\), got -0.1"),
+    ],
+)
+def test_a_link_predictor_recipe_refuses_settings_it_cannot_build(settings, message):
+    with pytest.raises(LinkTaskError, match=message):
+        link_predictor_spec(input_dim=2, **settings)
+
+
+def test_a_link_split_refuses_a_category_index_beyond_its_names():
+    with pytest.raises(LinkTaskError, match=r"category 2 has no name in \('a', 'b'\)"):
+        LinkSplit(num_nodes=3, train=((0, 1),), categories=("a", "b"), edge_labels=(((0, 1), 2),))
+
+
 def test_split_links_refuses_edge_categories_that_are_not_integers():
     """split_links checks categories as LinkSplit does, never truncating 1.9 to 1."""
     edges = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0)]

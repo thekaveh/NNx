@@ -184,6 +184,13 @@ def test_quantized_layers_keep_the_mode_of_the_layers_they_replace(training):
         assert {module.training for module in quantized.modules()} == {training}
 
 
+def test_an_uninitialized_lazy_linear_is_told_to_run_a_forward_first():
+    """The hook check named torch's own materialization hook, whose removal breaks the layer."""
+    net = nn.Sequential(nn.LazyLinear(8), nn.ReLU(), nn.Linear(8, 2))
+    with pytest.raises(ValueError, match="0 is an uninitialized lazy layer: run one forward pass"):
+        quantize(net, "0", method="rtn", bits=8, group_size=8)
+
+
 def test_a_quantized_model_saves_and_reloads(tmp_path):
     pytest.importorskip("huggingface_hub")  # the floor-deps lane installs no hub extra
     model, X = _mlp(), _inputs()

@@ -475,6 +475,26 @@ def test_review_round_eleven_thresholds_only_split_bernoulli_merges():
     assert a.merge(b).count == 0  # the threshold decides nothing for categorical labels
 
 
+@pytest.mark.parametrize("threshold", [0.5, 0.25])
+def test_a_bernoulli_probability_on_the_threshold_decides_the_positive_label(threshold):
+    streamed = StreamingMetrics([MetricSpec("accuracy")], "bernoulli", threshold=threshold)
+    streamed.update(np.array([1, 1, 0]), probabilities=np.array([threshold, 1.0, 0.0]))
+    assert streamed.finalize().values["accuracy"] == 1.0
+
+
+def test_a_merge_refuses_the_first_class_beyond_the_other_sides_width():
+    def labelled(top):
+        streamed = StreamingMetrics([MetricSpec("accuracy")], "categorical")
+        streamed.update(np.array([top]), labels=np.array([top]))
+        return streamed
+
+    three = StreamingMetrics([MetricSpec("accuracy")], "categorical")
+    three.update(np.array([0]), probabilities=np.array([[0.8, 0.1, 0.1]]))
+    assert labelled(2).merge(three).count == 2
+    with pytest.raises(MetricMergeError, match="class index 3 was scored.*3 classes"):
+        labelled(3).merge(three)
+
+
 def test_review_round_twelve_string_labels_and_undeclared_widths():
     f1 = MetricSpec("f1").accumulator()
     target, decided = np.array(["a", "b", "a"]), np.array(["a", "a", "a"])

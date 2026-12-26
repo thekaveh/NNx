@@ -166,9 +166,12 @@ def test_merge_keeps_hooks_that_do_not_touch_the_output():
 def test_merged_layers_refuse_state_dict_and_adapter_io(tmp_path):
     net, _ = _trained_lora()
     path = save_lora_weights(net, tmp_path / "a.pt")
+    saved = net.state_dict()
     merge_lora(net)
     with pytest.raises(RuntimeError, match=r"LoRALinear 0 is merged into its base weight.*unmerge_lora"):
         net.state_dict()
+    with pytest.raises(RuntimeError, match=r"LoRALinear 0 is merged.*loading state.*would count the adapter twice"):
+        net.load_state_dict(saved)
     with pytest.raises(RuntimeError, match="unmerge_lora"):
         save_lora_weights(net, tmp_path / "b.pt")
     with pytest.raises(RuntimeError, match=r"load_lora_weights: 0, 2, 4 merged into the base weight"):

@@ -68,8 +68,9 @@ def _step(ctx: TrainerStepContext) -> NNEvaluationDataPoint:
     (x,), y = model.net.unpack_batch(ctx.batch)
     loss = model.loss_fn(model.net(x), y)
     loss.backward()
-    for optimizer in ctx.optimizers.values():
+    for name, optimizer in ctx.optimizers.items():
         optimizer.step()
+        ctx.report_update(name)
     return NNEvaluationDataPoint(loss=float(loss.detach()))
 
 

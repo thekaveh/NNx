@@ -12,14 +12,12 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 import yaml
 
 from tests._repo_files import repo_file
 
-ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = sorted(repo_file(".github", "workflows").glob("*.y*ml"))
 RUNNER = "ubuntu-26.04"
 # The jobs that need hardware no hosted image has. Each runs only on a

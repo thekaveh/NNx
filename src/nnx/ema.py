@@ -294,9 +294,11 @@ class EMACallback(Callback):
             leaves the parameters ``model.net`` had.
 
     The average moves only at an optimizer update NNx sees: a step function
-    must call ``ctx.report_update()`` after each one. A session that averages
-    nothing (no update reported, or fewer than ``every`` in the run) keeps its
-    trained parameters in ``model.net`` and warns.
+    must call ``ctx.report_update()`` after each one. A session that reports
+    no update, and a run that never reaches ``every`` updates, have nothing to
+    install: they keep the trained parameters in ``model.net`` and warn. A
+    resumed session shorter than ``every`` installs the average so far, as an
+    uninterrupted run would.
 
     With ``eval_with_ema``, list this callback after one that changes the
     net's topology (``[QATLifecycleCallback(), EMACallback()]``).

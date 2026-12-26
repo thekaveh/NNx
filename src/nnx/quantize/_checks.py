@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from typing import Optional
 
 from torch import nn
+from torch.nn.parameter import is_lazy
 
 from .._module_paths import joined_paths
 from ..peft.dora import DoRALinear
@@ -32,6 +33,8 @@ def replacement_problem(path: str, linear: nn.Linear, by: str) -> Optional[str]:
     ``nn.Linear.forward`` is fine."""
     if isinstance(linear, MaskedLinear):
         return kept_mask_problem([path])
+    if any(is_lazy(parameter) for parameter in linear.parameters()):
+        return f"{path} is an uninitialized lazy layer: run one forward pass through the net first"
     try:
         refuse_parametrized(linear, path, by)
         if not stock_forward(linear, nn.Linear) or "forward" in linear.__dict__:

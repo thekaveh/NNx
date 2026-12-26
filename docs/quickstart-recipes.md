@@ -823,7 +823,8 @@ A resumed run's `run.yaml` also holds `train.parent_run_id` and
 `train.parent_checkpoint`: the source that run started from. `nnx resume`
 ignores them, because it records its own source. `nnx fit` starts fresh and
 keeps them as declared lineage, which is part of the new run id. Add
-`--set train.parent_run_id=null` to fit without it.
+`--set train.parent_run_id=null` to fit without it. Every command ignores that
+run's `train.resume_epochs` unless `--set` gives one.
 
 `nnx validate` does not check that this host has `model.device`, so you can
 check a file here for a run on another host. `fit` and `resume` refuse a

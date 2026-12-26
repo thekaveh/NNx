@@ -23,6 +23,7 @@ Covers five contracts:
 from __future__ import annotations
 
 import copy
+import warnings
 
 import pytest
 import torch
@@ -447,6 +448,14 @@ def test_vit_nn_refuses_an_image_of_another_size(size):
     with pytest.raises(ValueError, match=rf"image_size=32: expected 32x32 images, got {size[0]}x{size[1]}"):
         net(torch.zeros(2, 1, *size))
     assert net(torch.zeros(2, 1, 32, 32)).shape == (2, 65, 8)
+
+
+def test_tracing_a_vit_warns_of_nothing():
+    """The size check compared traced sizes, so a TorchScript export warned that its trace may be wrong."""
+    net = ViTNN(image_size=32, patch_size=4, in_channels=1, d_model=8, n_layers=1, n_heads=2).eval()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", torch.jit.TracerWarning)
+        torch.jit.trace(net, torch.zeros(2, 1, 32, 32), check_trace=False)
 
 
 @pytest.mark.parametrize(

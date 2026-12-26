@@ -809,6 +809,14 @@ def test_a_resumed_runs_run_yaml_resumes_and_fits_as_written(workdir, capsys):
     assert main(["fit", "from_run.yaml"]) == 0
     fresh = NNRun.load(_last_line(capsys))
     assert fresh.train.parent_run_id == first
+    # how the recorded session counted its epochs is not a setting of the next run
+    planned = yaml.safe_load((workdir / "from_run.yaml").read_text())
+    planned["train"]["resume_epochs"] = "planned"
+    (workdir / "planned.yaml").write_text(yaml.safe_dump(planned))
+    assert main(["validate", "planned.yaml"]) == 0
+    assert main(["fit", "planned.yaml"]) == 0
+    assert main(["resume", "planned.yaml", second]) == 0
+    assert NNRun.load(_last_line(capsys)).train.resume_epochs == "additional"
     # a parent set on the command line is no leftover of the file: the plan still refuses it beside a resume
     assert _refused(["resume", "from_run.yaml", second, "--set", "train.parent_run_id=other"], capsys).startswith(
         "nnx resume: resume: conflicts with train.parent_run_id='other'"

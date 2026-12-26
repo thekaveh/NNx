@@ -157,14 +157,6 @@ def _build(kind: str, batch_sizes, tmp_path, *, counter=None):
     return ds, _CountingGraph.calls
 
 
-def _calls(kind: str, tmp_path) -> int:
-    if kind == "vision":
-        return _CountingVision.calls
-    if kind == "graph":
-        return _CountingGraph.calls
-    return 0
-
-
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("position", [0, 1, 2])
 @pytest.mark.parametrize("value", BAD)
