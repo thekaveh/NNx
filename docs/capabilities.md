@@ -242,7 +242,7 @@ clipping.
   `low_rank_factorize` (SVD) and `expand_embedding`. See
   [Model surgery](surgery.md).
 - **Recorded recipes.** `nnx.transforms.TransformRecipe` records LoRA, SVD
-  low-rank and kept prune-mask (`prune_mask`) transforms in every checkpoint
+  low-rank, kept prune-mask (`prune_mask`) and quantized-linear (`quant_linear`) transforms in every checkpoint
   and Hub save, so `from_checkpoint` and `from_pretrained` rebuild the
   transformed topology.
 

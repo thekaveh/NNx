@@ -8,6 +8,7 @@ This file intentionally keeps the standard Keep a Changelog heading format rathe
 
 ### Fixed
 
+- **A recipe model whose custom step swaps a layer class mid-run is refused at its next checkpoint.** The checkpoint would have stored the swapped net, and `from_checkpoint` would rebuild the original class under the same weights. The preflight already refused such a net; the checkpoint now refuses it too, before it is written, and the run's earlier checkpoints are kept.
 - **A resume that fails before its first update no longer leaves the averaged weights in your model.** NNx hands back the weights your model had, but `EMACallback` then overwrote them with the resumed run's average.
 - **`EMACallback` no longer changes frozen weights.** Rounding moved them a little at every update, so a frozen backbone was not bit-identical after training. A frozen integer parameter made it fail.
 - **A fit that breaks off inside an epoch ends at the evaluation weights.** With an optimizer that keeps separate training and evaluation weights (Schedule-Free), an error or Ctrl-C left the training weights in the model.

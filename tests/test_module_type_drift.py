@@ -9,6 +9,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from nnx import Activations, Devices, Losses, Nets, NNModel, NNModelParams, NNParams
 from nnx.nn.enum.optims import Optims
+from nnx.nn.nn_model import default_train_step
 from nnx.nn.params.nn_optim_params import NNOptimParams
 from nnx.nn.params.nn_train_params import NNTrainParams
 from nnx.peft import apply_lora_to
@@ -115,6 +116,23 @@ def test_recipe_model_refuses_a_swap_beside_its_recipe():
     _swap(model, "layers.0")
     with pytest.raises(ValueError, match=r"layers\.0 is a SignLinear"):
         _train(model)
+
+
+def test_recipe_model_refuses_a_layer_swap_made_during_training():
+    # A custom step owns its topology, but a recipe model's checkpoints must still rebuild: a swap it makes
+    # mid-run is refused before the first checkpoint is written, as the preflight refuses the same swap.
+    def swapping_step(ctx):
+        layer = ctx.model.net.get_submodule("layers.0")
+        if type(layer) is nn.Linear:
+            layer.__class__ = SignLinear
+        return default_train_step(ctx)
+
+    model = TransformRecipe([lora("layers.1", r=2, alpha=4.0)]).materialize(_model())
+    params = NNTrainParams(n_epochs=1, seed=0, train_loader=_loader(), val_loader=_loader(), optim=_OPTIM)
+    with pytest.raises(
+        ValueError, match=r"layers\.0 is a SignLinear, a fresh build has a Linear.*refused before the checkpoint"
+    ):
+        model.train(params, train_step_fn=swapping_step)
 
 
 def test_untouched_and_recipe_models_still_train():

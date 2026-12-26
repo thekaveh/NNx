@@ -1423,7 +1423,7 @@ def _check_trained_recipe(
             "checkpoint was written; the run's earlier checkpoints are kept)"
         )
     if trained_recipe and all(_replayable(t) for t in declared):
-        drift = model._topology_drift()
+        drift = model._topology_drift() or model._module_type_drift(untracked_peft=True)
         if drift is not None:
             raise ValueError(
                 f"{drift}; refused before the checkpoint is written (the run's earlier checkpoints are kept) — apply "

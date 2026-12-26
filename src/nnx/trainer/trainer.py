@@ -402,7 +402,8 @@ class Trainer:
                 run's model carries unrecorded surgery its checkpoints could
                 not rebuild (low-rank factors, unbaked prune masks, a
                 weight_norm / spectral_norm parametrization or legacy hook),
-                or a recipe model's topology is not its base plus its recipe.
+                or a recipe model's topology is not its base plus its recipe,
+                or a module tree differs from a fresh build of its descriptor.
                 A trainer_step_fn run on a model without a recipe is not
                 checked. A link predictor (reading batches through its own
                 ``unpack_batch``) with a ``val_loader`` and no
