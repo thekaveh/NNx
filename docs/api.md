@@ -11030,7 +11030,7 @@ Pools node rows into one row per graph: ``"mean"`` or ``"sum"`` over each graph'
 float16 / bfloat16 rows are summed in float32: the result is float32
 under autocast and the rows' dtype otherwise. Integer rows are pooled
 exactly: a sum is int64, and a mean is float32 computed from that sum.
-Complex rows keep their dtype. Boolean and float8 rows are refused.
+Complex rows keep their dtype. Boolean, float8 and complex32 rows are refused.
 ```
 
 ##### `nnx.graph_tasks.GraphPool.forward`
@@ -17530,7 +17530,9 @@ Raises:
         its own forward or a container with hooks; if a module on the
         path from the target to its consumer has hooks; or if the
         target or its consumer is registered under more than one
-        path (an alias used in several places). Validation runs on the source
+        path (an alias used in several places); a quantized torchao weight on the
+        target or on its consumer, which widen cannot read as values. Validation runs
+        on the source
         before anything is copied or allocated, so a rejected call
         leaves the model, its module identities and the RNG untouched.
 ```

@@ -319,7 +319,7 @@ class GraphPool(nn.Module):
     float16 / bfloat16 rows are summed in float32: the result is float32
     under autocast and the rows' dtype otherwise. Integer rows are pooled
     exactly: a sum is int64, and a mean is float32 computed from that sum.
-    Complex rows keep their dtype. Boolean and float8 rows are refused."""
+    Complex rows keep their dtype. Boolean, float8 and complex32 rows are refused."""
 
     def __init__(self, mode: str = "mean") -> None:
         super().__init__()
@@ -328,7 +328,7 @@ class GraphPool(nn.Module):
         self.mode = mode
 
     def forward(self, x: torch.Tensor, batch: torch.Tensor, num_graphs: int) -> torch.Tensor:
-        if x.dtype == torch.bool or str(x.dtype).startswith("torch.float8"):
+        if x.dtype in (torch.bool, torch.complex32) or str(x.dtype).startswith("torch.float8"):
             raise GraphTaskError(
                 f"GraphPool pools floating-point or integer rows, not {x.dtype}; convert the rows first"
             )
@@ -337,12 +337,20 @@ class GraphPool(nn.Module):
             summed = total.new_zeros((num_graphs, *total.shape[1:])).index_add_(0, batch, total)
             if self.mode == "sum":
                 return summed
-            # the mean as quotient + remainder / count: float32 never rounds the whole sum
+            # one float32 division while both operands are exact in float32; beyond that, a truncated quotient
+            # (its rounding error carried into the fraction) plus a remainder that carries the sum's sign
             shape = (-1, *([1] * (total.ndim - 1)))
             counts = torch.bincount(batch, minlength=num_graphs).clamp(min=1).reshape(shape)
-            quotient = torch.div(summed, counts, rounding_mode="floor")
+            direct = summed.to(torch.float32) / counts.to(torch.float32)
+            quotient = torch.div(summed, counts, rounding_mode="trunc")
             remainder = summed - quotient * counts
-            return quotient.to(torch.float32) + remainder.to(torch.float32) / counts.to(torch.float32)
+            quotient32 = quotient.to(torch.float32)
+            split = quotient32 + (
+                (quotient - quotient32.to(torch.int64)).to(torch.float32)
+                + remainder.to(torch.float32) / counts.to(torch.float32)
+            )
+            fits = (summed.abs() <= 2**24) & (counts <= 2**24)
+            return torch.where(fits, direct, split)
         rows = full_precision(x)  # a float16 sum or node count above 65504 is inf
         pooled = rows.new_zeros((num_graphs, *rows.shape[1:])).index_add_(0, batch, rows)
         if self.mode == "mean":

@@ -167,6 +167,8 @@ def _bare_refusal(matched: list[tuple[str, nn.Linear]], net: nn.Module, bits: in
             _check_layout(linear.in_features, bits, group_size)
         except ValueError as refused:
             return f"{shown_path}: {refused}"
+        if linear.weight.is_complex():
+            return f"{shown_path} has a complex weight, which cannot be quantized"
         if linear.weight.device.type != "meta" and not bool(linear.weight.detach().isfinite().all()):
             return f"{shown_path} has non-finite weights, which cannot be quantized"
     return None

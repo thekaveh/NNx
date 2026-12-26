@@ -543,7 +543,7 @@ def test_integer_node_rows_keep_their_mean_as_a_float():
     assert GraphPool("mean")(rows, torch.tensor([0, 0, 1]), 2).tolist() == [[0.5], [1.0]]
 
 
-@pytest.mark.parametrize("dtype", [torch.bool, torch.float8_e4m3fn])
+@pytest.mark.parametrize("dtype", [torch.bool, torch.float8_e4m3fn, torch.complex32])
 def test_boolean_and_float8_rows_are_refused_rather_than_pooled_as_a_logical_or(dtype):
     rows = torch.zeros(4, 1).to(dtype)
     with pytest.raises(GraphTaskError, match="not torch"):
@@ -572,3 +572,20 @@ def test_integer_means_round_once_above_float32s_exact_range():
     """999 rows of 30001 sum to 29969999, past 2**24: the mean is 30001, not a rounded sum divided."""
     mean = GraphPool("mean")(torch.full((999, 1), 30001, dtype=torch.int16), torch.zeros(999, dtype=torch.long), 1)
     assert mean.tolist() == [[30001.0]]
+
+
+def test_integer_means_are_symmetric_and_match_float_rows():
+    """One -1 among 1000 rows pools to float32(-1/1000); [1, 2, 2] pools as its float rows do."""
+    rows = torch.zeros(1000, 1, dtype=torch.int64)
+    rows[0, 0] = -1
+    one_graph = torch.zeros(1000, dtype=torch.long)
+    expected = torch.tensor(-1 / 1000, dtype=torch.float32).item()
+    assert GraphPool("mean")(rows, one_graph, 1).item() == expected
+    ints, batch = torch.tensor([[1], [2], [2]]), torch.zeros(3, dtype=torch.long)
+    assert GraphPool("mean")(ints, batch, 1).tolist() == GraphPool("mean")(ints.to(torch.float32), batch, 1).tolist()
+
+
+def test_integer_means_above_float32s_exact_range_round_once():
+    """2**24+1 and 2**24+2 average 16777217.5, which float32 rounds to 16777218."""
+    rows = torch.tensor([[2**24 + 1], [2**24 + 2]], dtype=torch.int64)
+    assert GraphPool("mean")(rows, torch.zeros(2, dtype=torch.long), 1).tolist() == [[16777218.0]]

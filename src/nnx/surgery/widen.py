@@ -100,7 +100,9 @@ def widen(
             its own forward or a container with hooks; if a module on the
             path from the target to its consumer has hooks; or if the
             target or its consumer is registered under more than one
-            path (an alias used in several places). Validation runs on the source
+            path (an alias used in several places); a quantized torchao weight on the
+            target or on its consumer, which widen cannot read as values. Validation runs
+            on the source
             before anything is copied or allocated, so a rejected call
             leaves the model, its module identities and the RNG untouched.
     """
@@ -123,15 +125,21 @@ def widen(
     down_name = _resolve_consumer(model, layer_name, source_layer)
     q = new_width - cur
 
-    new_model = copy.deepcopy(model)
-    layer = cast(nn.Linear, get_module(new_model, layer_name))
     from ..peft.dora import _is_torchao_tensor  # local: nnx.peft imports nnx.transforms
 
-    if _is_torchao_tensor(layer.weight):
+    if _is_torchao_tensor(source_layer.weight):
         raise ValueError(
             f"widen cannot read the weight of {layer_name!r} as values: it is a quantized "
-            f"{type(layer.weight).__name__}; widen before you quantize"
+            f"{type(source_layer.weight).__name__}; widen before you quantize"
         )
+    consumer = cast(nn.Linear, get_module(model, down_name))
+    if _is_torchao_tensor(consumer.weight):
+        raise ValueError(
+            f"widen cannot read the weight of the downstream Linear {down_name!r} as values: it is a quantized "
+            f"{type(consumer.weight).__name__}; widen before you quantize"
+        )
+    new_model = copy.deepcopy(model)
+    layer = cast(nn.Linear, get_module(new_model, layer_name))
 
     # Pick q indices (with replacement) of existing units to duplicate.
     # A local generator keeps the surgery reproducible without touching
@@ -178,11 +186,6 @@ def widen(
 
     # --- Adjust the downstream Linear so the forward is preserved -----
     down_layer = cast(nn.Linear, get_module(new_model, down_name))
-    if _is_torchao_tensor(down_layer.weight):
-        raise ValueError(
-            f"widen cannot read the weight of the downstream Linear {down_name!r} as values: it is a quantized "
-            f"{type(down_layer.weight).__name__}; widen before you quantize"
-        )
     if down_layer.in_features != cur:
         raise ValueError(
             f"downstream Linear {down_name!r} has in_features={down_layer.in_features}, "

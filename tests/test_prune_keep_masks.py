@@ -408,3 +408,34 @@ def test_from_float_refuses_a_complex_weight():
     linear.bias = torch.nn.Parameter(torch.zeros(8, dtype=torch.complex64))
     with pytest.raises(ValueError, match="complex"):
         QuantizedLinear.from_float(linear, bits=4, group_size=8)
+
+
+def test_widen_refuses_a_quantized_downstream_linear_before_anything_is_copied():
+    from nnx.surgery.widen import widen
+
+    ao = pytest.importorskip("torchao.quantization")
+    net = torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.Linear(8, 4))
+    ao.quantize_(net, ao.Int8WeightOnlyConfig(), filter_fn=lambda _, name: name == "1")
+    with pytest.raises(ValueError, match="downstream Linear '1'"):
+        widen(net, layer_name="0", new_width=12)
+
+
+def test_quant_linear_refuses_a_complex_weight_as_a_recipe_problem():
+    from nnx.transforms import quant_linear
+
+    model = _model()
+    model.net.get_submodule("layers.0").weight = torch.nn.Parameter(torch.randn(16, 8, dtype=torch.complex64))
+    with pytest.raises(RecipeError, match="complex weight"):
+        TransformRecipe((quant_linear("layers.0", bits=4, group_size=8),)).validate(model)
+
+
+@pytest.mark.parametrize("method", ["rtn", "gptq"])
+def test_quantize_refuses_a_complex_bare_linear(method):
+    from nnx.quantize import quantize
+
+    net = torch.nn.Sequential(torch.nn.Linear(8, 8))
+    net[0].weight = torch.nn.Parameter(torch.randn(8, 8, dtype=torch.complex64))
+    net[0].bias = torch.nn.Parameter(torch.zeros(8, dtype=torch.complex64))
+    data = torch.randn(16, 8) if method == "gptq" else None
+    with pytest.raises(ValueError, match="complex"):
+        quantize(net, "*", method=method, data=data, bits=4, group_size=8)
