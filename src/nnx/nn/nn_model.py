@@ -3699,8 +3699,15 @@ class NNModel(_HubMixinBase):
             # new top-level submodule or tensor (a JEPA predictor, a
             # logit_scale) is not drift: loading names exclude_submodules
             # for it.
-            attached_only = not transforms and self._only_attached_submodules(state) and self._root_class_unchanged()
-            drift = None if attached_only else self._topology_drift()
+            attached = not transforms and self._only_attached_submodules(state)
+            fresh = self._base_types() or {}
+            if attached and not self._root_class_unchanged():
+                raise ValueError(
+                    f"{refused}: the root module is a {type(self.net).__name__}, a fresh build has a "
+                    f"{fresh[''].__qualname__}: attached submodules are saved only beside the class a "
+                    "fresh build builds"
+                )
+            drift = None if attached else self._topology_drift()
             if drift is not None:
                 raise ValueError(f"{refused}: {drift}")
         # Last, as it was when _save_pretrained ran after these: a non-tensor entry must be refused before
@@ -3716,7 +3723,8 @@ class NNModel(_HubMixinBase):
 
     def _root_class_unchanged(self) -> bool:
         """Whether the net is the class a fresh build of the descriptor builds, or the descriptor records no class to
-        compare (a runtime module): an attached-submodule exemption never covers a replaced root class."""
+        compare (an older factory model that recorded none; a runtime module is refused before this). An
+        attached-submodule exemption never covers a replaced root class."""
         expected = self._base_types()
         return expected is None or expected.get("") is None or expected.get("") is type(self.net)
 

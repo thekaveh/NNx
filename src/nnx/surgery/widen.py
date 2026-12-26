@@ -78,12 +78,13 @@ def widen(
     Returns:
         A new :class:`nn.Module` (same class as ``model``) with the
         widened Linear in place. Forward output equals the original's up to float rounding. In float64 the
-        difference grows in proportion to the input scale: at most about 1e-13 for inputs of order 1, and up to
-        about 5e-11 for inputs of order 1000 at widths up to 4096, in our CPU measurements with up to 256 copies per
-        unit. In float32 it can exceed ``atol=1e-5`` and ``rtol=1e-5`` with large inputs, with duplicated units, or
-        when a bias cancels the output (the function-preservation contract in the model-surgery guide gives the
-        float64 check and the measured limits). Compare in eval mode: when a ``Dropout`` sits between the target and
-        its consumer, a stochastic training forward is not identical by construction.
+        difference grows in proportion to the input scale and with the new width: in our CPU measurements it was at
+        most about 1e-13 for inputs of order 1, and about 5e-11 for inputs of order 1000 while the new width was at
+        most 4096; wider layers reached a few times 1e-10. In float32 it can exceed ``atol=1e-5`` and ``rtol=1e-5``
+        with large inputs, with duplicated units, or when a bias cancels the output (the function-preservation
+        contract in the model-surgery guide gives the float64 check and the measured limits). Compare in eval mode:
+        when a ``Dropout`` sits between the target and its consumer, a stochastic training forward is not identical
+        by construction.
 
     Raises:
         KeyError: if ``layer_name`` is not a submodule of ``model``.
