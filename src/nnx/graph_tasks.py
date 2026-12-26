@@ -337,14 +337,14 @@ class GraphPool(nn.Module):
     each graph's own nodes (graph-local, invariant to node order).
 
     float16 / bfloat16 rows are summed in float32: the result is float32
-    under autocast and the rows' dtype otherwise. Integer rows are pooled
+    under autocast and the rows' dtype otherwise. Integer rows (8 to 64 bits) are pooled
     exactly: a sum is int64, and a mean is float32 computed from that sum, within one float32
     ulp of the exact mean (on MPS, which has no float64, a graph of more than 2**24 nodes can be
     a few ulp off). A column whose absolute sum could reach about 2**62 in some graph is
     refused, since its sum could leave int64. On MPS the bound is a float32 sum, which can stop growing
     below 2**62, so in a graph of more than about 2**25 nodes a wrap can go unrefused.
-    Complex rows keep their dtype. Boolean, uint64, float8, float4, complex32 and bcomplex32 rows
-    are refused."""
+    Complex rows keep their dtype. Booleans, uint64, quantized, sub-byte, float8, float4, complex32
+    and bcomplex32 rows are refused."""
 
     def __init__(self, mode: str = "mean") -> None:
         super().__init__()
@@ -355,7 +355,7 @@ class GraphPool(nn.Module):
     def forward(self, x: torch.Tensor, batch: torch.Tensor, num_graphs: int) -> torch.Tensor:
         if x.dtype not in _POOLABLE:  # an allowlist: booleans, quantized, sub-byte and 8-bit float types are refused
             raise GraphTaskError(
-                "GraphPool pools float16, bfloat16, float32, float64, complex64, complex128 or integer rows "
+                "GraphPool pools float16, bfloat16, float32, float64, complex64, complex128 or 8- to 64-bit integer rows "
                 f"(not uint64), not {x.dtype}; convert the rows first"
             )
         if not (x.is_floating_point() or x.is_complex()):  # integer rows: a sum is exact in int64

@@ -78,10 +78,11 @@ def widen(
     Returns:
         A new :class:`nn.Module` (same class as ``model``) with the
         widened Linear in place. Forward output equals the original's
-        within ``atol=1e-5`` and ``rtol=1e-5`` in float32 while each unit has about 100 copies or fewer and the
-        consumer's sums of absolute terms, sum_j |w_ij h_j|, stay around 10 or less (the difference is a few
-        roundoffs of the model's dtype times those sums; float64 stays far inside; a float16 or bfloat16 model
-        differs by its own rounding) — in eval mode when
+        within ``atol=1e-5`` and ``rtol=1e-5`` in float32 while each unit has about 100 copies or fewer, the
+        consumer's sums of absolute terms, sum_j |w_ij h_j|, stay around 10 or less, and the widened layer's own
+        sums of absolute terms, sum_k |W_jk x_k| + |b_j|, stay around 100 or less (the difference is some tens
+        of roundoffs of the model's dtype times those sums; float64 stays far inside; a float16 or bfloat16
+        model differs by its own rounding) — in eval mode when
         a ``Dropout`` sits between the target and its consumer, since a
         stochastic training forward is not identical by construction.
 

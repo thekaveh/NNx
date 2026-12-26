@@ -634,3 +634,19 @@ def test_integer_rows_on_the_meta_device_are_shaped_without_a_check():
     rows = torch.zeros(4, 1, dtype=torch.int64, device="meta")
     out = GraphPool("sum")(rows, torch.zeros(4, dtype=torch.long, device="meta"), 2)
     assert out.shape == (2, 1) and out.device.type == "meta"
+
+
+@pytest.mark.parametrize("name", ["qint8", "quint8", "qint32", "int4", "uint4", "bits8"])
+def test_quantized_sub_byte_and_bit_rows_are_refused_by_name(name):
+    dtype = getattr(torch, name, None)
+    if dtype is None:
+        pytest.skip(f"torch has no {name}")
+    try:
+        if name.startswith("q"):
+            rows = torch.quantize_per_tensor(torch.zeros(4, 1), 0.1, 0, dtype)
+        else:
+            rows = torch.empty(4, 1, dtype=dtype)
+    except (RuntimeError, NotImplementedError):
+        pytest.skip(f"torch cannot allocate {name} tensors here")
+    with pytest.raises(GraphTaskError, match="not torch"):
+        GraphPool("mean")(rows, torch.tensor([0, 0, 1, 1]), 2)
