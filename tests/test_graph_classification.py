@@ -636,7 +636,7 @@ def test_integer_rows_on_the_meta_device_are_shaped_without_a_check():
     assert out.shape == (2, 1) and out.device.type == "meta"
 
 
-@pytest.mark.parametrize("name", ["qint8", "quint8", "qint32", "int4", "uint4", "bits8"])
+@pytest.mark.parametrize("name", ["qint8", "quint8", "qint32", "int4", "uint4", "bits8", "bits16"])
 def test_quantized_sub_byte_and_bit_rows_are_refused_by_name(name):
     dtype = getattr(torch, name, None)
     if dtype is None:
