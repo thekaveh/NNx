@@ -1448,7 +1448,8 @@ def _final_transforms(
 def _refuse_unrecorded_recipe_state(net_state: Mapping[str, Any], base_state: Mapping[str, Any]) -> None:
     if any(_replaced_layers(net_state, base_state)):
         raise ValueError(
-            "the weights come from a transformed topology (LoRA wrappers or low-rank factors) but record no "
+            "the weights come from a transformed topology (NNx PEFT wrappers such as LoRA, DoRA or IA3, or low-rank factors) but record no "
             "transformation recipe: a raw state dict or an adapter-only export cannot rebuild the topology alone — "
-            "materialize the same nnx.transforms.TransformRecipe on a fresh model, then load the weights into it"
+            "for LoRA or low-rank factors, materialize the same nnx.transforms.TransformRecipe on a fresh model; for DoRA or "
+            "IA3, apply the same wrappers (apply_dora_to or apply_ia3_to) to a fresh model; then load the weights into it"
         )

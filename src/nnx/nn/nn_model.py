@@ -2888,7 +2888,7 @@ class NNModel(_HubMixinBase):
         descriptor plus its recorded recipe (FIX-159), as one message;
         ``None`` when they match, or when nothing could tell: a runtime
         module, a train-end transform that rebuilds its own topology, or a
-        whole-net replacement whose tensor names differ (loading refuses it
+        whole-net replacement of another class whose tensor names differ (loading refuses it
         by name)."""
         transforms = tuple(self._topology_transforms)
         if not all(_replayable(t) for t in transforms):
@@ -3699,7 +3699,8 @@ class NNModel(_HubMixinBase):
             # new top-level submodule or tensor (a JEPA predictor, a
             # logit_scale) is not drift: loading names exclude_submodules
             # for it.
-            drift = None if not transforms and self._only_attached_submodules(state) else self._topology_drift()
+            attached_only = not transforms and self._only_attached_submodules(state) and self._root_class_unchanged()
+            drift = None if attached_only else self._topology_drift()
             if drift is not None:
                 raise ValueError(f"{refused}: {drift}")
         # Last, as it was when _save_pretrained ran after these: a non-tensor entry must be refused before
@@ -3712,6 +3713,12 @@ class NNModel(_HubMixinBase):
         hooks = self._live_hook_problems()
         if hooks is not None:
             raise ValueError(f"{refused}: {hooks}")
+
+    def _root_class_unchanged(self) -> bool:
+        """Whether the net is the class a fresh build of the descriptor builds, or the descriptor records no class to
+        compare (a runtime module): an attached-submodule exemption never covers a replaced root class."""
+        expected = self._base_types()
+        return expected is None or expected.get("") is None or expected.get("") is type(self.net)
 
     def _only_attached_submodules(self, state: Optional[Mapping[str, Any]] = None) -> bool:
         """The live state is the base exactly, plus tensors under top-level

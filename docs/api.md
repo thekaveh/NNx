@@ -1247,7 +1247,7 @@ Raises:
         weight_norm / spectral_norm parametrization or legacy hook),
         or a recipe model's topology is not its base plus its recipe, or the model's module tree differs from a
         fresh build of its descriptor plus its recorded recipe, apart from new top-level submodules, untracked
-        nnx.peft wrappers and a net substituted into model.net whose tensor names differ.
+        nnx.peft wrappers and a net of another class substituted into model.net whose tensor names differ.
         A trainer_step_fn run on a model without a recipe is not
         checked. A link predictor (reading batches through its own
         ``unpack_batch``) with a ``val_loader`` and no
@@ -17517,11 +17517,10 @@ Returns:
     widened Linear in place. Forward output equals the original's up to float rounding. In float64 the
     difference grows in proportion to the input scale: at most about 1e-13 for inputs of order 1, and up to
     about 5e-11 for inputs of order 1000 at widths up to 4096, in our CPU measurements with up to 256 copies per
-    unit. In float32 it can exceed ``atol=1e-5`` and ``rtol=1e-5`` with large inputs, with many copies of a unit
-    (tens per unit), or when a bias cancels an output built from same-sign terms or many copies (the
-    function-preservation contract in the model-surgery guide gives the float64 check and the measured limits).
-    Compare in eval mode: when a ``Dropout`` sits between the target and its consumer, a stochastic training
-    forward is not identical by construction.
+    unit. In float32 it can exceed ``atol=1e-5`` and ``rtol=1e-5`` with large inputs, with duplicated units, or
+    when a bias cancels the output (the function-preservation contract in the model-surgery guide gives the
+    float64 check and the measured limits). Compare in eval mode: when a ``Dropout`` sits between the target and
+    its consumer, a stochastic training forward is not identical by construction.
 
 Raises:
     KeyError: if ``layer_name`` is not a submodule of ``model``.

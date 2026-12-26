@@ -404,7 +404,7 @@ class Trainer:
                 weight_norm / spectral_norm parametrization or legacy hook),
                 or a recipe model's topology is not its base plus its recipe, or the model's module tree differs from a
                 fresh build of its descriptor plus its recorded recipe, apart from new top-level submodules, untracked
-                nnx.peft wrappers and a net substituted into model.net whose tensor names differ.
+                nnx.peft wrappers and a net of another class substituted into model.net whose tensor names differ.
                 A trainer_step_fn run on a model without a recipe is not
                 checked. A link predictor (reading batches through its own
                 ``unpack_batch``) with a ``val_loader`` and no
