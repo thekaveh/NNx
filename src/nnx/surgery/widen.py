@@ -78,8 +78,9 @@ def widen(
     Returns:
         A new :class:`nn.Module` (same class as ``model``) with the
         widened Linear in place. Forward output equals the original's
-        within ``atol=1e-5`` and ``rtol=1e-5`` in float32 and float64 at ordinary scales (a float16 or
-        bfloat16 model differs by its own rounding) — in eval mode when
+        within ``atol=1e-5`` and ``rtol=1e-5`` in float32 and float64 for outputs of order 1 (a few float32
+        roundoffs of the consumer's sums of absolute terms; a float16 or bfloat16 model differs by its own
+        rounding) — in eval mode when
         a ``Dropout`` sits between the target and its consumer, since a
         stochastic training forward is not identical by construction.
 

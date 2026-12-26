@@ -11032,8 +11032,8 @@ under autocast and the rows' dtype otherwise. Integer rows are pooled
 exactly: a sum is int64, and a mean is float32 computed from that sum, within one float32
 ulp of the exact mean (on MPS, which has no float64, a graph of more than 2**24 nodes can be
 a few ulp off). A column whose absolute sum could reach about 2**62 in some graph is
-refused, since its sum could leave int64. On MPS the bound is a float32 sum that stops counting at
-about 2**25 nodes of a graph, so a wrap is not refused there.
+refused, since its sum could leave int64. On MPS the bound is a float32 sum, which can stop growing
+below 2**62, so in a graph of more than about 2**25 nodes a wrap can go unrefused.
 Complex rows keep their dtype. Boolean, uint64, float8, float4, complex32 and bcomplex32 rows
 are refused.
 ```
@@ -17513,8 +17513,9 @@ Args:
 Returns:
     A new :class:`nn.Module` (same class as ``model``) with the
     widened Linear in place. Forward output equals the original's
-    within ``atol=1e-5`` and ``rtol=1e-5`` in float32 and float64 at ordinary scales (a float16 or
-    bfloat16 model differs by its own rounding) — in eval mode when
+    within ``atol=1e-5`` and ``rtol=1e-5`` in float32 and float64 for outputs of order 1 (a few float32
+    roundoffs of the consumer's sums of absolute terms; a float16 or bfloat16 model differs by its own
+    rounding) — in eval mode when
     a ``Dropout`` sits between the target and its consumer, since a
     stochastic training forward is not identical by construction.
 
