@@ -1245,8 +1245,8 @@ Raises:
         run's model carries unrecorded surgery its checkpoints could
         not rebuild (low-rank factors, unbaked prune masks, a
         weight_norm / spectral_norm parametrization or legacy hook),
-        or a recipe model's topology is not its base plus its recipe,
-        or a module tree differs from a fresh build of its descriptor.
+        or a recipe model's topology is not its base plus its recipe, or the model's module tree differs from
+        a fresh build of its descriptor, apart from new top-level submodules and untracked nnx.peft wrappers.
         A trainer_step_fn run on a model without a recipe is not
         checked. A link predictor (reading batches through its own
         ``unpack_batch``) with a ``val_loader`` and no
@@ -17513,13 +17513,14 @@ Args:
 
 Returns:
     A new :class:`nn.Module` (same class as ``model``) with the
-    widened Linear in place. Forward output equals the original's up to float rounding. In float64 the difference
-    grows in proportion to the input scale: at most about 1e-13 for inputs of order 1, and up to about 5e-11 for
-    inputs of order 1000 at widths up to 4096, in our CPU measurements. In float32 it can exceed ``atol=1e-5`` and
-    ``rtol=1e-5`` with large inputs, with many copies of a unit (tens per unit), or when a bias cancels an output
-    built from same-sign terms or many copies (the function-preservation contract in the model-surgery guide gives
-    the float64 check and the measured limits). Compare in eval mode: when a ``Dropout`` sits between the target
-    and its consumer, a stochastic training forward is not identical by construction.
+    widened Linear in place. Forward output equals the original's up to float rounding. In float64 the
+    difference grows in proportion to the input scale: at most about 1e-13 for inputs of order 1, and up to
+    about 5e-11 for inputs of order 1000 at widths up to 4096, in our CPU measurements with up to 256 copies per
+    unit. In float32 it can exceed ``atol=1e-5`` and ``rtol=1e-5`` with large inputs, with many copies of a unit
+    (tens per unit), or when a bias cancels an output built from same-sign terms or many copies (the
+    function-preservation contract in the model-surgery guide gives the float64 check and the measured limits).
+    Compare in eval mode: when a ``Dropout`` sits between the target and its consumer, a stochastic training
+    forward is not identical by construction.
 
 Raises:
     KeyError: if ``layer_name`` is not a submodule of ``model``.
