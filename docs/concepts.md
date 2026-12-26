@@ -3021,10 +3021,9 @@ ExperimentPlan ──with_*──► new ExperimentPlan (the source is unchanged
       task, output width).
     - It reports, as `train.scheduler`, the horizons the scheduler's build
       refuses, with the build's own check and message: a one-cycle or
-      warmup-decay `total_steps` shorter than `n_epochs`, a one-cycle of one
-      step (on the
+      warmup-decay `total_steps` shorter than `n_epochs` (on the
       `optimizer_update` clock, than the planned updates over a borrowed
-      loader with a length), and a `warmup_steps` longer than the resolved
+      loader with a length), a one-cycle of one step, and a `warmup_steps` longer than the resolved
       `total_steps`, a default one included.
 
       It also reports the stateful

@@ -815,6 +815,8 @@ def test_a_resumed_runs_run_yaml_resumes_and_fits_as_written(workdir, capsys):
     (workdir / "planned.yaml").write_text(yaml.safe_dump(planned))
     assert main(["validate", "planned.yaml"]) == 0
     assert main(["fit", "planned.yaml"]) == 0
+    assert main(["fit", "planned.yaml", "--set", "train.parent_run_id=null"]) == 0
+    assert NNRun.load(_last_line(capsys)).train.parent_run_id is None
     assert main(["resume", "planned.yaml", second]) == 0
     assert NNRun.load(_last_line(capsys)).train.resume_epochs == "additional"
     # a parent set on the command line is no leftover of the file: the plan still refuses it beside a resume

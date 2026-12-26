@@ -27,6 +27,8 @@ attached to the CLS are concatenated unconditionally.
 
 from __future__ import annotations
 
+import contextlib
+import warnings
 from typing import Optional
 
 import torch
@@ -257,8 +259,11 @@ class ViTNN(nn.Module):
         # Another size can still run: one patch broadcasts over every position,
         # and another grid of as many patches gets the wrong ones.
         height, width = x.shape[-2:]
-        # Not while torch.jit traces: the traced sizes would only raise a false warning.
-        if not torch.jit.is_tracing() and (height != self.image_size or width != self.image_size):
+        with warnings.catch_warnings() if torch.jit.is_tracing() else contextlib.nullcontext():
+            if torch.jit.is_tracing():  # the traced sizes are compared on purpose: the net has one size
+                warnings.simplefilter("ignore", torch.jit.TracerWarning)
+            other_size = bool(height != self.image_size or width != self.image_size)
+        if other_size:
             raise ValueError(
                 f"ViTNN was built for image_size={self.image_size}: expected {self.image_size}x{self.image_size} "
                 f"images, got {height}x{width}; resize the images or build the net with their size"

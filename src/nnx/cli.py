@@ -337,9 +337,9 @@ def _drop_recorded_resume(doc: dict[str, Any], overrides: Sequence[str], *, resu
     its parent, since a resume records its own source. A value set with
     ``--set`` stays, for the plan to judge."""
     train = doc.get("train")
-    if not isinstance(train, dict) or train.get("parent_run_id") is None:
-        return
     given = {item.partition("=")[0] for item in overrides}
+    if not isinstance(train, dict) or (train.get("parent_run_id") is None and "train.parent_run_id" not in given):
+        return
     for key in ("resume_epochs", *(("parent_run_id", "parent_checkpoint") if resuming else ())):
         if f"train.{key}" not in given:
             train.pop(key, None)

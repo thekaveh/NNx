@@ -29,6 +29,7 @@ from nnx.nn.params.nn_params import NNParams
 from nnx.nn.params.nn_run import NNRun
 from nnx.nn.params.nn_scheduler_params import NNSchedulerParams
 from nnx.nn.params.nn_train_params import NNTrainParams
+from nnx.paradigms import mixup_train_step_factory
 from nnx.plans import ATTEMPT_SALT_PREFIX, ExperimentPlan, FitResult, PlanError
 from nnx.precision import PrecisionPolicy
 from nnx.seeding import set_seed
@@ -625,6 +626,8 @@ def test_a_device_this_host_lacks_is_refused_before_any_factory_runs(monkeypatch
     if device is Devices.CUDA:  # which runs every mode, so its precision is no problem of the plan either
         reduced = replace(MODEL, device=device, precision=PrecisionPolicy("bf16"))
         assert plan.with_model(reduced).validate().ok
+        full_only = plan.with_model(reduced).with_step_fns(train_step_fn=mixup_train_step_factory())
+        assert full_only.validate().paths == ("train_step_fn",)
     assert plan.validate().ok and "another host" in " ".join((ExperimentPlan.validate.__doc__ or "").split())
     for run in (plan.fit, lambda: plan.probe((X_TRAIN[:2], Y_TRAIN[:2]))):
         with pytest.raises(PlanError, match=f"this host has no {device.name}") as caught:

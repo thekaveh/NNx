@@ -762,9 +762,11 @@ class ExperimentPlan:
         try:
             return resolve_precision(self.model, self.model.device())
         except PrecisionUnsupportedError as exc:
-            # A CUDA device runs every mode: only this host lacks it, which is _check_device's to report.
-            if _missing_device(self.model.device) != "CUDA":
-                report("model.precision", str(exc))
+            if _missing_device(self.model.device) == "CUDA" and self.model.precision is not None:
+                # A CUDA device runs every mode: only this host lacks it, which _check_device reports.
+                mode = self.model.precision.mode
+                return ResolvedPrecision(requested=mode, effective=mode, device_type="cuda", source="policy")
+            report("model.precision", str(exc))
             return None
 
     def _check_device(self, report: Callable[[str, str], None]) -> None:
