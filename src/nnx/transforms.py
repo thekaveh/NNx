@@ -311,7 +311,8 @@ def lora(*targets: str, r: int = 8, alpha: float = 16.0, dropout: float = 0.0) -
 def low_rank(*targets: str, rank: int, method: str = "svd") -> TransformOp:
     """Replace each ``nn.Linear`` at ``targets`` by its rank-``rank``
     factorization (``nnx.surgery.low_rank_factorize``). A target with a
-    hook of its own is refused, as ``low_rank_factorize`` refuses it."""
+    hook of its own is refused, as ``low_rank_factorize`` refuses it, and so
+    is a target with a quantized torchao weight."""
     return TransformOp(id=LOW_RANK, targets=tuple(targets), config={"rank": rank, "method": method})
 
 
@@ -333,7 +334,8 @@ def quant_linear(*targets: str, bits: int = 4, group_size: int = 128) -> Transfo
     ``bits``-bit round-to-nearest codes (``bits`` in 2, 3, 4, 8) with a scale
     and zero point per ``group_size`` input columns. Targets are explicit
     module paths, not globs. A target whose ``in_features`` is not a
-    multiple of ``group_size``, or with a hook of its own, is refused."""
+    multiple of ``group_size``, with a hook of its own, or with a quantized
+    torchao weight, is refused."""
     return TransformOp(id=QUANT_LINEAR, targets=tuple(targets), config={"bits": bits, "group_size": group_size})
 
 
@@ -785,8 +787,8 @@ def _validate(
                 if _is_torchao_tensor(module.weight):
                     why = {
                         PRUNE_MASK: "which cannot be masked: prune before you quantize",
-                        LOW_RANK: "which cannot be factored: factor before you quantize",
-                        QUANT_LINEAR: "which cannot be quantized again",
+                        LOW_RANK: "which this operation does not read: factor before you quantize",
+                        QUANT_LINEAR: "which cannot be quantized again: quantize the float model",
                     }[op.id]
                     problems.append((index, op.id, path, f"has a quantized torchao weight, {why}"))
             if op.id == QUANT_LINEAR and not _config_problems(index, op):

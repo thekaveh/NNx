@@ -4864,7 +4864,7 @@ class NNModel(_HubMixinBase):
         its references to the loader's iterator and the model and ends the
         iteration, and a closed or consumed stream cannot be iterated again.
         An empty loader yields no batches (the eager calls raise instead).
-        Over a shuffling or sharded loader, the first batch whose sample ids are
+        Over a loader known to shuffle or shard its rows, the first batch whose sample ids are
         iteration positions warns (graph seed rows carry global node indices,
         graph-level rows their own graph ids). Without a spec, a model with a
         task checks the first batch's output against it, as :meth:`predict`
@@ -4956,7 +4956,7 @@ class NNModel(_HubMixinBase):
         ``"bernoulli"``), decoded values and ``sample_ids``: the row index
         for arrays, tensors and tuples; the position in iteration order for
         an ordinary ``DataLoader`` (the dataset index only when the loader
-        does not shuffle or shard — a shuffling or sharded loader warns); and the global node
+        does not shuffle or shard — a loader known to shuffle or shard its rows warns); and the global node
         index for graph seed rows. A spec that does not fit the logits is
         rejected on the first loader batch. Without a spec, the task checks
         the output as :meth:`predict` does, an in-memory input's whole output

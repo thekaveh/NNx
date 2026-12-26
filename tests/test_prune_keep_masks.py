@@ -367,3 +367,16 @@ def test_low_rank_and_quant_linear_refuse_a_quantized_weight_as_a_recipe_error(o
     operation = low_rank("layers.0", rank=2) if op == "low_rank" else quant_linear("layers.0", bits=4, group_size=8)
     with pytest.raises(RecipeError, match="quantized torchao weight"):
         TransformRecipe((operation,)).validate(model)
+
+
+def test_the_low_rank_and_quantize_primitives_name_a_torchao_weight_they_cannot_read():
+    from nnx.quantize.qlinear import QuantizedLinear
+    from nnx.surgery.low_rank import low_rank_factorize
+
+    ao = pytest.importorskip("torchao.quantization")
+    net = torch.nn.Sequential(torch.nn.Linear(8, 8))
+    ao.quantize_(net, ao.Int8WeightOnlyConfig())
+    with pytest.raises(ValueError, match="cannot read the weight"):
+        low_rank_factorize(net[0], rank=2)
+    with pytest.raises(ValueError, match="quantize the float model"):
+        QuantizedLinear.from_float(net[0], bits=4, group_size=8)

@@ -318,7 +318,8 @@ class GraphPool(nn.Module):
 
     float16 / bfloat16 rows are summed in float32: the result is float32
     under autocast and the rows' dtype otherwise. Integer rows are pooled
-    exactly: a sum is int64, a mean float64. Boolean and float8 rows are refused."""
+    exactly: a sum is int64, and a mean is float32 computed from that sum.
+    Complex rows keep their dtype. Boolean and float8 rows are refused."""
 
     def __init__(self, mode: str = "mean") -> None:
         super().__init__()
@@ -331,10 +332,14 @@ class GraphPool(nn.Module):
             raise GraphTaskError(
                 f"GraphPool pools floating-point or integer rows, not {x.dtype}; convert the rows first"
             )
-        if x.is_floating_point():
-            rows = full_precision(x)  # a float16 sum or node count above 65504 is inf
-        else:  # integer rows: a sum is exact in int64, a mean is a float64 (a narrow dtype would wrap)
-            rows = x.to(torch.float64 if self.mode == "mean" else torch.int64)
+        if not (x.is_floating_point() or x.is_complex()):  # integer rows: a sum is exact in int64
+            total = x.to(torch.int64)
+            summed = total.new_zeros((num_graphs, *total.shape[1:])).index_add_(0, batch, total)
+            if self.mode == "sum":
+                return summed
+            counts = torch.bincount(batch, minlength=num_graphs).clamp(min=1).to(torch.float32)
+            return summed.to(torch.float32) / counts.reshape(-1, *([1] * (total.ndim - 1)))
+        rows = full_precision(x)  # a float16 sum or node count above 65504 is inf
         pooled = rows.new_zeros((num_graphs, *rows.shape[1:])).index_add_(0, batch, rows)
         if self.mode == "mean":
             counts = torch.bincount(batch, minlength=num_graphs).clamp(min=1).to(rows.dtype)

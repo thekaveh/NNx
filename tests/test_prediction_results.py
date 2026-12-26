@@ -321,6 +321,9 @@ def _loader_over(dataset, kind: str) -> DataLoader:
             dataset, batch_size=4, sampler=RankPartition(n, rank=0, world_size=1, kind="train", shuffle=True)
         ),
         "in_order": lambda: DataLoader(dataset, batch_size=4),
+        "in_order_rank_partition": lambda: DataLoader(
+            dataset, batch_size=4, sampler=RankPartition(n, rank=0, world_size=1, kind="validation")
+        ),
         "in_order_batch_sampler": lambda: DataLoader(dataset, batch_sampler=BatchSampler(range(n), 4, False)),
         "own_batch_sampler": lambda: DataLoader(dataset, batch_sampler=Pairs()),
     }[kind]()
@@ -496,4 +499,13 @@ def test_a_sharded_loader_warns_as_a_shuffled_one_does():
         warnings.simplefilter("always")
         with model.iter_predict(whole) as out:
             list(out)
+    assert not [w for w in record if "iteration positions" in str(w.message)]
+
+
+def test_an_in_order_rank_partition_does_not_warn():
+    model, dataset = _model(), TensorDataset(torch.from_numpy(_x(6)))
+    loader = DataLoader(dataset, batch_size=4, sampler=RankPartition(6, rank=0, world_size=1, kind="validation"))
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        model.predict_proba(loader, ProbabilitySpec(kind="categorical"))
     assert not [w for w in record if "iteration positions" in str(w.message)]

@@ -159,7 +159,7 @@ def _plan_masks(model: NNModel, patterns: tuple[str, ...]) -> _MaskPlan:
                     None,
                     PRUNE_MASK,
                     path,
-                    "has a quantized torchao weight, and its recorded mask cannot be applied to it: rebuild the model from its recipe, then quantize",
+                    "has a quantized torchao weight, and its recorded mask cannot be applied to it: call bake_masks before you quantize, or rebuild the model from its recipe",
                 )
                 for path in quantized
             ]

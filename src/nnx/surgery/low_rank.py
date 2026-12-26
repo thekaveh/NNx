@@ -96,7 +96,13 @@ def low_rank_factorize(
     # MPS has no float64: decompose a CPU copy there (copy_ moves the
     # factors back onto the layer's device).
     work = W.detach().to("cpu") if W.device.type == "mps" else W
-    U, S, Vh = torch.linalg.svd(work.to(torch.float64), full_matrices=False)
+    try:
+        U, S, Vh = torch.linalg.svd(work.to(torch.float64), full_matrices=False)
+    except (NotImplementedError, AssertionError) as error:  # torchao's error for a weight torch cannot read
+        raise ValueError(
+            f"low_rank_factorize cannot read the weight of a {type(linear.weight).__name__} as values; "
+            "factor the float model before you quantize"
+        ) from error
     U_k = U[:, :rank]  # (out, k)
     S_k = S[:rank]  # (k,)
     Vh_k = Vh[:rank, :]  # (k, in)

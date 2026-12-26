@@ -121,17 +121,23 @@ class QuantizedLinear(nn.Module):
         if type(linear) is not nn.Linear:
             raise TypeError(f"QuantizedLinear.from_float takes an nn.Linear, got a {type(linear).__name__}")
         _check_layout(linear.in_features, bits, group_size)
-        with torch.no_grad():
-            weight = linear.weight.detach().to(torch.float32)
-            if not bool(torch.isfinite(weight).all()):
-                raise ValueError("the weight has non-finite values; quantization needs finite weights")
-            maxq = 2**bits - 1
-            grouped = weight.reshape(linear.out_features, -1, group_size)
-            lo = grouped.amin(-1).clamp(max=0)
-            hi = grouped.amax(-1).clamp(min=0)
-            scales = ((hi - lo) / maxq).clamp(min=1e-8)
-            zeros = torch.round(-lo / scales)
-            codes = torch.clamp(torch.round(grouped / scales.unsqueeze(-1)) + zeros.unsqueeze(-1), 0, maxq)
+        try:
+            with torch.no_grad():
+                weight = linear.weight.detach().to(torch.float32)
+                if not bool(torch.isfinite(weight).all()):
+                    raise ValueError("the weight has non-finite values; quantization needs finite weights")
+                maxq = 2**bits - 1
+                grouped = weight.reshape(linear.out_features, -1, group_size)
+                lo = grouped.amin(-1).clamp(max=0)
+                hi = grouped.amax(-1).clamp(min=0)
+                scales = ((hi - lo) / maxq).clamp(min=1e-8)
+                zeros = torch.round(-lo / scales)
+                codes = torch.clamp(torch.round(grouped / scales.unsqueeze(-1)) + zeros.unsqueeze(-1), 0, maxq)
+        except (NotImplementedError, AssertionError) as error:  # torchao's error for a weight torch cannot read
+            raise ValueError(
+                f"QuantizedLinear.from_float cannot read the weight of a {type(linear.weight).__name__} as values; "
+                "quantize the float model"
+            ) from error
         return cls.from_codes(
             codes.reshape(linear.out_features, linear.in_features),
             scales,

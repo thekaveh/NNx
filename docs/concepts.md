@@ -283,7 +283,7 @@ A string, mapping, set or generator is refused: a string is one name, not its le
 The returned `PredictionResult` carries the same raw `logits` as `predict()`, `probabilities`, `decoded` values and the spec (class axis and ordered labels). It also carries `sample_ids`:
 
 - the input row index for arrays and tensors;
-- the iteration position for an ordinary loader (a shuffling or sharded loader warns);
+- the iteration position for an ordinary loader (a loader known to shuffle or shard its rows warns);
 - the global node index for graph seed rows;
 - the graph id for a graph classifier's rows (§25).
 
@@ -3196,7 +3196,8 @@ NNModel.train(eval_step_fn=streaming_eval_step) ──► the default validation
   or with `rich=True` for a model with a task. An empty loader yields no batches,
   where the eager calls raise. Over a shuffling or sharded loader, the first batch
   whose sample ids are iteration positions warns, as `predict_proba()` does over a
-  `DataLoader`. `iter_predict()` warns the same way over a `ShardedLoader`, which the eager calls do not read.
+  `DataLoader` known to shuffle or shard its rows. `iter_predict()` warns the same way over a `ShardedLoader`,
+  which the eager calls do not read.
   Graph seed rows carry global node indices and never warn.
 - **Mode restoration.** Each batch's forward pass runs in eval mode under
   `no_grad`. Every submodule's training mode is restored right after it,

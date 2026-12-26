@@ -557,3 +557,12 @@ def test_narrow_integer_rows_pool_exactly():
     assert GraphPool("mean")(torch.full((128, 1), 2, dtype=torch.int8), one_graph[:128], 1).tolist() == [[2.0]]
     total = GraphPool("sum")(torch.full((256, 1), 2, dtype=torch.uint8), one_graph, 1)
     assert total.dtype == torch.int64 and total.tolist() == [[512]]
+
+
+def test_integer_means_are_float32_and_complex_rows_pool_as_complex_values():
+    mean = GraphPool("mean")(torch.full((4, 1), 3, dtype=torch.int16), torch.tensor([0, 0, 1, 1]), 2)
+    assert mean.dtype == torch.float32 and mean.tolist() == [[3.0], [3.0]]
+    rows = torch.tensor([[1.5 + 2j], [2.5 + 0j], [3 - 1j]], dtype=torch.complex64)
+    batch = torch.tensor([0, 0, 1])
+    assert GraphPool("sum")(rows, batch, 2).tolist() == [[4 + 2j], [3 - 1j]]
+    assert GraphPool("mean")(rows, batch, 2).tolist() == [[2 + 1j], [3 - 1j]]
