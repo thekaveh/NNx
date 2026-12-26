@@ -258,12 +258,11 @@ class ViTNN(nn.Module):
             raise ValueError(f"ViTNN expects (B, C, H, W) input, got shape {tuple(x.shape)}")
         # Another size can still run: one patch broadcasts over every position,
         # and another grid of as many patches gets the wrong ones.
-        height, width = x.shape[-2:]
         with warnings.catch_warnings() if torch.jit.is_tracing() else contextlib.nullcontext():
-            if torch.jit.is_tracing():  # the traced sizes are compared on purpose: the net has one size
+            if torch.jit.is_tracing():  # read as constants on purpose: the net has one size
                 warnings.simplefilter("ignore", torch.jit.TracerWarning)
-            other_size = bool(height != self.image_size or width != self.image_size)
-        if other_size:
+            height, width = int(x.shape[-2]), int(x.shape[-1])
+        if height != self.image_size or width != self.image_size:
             raise ValueError(
                 f"ViTNN was built for image_size={self.image_size}: expected {self.image_size}x{self.image_size} "
                 f"images, got {height}x{width}; resize the images or build the net with their size"

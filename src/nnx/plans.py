@@ -759,13 +759,17 @@ class ExperimentPlan:
         when there are no model parameters (reported by the model checks)."""
         if not isinstance(self.model, NNModelParams):
             return None
+        policy = self.model.precision
+        if policy is not None and _missing_device(self.model.device) == "CUDA":
+            # Only this host lacks the device, which _check_device reports: judge the plan as a CUDA host would.
+            # Every CUDA device runs fp16; whether one runs bf16 or falls back is not known here.
+            if policy.mode == "fp16" or policy.fallback == "error":
+                return ResolvedPrecision(
+                    requested=policy.mode, effective=policy.mode, device_type="cuda", source="policy"
+                )
         try:
             return resolve_precision(self.model, self.model.device())
         except PrecisionUnsupportedError as exc:
-            if _missing_device(self.model.device) == "CUDA" and self.model.precision is not None:
-                # A CUDA device runs every mode: only this host lacks it, which _check_device reports.
-                mode = self.model.precision.mode
-                return ResolvedPrecision(requested=mode, effective=mode, device_type="cuda", source="policy")
             report("model.precision", str(exc))
             return None
 

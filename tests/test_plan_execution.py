@@ -628,6 +628,8 @@ def test_a_device_this_host_lacks_is_refused_before_any_factory_runs(monkeypatch
         assert plan.with_model(reduced).validate().ok
         full_only = plan.with_model(reduced).with_step_fns(train_step_fn=mixup_train_step_factory())
         assert full_only.validate().paths == ("train_step_fn",)
+        granted = replace(MODEL, device=device, precision=PrecisionPolicy("fp16", fallback="fp32"))
+        assert full_only.with_model(granted).validate().paths == ("train_step_fn",)
     assert plan.validate().ok and "another host" in " ".join((ExperimentPlan.validate.__doc__ or "").split())
     for run in (plan.fit, lambda: plan.probe((X_TRAIN[:2], Y_TRAIN[:2]))):
         with pytest.raises(PlanError, match=f"this host has no {device.name}") as caught:

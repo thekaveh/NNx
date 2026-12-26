@@ -819,6 +819,10 @@ def test_a_resumed_runs_run_yaml_resumes_and_fits_as_written(workdir, capsys):
     assert NNRun.load(_last_line(capsys)).train.parent_run_id is None
     assert main(["resume", "planned.yaml", second]) == 0
     assert NNRun.load(_last_line(capsys)).train.resume_epochs == "additional"
+    # a hand-written value stays, whatever --set does to a parent the file never recorded
+    (workdir / "written.yaml").write_text(CONFIG.replace("seed: 0", "seed: 0, resume_epochs: planned"))
+    refusal = "train.resume_epochs: 'planned' continues a run's plan"
+    assert refusal in _refused(["fit", "written.yaml", "--set", "train.parent_run_id=null"], capsys)
     # a parent set on the command line is no leftover of the file: the plan still refuses it beside a resume
     assert _refused(["resume", "from_run.yaml", second, "--set", "train.parent_run_id=other"], capsys).startswith(
         "nnx resume: resume: conflicts with train.parent_run_id='other'"

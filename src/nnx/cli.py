@@ -292,9 +292,7 @@ def build_plan(doc: dict[str, Any]) -> ExperimentPlan:
 
 
 def _validate(args: argparse.Namespace) -> int:
-    doc = load_config(args.config, args.set)
-    _drop_recorded_resume(doc, args.set, resuming=False)
-    report = build_plan(doc).validate()
+    report = build_plan(_load_for_plan(args.config, args.set, resuming=False)).validate()
     for diagnostic in report.diagnostics:
         print(f"{diagnostic.path}: {diagnostic.message}", file=sys.stderr)
     if report.ok:
@@ -331,27 +329,28 @@ def _check_run_checkpoint(run_id: str, checkpoint: str, root: Optional[str] = No
     return label
 
 
-def _drop_recorded_resume(doc: dict[str, Any], overrides: Sequence[str], *, resuming: bool) -> None:
-    """Take what a resumed run's ``run.yaml`` records about its own resume
-    out of ``doc``: how it counted epochs and, when this command resumes too,
-    its parent, since a resume records its own source. A value set with
-    ``--set`` stays, for the plan to judge."""
+def _load_for_plan(path: str, overrides: Sequence[str], *, resuming: bool) -> dict[str, Any]:
+    """:func:`load_config` without what a resumed run's ``run.yaml`` records
+    about its own resume: how it counted epochs and, when this command
+    resumes too, its parent, since a resume records its own source. The file
+    as written says whether it is such a run's. A value set with ``--set``
+    stays, for the plan to judge."""
+    doc, written = load_config(path, overrides), load_config(path).get("train")
     train = doc.get("train")
+    if not isinstance(train, dict) or not isinstance(written, dict) or written.get("parent_run_id") is None:
+        return doc
     given = {item.partition("=")[0] for item in overrides}
-    if not isinstance(train, dict) or (train.get("parent_run_id") is None and "train.parent_run_id" not in given):
-        return
     for key in ("resume_epochs", *(("parent_run_id", "parent_checkpoint") if resuming else ())):
         if f"train.{key}" not in given:
             train.pop(key, None)
+    return doc
 
 
 def _fit(args: argparse.Namespace) -> int:
     # FIX-233: stdout holds the run id and nothing else, so RUN_ID=$(nnx fit ...) works. What the data module
     # prints when it is imported or called, the run table and the "Run saved to" line go to stderr.
     with contextlib.redirect_stdout(sys.stderr):
-        doc = load_config(args.config, args.set)
-        _drop_recorded_resume(doc, args.set, resuming=args.command == "resume")
-        plan = build_plan(doc)
+        plan = build_plan(_load_for_plan(args.config, args.set, resuming=args.command == "resume"))
         if args.command == "resume":
             _check_run_checkpoint(args.run_id, args.checkpoint)
             plan = plan.resuming(args.run_id, checkpoint=args.checkpoint, mode=args.mode, epochs=args.epochs)
