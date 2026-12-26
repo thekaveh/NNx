@@ -334,7 +334,7 @@ class GraphPool(nn.Module):
         device = x.device.type  # "meta" has no autocast
         if torch.amp.is_autocast_available(device) and torch.is_autocast_enabled(device):
             return pooled  # autocast casts it where the head needs it
-        return pooled.to(x.dtype)  # a half-precision model's head reads its own dtype
+        return pooled if rows is x else pooled.to(x.dtype)  # a half-precision model's head reads its own dtype
 
     def extra_repr(self) -> str:
         return f"mode={self.mode!r}"

@@ -326,3 +326,12 @@ def test_bake_masks_refuses_a_hooked_layer_before_anything_is_baked(register, ki
     assert all(isinstance(model.net.get_submodule(f"layers.{i}"), MaskedLinear) for i in range(3))
     handle.remove()
     assert bake_masks(model) == 3
+
+
+def test_keep_masks_refuses_a_quantized_layer_before_anything_changes():
+    ao = pytest.importorskip("torchao.quantization")
+    model = _model()
+    ao.quantize_(model.net, ao.Int8WeightOnlyConfig(), filter_fn=lambda _, name: name == "layers.0")
+    with pytest.raises(RecipeError, match="quantized torchao weight"):
+        keep_masks(model, "layers.*")
+    assert not isinstance(model.net.get_submodule("layers.0"), MaskedLinear)

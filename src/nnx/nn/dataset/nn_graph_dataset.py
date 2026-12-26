@@ -43,10 +43,14 @@ def _check_split_masks(data: PyGData, owner: str) -> None:
     tensor as node ids: a 0/1 integer mask would sample nodes 0 and 1."""
     want = (data.num_nodes,)
     for name in ("train_mask", "val_mask", "test_mask"):
-        mask = getattr(data, name)
+        mask = getattr(data, name, None)  # a missing mask is refused like a wrong one
         if isinstance(mask, torch.Tensor) and mask.dtype == torch.bool and tuple(mask.shape) == want:
             continue
-        got = f"{mask.dtype} of shape {tuple(mask.shape)}" if isinstance(mask, torch.Tensor) else type(mask).__name__
+        got = (
+            f"{mask.dtype} of shape {tuple(mask.shape)}"
+            if isinstance(mask, torch.Tensor)
+            else ("no mask" if mask is None else type(mask).__name__)
+        )
         several = isinstance(mask, torch.Tensor) and mask.ndim > 1
         raise ValueError(
             f"{owner}: NNGraphDataset requires {name} to be a bool tensor of shape ({data.num_nodes},), one entry "

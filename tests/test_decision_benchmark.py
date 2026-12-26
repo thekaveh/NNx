@@ -1648,3 +1648,10 @@ def test_collect_and_jobs_share_one_modality_rule():
         assert benchmark._modality(value) == providers._input_modality(value)
         modality = jobs._modality(value)
         assert (None if modality is None else modality[0]) == providers._input_modality(value)
+
+
+def test_a_one_element_strided_view_has_the_digest_of_its_value():
+    from nnx.decisions._bench_samples import _fingerprint
+
+    view = torch.arange(4.0).reshape(1, 4).T[1]  # one element with a stride of 4: its byte view needs a stride of 1
+    assert _fingerprint(view) == _fingerprint(torch.tensor([1.0]))

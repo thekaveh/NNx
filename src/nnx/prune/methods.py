@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Optional, Union
 
 import torch
 from torch import nn
+from torch.nn.parameter import is_lazy
 
 from .._reparameterization import legacy_reparameterizations, weight_reparameterization
 from .._validation import require_finite_real, shown
@@ -131,7 +132,7 @@ def prune(
             divide; no Linear matches; a target whose weight is computed
             (a parametrization, a legacy ``weight_norm`` / ``spectral_norm``
             or an unbaked prune mask); a target with a quantized torchao
-            weight, or with ``"magnitude"`` an uninitialized
+            weight, or with ``"magnitude"`` or ``n_m`` an uninitialized
             ``nn.LazyLinear`` (run one forward pass first); anything
             :func:`nnx.capture.capture` raises as ``ValueError``.
         nnx.transforms.RecipeError: with ``keep_mask=True``, everything
@@ -196,6 +197,12 @@ def prune(
         )
     _refuse_unmaskable(matched, _OWNER, allow_lazy=method == "wanda")
     if pairs is not None:
+        widthless = [path or "<root>" for path, linear in matched if is_lazy(linear.weight)]
+        if widthless:  # an uninitialized layer's in_features is 0 until a forward pass gives it one
+            raise ValueError(
+                f"{_OWNER}: n_m={pairs!r} needs the in_features of {', '.join(widthless)}, which an uninitialized "
+                "lazy layer does not have yet: run one forward pass through the net first. Nothing was modified."
+            )
         uneven = [path or "<root>" for path, linear in matched if linear.in_features % pairs[1]]
         if uneven:
             raise ValueError(

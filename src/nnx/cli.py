@@ -46,7 +46,6 @@ import contextlib
 import functools
 import importlib
 import os
-import pickle
 import sys
 import zipfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -356,7 +355,7 @@ def _load_run_checkpoint(run_id: str, checkpoint: str, label: str, root: Optiona
         raise ConfigError(str(error)) from error
     except OSError as error:  # FIX-212: a checkpoint file this process cannot read
         raise ConfigError(f"cannot read run {run_id!r}: {error.strerror or error}") from error
-    except (RuntimeError, EOFError, pickle.UnpicklingError) as error:  # FIX-230: an archive torch cannot read
+    except Exception as error:  # FIX-230: an archive torch cannot read, or a class it cannot import
         raise ConfigError(f"{label}: cannot read {checkpoint}.pt: {_first_line(error)}") from error
     if loaded is None:
         raise ConfigError(f"run {run_id!r} has no {checkpoint!r} checkpoint")

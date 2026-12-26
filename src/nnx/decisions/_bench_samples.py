@@ -161,6 +161,8 @@ def _fingerprint(value: Any) -> str:
         try:
             # Resolved: a conjugate or negative view's own bytes are those of the values it negates.
             tensor = value.detach().cpu().resolve_conj().resolve_neg().contiguous()
+            if tensor.ndim and tensor.stride(-1) != 1:  # a size-1 last dimension may keep any stride
+                tensor = tensor.clone(memory_format=torch.contiguous_format)
             header = f"tensor:{tensor.dtype}:{tuple(tensor.shape)}:".encode()
             raw = tensor.reshape(-1).view(torch.uint8).numpy().tobytes() if tensor.numel() else b""
         except RuntimeError as error:  # sparse, nested or on the meta device: no plain bytes

@@ -963,3 +963,14 @@ def test_a_built_plan_calls_its_factories_with_the_working_directory_importable(
     report = build_plan(load_config("experiment.yaml", ["data.train=cli_lazy_data:needs_argument"])).validate()
     (diagnostic,) = report.diagnostics
     assert diagnostic.path == "data.train" and "<function needs_argument at " in diagnostic.message
+
+
+def test_a_checkpoint_naming_a_class_torch_cannot_import_is_one_config_error(monkeypatch):
+    from nnx import cli
+
+    def unimportable(*args, **kwargs):
+        raise ModuleNotFoundError("No module named 'gone'")
+
+    monkeypatch.setattr(cli.NNCheckpoint, "load", unimportable)
+    with pytest.raises(cli.ConfigError, match="cannot read best.pt: No module named 'gone'"):
+        cli._load_run_checkpoint("some-run", "best", "label")

@@ -449,8 +449,9 @@ def softened_kl(
             "distillation needs at least 2 class logits per row; a single-logit (binary) head has no class "
             "distribution to soften"
         )
-    return F.kl_div(
-        F.log_softmax(student_logits / temperature, dim=-1),
-        F.softmax(teacher_logits / temperature, dim=-1),
-        reduction="batchmean",
-    ) * (temperature**2)
+    teacher = F.softmax(teacher_logits / temperature, dim=-1)
+    student = F.log_softmax(student_logits / temperature, dim=-1)
+    # A class the teacher gives probability 0 adds 0 to the KL, whatever the student has there: a -inf
+    # student log-probability there would make 0 * -inf NaN.
+    student = student.masked_fill(teacher == 0, 0.0)
+    return F.kl_div(student, teacher, reduction="batchmean") * (temperature**2)

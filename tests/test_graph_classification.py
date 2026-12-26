@@ -535,3 +535,9 @@ def test_a_half_precision_classifier_with_a_head_still_runs():
 def test_pooling_runs_on_the_meta_device():
     x = torch.empty(3, 2, device="meta")
     assert GraphPool("sum")(x, torch.zeros(3, dtype=torch.long, device="meta"), 2).shape == (2, 2)
+
+
+def test_integer_node_rows_keep_their_mean_as_a_float():
+    """A mean over integer rows is a float, as a true division gives; only a half-precision model casts it back."""
+    rows = torch.tensor([[1], [0], [1]])
+    assert GraphPool("mean")(rows, torch.tensor([0, 0, 1]), 2).tolist() == [[0.5], [1.0]]

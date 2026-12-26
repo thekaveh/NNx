@@ -19,6 +19,7 @@ import numpy as np
 import torch
 from torch.optim import lr_scheduler
 from torch.utils.data import DataLoader
+from torch.utils.data.distributed import DistributedSampler
 from tqdm import tqdm
 
 from .. import _atomic_io
@@ -2439,6 +2440,8 @@ def _shuffles(X: Any) -> bool:
     sampler: Any = X.batch_sampler if type(X.batch_sampler) is data.BatchSampler else X.sampler
     while type(sampler) is data.BatchSampler:
         sampler = sampler.sampler
+    if isinstance(sampler, DistributedSampler):  # its own flag orders the rows it yields
+        return bool(sampler.shuffle)
     return isinstance(sampler, (data.RandomSampler, data.SubsetRandomSampler, data.WeightedRandomSampler))
 
 

@@ -778,6 +778,12 @@ def _validate(
                     refuse_hooked(module, "the nn.Linear", replacement)
                 except ValueError as refused:
                     problems.append((index, op.id, path, str(refused)))
+            if op.id == PRUNE_MASK:
+                from .peft.dora import _is_torchao_tensor  # local: nnx.peft imports nnx.transforms
+
+                if _is_torchao_tensor(module.weight):
+                    reason = "has a quantized torchao weight, which cannot be masked: prune before you quantize"
+                    problems.append((index, op.id, path, reason))
             if op.id == QUANT_LINEAR and not _config_problems(index, op):
                 from .quantize.qlinear import _check_layout  # cycle: nnx.quantize
 

@@ -17444,7 +17444,7 @@ Raises:
         divide; no Linear matches; a target whose weight is computed
         (a parametrization, a legacy ``weight_norm`` / ``spectral_norm``
         or an unbaked prune mask); a target with a quantized torchao
-        weight, or with ``"magnitude"`` an uninitialized
+        weight, or with ``"magnitude"`` or ``n_m`` an uninitialized
         ``nn.LazyLinear`` (run one forward pass first); anything
         :func:`nnx.capture.capture` raises as ``ValueError``.
     nnx.transforms.RecipeError: with ``keep_mask=True``, everything

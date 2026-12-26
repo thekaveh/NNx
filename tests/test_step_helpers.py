@@ -408,3 +408,12 @@ def test_first_input_still_refuses_an_unpack_batch_of_two_inputs():
     m.net = _BareInput(n_inputs=2)
     with pytest.raises(ValueError, match="test needs batches of exactly one input; the net's unpack_batch gave 2"):
         first_input(m, (torch.randn(3, 2), torch.randn(3, 2)), who="test")
+
+
+def test_a_class_the_teacher_bans_adds_nothing_even_when_the_student_bans_it_too():
+    """A student logit of -inf at a class the teacher also bans made the loss 0 * -inf, which is NaN."""
+    from nnx._step_helpers import softened_kl
+
+    loss = softened_kl(torch.tensor([[-math.inf, 0.0, 1.0]]), torch.tensor([[-math.inf, 0.5, 0.2]]), 1.0)
+    assert torch.isfinite(loss)
+    assert torch.allclose(loss, softened_kl(torch.tensor([[0.0, 1.0]]), torch.tensor([[0.5, 0.2]]), 1.0))
