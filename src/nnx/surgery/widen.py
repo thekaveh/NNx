@@ -163,7 +163,8 @@ def widen(
     # Track replication count per original index so we can divide the
     # downstream weight columns. Each "1" is the original column; each
     # appearance in `duplicates` adds one more.
-    replication_count = torch.ones(cur, dtype=layer.weight.dtype, device=layer.weight.device)
+    # counted in float32: a low-precision dtype stops counting exactly (bfloat16 at 256, float16 at 2048)
+    replication_count = torch.ones(cur, dtype=torch.float32, device=layer.weight.device)
     for idx in duplicates.tolist():
         replication_count[idx] += 1.0
 

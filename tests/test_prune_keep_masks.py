@@ -508,3 +508,36 @@ def test_expand_embedding_refuses_copy_mean_over_a_table_with_no_rows():
 
     with pytest.raises(ValueError, match="copy_mean"):
         expand_embedding(torch.nn.Embedding(0, 4), new_num_embeddings=2, init="copy_mean")
+
+
+def test_expand_embedding_refuses_copy_mean_before_allocating(monkeypatch):
+    import importlib
+
+    from nnx.surgery.embedding import expand_embedding
+
+    def allocated(*args, **kwargs):
+        raise AssertionError("expand_embedding allocated the new table before refusing")
+
+    monkeypatch.setattr(importlib.import_module("nnx.surgery.embedding"), "skip_init", allocated)
+    with pytest.raises(ValueError, match="copy_mean"):
+        expand_embedding(torch.nn.Embedding(0, 4), new_num_embeddings=2, init="copy_mean")
+
+
+def test_expand_embedding_keeps_zeros_over_a_table_with_no_rows():
+    from nnx.surgery.embedding import expand_embedding
+
+    grown, _ = expand_embedding(torch.nn.Embedding(0, 4), new_num_embeddings=2)
+    assert grown.weight.shape == (2, 4) and not grown.weight.detach().any()
+
+
+def test_widen_counts_duplicates_past_a_low_precision_range():
+    """A bfloat16 unit copied 599 times used to keep a count of 256, so the consumer's columns were mis-scaled."""
+    from nnx.surgery.widen import widen
+
+    torch.manual_seed(0)
+    net = torch.nn.Sequential(torch.nn.Linear(4, 1), torch.nn.Identity(), torch.nn.Linear(1, 2)).to(torch.bfloat16)
+    wide = widen(net, layer_name="0", new_width=600)
+    x = torch.randn(3, 4, dtype=torch.bfloat16)
+    with torch.no_grad():
+        before, after = net(x).float(), wide(x).float()
+    assert torch.allclose(before, after, atol=0.05, rtol=0.05)

@@ -319,7 +319,7 @@ class GraphPool(nn.Module):
     float16 / bfloat16 rows are summed in float32: the result is float32
     under autocast and the rows' dtype otherwise. Integer rows are pooled
     exactly: a sum is int64, and a mean is float32 computed from that sum, within one float32
-    rounding of the exact mean. A column whose absolute sum could reach 2**62 in some graph is
+    ulp of the exact mean. A column whose absolute sum could reach 2**62 in some graph is
     refused, since its sum could leave int64.
     Complex rows keep their dtype. Boolean, uint64, float8, float4, complex32 and bcomplex32 rows
     are refused."""
@@ -349,8 +349,8 @@ class GraphPool(nn.Module):
                 bound.index_add_(0, batch, magnitude)
                 if bool((bound >= 2.0**62).any()):  # a sum this large could leave int64's range, which wraps silently
                     raise GraphTaskError(
-                        "GraphPool's integer rows sum beyond 2**62 in some graph and feature; "
-                        "scale the rows or convert them to float"
+                        "GraphPool's integer rows could sum beyond 2**62 in some graph and feature (the sum of their "
+                        "absolute values reaches 2**62); scale the rows or convert them to float"
                     )
             summed = total.new_zeros((num_graphs, *total.shape[1:])).index_add_(0, batch, total)
             if self.mode == "sum":
@@ -368,7 +368,7 @@ class GraphPool(nn.Module):
                     (quotient - quotient32.to(torch.int64)).to(torch.float32)
                     + remainder.to(torch.float32) / counts.to(torch.float32)
                 )
-            else:  # float64 carries the fraction: the mean is one float64 value cast to float32
+            else:  # float64 carries the fraction: the mean is one float64 value cast to float32 (within one ulp)
                 split = (quotient.to(torch.float64) + remainder.to(torch.float64) / counts.to(torch.float64)).to(
                     torch.float32
                 )

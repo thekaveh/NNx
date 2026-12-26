@@ -11030,7 +11030,7 @@ Pools node rows into one row per graph: ``"mean"`` or ``"sum"`` over each graph'
 float16 / bfloat16 rows are summed in float32: the result is float32
 under autocast and the rows' dtype otherwise. Integer rows are pooled
 exactly: a sum is int64, and a mean is float32 computed from that sum, within one float32
-rounding of the exact mean. A column whose absolute sum could reach 2**62 in some graph is
+ulp of the exact mean. A column whose absolute sum could reach 2**62 in some graph is
 refused, since its sum could leave int64.
 Complex rows keep their dtype. Boolean, uint64, float8, float4, complex32 and bcomplex32 rows
 are refused.
