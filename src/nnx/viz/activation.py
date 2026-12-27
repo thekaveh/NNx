@@ -114,17 +114,19 @@ def activation_map(
         # We grab the first tensor we can find so the helper degrades
         # gracefully on non-conv layers rather than raising.
         if isinstance(out, torch.Tensor):
-            captured["v"] = out.detach().cpu()
+            value = out
         elif isinstance(out, (tuple, list)) and out and isinstance(out[0], torch.Tensor):
-            captured["v"] = out[0].detach().cpu()
+            value = out[0]
         elif isinstance(out, Mapping):
             tensors = [value for value in out.values() if isinstance(value, torch.Tensor)]
             if not tensors:
                 raise ValueError(f"activation_map: layer {layer_name!r} returned a mapping without a tensor")
-            captured["v"] = tensors[0].detach().cpu()
+            value = tensors[0]
         else:
             # Last-ditch: try to coerce.
-            captured["v"] = torch.as_tensor(out).detach().cpu()
+            value = torch.as_tensor(out)
+        # A copy, also on the CPU: an in-place module after the layer would overwrite its output.
+        captured["v"] = value.detach().to("cpu", copy=True)
 
     handle = target.register_forward_hook(_hook)
     try:

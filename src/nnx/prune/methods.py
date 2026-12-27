@@ -16,10 +16,11 @@ from typing import TYPE_CHECKING, Any, Optional, Union
 
 import torch
 from torch import nn
+from torch.nn.parameter import is_lazy
 
 from .._reparameterization import legacy_reparameterizations, weight_reparameterization
-from .._validation import require_finite_real, shown
-from ._select import _matched_linears
+from .._validation import require_count, require_finite_real, shown
+from ._select import _matched_linears, _refuse_unmaskable
 from .masked import MaskedLinear
 
 if TYPE_CHECKING:
@@ -130,14 +131,22 @@ def prune(
             ``1 - n / m``, or a target whose ``in_features`` ``m`` does not
             divide; no Linear matches; a target whose weight is computed
             (a parametrization, a legacy ``weight_norm`` / ``spectral_norm``
-            or an unbaked prune mask); anything :func:`nnx.capture.capture`
-            raises as ``ValueError``.
+            or an unbaked prune mask); a target with a quantized torchao
+            weight, or with ``"magnitude"`` an uninitialized
+            ``nn.LazyLinear`` (run one forward pass first); anything
+            :func:`nnx.capture.capture` raises as ``ValueError``.
         nnx.transforms.RecipeError: with ``keep_mask=True``, everything
             :func:`keep_masks` refuses.
 
         Every check above runs before any weight changes, except a capture
         error found during a sequential pass, which leaves the Linears
-        pruned before it pruned.
+        pruned before it pruned. An uninitialized lazy layer under ``n_m`` is
+        initialized by one forward pass, which runs before the width check and any
+        keep_mask check: a call refused after it leaves that layer initialized.
+
+    A weight another module shares (a ``TransformerNN`` head tied to its
+    embedding) is one tensor: scored for the matched Linear alone, its zeros
+    reach every module that holds it.
     """
     from ..capture import capture
     from ..nn.nn_model import NNModel
@@ -188,12 +197,19 @@ def prune(
             f"{_OWNER}: {', '.join(computed)} {'have' if len(computed) > 1 else 'has'} a computed weight, which "
             "this function cannot zero; bake or remove it first. Nothing was modified."
         )
+    _refuse_unmaskable(matched, _OWNER, allow_lazy=method == "wanda")
     if pairs is not None:
+        if max_batches is not None:  # refused before the forward pass below, which initializes lazy layers
+            require_count(max_batches, "max_batches", owner=_OWNER, minimum=1)
+        if any(is_lazy(linear.weight) for _, linear in matched):
+            # An uninitialized layer's in_features comes from its first forward pass: run one, so every width is
+            # known before any layer is pruned. Only the uninitialized layers are initialized; no weight is pruned.
+            capture(model, data, targets=[path for path, _ in matched], stats=("input_sq_sum",), max_batches=1)
         uneven = [path or "<root>" for path, linear in matched if linear.in_features % pairs[1]]
         if uneven:
             raise ValueError(
                 f"{_OWNER}: n_m={pairs!r} needs in_features divisible by {pairs[1]}; {', '.join(uneven)} "
-                "are not. Nothing was modified."
+                f"{'is' if len(uneven) == 1 else 'are'} not. No weight was pruned."
             )
     plan = _plan_masks(model_, patterns) if keep_mask and model_ is not None else None
 

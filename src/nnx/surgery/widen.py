@@ -77,17 +77,22 @@ def widen(
 
     Returns:
         A new :class:`nn.Module` (same class as ``model``) with the
-        widened Linear in place. Forward output equals the original's
-        within ``atol=1e-5`` (typically much tighter) — in eval mode when
-        a ``Dropout`` sits between the target and its consumer, since a
-        stochastic training forward is not identical by construction.
+        widened Linear in place. Forward output equals the original's up to float rounding. In float64 the
+        difference grows with the input scale: in our CPU measurements, across new widths up to 32768 and up to
+        4096 copies per unit, it was at most about 1e-12 for inputs of order 1 and about 1e-9 for inputs of order
+        1000; to check a surgery, repeat it on a float64 copy of the model. In float32 it can exceed ``atol=1e-5`` and ``rtol=1e-5`` with
+        large inputs, with duplicated units, or when a bias cancels the output (the function-preservation contract
+        in the model-surgery guide gives the float64 check and the measured limits). Compare in eval mode: when a
+        ``Dropout`` sits between the target and its consumer, a stochastic training forward is not identical by
+        construction.
 
     Raises:
         KeyError: if ``layer_name`` is not a submodule of ``model``.
         TypeError: if the named submodule is not :class:`nn.Linear` (or a
             subclass with its own ``forward``).
         ValueError: if ``new_width`` is not an integer strictly greater
-            than the current ``out_features``; if the target or a module on
+            than the current ``out_features``; if ``rng_seed`` is neither
+            ``None`` nor an integer torch accepts as a seed; if the target or a module on
             its path carries a parametrization, a legacy ``weight_norm`` /
             ``spectral_norm`` hook or an unbaked prune mask; if no plain
             downstream Linear exists; if
@@ -99,7 +104,10 @@ def widen(
             its own forward or a container with hooks; if a module on the
             path from the target to its consumer has hooks; or if the
             target or its consumer is registered under more than one
-            path (an alias used in several places). Validation runs on the source
+            path (an alias used in several places); or if the consumer's ``in_features``
+            is not the target's ``out_features``; or if the target has no output units; or if
+            a quantized torchao weight is on the target or on its consumer, which widen cannot
+            read as values. Validation runs on the source
             before anything is copied or allocated, so a rejected call
             leaves the model, its module identities and the RNG untouched.
     """
@@ -111,15 +119,38 @@ def widen(
         )
     refuse_parametrized(source_layer, f"widen target {layer_name!r}")
     cur = source_layer.out_features
+    if cur < 1:  # nothing to widen: torch would fail later, after the copy
+        raise ValueError(f"widen target {layer_name!r} has no output units to widen")
     new_width = require_count(new_width, "new_width", owner="widen", minimum=1)
     if new_width <= cur:
         raise ValueError(f"new_width must be > current out_features ({cur}); got {new_width}")
+    if rng_seed is not None:  # the range torch.Generator.manual_seed takes
+        rng_seed = require_count(rng_seed, "rng_seed", owner="widen", minimum=-(2**63), maximum=2**64 - 1)
     # Prove the target→consumer path on the SOURCE before copying or
     # allocating anything (FIX-005): a rejected call leaves the model,
     # its module identities and the RNG untouched.
     down_name = _resolve_consumer(model, layer_name, source_layer)
     q = new_width - cur
 
+    from ..peft.dora import _is_torchao_tensor  # local: nnx.peft imports nnx.transforms
+
+    if _is_torchao_tensor(source_layer.weight):
+        raise ValueError(
+            f"widen cannot read the weight of {layer_name!r} as values: it is a quantized "
+            f"{type(source_layer.weight).__name__}; widen before you quantize"
+        )
+    consumer = cast(nn.Linear, get_module(model, down_name))
+    if _is_torchao_tensor(consumer.weight):
+        raise ValueError(
+            f"widen cannot read the weight of the downstream Linear {down_name!r} as values: it is a quantized "
+            f"{type(consumer.weight).__name__}; widen before you quantize"
+        )
+    if consumer.in_features != cur:
+        raise ValueError(
+            f"downstream Linear {down_name!r} has in_features={consumer.in_features}, "
+            f"expected {cur} to match {layer_name!r}'s old out_features. "
+            "The two layers are not directly connected."
+        )
     new_model = copy.deepcopy(model)
     layer = cast(nn.Linear, get_module(new_model, layer_name))
 
@@ -128,7 +159,7 @@ def widen(
     # global RNG state.
     g = torch.Generator()
     if rng_seed is not None:
-        g.manual_seed(int(rng_seed))
+        g.manual_seed(rng_seed)
     else:
         g.seed()
     duplicates = torch.randint(0, cur, (q,), generator=g)
@@ -136,7 +167,8 @@ def widen(
     # Track replication count per original index so we can divide the
     # downstream weight columns. Each "1" is the original column; each
     # appearance in `duplicates` adds one more.
-    replication_count = torch.ones(cur, dtype=layer.weight.dtype, device=layer.weight.device)
+    # counted in float32: a low-precision dtype stops counting exactly (bfloat16 at 256, float16 at 2048)
+    replication_count = torch.ones(cur, dtype=torch.float32, device=layer.weight.device)
     for idx in duplicates.tolist():
         replication_count[idx] += 1.0
 
@@ -168,12 +200,6 @@ def widen(
 
     # --- Adjust the downstream Linear so the forward is preserved -----
     down_layer = cast(nn.Linear, get_module(new_model, down_name))
-    if down_layer.in_features != cur:
-        raise ValueError(
-            f"downstream Linear {down_name!r} has in_features={down_layer.in_features}, "
-            f"expected {cur} to match {layer_name!r}'s old out_features. "
-            "The two layers are not directly connected."
-        )
 
     # New columns mirror columns from `duplicates`; rescale every column
     # by 1 / replication_count to preserve the forward sum.

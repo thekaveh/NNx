@@ -30,6 +30,7 @@ that's out of scope here. See ``docs/dpo.md`` for the honest tradeoffs.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Optional, Union
 
 import torch
@@ -175,11 +176,12 @@ def dpo_train_step_factory(
         # Policy log-probs (with gradient). Each is the sum of per-token
         # log-probs over the response positions only; _response_logprobs
         # picks the padded or the packed layout.
+        policy, reference = _scorer(m), _scorer(ref_model)
         policy_chosen_logp = _response_logprobs(
-            m.net, prompt_ids, chosen_ids, pad_token_id=pad_token_id, prompt_packing=prompt_packing
+            policy, prompt_ids, chosen_ids, pad_token_id=pad_token_id, prompt_packing=prompt_packing
         )
         policy_rejected_logp = _response_logprobs(
-            m.net, prompt_ids, rejected_ids, pad_token_id=pad_token_id, prompt_packing=prompt_packing
+            policy, prompt_ids, rejected_ids, pad_token_id=pad_token_id, prompt_packing=prompt_packing
         )
 
         # Reference log-probs — no gradient, but move tensors through
@@ -187,14 +189,14 @@ def dpo_train_step_factory(
         # m.net.train() or a callback may have switched the reference to train mode; its modes are given back after.
         with pinned_eval(ref_model.net), torch.no_grad():
             ref_chosen_logp = _response_logprobs(
-                ref_model.net,
+                reference,
                 prompt_ids.to(ref_model.device),
                 chosen_ids.to(ref_model.device),
                 pad_token_id=pad_token_id,
                 prompt_packing=prompt_packing,
             ).to(m.device)
             ref_rejected_logp = _response_logprobs(
-                ref_model.net,
+                reference,
                 prompt_ids.to(ref_model.device),
                 rejected_ids.to(ref_model.device),
                 pad_token_id=pad_token_id,
@@ -235,6 +237,13 @@ def dpo_train_step_factory(
         )
 
     return full_precision_only(imperative_step(step, paradigm="dpo"))  # finalize_step: full precision
+
+
+def _scorer(model: NNModel) -> Callable[[torch.Tensor], torch.Tensor]:
+    """Token ids to logits through ``model``'s own forward: its batch adapter,
+    whose ``output()`` extracts a non-tensor return, and the compiled forward
+    under ``train(compile=...)``."""
+    return lambda ids: model._net_forward((ids,), {})
 
 
 def _unpack_preference_batch(batch) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -412,7 +421,7 @@ def response_logprobs(
 
 
 def _response_token_logprobs(
-    net: torch.nn.Module,
+    net: Callable[[torch.Tensor], torch.Tensor],
     prompt_ids: torch.Tensor,
     response_ids: torch.Tensor,
     *,
@@ -432,7 +441,7 @@ def _response_token_logprobs(
         log_probs = F.log_softmax(full_precision(net(full_ids)), dim=-1)
         response_log_probs = log_probs[:, prompt_ids.shape[1] - 1 : -1, :]
         token_logp = response_log_probs.gather(dim=-1, index=response_ids.unsqueeze(-1)).squeeze(-1)
-        return token_logp * mask, mask
+        return token_logp.masked_fill(~mask, 0.0), mask
     packed_ids, prompt_lens = _pack_prompt_first(prompt_ids, response_ids, pad_token_id)
     log_probs = F.log_softmax(full_precision(net(packed_ids)), dim=-1)
     # Column t - 1 scores the packed token at position t.
@@ -442,7 +451,7 @@ def _response_token_logprobs(
     column = (prompt_lens.to(packed_ids.device).unsqueeze(1) + rank - 1).clamp(
         min=0, max=max(packed_logp.shape[1] - 1, 0)
     )
-    return packed_logp.gather(dim=1, index=column) * mask, mask
+    return packed_logp.gather(dim=1, index=column).masked_fill(~mask, 0.0), mask
 
 
 def _described(value: object) -> str:
@@ -453,7 +462,7 @@ def _described(value: object) -> str:
 
 
 def _response_logprob(
-    net: torch.nn.Module,
+    net: Callable[[torch.Tensor], torch.Tensor],
     full_ids: torch.Tensor,
     prompt_len: int,
     *,
@@ -469,7 +478,7 @@ def _response_logprob(
     scored continuation).
 
     Args:
-        net: a TransformerNN-shaped LM that maps ``(B, T)`` token ids
+        net: a TransformerNN-shaped LM (or :func:`_scorer`'s callable) that maps ``(B, T)`` token ids
             to ``(B, T, vocab)`` logits.
         full_ids: ``(B, T_p + T_r)`` long tensor of concatenated
             prompt + response ids.
@@ -493,16 +502,16 @@ def _response_logprob(
     # gather along vocab dim using the targets as indices.
     token_logp = response_logits.gather(dim=-1, index=response_targets.unsqueeze(-1)).squeeze(-1)
     if pad_token_id is not None:
-        # Zero out padded positions (multiplying keeps the graph intact
-        # with zero gradient on pads) so right-padded responses aren't
-        # scored on their padding.
-        token_logp = token_logp * (response_targets != pad_token_id)
+        # Replace padded positions with 0, which gives them no gradient, so
+        # right-padded responses aren't scored on their padding. Multiplying
+        # by the mask would give NaN for a net that bans the pad id (-inf).
+        token_logp = token_logp.masked_fill(response_targets == pad_token_id, 0.0)
     # Sum across the response positions for a per-row total log-prob.
     return token_logp.sum(dim=-1)
 
 
 def _response_logprobs(
-    net: torch.nn.Module,
+    net: Callable[[torch.Tensor], torch.Tensor],
     prompt_ids: torch.Tensor,
     response_ids: torch.Tensor,
     *,
@@ -551,7 +560,7 @@ def _pack_prompt_first(
 
 
 def _packed_response_logprob(
-    net: torch.nn.Module,
+    net: Callable[[torch.Tensor], torch.Tensor],
     packed_ids: torch.Tensor,
     prompt_lens: torch.Tensor,
     *,
@@ -572,4 +581,4 @@ def _packed_response_logprob(
     in_response = positions.unsqueeze(0) >= prompt_lens.to(packed_ids.device).unsqueeze(1)
     if pad_token_id is not None:
         in_response = in_response & (targets != pad_token_id)
-    return (token_logp * in_response).sum(dim=-1)
+    return token_logp.masked_fill(~in_response, 0.0).sum(dim=-1)

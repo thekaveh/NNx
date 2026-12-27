@@ -38,6 +38,15 @@ class LoadPretrainedResult:
     unexpected_keys: list[str]  # in source, no match in module
 
 
+def _same_values(a: torch.Tensor, b: torch.Tensor) -> bool:
+    """Whether two source tensors would load the same values (NaN equals NaN).
+    Uninitialized and meta tensors have none to compare."""
+    if any(nn.parameter.is_lazy(t) or t.is_meta for t in (a, b)):
+        return True
+    a, b = a.detach(), b.detach().to(a.device)
+    return a.shape == b.shape and bool(((a == b) | ((a != a) & (b != b))).all())
+
+
 def load_pretrained(
     module: nn.Module,
     source: Union[str, Path, dict, nn.Module],
@@ -84,6 +93,13 @@ def load_pretrained(
     Returns:
         :class:`LoadPretrainedResult` with the loaded / missing /
         unexpected key sets.
+
+    Raises:
+        ValueError: when ``prefix`` / ``key_map`` put two source keys with
+            differing values on one target key, or the source holds differing
+            values under two names of one target tensor (an untied source
+            into a net with tied embeddings). Nothing is loaded. Equal values
+            load.
     """
     # 1. Resolve `source` to a state-dict.
     if isinstance(source, nn.Module):
@@ -193,6 +209,23 @@ def load_pretrained(
             f"which would stay uninitialized (nothing was loaded): {left_lazy}. Give the source every tensor "
             "of a lazy layer, or none of them."
         )
+
+    # Two names of one tensor (tied weights, a shared module) with differing
+    # source values: the tensor would keep whichever is copied last, as for
+    # the colliding source keys above.
+    loaded_tensors = set(tensor_keys)
+    names_of: dict[int, list[str]] = {}
+    for key, tensor in module.state_dict(keep_vars=True).items():
+        if key in loaded_tensors:
+            names_of.setdefault(id(tensor), []).append(key)
+    for names in names_of.values():
+        differing = [name for name in names[1:] if not _same_values(remapped[names[0]], remapped[name])]
+        if differing:
+            raise ValueError(
+                f"load_pretrained: the source holds differing values for one tensor of the module, {names[0]}, "
+                f"{', '.join(differing)} (tied weights; nothing was loaded). Drop all but one of these keys from the "
+                "source, or load into a module that does not tie them."
+            )
 
     # 4. Apply only the overlapping keys. PyTorch's load_state_dict
     # with strict=False does this, but we've already computed the

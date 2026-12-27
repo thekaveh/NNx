@@ -10,13 +10,21 @@ finished run's ``runs/<id>/run.yaml`` is a valid starting point::
 
 A ``run.yaml``'s own top-level ``id`` and ``salt`` are ignored, so the file
 works as written: the fit computes a new id, and ``--attempt`` names the
-attempt.
+attempt. A resumed run's file also holds ``train.parent_run_id`` and
+``train.parent_checkpoint``, the source that run started from. ``resume``
+ignores them, because it records its own source. ``fit`` starts fresh and
+keeps them as declared lineage; ``--set train.parent_run_id=null`` removes it.
+
+``validate`` does not check that this host has ``model.device``, so a file can
+be checked here for a run elsewhere. ``fit`` and ``resume`` refuse a missing
+device before a data factory runs. ``export --format onnx`` of a run from a
+missing device rebuilds the network on the CPU in fp32.
 
 The network is a built-in one (``model.net`` names an ``nnx.Nets`` value).
 ``model``, ``net`` and ``train`` hold what ``NNModelParams.state()``,
 ``NNParams.state()`` and ``NNTrainParams.state()`` write, so a sequence is
-its Python literal in quotes, as ``run.yaml`` stores it. A key inside them
-that the parameters do not read is refused, not dropped. A missing
+its Python literal in quotes, as ``run.yaml`` stores it. A key inside them,
+at any depth, that the parameters do not read is refused, not dropped. A missing
 ``train.optim`` or ``train.scheduler`` is taken whole from ``NNTrainParams``'
 defaults. ``data.train`` and ``data.val`` name zero-argument factories as
 ``module:attribute``, imported with the working directory on ``sys.path`` and
@@ -38,10 +46,10 @@ import contextlib
 import functools
 import importlib
 import os
-import pickle
 import sys
 import zipfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any, Optional
 
@@ -49,8 +57,10 @@ import torch
 import yaml
 
 from ._onnx import example_inputs
+from .bundles import _missing_device
 from .components import ComponentRestoreError
 from .nn.enum.checkpoints import Checkpoints
+from .nn.enum.devices import Devices
 from .nn.net.graph_nn_base import GraphNNBase
 from .nn.net.transformer_nn import TransformerNN
 from .nn.nn_model import NNModel
@@ -60,6 +70,7 @@ from .nn.params.nn_params import NNParams
 from .nn.params.nn_run import RunExistsError
 from .nn.params.nn_train_params import NNTrainParams
 from .plans import ExperimentPlan, PlanError
+from .precision import PrecisionPolicy
 
 _SECTIONS = ("model", "net", "train", "data")
 # What a run.yaml records about its own fit, which a new fit does not take from the file: the run id, which
@@ -72,13 +83,21 @@ class ConfigError(ValueError):
     """A configuration file, an override or an argument the command cannot use."""
 
 
+def _sections(value: Any) -> Any:
+    """``value`` with every mapping in it, also inside lists, as a :class:`_Section`."""
+    if isinstance(value, dict):
+        return _Section(value)
+    return [_sections(item) for item in value] if isinstance(value, list) else value
+
+
 class _Section(dict):
-    """A ``model``, ``net`` or ``train`` section that records which keys
-    ``from_state`` asks for (FIX-232). ``from_state`` ignores a key it does
-    not ask for, so a mistyped optional key would train without it."""
+    """A ``model``, ``net`` or ``train`` section, or a mapping nested in one,
+    that records which keys ``from_state`` asks for (FIX-232). ``from_state``
+    ignores a key it does not ask for, so a mistyped optional key would train
+    without it."""
 
     def __init__(self, values: Mapping[Any, Any]) -> None:
-        super().__init__(values)
+        super().__init__({key: _sections(value) for key, value in values.items()})
         self.read: set[Any] = set()
 
     def __getitem__(self, key: Any) -> Any:
@@ -93,14 +112,36 @@ class _Section(dict):
         self.read.add(key)
         return super().__contains__(key)
 
-    def unknown(self, written: Mapping[Any, Any]) -> list[Any]:
+    def unknown(self, written: Any, path: str) -> list[tuple[str, list[Any]]]:
         """The keys that ``from_state`` did not ask for and that ``state()``,
-        whose result is ``written``, does not hold."""
-        return sorted(set(self) - self.read - set(written), key=repr)
+        whose result is ``written``, does not hold: one ``(path, keys)`` for
+        this section and for each mapping nested in it that has some."""
+        written = written if isinstance(written, Mapping) else {}
+        keys = sorted(set(self) - self.read - set(written), key=repr)
+        found = [(path, keys)] if keys else []
+        for key, value in self.items():
+            if key in keys:
+                continue
+            stored = written.get(key)
+            if isinstance(value, _Section):
+                found += value.unknown(stored, f"{path}.{key}")
+            elif isinstance(value, list):
+                stored = stored if isinstance(stored, (list, tuple)) else ()
+                for index, (item, item_stored) in enumerate(zip_longest(value, stored)):
+                    if isinstance(item, _Section):
+                        found += item.unknown(item_stored, f"{path}.{key}[{index}]")
+        return found
 
 
-def _yaml_problem(error: yaml.YAMLError) -> str:
-    """One line for a YAML error: what is wrong and where (FIX-193)."""
+# What yaml.safe_load raises for text it cannot use. PyYAML builds a scalar with int(), float() and datetime(),
+# whose own errors are no YAMLError: an impossible date, 0x_, or a value that does not match its !!tag.
+_YAML_ERRORS = (yaml.YAMLError, ValueError, LookupError, AttributeError, OverflowError)
+
+
+def _yaml_problem(error: Exception) -> str:
+    """One line for one of ``_YAML_ERRORS``: what is wrong and, when the error says so, where (FIX-193)."""
+    if isinstance(error, (LookupError, AttributeError)):  # their text names PyYAML's internals
+        return "a value does not match its YAML type tag"
     if isinstance(error, yaml.MarkedYAMLError) and error.problem is not None:
         mark = error.problem_mark
         where = "" if mark is None else f" at line {mark.line + 1}, column {mark.column + 1}"
@@ -121,13 +162,18 @@ def load_config(path: str, overrides: Sequence[str] = ()) -> dict[str, Any]:
     :class:`ConfigError`. So does a top-level key other than ``model``,
     ``net``, ``train`` and ``data``, except the ``id`` and ``salt`` a run's
     ``run.yaml`` records, which are ignored."""
+    return _with_overrides(_read_config(path), overrides)
+
+
+def _read_config(path: str) -> dict[str, Any]:
+    """The file's part of :func:`load_config`."""
     try:
         doc = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     except OSError as error:
         raise ConfigError(f"cannot read {path}: {error.strerror}") from error
     except UnicodeDecodeError as error:
         raise ConfigError(f"{path}: not UTF-8 text: {error.reason} at byte {error.start}") from error
-    except yaml.YAMLError as error:
+    except _YAML_ERRORS as error:
         raise ConfigError(f"{path}: not valid YAML: {_yaml_problem(error)}") from error
     except RecursionError as error:  # PyYAML recurses once per nesting level; not a YAMLError (FIX-231)
         raise ConfigError(f"{path}: not valid YAML: nested too deeply") from error
@@ -136,6 +182,11 @@ def load_config(path: str, overrides: Sequence[str] = ()) -> dict[str, Any]:
     unknown = sorted(set(doc) - set(_SECTIONS) - _IGNORED, key=repr)  # YAML keys can be of any type (FIX-231)
     if unknown:
         raise ConfigError(f"{path}: unknown top-level keys {unknown}; expected model, net, train and data")
+    return doc
+
+
+def _with_overrides(doc: dict[str, Any], overrides: Sequence[str]) -> dict[str, Any]:
+    """``doc`` with :func:`load_config`'s ``key.path=value`` overrides applied to it."""
     for item in overrides:
         key, sep, raw = item.partition("=")
         parts = key.split(".")
@@ -145,7 +196,7 @@ def load_config(path: str, overrides: Sequence[str] = ()) -> dict[str, Any]:
             raise ConfigError(f"--set {item!r}: {parts[0]!r} is not one of model, net, train, data")
         try:
             value = yaml.safe_load(raw)
-        except yaml.YAMLError as error:
+        except _YAML_ERRORS as error:
             raise ConfigError(f"--set {item!r}: not valid YAML: {_yaml_problem(error)}") from error
         except RecursionError as error:
             raise ConfigError(f"--set {key}: not valid YAML: nested too deeply") from error
@@ -206,8 +257,8 @@ def build_plan(doc: dict[str, Any]) -> ExperimentPlan:
     """The :class:`~nnx.plans.ExperimentPlan` a configuration describes.
     Raises :class:`ConfigError` for a section that is missing or not a
     mapping, a value the parameters cannot take, a data factory that cannot
-    be imported, and a key inside ``model``, ``net`` or ``train`` that the
-    parameters do not read.
+    be imported, and a key inside ``model``, ``net`` or ``train``, at any
+    depth, that the parameters do not read.
 
     A data factory is imported, and later called, with the directory the plan
     was built in first on ``sys.path``; it is taken off again after each, so
@@ -240,13 +291,13 @@ def build_plan(doc: dict[str, Any]) -> ExperimentPlan:
         raise ConfigError(f"model / net / train: {error}") from error
     if net is None:
         raise ConfigError("model.net: the nnx command builds built-in networks only; build other modules in Python")
-    unknown = (  # FIX-232: keys the parameters would drop without a word
-        ("model", model_section.unknown(model.state())),
-        ("net", net_section.unknown(net.state())),
-        ("train", train_section.unknown(train.state())),
-    )
-    if any(keys for _, keys in unknown):
-        raise ConfigError("; ".join(f"{name}: unknown keys {keys}" for name, keys in unknown if keys))
+    unknown = [  # FIX-232: keys the parameters would drop without a word
+        *model_section.unknown(model.state(), "model"),
+        *net_section.unknown(net.state(), "net"),
+        *train_section.unknown(train.state(), "train"),
+    ]
+    if unknown:
+        raise ConfigError("; ".join(f"{path}: unknown keys {keys}" for path, keys in unknown))
     plan = ExperimentPlan().with_net(net).with_model(model).with_train(train)
     plan = plan.with_data(train=_factory(data["train"], "data.train"))
     if "val" in data:
@@ -257,7 +308,7 @@ def build_plan(doc: dict[str, Any]) -> ExperimentPlan:
 
 
 def _validate(args: argparse.Namespace) -> int:
-    report = build_plan(load_config(args.config, args.set)).validate()
+    report = build_plan(_load_for_plan(args.config, args.set, resuming=False)).validate()
     for diagnostic in report.diagnostics:
         print(f"{diagnostic.path}: {diagnostic.message}", file=sys.stderr)
     if report.ok:
@@ -265,14 +316,15 @@ def _validate(args: argparse.Namespace) -> int:
     return 0 if report.ok else 1
 
 
-def _check_run_checkpoint(run_id: str, checkpoint: str, root: Optional[str] = None) -> str:
+def _check_run_checkpoint(run_id: str, checkpoint: str, root: Optional[str] = None) -> tuple[str, bool]:
     """Refuse the checkpoint ``resume`` and ``export`` read, before a data
     factory runs or anything is unpickled: a run id that would leave
     ``runs/``, a run without the ``checkpoint`` file (FIX-193), a checkpoint
     its manifest refuses as torn, mixed or corrupted, and one without a
     manifest that is not the zip archive ``torch.save`` writes (FIX-230).
     Returns the label the refusals name it by, ``<run id>/<checkpoint>``,
-    with the run the ``runs/best`` pointer names when ``run_id`` is ``best``."""
+    with the run the ``runs/best`` pointer names when ``run_id`` is ``best``,
+    and whether a manifest vouches for the file."""
     kind = Checkpoints(checkpoint)
     try:
         found = _existing_checkpoint(run_id, kind, root=root)
@@ -291,16 +343,54 @@ def _check_run_checkpoint(run_id: str, checkpoint: str, root: Optional[str] = No
         # Checkpoints written before manifests (NNx < 0.4.0), or whose manifest is gone, have no digest to
         # check. torch.save has written a zip archive since torch 1.6, so anything else is not a checkpoint.
         raise ConfigError(f"{label}: cannot read {checkpoint}.pt: not the zip archive torch.save writes")
-    return label
+    return label, manifest is not None
+
+
+def _load_run_checkpoint(run_id: str, checkpoint: str, label: str, root: Optional[str] = None) -> NNCheckpoint:
+    """Load (unpickle) a checkpoint :func:`_check_run_checkpoint` accepted
+    under ``label``. One that cannot be read raises :class:`ConfigError`."""
+    try:
+        loaded = NNCheckpoint.load(run_id, Checkpoints(checkpoint), root=root)
+    except ValueError as error:  # a file NNCheckpoint.from_file refuses
+        raise ConfigError(str(error)) from error
+    except OSError as error:  # FIX-212: a checkpoint file this process cannot read
+        raise ConfigError(f"cannot read run {run_id!r}: {error.strerror or error}") from error
+    except Exception as error:  # FIX-230: an archive torch cannot read, or a class it cannot import
+        raise ConfigError(f"{label}: cannot read {checkpoint}.pt: {_first_line(error)}") from error
+    if loaded is None:
+        raise ConfigError(f"run {run_id!r} has no {checkpoint!r} checkpoint")
+    return loaded
+
+
+def _load_for_plan(path: str, overrides: Sequence[str], *, resuming: bool) -> dict[str, Any]:
+    """:func:`load_config` without what a resumed run's ``run.yaml`` records
+    about its own resume: how it counted epochs and, when this command
+    resumes too, its parent, since a resume records its own source. The file
+    as written says whether it is such a run's. A value set with ``--set``
+    stays, for the plan to judge."""
+    doc = _read_config(path)  # once: the path may be a pipe
+    train = doc.get("train")
+    resumed = isinstance(train, dict) and train.get("parent_run_id") is not None
+    doc = _with_overrides(doc, overrides)
+    train = doc.get("train")
+    if not resumed or not isinstance(train, dict):
+        return doc
+    given = {item.partition("=")[0] for item in overrides}
+    for key in ("resume_epochs", *(("parent_run_id", "parent_checkpoint") if resuming else ())):
+        if f"train.{key}" not in given:
+            train.pop(key, None)
+    return doc
 
 
 def _fit(args: argparse.Namespace) -> int:
     # FIX-233: stdout holds the run id and nothing else, so RUN_ID=$(nnx fit ...) works. What the data module
     # prints when it is imported or called, the run table and the "Run saved to" line go to stderr.
     with contextlib.redirect_stdout(sys.stderr):
-        plan = build_plan(load_config(args.config, args.set))
+        plan = build_plan(_load_for_plan(args.config, args.set, resuming=args.command == "resume"))
         if args.command == "resume":
-            _check_run_checkpoint(args.run_id, args.checkpoint)
+            label, has_manifest = _check_run_checkpoint(args.run_id, args.checkpoint)
+            if not has_manifest:  # only a load tells whether torch can read it: before a data factory runs
+                _load_run_checkpoint(args.run_id, args.checkpoint, label)
             plan = plan.resuming(args.run_id, checkpoint=args.checkpoint, mode=args.mode, epochs=args.epochs)
         try:
             result = plan.fit(attempt=args.attempt)
@@ -338,17 +428,8 @@ def _forward_problem(model: NNModel, example: torch.Tensor) -> Optional[str]:
 
 def _export(args: argparse.Namespace) -> int:
     # FIX-193, FIX-230: a missing, torn, corrupted or non-archive checkpoint is refused as a resume refuses it
-    label = _check_run_checkpoint(args.run_id, args.checkpoint, root=args.root)
-    try:
-        checkpoint = NNCheckpoint.load(args.run_id, Checkpoints(args.checkpoint), root=args.root)
-    except ValueError as error:  # a file NNCheckpoint.from_file refuses
-        raise ConfigError(str(error)) from error
-    except OSError as error:  # FIX-212: a checkpoint file this process cannot read
-        raise ConfigError(f"cannot read run {args.run_id!r}: {error.strerror or error}") from error
-    except (RuntimeError, EOFError, pickle.UnpicklingError) as error:  # FIX-230: an archive torch cannot read
-        raise ConfigError(f"{label}: cannot read {args.checkpoint}.pt: {_first_line(error)}") from error
-    if checkpoint is None:
-        raise ConfigError(f"run {args.run_id!r} has no {args.checkpoint!r} checkpoint")
+    label, _ = _check_run_checkpoint(args.run_id, args.checkpoint, root=args.root)
+    checkpoint = _load_run_checkpoint(args.run_id, args.checkpoint, label, root=args.root)
     if args.format == "safetensors":
         try:
             checkpoint.to_file(args.out, format="safetensors")
@@ -366,7 +447,10 @@ def _export(args: argparse.Namespace) -> int:
         if not shape or min(shape) < 1:
             raise ConfigError(f"--example-shape {args.example_shape!r}: expected positive integers such as 1,8")
         try:
-            model = NNModel.from_checkpoint(checkpoint)
+            if _missing_device(checkpoint.model_params.device) is None:
+                model = NNModel.from_checkpoint(checkpoint)
+            else:  # the traced graph names no device and holds fp32 weights, so the CPU gives the same file
+                model = NNModel.from_checkpoint(checkpoint, Devices.CPU, precision=PrecisionPolicy("fp32"))
         except (ImportError, NotImplementedError, ValueError) as error:
             raise ConfigError(str(error)) from error
         if isinstance(model.net, GraphNNBase):  # FIX-230: forward(X, E) takes two inputs

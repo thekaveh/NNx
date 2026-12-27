@@ -70,6 +70,32 @@ def test_fit_reads_only_the_training_rows():
         Standardizer.fit(S, rows=[0, 3])
 
 
+@pytest.mark.parametrize(
+    ("source", "rows", "message"),
+    [
+        (S, [0, 0, 1], "rows lists a position more than once"),
+        (S, [0.0, 1.0], "rows must be a flat list of integer positions, got dtype float64"),
+        (S, np.array([[0, 1]]), "rows must be a flat list of integer positions"),
+        (np.array([["1", "5"], ["3", "5"]]), [0, 1], "must be numeric .* got dtype <U1"),
+        (torch.tensor(S, dtype=torch.complex64), [0, 1], "must be numeric .* got torch.complex64"),
+    ],
+    ids=["repeated-row", "float-rows", "2-D-rows", "strings", "complex"],
+)
+def test_fit_refuses_an_ambiguous_membership_and_values_that_are_no_numbers(source, rows, message):
+    with pytest.raises(PreprocessingError, match=message):
+        Standardizer.fit(source, rows=rows)
+
+
+def test_an_ambiguous_schema_column_is_refused_by_fit_and_transform():
+    frame = s_frame()
+    fitted = Standardizer.fit(frame, rows=[0, 1], columns=["a", "b"])
+    repeated = pd.concat([frame, frame[["a"]] + 1], axis=1)
+    with pytest.raises(PreprocessingError, match=r"holds the schema columns \['a'\] more than once"):
+        Standardizer.fit(repeated, rows=[0, 1], columns=["a", "b"])
+    with pytest.raises(PreprocessingError, match=r"holds the schema columns \['a'\] more than once"):
+        fitted.transform(repeated)
+
+
 def test_fit_on_frames_arrays_and_tensors_agrees():
     frame = s_frame()
     by_frame = Standardizer.fit(frame, rows=[0, 1], columns=["a", "b"])
@@ -387,6 +413,25 @@ def test_malformed_states_raise_preprocessing_errors(state, message):
         Standardizer.from_state(state)
     with pytest.raises(PreprocessingError):
         Standardizer.from_json("{not json")
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [[1.0, 2.0], [3.0]],
+        [torch.tensor([1.0, 2.0]), torch.tensor([3.0])],
+        [torch.tensor([1.0, 2.0], requires_grad=True), torch.tensor([3.0, 4.0])],
+    ],
+    ids=["ragged", "ragged-tensors", "requires-grad"],
+)
+def test_rows_that_form_no_matrix_raise_preprocessing_errors(rows):
+    """NumPy's ValueError and torch's RuntimeError escaped, though the docstring promises a PreprocessingError."""
+    fitted = Standardizer.fit(S, rows=[0, 1])
+    for call in (fitted.transform, fitted, lambda data: Standardizer.fit(data, rows=[0, 1])):
+        with pytest.raises(PreprocessingError, match="cannot be read as an array"):
+            call(rows)
+    with pytest.raises(PreprocessingError, match="rows must be a flat list of integer positions"):
+        Standardizer.fit(S, rows=[[0], [1, 2]])
 
 
 # --- FIX-054: a standardizer file reads back exactly or is refused -----------------------------------

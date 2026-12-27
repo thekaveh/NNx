@@ -15,6 +15,13 @@ as). The expected coverage is ``k / (n + 1)``, which lies in ``[1 - alpha,
 1 - alpha + 1 / (n + 1))`` for continuous scores. A split with fewer than
 ``ceil((1 - alpha) / alpha)`` rows cannot reach the level and is refused.
 
+An APS score also needs one uniform draw per row, which follows the row's
+sample id. The coverage above holds only when every row has a sample id of
+its own, across all :meth:`~ConformalSets.predict` calls. The default ids
+``0..N-1`` start again in every call: they suit one call over all rows. Rows
+scored a few at a time then reuse the first draws, and APS sets can cover far
+less than ``1 - alpha``. Pass ``sample_ids=`` for them. LAC makes no draw.
+
 Inputs follow :mod:`nnx.abstention`: a ``CalibratedPrediction`` (pick its
 view with ``input_field=``), a categorical ``PredictionResult`` (scored in
 float64 from its logits) or bare ``(N, C)`` probabilities with ``labels=``
@@ -181,6 +188,7 @@ class _Input:
     model_id: str
     input_field: str
     calibrator_id: Optional[str]
+    override: Optional[Mapping[str, Any]]
 
 
 def _read_input(
@@ -213,7 +221,16 @@ def _read_input(
         raise ConformalError(str(exc)) from exc
     if decoded is None:
         decoded = p.argmax(axis=1).astype(np.int64) if p.shape[0] else np.zeros(0, dtype=np.int64)
-    return _Input(p, ids, decoded, declared.labels, declared.model_id, declared.input_field, declared.calibrator_id)
+    return _Input(
+        p,
+        ids,
+        decoded,
+        declared.labels,
+        declared.model_id,
+        declared.input_field,
+        declared.calibrator_id,
+        declared.override,
+    )
 
 
 # --- the artifact --------------------------------------------------------------------------------
@@ -225,7 +242,9 @@ class ConformalSets(JsonArtifact):
 
     Build one with :func:`fit_conformal_sets`; reload one with :meth:`load`
     / :meth:`from_state`. Equality, hashing and :attr:`id` follow the
-    canonical state.
+    canonical state. The artifact does not record a calibration override its
+    calibration view was produced under; the :class:`PredictionSets` of an
+    overridden view carry theirs.
     """
 
     score: str
@@ -291,7 +310,13 @@ class ConformalSets(JsonArtifact):
         input_field: Optional[str] = None,
         calibrator_id: Optional[str] = None,
     ) -> PredictionSets:
-        """The conformal set of every row of ``source``: each label whose score is at most ``qhat``."""
+        """The conformal set of every row of ``source``: each label whose score is at most ``qhat``.
+
+        With ``score="aps"``, give each row a sample id of its own across all
+        calls: ``sample_ids=``, or the ids a prediction carries. The default
+        ids ``0..N-1`` start again in every call, so rows predicted one at a
+        time share one draw and the sets can miss the ``1 - alpha`` coverage.
+        """
         data = _read_input(
             source,
             labels=labels,
@@ -327,6 +352,7 @@ class ConformalSets(JsonArtifact):
             input_field=self.input_field,
             calibrator_id=self.calibrator_id,
             conformal_id=self.id,
+            calibration_override=data.override,
         )
 
     # --- serialization ----------------------------------------------------------------------
@@ -428,7 +454,9 @@ class PredictionSets:
     ``probabilities`` is the float64 field the sets were computed from,
     ``decoded`` the prediction's own class (the first class of maximal
     probability for bare arrays), and ``conformal_id`` the id of the
-    :class:`ConformalSets` that made them. Every array is read-only.
+    :class:`ConformalSets` that made them. ``calibration_override`` is the
+    named override under which a calibrated prediction was produced, if any
+    (``nnx.calibration``). Every array is read-only.
     """
 
     sets: np.ndarray
@@ -440,6 +468,7 @@ class PredictionSets:
     input_field: str
     calibrator_id: Optional[str]
     conformal_id: str
+    calibration_override: Optional[Mapping[str, Any]] = None
 
     @property
     def sizes(self) -> np.ndarray:
@@ -473,7 +502,11 @@ def fit_conformal_sets(
     calibrator_id: Optional[str] = None,
     seed: int = 0,
 ) -> ConformalSets:
-    """Fit split-conformal prediction sets on a held-out conformal calibration split."""
+    """Fit split-conformal prediction sets on a held-out conformal calibration split.
+
+    ``score="aps"`` draws one uniform number per row from ``(seed, sample
+    id)``, here and in :meth:`ConformalSets.predict`: each row needs a sample
+    id of its own there, or the coverage does not hold."""
     method = _score(score)
     level = _alpha(alpha)
     calibration = _id(split_id, "split_id")

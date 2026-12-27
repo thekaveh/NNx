@@ -19,13 +19,16 @@ import numpy as np
 import torch
 from torch.optim import lr_scheduler
 from torch.utils.data import DataLoader
+from torch.utils.data.distributed import DistributedSampler
 from tqdm import tqdm
 
 from .. import _atomic_io
 from .._confusion import ConfusionCounts, LabelCounts, label_counts, label_kind, record_scores
+from .._dtypes import full_precision
 from .._metrics import _resolve_metric_with_provenance, _resolve_scheduler_metric, classification_edp
 from .._onnx import example_inputs, export_accepts_dynamo, export_default_is_dynamo, export_kwargs
 from .._optional import require, require_onnx, require_onnxscript
+from .._probability import to_numpy
 from .._scheduler_clock import (
     NO_UPDATE_REPORTER,
     SchedulerClock,
@@ -34,13 +37,14 @@ from .._scheduler_clock import (
     recorded_lr,
     refuse_optimizer_name,
     step_scheduler,
+    tell_skipped_window,
     uses_update_clock,
 )
 from .._update_engine import UpdateEvent, gradients_finite, scale_in_place, scaler_step, warn_unowned_trainables
 from .._warnings import _warn_at_user_frame, _warn_while_failing
-from ..compilation import CompileSpec, _CompileHolder, _CompileSession
+from ..compilation import REDRAWING_BACKENDS, CompileSpec, _CompileHolder, _CompileSession
 from ..components import ComponentRegistry
-from ..distributed import _refuse_multi_rank, agree, collectively
+from ..distributed import RankPartition, ShardedLoader, _refuse_multi_rank, agree, collectively
 from ..finetune.freezing import freeze as _freeze
 from ..finetune.freezing import unfreeze as _unfreeze
 from ..history import (
@@ -222,6 +226,7 @@ from .enum.checkpoints import Checkpoints, phase_tag
 from .enum.devices import Devices
 from .enum.nets import Nets
 from .enum.optims import uses_fused
+from .net.transformer_layers import TransformerBlock
 from .params.nn_checkpoint import (
     NNCheckpoint,
     NNCheckpointTransform,
@@ -365,14 +370,24 @@ class _CallbackFinalizer:
     first ``on_train_end`` error of a fit that trained is kept in ``error``
     instead of raised, for the caller to agree on every rank. A fit failing
     while its ``window`` is still open trained nothing: ``on_train_end`` then
-    sees ``ctx.failed_before_update`` set (#526)."""
+    sees ``ctx.failed_before_update`` set (#526). A fit that breaks off later
+    may be inside an epoch, at an optimizer's training weights: ``modes``
+    switches it to its evaluation weights first, as a completed epoch does,
+    since the caller keeps the net and has no optimizer to switch it with."""
 
     def __init__(
-        self, callbacks: list[Any], ctx: Any, *, keep_error: bool = False, window: Optional[_ResumeWindow] = None
+        self,
+        callbacks: list[Any],
+        ctx: Any,
+        *,
+        modes: Optional[_OptimizerModes] = None,
+        keep_error: bool = False,
+        window: Optional[_ResumeWindow] = None,
     ):
         self._callbacks = callbacks
         self._ctx = ctx
         self._started: list[Any] = []
+        self._modes = modes
         self._keep_error = keep_error
         self._window = window
         self.error: Optional[BaseException] = None
@@ -389,6 +404,11 @@ class _CallbackFinalizer:
         cleanup_errors: list[BaseException] = []
         if exc is not None and self._window is not None and not self._window.updated:
             self._ctx.failed_before_update = True
+        elif exc is not None and self._modes is not None:
+            try:
+                self._modes.eval()
+            except BaseException as cleanup_error:
+                cleanup_errors.append(cleanup_error)
         if exc is None:
             self._ctx.train_status = "completed"
         elif isinstance(exc, KeyboardInterrupt):
@@ -629,6 +649,11 @@ def _loss_terms(
     target: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, Optional[float]]:
     """Return display loss, additive numerator, and its normalization weight."""
+    from ..tasks import _elementwise_form  # nnx.tasks imports this module's helpers
+
+    if _elementwise_form(loss_fn) is not None:
+        # Not every CPU torch has the reduced-precision kernels (2.4 has no bf16 MSE).
+        logits, target = full_precision(logits), full_precision(target)
     loss = loss_fn(_loss_input(loss_fn, logits), target)
     normalization_weight = _loss_normalization_weight(loss_fn, logits, target)
     if normalization_weight is None:
@@ -1240,7 +1265,29 @@ def _compile_session(
             f"callbacks {changing} change model.net's topology mid-run (e.g. QAT), which a compiled forward would "
             "not see; train without compile=, or without them"
         )
+    if spec.backend in REDRAWING_BACKENDS and _checkpoints_dropout(model.net):
+        raise ValueError(
+            f"compile= with backend {spec.backend!r} redraws the dropout masks of a block built with "
+            "activation_checkpointing=True during backward, so its gradients would be wrong; use backend "
+            "'inductor' or 'aot_eager', or train without dropout, activation_checkpointing or compile="
+        )
     return _CompileSession(model.net, spec)
+
+
+def _checkpoints_dropout(net: torch.nn.Module) -> bool:
+    """Whether a transformer block recomputes its activations and draws dropout
+    in them: its own attention or residual dropout, or a dropout layer inside
+    it (a LoRA adapter's)."""
+    return any(
+        block.resid_dropout > 0
+        or any(
+            getattr(module, "attn_dropout", 0.0) > 0
+            or (isinstance(module, torch.nn.modules.dropout._DropoutNd) and module.p > 0)
+            for module in block.modules()
+        )
+        for block in net.modules()
+        if isinstance(block, TransformerBlock) and block.activation_checkpointing
+    )
 
 
 def _warn_uncompiled(session: _CompileSession) -> None:
@@ -1855,7 +1902,8 @@ class _ReportUpdate:
     (FEAT-153), the clock's report (refusing an optimizer name, as ever), then
     the update listeners. ``listening`` says whether anything needs a judged
     step (``listens``), and ``skip_window()`` counts a built-in step's window
-    with nothing to learn from, which reports no update (#513)."""
+    that reports no update: one with nothing to learn from (#513), or one the
+    fp16 loss scaler skipped."""
 
     def __init__(
         self,
@@ -1901,7 +1949,8 @@ class _ReportUpdate:
                     update_idx=self.ctx.committed_updates + 1,
                     epoch_idx=self.epoch_idx,
                     batch_idx=self.batch_idx,
-                    microbatches=self.batch_idx - self.window_start + 1,
+                    # A further update in the same batch used that batch too.
+                    microbatches=max(1, self.batch_idx - self.window_start + 1),
                     losses={},
                     loss=None,
                 )
@@ -2092,6 +2141,7 @@ def default_train_step(ctx: TrainStepContext) -> NNEvaluationDataPoint:
         # is nothing to learn from, so no update is taken.
         model.net.zero_grad()
         _reset_accumulation(accumulation_state)
+        tell_skipped_window(ctx.report_update)
     elif should_step:
         if scaler is not None:
             scaler.unscale_(ctx.optimizer)
@@ -2132,6 +2182,8 @@ def default_train_step(ctx: TrainStepContext) -> NNEvaluationDataPoint:
         _reset_accumulation(accumulation_state)
         if committed:
             ctx.report_update()
+        else:
+            tell_skipped_window(ctx.report_update)
 
     if counted is not None:
         return _counted_record(counted, adapter, loss_value, record_terms.normalization_weight)
@@ -2377,17 +2429,37 @@ def _is_streaming_eval_step(eval_step_fn: Any) -> bool:
     return eval_step_fn is streaming_eval_step
 
 
+def _partition_shuffles(partition: RankPartition) -> bool:
+    """Whether a rank's rows come out other than as the dataset's positions: a shard of several ranks, or a
+    shuffled train partition."""
+    return partition.world_size > 1 or (partition.kind == "train" and bool(partition.shuffle))
+
+
 def _shuffles(X: Any) -> bool:
-    """Whether ``X`` is a shuffling DataLoader, whose positional sample ids
-    cannot be joined back to the dataset."""
-    return isinstance(X, DataLoader) and isinstance(X.sampler, torch.utils.data.RandomSampler)
+    """Whether ``X`` is a DataLoader known to shuffle or shard its rows, whose positional sample
+    ids cannot be joined back to the dataset. The sampler that orders the
+    rows is looked up inside torch's own ``BatchSampler``; a batch sampler of
+    another class has an unknown order, which does not count as shuffling."""
+    if isinstance(X, ShardedLoader):  # a shard's rows are the dataset's positions only as the whole, in-order set
+        return _partition_shuffles(X.partition)
+    if not isinstance(X, DataLoader):
+        return False
+    data = torch.utils.data
+    sampler: Any = X.batch_sampler if type(X.batch_sampler) is data.BatchSampler else X.sampler
+    while type(sampler) is data.BatchSampler:
+        sampler = sampler.sampler
+    if isinstance(sampler, RankPartition):  # NNx's own sampler: the rule of a ShardedLoader over it
+        return _partition_shuffles(sampler)
+    if isinstance(sampler, DistributedSampler):  # a shard's positions are not dataset indices, shuffled or not
+        return bool(sampler.shuffle) or sampler.num_replicas > 1
+    return isinstance(sampler, (data.RandomSampler, data.SubsetRandomSampler, data.WeightedRandomSampler))
 
 
 def _warn_positional_ids(caller: str) -> None:
     _warn_at_user_frame(
-        f"{caller} over a shuffling DataLoader: sample_ids are iteration positions, not "
-        "dataset indices, so they cannot be joined back to the dataset; use a non-shuffled "
-        "loader (graph seed rows are exempt: their ids are global node indices)",
+        f"{caller} over a shuffling or sharded loader: sample_ids are iteration positions, not "
+        "dataset indices, so they cannot be joined back to the dataset; use an in-order loader over the "
+        "whole dataset (graph seed rows are exempt: their ids are global node indices)",
         UserWarning,
         once_per_location=True,  # like warnings.warn: a loop over one call site warns once
     )
@@ -2816,7 +2888,7 @@ class NNModel(_HubMixinBase):
         descriptor plus its recorded recipe (FIX-159), as one message;
         ``None`` when they match, or when nothing could tell: a runtime
         module, a train-end transform that rebuilds its own topology, or a
-        whole-net replacement whose tensor names differ (loading refuses it
+        whole-net replacement of another class whose tensor names differ (loading refuses it
         by name)."""
         transforms = tuple(self._topology_transforms)
         if not all(_replayable(t) for t in transforms):
@@ -3627,7 +3699,16 @@ class NNModel(_HubMixinBase):
             # new top-level submodule or tensor (a JEPA predictor, a
             # logit_scale) is not drift: loading names exclude_submodules
             # for it.
-            drift = None if not transforms and self._only_attached_submodules(state) else self._topology_drift()
+            attached = not transforms and self._only_attached_submodules(state)
+            fresh = self._base_types() or {}
+            if attached and not self._root_class_unchanged():
+                raise ValueError(
+                    f"{refused}: the root module is a {type(self.net).__name__}, a fresh build has a "
+                    f"{fresh[''].__qualname__}: attached submodules or tensors are saved only beside the class a "
+                    "fresh build builds; to save this class, register a model factory that builds it "
+                    "(nnx.models.register_model_factory) and build the model from its ModelSpec"
+                )
+            drift = None if attached else self._topology_drift()
             if drift is not None:
                 raise ValueError(f"{refused}: {drift}")
         # Last, as it was when _save_pretrained ran after these: a non-tensor entry must be refused before
@@ -3640,6 +3721,14 @@ class NNModel(_HubMixinBase):
         hooks = self._live_hook_problems()
         if hooks is not None:
             raise ValueError(f"{refused}: {hooks}")
+
+    def _root_class_unchanged(self) -> bool:
+        """Whether the net is the class a fresh build of the descriptor builds, or the descriptor records no class to
+        compare (an older factory model that recorded none; a runtime module is refused before this). An
+        attached-submodule exemption never covers a root class known to be replaced; with no recorded class
+        (an older factory model) it cannot tell."""
+        expected = self._base_types()
+        return expected is None or expected.get("") is None or expected.get("") is type(self.net)
 
     def _only_attached_submodules(self, state: Optional[Mapping[str, Any]] = None) -> bool:
         """The live state is the base exactly, plus tensors under top-level
@@ -3770,7 +3859,8 @@ class NNModel(_HubMixinBase):
     def freeze(self, *patterns: str) -> int:
         """Freeze parameters under ``self.net`` matching any of ``patterns``
         (fnmatch globs against the dotted parameter name). Returns the
-        number of parameters newly frozen.
+        number of parameters newly frozen. A pattern matches every name of a
+        tied parameter or a shared module.
 
         Convenience wrapper around :func:`nnx.finetune.freezing.freeze`
         — use the standalone function when freezing a module that isn't
@@ -3917,6 +4007,9 @@ class NNModel(_HubMixinBase):
             callbacks = _writer_owned_callbacks(callbacks)
         _check_provenance(provenance)
         _check_history(history, callbacks)
+        from ..ema import _check_callback_order  # nnx.ema needs this module loaded
+
+        _check_callback_order(callbacks)
         # NNx owns the update with the default step or an objective.
         _topology_preflight(self, nnx_updates=train_step_fn in (None, default_train_step))
         if params is None:
@@ -4327,7 +4420,7 @@ class NNModel(_HubMixinBase):
             torch.set_grad_enabled(True),
             _training_bar(n_iter, verbose=params.verbose) as tqdm_bar,
             _CallbackFinalizer(
-                normalized_callbacks, ctx, keep_error=ddp is not None, window=resume_window
+                normalized_callbacks, ctx, modes=optimizer_modes, keep_error=ddp is not None, window=resume_window
             ) as callback_lifecycle,
             # Innermost: a failure before the first committed update (a refused
             # on_train_begin, the component restore, the first epoch's start,
@@ -4788,7 +4881,7 @@ class NNModel(_HubMixinBase):
         its references to the loader's iterator and the model and ends the
         iteration, and a closed or consumed stream cannot be iterated again.
         An empty loader yields no batches (the eager calls raise instead).
-        Over a shuffling ``DataLoader``, the first batch whose sample ids are
+        Over a loader known to shuffle or shard its rows, the first batch whose sample ids are
         iteration positions warns (graph seed rows carry global node indices,
         graph-level rows their own graph ids). Without a spec, a model with a
         task checks the first batch's output against it, as :meth:`predict`
@@ -4880,7 +4973,7 @@ class NNModel(_HubMixinBase):
         ``"bernoulli"``), decoded values and ``sample_ids``: the row index
         for arrays, tensors and tuples; the position in iteration order for
         an ordinary ``DataLoader`` (the dataset index only when the loader
-        does not shuffle — a shuffling loader warns); and the global node
+        does not shuffle or shard — a loader known to shuffle or shard its rows warns); and the global node
         index for graph seed rows. A spec that does not fit the logits is
         rejected on the first loader batch. Without a spec, the task checks
         the output as :meth:`predict` does, an in-memory input's whole output
@@ -4979,7 +5072,7 @@ class NNModel(_HubMixinBase):
 
             with torch.no_grad(), precision.autocast():
                 output = self._net_forward(args_t, kwargs_t)
-            Y_hat_logits = precision.output(output).cpu().numpy()
+            Y_hat_logits = to_numpy(precision.output(output), copy=False)  # bfloat16 as float32
             if check_first is not None:  # the whole output, as a loader's first batch (#533)
                 check_first(Y_hat_logits)
             return Y_hat_logits, np.arange(Y_hat_logits.shape[0], dtype=np.int64)
@@ -5016,7 +5109,7 @@ class NNModel(_HubMixinBase):
                 with torch.no_grad():
                     with precision.autocast():
                         output = self._inference_forward(batch)[0]  # predict discards labels
-                    logits = precision.output(output).cpu().numpy()
+                    logits = to_numpy(precision.output(output), copy=False)  # bfloat16 as float32
             finally:
                 if training_modes is not None:
                     _restore_training_modes(training_modes)

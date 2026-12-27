@@ -12,10 +12,10 @@ to chase SOTA on ImageNet. Three architectural choices worth flagging:
     sample beyond the training context length; vision tokens don't —
     the patch grid is fixed at construction, so learned absolute
     positions are simpler and cheaper.
-  * **Non-causal (bidirectional) self-attention**. The
-    ``MultiHeadCausalAttention`` in ``transformer_layers`` hard-codes
-    a causal mask, so we implement a small ``MultiHeadSelfAttention``
-    here. The SwiGLU MLP, RMSNorm, and pre-norm block shape are reused
+  * **Bidirectional self-attention without RoPE**. The
+    ``MultiHeadCausalAttention`` in ``transformer_layers`` always applies
+    RoPE, also with ``causal=False``. Learned absolute positions do not
+    need it, so a small ``_MultiHeadSelfAttention`` lives here. The SwiGLU MLP, RMSNorm, and pre-norm block shape are reused
     unchanged.
 
 The encoder accepts an optional ``mask: BoolTensor[B, n_patches]`` so
@@ -27,6 +27,8 @@ attached to the CLS are concatenated unconditionally.
 
 from __future__ import annotations
 
+import contextlib
+import warnings
 from typing import Optional
 
 import torch
@@ -41,11 +43,9 @@ class _MultiHeadSelfAttention(nn.Module):
     """Bidirectional multi-head self-attention (no causal mask, no RoPE).
 
     Lives in the ViT file rather than ``transformer_layers`` because
-    that file's ``MultiHeadCausalAttention`` couples RoPE and the
-    causal mask into a single unit — pulling them apart for vision
-    tokens would invasively refactor a path that the LM tests pin.
-    Keeping the two attention variants separate is simpler and matches
-    what every published ViT does.
+    that file's ``MultiHeadCausalAttention`` always applies RoPE. Its
+    ``causal=False`` drops the mask only. ``ViTNN`` adds learned absolute
+    positions to its tokens instead.
     """
 
     def __init__(self, d_model: int, n_heads: int, attn_dropout: float = 0.0):
@@ -137,6 +137,7 @@ class ViTNN(nn.Module):
     ``__init__`` requires ``image_size``, ``patch_size``, and
     ``in_channels`` for the patch-embedding convolution. ``image_size``
     must be divisible by ``patch_size`` — validated at construction.
+    ``forward`` refuses an image of another height or width.
     """
 
     def __init__(
@@ -233,7 +234,8 @@ class ViTNN(nn.Module):
         """Run the encoder.
 
         Args:
-            x: (B, C, H, W) input image tensor.
+            x: (B, C, H, W) input image tensor, with H and W equal to
+                ``image_size``.
             mask: optional BoolTensor of shape ``(B, n_patches)`` —
                 True positions are kept, False ones are dropped *before*
                 attention. Per-sample masks may have different
@@ -246,9 +248,25 @@ class ViTNN(nn.Module):
             ``(B, T_kept + 1, d_model)`` where T_kept is the number of
             kept patches (or ``n_patches`` when mask is None). The +1
             is the CLS token at position 0.
+
+        Raises:
+            ValueError: if ``x`` is not 4-D or its height or width is not
+                ``image_size``, or if ``mask`` has another shape or keeps
+                a different number of patches per row.
         """
         if x.dim() != 4:
             raise ValueError(f"ViTNN expects (B, C, H, W) input, got shape {tuple(x.shape)}")
+        # Another size can still run: one patch broadcasts over every position,
+        # and another grid of as many patches gets the wrong ones.
+        with warnings.catch_warnings() if torch.jit.is_tracing() else contextlib.nullcontext():
+            if torch.jit.is_tracing():  # read as constants on purpose: the net has one size
+                warnings.simplefilter("ignore", torch.jit.TracerWarning)
+            height, width = int(x.shape[-2]), int(x.shape[-1])
+        if height != self.image_size or width != self.image_size:
+            raise ValueError(
+                f"ViTNN was built for image_size={self.image_size}: expected {self.image_size}x{self.image_size} "
+                f"images, got {height}x{width}; resize the images or build the net with their size"
+            )
         B = x.shape[0]
         # Patch embed -> (B, n_patches, d_model). Add positional embeds
         # to the patch tokens (pos 1..n_patches; index 0 is CLS-only).

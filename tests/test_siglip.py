@@ -191,3 +191,25 @@ def test_a_two_tower_model_learns_to_retrieve_its_pairs():
         z_a, z_b = net(latents, latents)
         hits = (F.normalize(z_a, dim=-1) @ F.normalize(z_b, dim=-1).T).argmax(1).eq(torch.arange(512))
     assert hits.float().mean() > 0.9
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_the_pair_loss_is_computed_in_full_precision_under_autocast(dtype):
+    net = _TwoTower()
+    a, b = torch.randn(64, 8), torch.randn(64, 8)
+    context = ObjectiveContext(model=_model(net), batch=(a, b), epoch_idx=0, batch_idx=0)
+    with torch.autocast("cpu", dtype=dtype):
+        (term,) = siglip_objective(net.siglip)(context).terms
+        z_a, z_b = net(a, b)
+        loss = sigmoid_contrastive_loss(z_a, z_b, logit_scale=net.siglip.logit_scale, logit_bias=net.siglip.logit_bias)
+    want = _reference(z_a.float(), z_b.float(), net.siglip.logit_scale.item(), net.siglip.logit_bias.item())
+    assert term.numerator.dtype == loss.dtype == torch.float32
+    torch.testing.assert_close(term.numerator.detach() / 64, want.detach())
+    torch.testing.assert_close(loss.detach(), want.detach())
+
+
+def test_the_loss_keeps_float64_embeddings_and_runs_on_the_meta_device():
+    a, b = torch.randn(4, 8, dtype=torch.float64), torch.randn(4, 8, dtype=torch.float64)
+    assert sigmoid_contrastive_loss(a, b, logit_scale=1.0, logit_bias=0.0).dtype == torch.float64
+    meta = torch.empty(4, 8, device="meta")
+    assert sigmoid_contrastive_loss(meta, meta, logit_scale=1.0, logit_bias=0.0).shape == ()

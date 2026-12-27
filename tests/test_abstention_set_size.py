@@ -192,3 +192,30 @@ def test_the_benchmark_refuses_a_set_size_policy():
     )
     with pytest.raises(BenchmarkError, match="a set_size policy reads conformal prediction sets"):
         evaluate([], [], split="test", policy=policy, model_id="m")
+
+
+def test_a_calibration_override_travels_with_the_sets_and_the_result():
+    """As it does with a probability policy's result and a threshold selection."""
+    from nnx.calibration import TemperatureCalibrator
+
+    calibrator = TemperatureCalibrator(temperature=1.0, labels=("a", "b"), model_id="m", split_id="calib")
+    logits = np.log(np.array([[0.9, 0.1], [0.2, 0.8], [0.6, 0.4], [0.3, 0.7]]))
+    view = calibrator.transform(logits, labels=("a", "b"), model_id="n", override="audit")
+    artifact = fit_conformal_sets(
+        view, [0, 1, 0, 1], score="lac", alpha=0.3, split_id="conformal", test_split_id="test",
+        input_field="calibrated_probabilities",
+    )  # fmt: skip
+    policy = AbstentionPolicy(
+        "set_size", 1, labels=("a", "b"), model_id="n", tuning_split_id="v",
+        input_field="calibrated_probabilities", calibrator_id=calibrator.id, conformal_id=artifact.id,
+    )  # fmt: skip
+    sets = artifact.predict(view)
+    assert sets.calibration_override == view.override and view.override["name"] == "audit"
+    assert policy.apply(sets).calibration_override == view.override
+
+    plain = calibrator.transform(logits, labels=("a", "b"), model_id="m")
+    fitted = fit_conformal_sets(
+        plain, [0, 1, 0, 1], score="lac", alpha=0.3, split_id="conformal", test_split_id="test",
+        input_field="calibrated_probabilities",
+    )  # fmt: skip
+    assert fitted.predict(plain).calibration_override is None

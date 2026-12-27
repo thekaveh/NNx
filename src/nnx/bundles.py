@@ -677,7 +677,10 @@ def _tensor_bytes(tensor: torch.Tensor, where: str) -> bytes:
     """A dense tensor's elements as little-endian bytes, in C order."""
     if tensor.dtype not in _CODES:
         raise BundleError(f"unsupported state at {where}: a {tensor.dtype} tensor has no safetensors dtype")
-    flat = tensor.detach().to("cpu").resolve_conj().resolve_neg().contiguous().reshape(-1)
+    contiguous = tensor.detach().to("cpu").resolve_conj().resolve_neg().contiguous()
+    if contiguous.ndim and contiguous.stride(-1) != 1:  # a size-1 last dimension may keep any stride
+        contiguous = contiguous.clone(memory_format=torch.contiguous_format)
+    flat = contiguous.reshape(-1)
     raw = flat.view(torch.uint8)
     if sys.byteorder == "big" and flat.element_size() > 1:
         raw = raw.reshape(-1, flat.element_size()).flip(-1).reshape(-1)
@@ -1409,12 +1412,12 @@ def _publish(root: str, manifest: str) -> None:
 
 
 def _missing_device(device: Any) -> Optional[str]:
-    """Why this host cannot build on ``device`` (a ``Devices`` member), if it cannot."""
+    """The name of ``device`` (a ``Devices`` member) when this host lacks it, else ``None``."""
     value = getattr(device, "value", device)
     if value == "cuda" and not torch.cuda.is_available():
-        return "the bundle's model runs on CUDA, which this host lacks; pass device=Devices.CPU"
+        return "CUDA"
     if value == "mps" and not torch.backends.mps.is_available():
-        return "the bundle's model runs on MPS, which this host lacks; pass device=Devices.CPU"
+        return "MPS"
     return None
 
 
@@ -1466,7 +1469,7 @@ def reconstruct_bundle(
     problems: list[str] = []
     missing_device = _missing_device(model_params.device)
     if missing_device is not None:
-        problems.append(missing_device)
+        problems.append(f"the bundle's model runs on {missing_device}, which this host lacks; pass device=Devices.CPU")
     net = model_params.net
     if factories is not None:
         factories = dict(factories)

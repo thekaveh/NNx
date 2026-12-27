@@ -1195,6 +1195,30 @@ def test_f8_tabular_dataset_rejects_target_in_feature_cols():
 
 
 @pytest.mark.parametrize(
+    ("columns", "match"),
+    [
+        (["f1", "f1", "f2", "label"], r"feature_cols entry 'f1' names 2 DataFrame columns"),
+        (["f1", "f2", "label", "label"], r"target_col 'label' names 2 DataFrame columns"),
+    ],
+)
+@pytest.mark.parametrize("standardize", [False, True])
+def test_f8_tabular_dataset_refuses_a_name_the_frame_holds_twice(columns, match, standardize):
+    """Both columns became features while input_dim counted the name once."""
+    rows = [[0.0, 1.0, 2.0, 0], [1.0, 2.0, 3.0, 1], [2.0, 3.0, 4.0, 0], [3.0, 4.0, 5.0, 1]]
+    if columns[-2] == "label":
+        rows = [[*row[:2], row[3], row[3]] for row in rows]
+    df = pd.DataFrame(rows, columns=columns)
+    with pytest.raises(ValueError, match=match):
+        NNTabularDataset(df=df, feature_cols=["f1", "f2"], target_col="label", standardize=standardize)
+
+
+def test_f8_tabular_dataset_keeps_a_name_repeated_in_feature_cols():
+    df = pd.DataFrame({"f1": [1.0, 2.0, 3.0, 4.0], "label": [0, 1, 0, 1]})
+    ds = NNTabularDataset(df=df, feature_cols=["f1", "f1"], target_col="label", val_proportion=0, test_proportion=0)
+    assert ds.input_dim == 2 == next(iter(ds.train_loader))[0].shape[1]
+
+
+@pytest.mark.parametrize(
     "labels, match",
     [
         ([0.2, 1.2], "finite integers"),
@@ -1708,9 +1732,9 @@ def test_tabular_integer_cast_range_boundaries_are_admitted(values, dtype):
 
 
 def test_tabular_overflow_names_duplicate_label_columns():
-    df = pd.DataFrame([[1.0, 1.0, 0], [2.0, 100000.0, 1]], columns=["x", "x", "y"])
+    df = pd.DataFrame({"x": [1.0, 100000.0], "y": [0, 1]})
     with pytest.raises(ValueError, match=r"overflow feature_dtype=torch.float16") as info:
-        _tabular(df, feature_cols=["x"], feature_dtype=torch.float16)
+        _tabular(df, feature_cols=["x", "x"], feature_dtype=torch.float16)
     assert "['x']" in str(info.value)
 
 

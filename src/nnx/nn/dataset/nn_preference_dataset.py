@@ -324,7 +324,9 @@ class NNUnpairedPreferenceDataset(NNDatasetBase):
     ``kto_objective``'s ``desirable_weight`` / ``undesirable_weight``.
 
     The other fields are :class:`NNPreferenceDataset`'s, with
-    ``max_completion_len`` for its ``max_response_len``.
+    ``max_completion_len`` for its ``max_response_len``, but not its loader
+    options (``n_workers``, ``pin_memory``, ``persistent_workers``): the
+    loaders run in the training process.
     """
 
     prompts: list[str]

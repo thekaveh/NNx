@@ -57,7 +57,7 @@ from .._warnings import _warn_at_user_frame
 from ._mode import inherit_training_mode
 from ._ownership import owned_adapter_keys, select_owned
 from ._source import _load_owned, _resolve_source_to_state_dict, _save_owned
-from ._targets import select_linear_slots, wrap_selected_linears
+from ._targets import refuse_lazy_base, select_linear_slots, wrap_selected_linears
 
 
 def _require_lora_options(r: object, alpha: object, dropout: object) -> int:
@@ -115,7 +115,9 @@ class LoRALinear(nn.Module):
     ``lora_A`` / ``lora_B`` are allocated with the base weight's dtype
     and device, so convert or move the base *before* wrapping and the
     adapter composes immediately (a meta-device base yields meta
-    adapters). The base is never moved, recast or replaced.
+    adapters). The base is never moved, recast or replaced. An
+    uninitialized ``nn.LazyLinear`` has no shape yet, so it is refused
+    (``ValueError``).
 
     The wrapper and its dropout inherit the base layer's train/eval mode
     at construction, so wrapping an eval layer keeps inference
@@ -135,6 +137,7 @@ class LoRALinear(nn.Module):
         super().__init__()
         if not isinstance(base, nn.Linear):
             raise TypeError(f"LoRALinear requires an nn.Linear base, got {type(base).__name__}")
+        refuse_lazy_base(base, "LoRALinear")
         # Checked before the base is frozen.
         r = _require_lora_options(r, alpha, dropout)
         _require_flag(use_rslora, "use_rslora", "LoRALinear")
@@ -328,7 +331,9 @@ def apply_lora_to(
             empty, if a selected Linear is registered under more than one
             name, or if its parent reads its weight directly
             (``nn.MultiheadAttention.out_proj``, a torch Transformer layer's
-            ``linear1`` / ``linear2``), if ``init="pissa"`` meets a weight it cannot rewrite (tied, parametrized, pruned, quantized, on the meta device, NaN / infinite) or one with fewer rows or columns than ``r``, or if ``freeze_others=True`` finds no LoRA layer; nothing is modified.
+            ``linear1`` / ``linear2``), if a selected Linear is an
+            uninitialized ``nn.LazyLinear`` (run one forward pass first),
+            if ``init="pissa"`` meets a weight it cannot rewrite (tied, parametrized, pruned, quantized, under a forward hook or forward pre-hook, on the meta device, NaN / infinite) or one with fewer rows or columns than ``r``, or if ``freeze_others=True`` finds no LoRA layer; nothing is modified.
 
     **Idempotency note:** if a layer is already a :class:`LoRALinear`,
     its inner ``.base`` is skipped — re-applying ``apply_lora_to``
@@ -344,7 +349,9 @@ def apply_lora_to(
     factors: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
     if init == "pissa":
         # Every SVD is computed, and every target checked, before the first wrapper is built.
-        targets = select_linear_slots(module, name_patterns, skip_inside=LoRALinear, helper="apply_lora_to")
+        targets = select_linear_slots(
+            module, name_patterns, skip_inside=LoRALinear, refuse_lazy=True, helper="apply_lora_to"
+        )
         owners = _parameter_owners(module)
         paths = {id(sub): path for path, sub in module.named_modules()}
         scaling = _lora_scaling(r, alpha, use_rslora)
@@ -357,6 +364,7 @@ def apply_lora_to(
         module,
         name_patterns,
         skip_inside=LoRALinear,
+        refuse_lazy=True,
         helper="apply_lora_to",
         wrap=lambda base: LoRALinear(base, r=r, alpha=alpha, dropout=dropout, use_rslora=use_rslora),
     )
@@ -610,6 +618,13 @@ def load_lora_weights(module: nn.Module, source: Union[str, Path, dict]) -> int:
     record or a newer record version. A file without the record (saved
     before NNx wrote it) loads as before, with one ``UserWarning`` per call
     site; a plain dict source is not warned about.
+
+    A source with the record is an adapter trained on an unchanged base, so
+    a layer of ``module`` wrapped with ``init="pissa"`` refuses its factors
+    with ``ValueError``: PiSSA moved part of that base weight into its own
+    factors. A source without the record is not checked. The full
+    ``state_dict()`` of a PiSSA net belongs only on the same base, wrapped
+    the same way.
     """
     merged = [path or "<root>" for path, sub in module.named_modules() if isinstance(sub, LoRALinear) and sub.merged]
     if merged:
@@ -622,6 +637,20 @@ def load_lora_weights(module: nn.Module, source: Union[str, Path, dict]) -> int:
     sd = _lora_keys_only(module, raw)
     if metadata is not None:
         _refuse_lora_settings_mismatch(module, metadata, "load_lora_weights")
+        # save_lora_weights, which writes the record, never saves a PiSSA layer.
+        pissa = [
+            path or "<root>"
+            for path, sub in module.named_modules()
+            if isinstance(sub, LoRALinear)
+            and sub.init == "pissa"
+            and any((f"{path}.{name}" if path else name) in sd for name in _LORA_OWNED)
+        ]
+        if pissa:
+            raise ValueError(
+                f"load_lora_weights: {', '.join(pissa[:5])} wrapped with init='pissa', which moved part of the base "
+                "weight into its own factors, so this adapter would give another model; nothing was loaded. Wrap the "
+                "original module with init='default' and load the adapter into that."
+            )
     elif sd and isinstance(source, (str, Path)):
         _warn_at_user_frame(
             f"load_lora_weights: {source} records no LoRA settings (r, alpha, scaling), so they cannot be "
@@ -636,6 +665,7 @@ def _weight_rewrite_problem(base: nn.Linear) -> str | None:
     """Why rewriting ``base.weight`` in place would not act like the LoRA
     residual; ``None`` when it would. Shared by :func:`merge_lora` and
     ``apply_lora_to(init="pissa")``."""
+    from ..surgery._utils import hook_kinds  # keeps the surgery primitives out of an nnx.peft import
     from .dora import _is_torchao_tensor  # dora imports lora at module level: a top-level import would cycle
 
     if type(base).forward is not nn.Linear.forward or "forward" in base.__dict__:
@@ -645,6 +675,13 @@ def _weight_rewrite_problem(base: nn.Linear) -> str | None:
     masks, norms = legacy_reparameterizations(base)
     if masks or norms:
         return "the weight is recomputed by a prune mask or a legacy weight_norm / spectral_norm hook"
+    # A backward hook changes no output, so only these two count.
+    hooks = [kind for kind in hook_kinds(base) if kind.startswith("forward")]
+    if hooks:
+        return (
+            f"the layer has a {' and a '.join(hooks)}, which acts on the base alone and would act on the adapter's "
+            "part too. NNx cannot tell a hook that only observes: remove such a hook first and register it again after"
+        )
     weight = base._parameters.get("weight")
     if weight is None or _is_torchao_tensor(weight) or not weight.is_floating_point():
         return "the weight is not a plain floating-point tensor (a quantized weight, say)"
@@ -725,7 +762,11 @@ def merge_lora(module: nn.Module) -> int:
         ValueError: a base weight cannot be rewritten in place (its
             layer has its own forward, the weight is parametrized, under
             a prune mask or legacy norm hook, quantized, or tied to
-            another parameter inside ``module``).
+            another parameter inside ``module``), or its layer has a
+            forward hook or forward pre-hook. Such a hook acts on the base
+            alone, and merging would run it on the adapter's part too. One
+            that only observes is refused as well, since NNx cannot tell:
+            remove it, merge, and register it again.
 
     Returns:
         The number of layers merged by this call.

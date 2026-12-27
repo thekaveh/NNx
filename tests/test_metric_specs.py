@@ -114,6 +114,61 @@ def test_evaluate_feeds_continuous_predictions_to_mae_and_mse():
     assert masked.metrics["mae"] == pytest.approx((1 + 2 + 1) / 3)
 
 
+def _double_regression() -> NNModel:
+    model = NNModel(
+        net_params=NNParams(input_dim=1, output_dim=1, hidden_dims=[], dropout_prob=0.0, activation=Activations.RELU),
+        params=NNModelParams(
+            net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.MEAN_SQUARED_ERROR, task=TaskSpec.regression(1)
+        ),
+    )
+    with torch.no_grad():
+        model.net.layers[0].weight.fill_(1.0)
+        model.net.layers[0].bias.zero_()
+    model.net.double()
+    return model
+
+
+def test_declared_errors_of_a_float64_model_keep_float64():
+    """float32 holds 1.7e9 to the nearest 128: rounded there, errors of 1 and 2 were 0."""
+    from nnx.streaming import StreamingMetrics
+
+    X = torch.tensor([[1.7e9], [1.7e9]], dtype=torch.float64)
+    Y = X + torch.tensor([[1.0], [2.0]], dtype=torch.float64)
+    specs = (MetricSpec("mse"), MetricSpec("mae"))
+    model = _double_regression()
+    own = model.evaluate([(X, Y)]).metrics
+    declared = model.evaluate([(X, Y)], metrics=specs).metrics
+    assert own["mse"] == declared["mse"] == 2.5
+    assert own["mae"] == declared["mae"] == 1.5
+    streamed = StreamingMetrics(specs, semantics="continuous")
+    streamed.update_logits(Y, X)
+    assert dict(streamed.finalize().values) == {"mse": 2.5, "mae": 1.5}
+
+
+def test_batch_inputs_widen_only_what_float32_cannot_hold():
+    from nnx.monitors import _batch_inputs
+
+    def continuous(target, output):
+        truth, inputs = _batch_inputs("continuous", target, output, None, None, frozenset({"continuous"}))
+        return truth, inputs["continuous"]
+
+    truth, values = continuous(torch.tensor([2**24 + 1]), torch.tensor([1.0]))
+    assert truth.tolist() == [2**24 + 1] and values.dtype == np.float32
+    for dtype in (torch.float32, torch.float16, torch.bfloat16):  # NumPy has no bfloat16
+        truth, values = continuous(torch.ones(2, dtype=dtype), torch.ones(2, dtype=dtype))
+        assert truth.dtype == values.dtype == np.float32
+
+    def probabilities(logits):
+        return _batch_inputs("categorical", torch.tensor([0]), logits, None, None, frozenset({"probabilities"}))[1][
+            "probabilities"
+        ]
+
+    p = probabilities(torch.tensor([[1e9, 1e9 + 3]], dtype=torch.float64))
+    assert p[0, 0] == pytest.approx(1 / (1 + math.exp(3)))
+    assert probabilities(torch.zeros(1, 2)).dtype == np.float32
+    assert probabilities(torch.zeros(1, 2, dtype=torch.bfloat16)).tolist() == [[0.5, 0.5]]
+
+
 def test_multilabel_probabilities_are_independent_per_output():
     model = NNModel(
         net_params=NNParams(input_dim=2, output_dim=2, hidden_dims=[], dropout_prob=0.0, activation=Activations.RELU),

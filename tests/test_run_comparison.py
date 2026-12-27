@@ -142,6 +142,19 @@ def test_failed_and_nonfinite_attempts_stay_visible_and_counted():
     assert {row["value"] for row in rows if row["row"] == "observation"} >= {"NaN", "Infinity", None}
 
 
+def test_a_failed_attempt_with_a_finite_value_is_never_averaged():
+    """A run that fails after an epoch keeps that epoch's value: it is listed, not summarized."""
+    group = summarize([*replicates([1.0, 3.0]), obs(100.0, replicate="seed=2", status="failed")]).pooled()
+    assert (group.n, group.n_attempts, group.n_failed, group.n_nonfinite) == (2, 3, 1, 0)
+    assert group.mean == 2.0 and group.std == pytest.approx(math.sqrt(2))
+    a = replicates([1.0, 3.0])
+    b = [obs(1.5, config="cfg-b"), obs(100.0, config="cfg-b", replicate="seed=1", status="failed")]
+    for left, right, delta in ((a, b, 0.5), (b, a, -0.5)):  # the failed side as b, then as a
+        paired = compare(left, right, pairing="same seed")
+        assert [pair.delta for pair in paired.pairs] == [delta, None]
+        assert (paired.n, paired.mean) == (1, delta)
+
+
 def test_duplicate_attempt_ids_are_rejected():
     with pytest.raises(ComparisonError, match="duplicate attempt ids.*att-x"):
         summarize([obs(0.5, attempt="att-x"), obs(0.6, replicate="seed=1", attempt="att-x")])
@@ -190,6 +203,36 @@ def test_unmatched_and_incomplete_replicates_are_listed():
     assert [(p.replicate, p.delta) for p in result.pairs] == [("seed=0", pytest.approx(0.05)), ("seed=1", None)]
     assert result.unmatched_a == (("seed=2", "att-cfg-a-2"),) and result.unmatched_b == (("seed=7", "att-cfg-b-7"),)
     assert result.n == 1 and result.std is None
+
+
+@pytest.mark.parametrize(("seed", "level"), [(3, 0.95), (3, 0.5), (4, 0.95)])
+def test_a_bootstrap_interval_is_the_seeded_two_sided_percentile_interval(seed, level):
+    deltas = np.array([0.1, 0.4, -0.2, 0.7, 0.3])
+    means = deltas[np.random.default_rng(seed).integers(0, 5, size=(400, 5))].mean(axis=1)
+    expected = np.quantile(means, [(1 - level) / 2, (1 + level) / 2])
+    assert Bootstrap(seed=seed, resamples=400, level=level).interval(deltas) == pytest.approx(tuple(expected))
+
+
+@pytest.mark.parametrize("level", [0, 1, -0.5, 95, math.nan, True])
+def test_a_bootstrap_level_outside_the_open_unit_interval_is_refused(level):
+    with pytest.raises(ComparisonError, match=r"Bootstrap.level must be in \(0, 1\)"):
+        Bootstrap(seed=0, level=level)
+
+
+def test_a_single_pair_has_no_bootstrap_interval():
+    assert Bootstrap(seed=0).interval([0.1]) is None
+    a, b = replicates([0.1]), replicates([0.3], config="cfg-b")
+    assert compare(a, b, pairing="same seed", bootstrap=Bootstrap(seed=0)).interval is None
+
+
+def test_a_paired_comparison_built_directly_refuses_sides_that_differ():
+    from nnx.comparison import PairedComparison
+
+    a = summarize([obs(0.1)]).pooled()
+    b = summarize([obs(0.2, config="cfg-b", split_id="split:v2")]).pooled()
+    with pytest.raises(IncompatibleObservations, match="the two sides differ in \\['split_id'\\]") as refused:
+        PairedComparison(a, b, "same seed")
+    assert refused.value.fields == ("split_id",)
 
 
 def test_a_bootstrap_records_its_unit_seed_and_method_and_is_reproducible():

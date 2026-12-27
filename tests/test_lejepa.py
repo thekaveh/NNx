@@ -267,3 +267,12 @@ def test_training_spreads_the_embeddings_towards_a_gaussian():
     )
     sigreg = [idp.train_edp.metrics["sigreg"] for idp in run.idps]
     assert sum(sigreg[-4:]) < 0.5 * sum(sigreg[:4])
+
+
+def test_the_directions_are_drawn_on_the_generators_device():
+    """A default device other than the generator's does not move the draw (as an accelerator generator would not)."""
+    z, sigreg = torch.randn(8, 3), _sigreg(4)
+    want = sigreg(z, generator=torch.Generator().manual_seed(2))
+    with torch.device("meta"):
+        got = sigreg(z, generator=torch.Generator(device="cpu").manual_seed(2))
+    assert torch.equal(got, want)

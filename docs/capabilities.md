@@ -230,7 +230,7 @@ clipping.
   norm over calibration batches (Wanda), and `n_m=(2, 4)` makes the result 2:4.
   `keep_mask=True` (or `nnx.prune.keep_masks`) keeps the zeros through
   fine-tuning as `MaskedLinear` layers that checkpoints and Hub saves rebuild;
-  `bake_masks` folds them back into plain Linears before a GGUF or Hugging
+  `bake_masks` folds them back into plain Linears before `quantize_int8`, QAT, or a GGUF or Hugging
   Face Llama export.
 - **Calibration statistics.** `nnx.capture.capture(model, data, targets, stats)`
   runs calibration batches through a model and returns, for each `nn.Linear`
@@ -242,7 +242,7 @@ clipping.
   `low_rank_factorize` (SVD) and `expand_embedding`. See
   [Model surgery](surgery.md).
 - **Recorded recipes.** `nnx.transforms.TransformRecipe` records LoRA, SVD
-  low-rank and kept prune-mask (`prune_mask`) transforms in every checkpoint
+  low-rank, kept prune-mask (`prune_mask`) and quantized-linear (`quant_linear`) transforms in every checkpoint
   and Hub save, so `from_checkpoint` and `from_pretrained` rebuild the
   transformed topology.
 

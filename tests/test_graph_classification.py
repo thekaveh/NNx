@@ -510,3 +510,143 @@ def test_round_two_unlabeled_y_subset_iterators_and_unshuffled_seeds():
     for bad in (2**64, -1, 10**5000):  # 10**5000: past the int-to-str limit, still named
         with pytest.raises(GraphTaskError, match=r"seed must be an integer in \[0, 18446744073709551615\]"):
             collection.loader(batch_size=1, shuffle=True, seed=bad)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_pooling_accumulates_half_precision_rows_in_full_precision(dtype):
+    """The sum of 7000 rows of 10 and the count of 70000 nodes pass float16's largest value, 65504."""
+    big, many = torch.full((7000, 2), 10.0, dtype=dtype), torch.full((70000, 1), 0.5, dtype=dtype)
+    zeros = torch.zeros(70000, dtype=torch.long)
+    mean = GraphPool("mean")
+    assert mean(big, zeros[:7000], 1).tolist() == [[10.0, 10.0]] and mean(many, zeros, 1).tolist() == [[0.5]]
+    assert mean(big, zeros[:7000], 1).dtype == dtype  # a half-precision model's head reads its own dtype
+    with torch.autocast("cpu", dtype=dtype):
+        total = GraphPool("sum")(big, zeros[:7000], 1)
+    assert total.dtype == torch.float32 and total.tolist() == [[70000.0, 70000.0]]
+
+
+def test_a_half_precision_classifier_with_a_head_still_runs():
+    net = GraphClassifier(Identity(), "mean", nn.Linear(1, 2)).to(torch.bfloat16)
+    collection = GraphCollection([_graph(2, 1), _graph(5, 2)], [0, 1], targets=[0, 1])
+    (batch,) = list(collection.loader(batch_size=2))
+    assert net(batch.x, batch.edge_index, batch.batch, batch.ptr).dtype == torch.bfloat16
+
+
+def test_pooling_runs_on_the_meta_device():
+    x = torch.empty(3, 2, device="meta")
+    assert GraphPool("sum")(x, torch.zeros(3, dtype=torch.long, device="meta"), 2).shape == (2, 2)
+
+
+def test_integer_node_rows_keep_their_mean_as_a_float():
+    """A mean over integer rows is a float, as a true division gives; only a half-precision model casts it back."""
+    rows = torch.tensor([[1], [0], [1]])
+    assert GraphPool("mean")(rows, torch.tensor([0, 0, 1]), 2).tolist() == [[0.5], [1.0]]
+
+
+@pytest.mark.parametrize("dtype", [torch.bool, torch.float8_e4m3fn, torch.complex32])
+def test_boolean_and_float8_rows_are_refused_rather_than_pooled_as_a_logical_or(dtype):
+    rows = torch.zeros(4, 1).to(dtype)
+    with pytest.raises(GraphTaskError, match="not torch"):
+        GraphPool("mean")(rows, torch.tensor([0, 0, 1, 1]), 2)
+
+
+def test_narrow_integer_rows_pool_exactly():
+    """uint8 and int8 sums and counts wrapped in their own dtype: 256 nodes of 2 gave NaN, 128 gave -0.0."""
+    one_graph = torch.zeros(256, dtype=torch.long)
+    assert GraphPool("mean")(torch.full((256, 1), 2, dtype=torch.uint8), one_graph, 1).tolist() == [[2.0]]
+    assert GraphPool("mean")(torch.full((128, 1), 2, dtype=torch.int8), one_graph[:128], 1).tolist() == [[2.0]]
+    total = GraphPool("sum")(torch.full((256, 1), 2, dtype=torch.uint8), one_graph, 1)
+    assert total.dtype == torch.int64 and total.tolist() == [[512]]
+
+
+def test_integer_means_are_float32_and_complex_rows_pool_as_complex_values():
+    mean = GraphPool("mean")(torch.full((4, 1), 3, dtype=torch.int16), torch.tensor([0, 0, 1, 1]), 2)
+    assert mean.dtype == torch.float32 and mean.tolist() == [[3.0], [3.0]]
+    rows = torch.tensor([[1.5 + 2j], [2.5 + 0j], [3 - 1j]], dtype=torch.complex64)
+    batch = torch.tensor([0, 0, 1])
+    assert GraphPool("sum")(rows, batch, 2).tolist() == [[4 + 2j], [3 - 1j]]
+    assert GraphPool("mean")(rows, batch, 2).tolist() == [[2 + 1j], [3 - 1j]]
+
+
+def test_integer_means_round_once_above_float32s_exact_range():
+    """999 rows of 30001 sum to 29970999, past 2**24: the mean is 30001, not a rounded sum divided."""
+    mean = GraphPool("mean")(torch.full((999, 1), 30001, dtype=torch.int16), torch.zeros(999, dtype=torch.long), 1)
+    assert mean.tolist() == [[30001.0]]
+
+
+def test_integer_means_are_symmetric_and_match_float_rows():
+    """One -1 among 1000 rows pools to float32(-1/1000); [1, 2, 2] pools as its float rows do."""
+    rows = torch.zeros(1000, 1, dtype=torch.int64)
+    rows[0, 0] = -1
+    one_graph = torch.zeros(1000, dtype=torch.long)
+    expected = torch.tensor(-1 / 1000, dtype=torch.float32).item()
+    assert GraphPool("mean")(rows, one_graph, 1).item() == expected
+    ints, batch = torch.tensor([[1], [2], [2]]), torch.zeros(3, dtype=torch.long)
+    assert GraphPool("mean")(ints, batch, 1).tolist() == GraphPool("mean")(ints.to(torch.float32), batch, 1).tolist()
+
+
+def test_integer_means_above_float32s_exact_range_round_once():
+    """2**24+1 and 2**24+2 average 16777217.5, which float32 rounds to 16777218."""
+    rows = torch.tensor([[2**24 + 1], [2**24 + 2]], dtype=torch.int64)
+    assert GraphPool("mean")(rows, torch.zeros(2, dtype=torch.long), 1).tolist() == [[16777218.0]]
+
+
+def test_integer_means_round_to_the_nearest_float32():
+    """6922 rows of 2630 and one of 7960 average 2630.76989..., which float32 rounds to 2630.769775390625."""
+    rows = torch.tensor([[2630]] * 6922 + [[7960]], dtype=torch.int64)
+    assert GraphPool("mean")(rows, torch.zeros(6923, dtype=torch.long), 1).tolist() == [[2630.769775390625]]
+
+
+def test_integer_rows_whose_sums_could_leave_int64_or_uint64_are_refused():
+    big = torch.full((6, 1), 2**60, dtype=torch.int64)
+    with pytest.raises(GraphTaskError, match="beyond 2\\*\\*62"):
+        GraphPool("sum")(big, torch.zeros(6, dtype=torch.long), 1)
+    minimum = torch.tensor([[-(2**63)], [-1]], dtype=torch.int64)
+    with pytest.raises(GraphTaskError, match="beyond 2\\*\\*62"):
+        GraphPool("sum")(minimum, torch.zeros(2, dtype=torch.long), 1)
+    with pytest.raises(GraphTaskError, match="uint64"):
+        GraphPool("mean")(torch.zeros(2, 1, dtype=torch.uint64), torch.zeros(2, dtype=torch.long), 1)
+
+
+@pytest.mark.parametrize("name", ["float4_e2m1fn_x2", "bcomplex32"])
+def test_the_torch_twins_of_the_refused_dtypes_are_refused_too(name):
+    dtype = getattr(torch, name, None)
+    if dtype is None:
+        pytest.skip(f"torch has no {name}")
+    try:
+        rows = torch.empty(4, 1, dtype=dtype)  # no copy from float32: the refusal comes before any operation
+    except (RuntimeError, NotImplementedError):
+        pytest.skip(f"torch cannot allocate {name} tensors here")
+    with pytest.raises(GraphTaskError, match="not torch"):
+        GraphPool("mean")(rows, torch.tensor([0, 0, 1, 1]), 2)
+
+
+def test_one_node_with_wide_columns_sums_exactly_and_empty_batches_are_zeros():
+    one = GraphPool("sum")(torch.full((1, 4), 2**60, dtype=torch.int64), torch.zeros(1, dtype=torch.long), 1)
+    assert one.tolist() == [[2**60] * 4]
+    columns = GraphPool("sum")(torch.full((2, 1000), 2**53, dtype=torch.int64), torch.zeros(2, dtype=torch.long), 1)
+    assert columns.tolist() == [[2**54] * 1000]
+    empty = GraphPool("sum")(torch.zeros(0, 3, dtype=torch.int64), torch.zeros(0, dtype=torch.long), 2)
+    assert empty.tolist() == [[0, 0, 0], [0, 0, 0]]
+
+
+def test_integer_rows_on_the_meta_device_are_shaped_without_a_check():
+    rows = torch.zeros(4, 1, dtype=torch.int64, device="meta")
+    out = GraphPool("sum")(rows, torch.zeros(4, dtype=torch.long, device="meta"), 2)
+    assert out.shape == (2, 1) and out.device.type == "meta"
+
+
+@pytest.mark.parametrize("name", ["qint8", "quint8", "qint32", "int4", "uint4", "bits8", "bits16"])
+def test_quantized_sub_byte_and_bit_rows_are_refused_by_name(name):
+    dtype = getattr(torch, name, None)
+    if dtype is None:
+        pytest.skip(f"torch has no {name}")
+    try:
+        if name.startswith("q"):
+            rows = torch.quantize_per_tensor(torch.zeros(4, 1), 0.1, 0, dtype)
+        else:
+            rows = torch.empty(4, 1, dtype=dtype)
+    except (RuntimeError, NotImplementedError):
+        pytest.skip(f"torch cannot allocate {name} tensors here")
+    with pytest.raises(GraphTaskError, match="not torch"):
+        GraphPool("mean")(rows, torch.tensor([0, 0, 1, 1]), 2)

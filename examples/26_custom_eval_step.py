@@ -119,10 +119,15 @@ def regression_train_step(ctx: TrainStepContext) -> NNEvaluationDataPoint:
         if ctx.grad_clip_norm is not None:
             torch.nn.utils.clip_grad_norm_(model.net.parameters(), ctx.grad_clip_norm)
         if ctx.scaler is not None:
+            scale = ctx.scaler.get_scale()
             ctx.scaler.step(ctx.optimizer)
             ctx.scaler.update()
+            stepped = ctx.scaler.get_scale() >= scale  # a lowered scale: the scaler skipped the step
         else:
             ctx.optimizer.step()
+            stepped = True
+        if stepped:
+            ctx.report_update()
     mse_val = float(mse.detach())
     with torch.no_grad():
         mae = float(F.l1_loss(pred.detach(), Y))

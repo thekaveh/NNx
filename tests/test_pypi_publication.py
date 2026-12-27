@@ -8,7 +8,7 @@ Four layers:
 3. importlib.metadata lookup uses the current distribution name (catches
    the rename regression where src/nnx/__init__.py's _version() argument
    stops matching pyproject's [project] name).
-4. PyPI availability (network-gated, skip-on-404): the distribution exists
+4. PyPI availability (network-gated; a 404 fails): the distribution exists
    on PyPI under the current name.
 
 The post-publish CI smoke job in .github/workflows/release.yml asserts a
@@ -32,6 +32,7 @@ import tomllib
 import types
 import urllib.error
 import urllib.request
+import warnings
 
 import pytest
 import yaml
@@ -188,13 +189,23 @@ def test_pre_commit_ruff_version_matches_frozen_ci_version():
     assert match.group(1) == ruff_packages[0]["version"]
 
 
-def test_pre_commit_ruff_hooks_touch_python_files_only_as_ci_does():
+def test_pre_commit_ruff_hooks_touch_python_files_and_notebooks_as_ci_does():
+    # CI runs ruff over examples/, and ruff reads the notebooks there too.
     config = yaml.safe_load(repo_file(*_PRE_COMMIT_CONFIG).read_text(encoding="utf-8"))
     (ruff_repo,) = [repo for repo in config["repos"] if repo["repo"].endswith("/ruff-pre-commit")]
     assert {hook["id"]: hook.get("types_or") for hook in ruff_repo["hooks"]} == {
-        "ruff": ["python", "pyi"],
-        "ruff-format": ["python", "pyi"],
+        "ruff": ["python", "pyi", "jupyter"],
+        "ruff-format": ["python", "pyi", "jupyter"],
     }
+
+
+@pytest.mark.parametrize("category", [DeprecationWarning, FutureWarning])
+@pytest.mark.parametrize("state", ["is deprecated.", "is not supported in Python 3.14+ and may break."])
+def test_pytest_hides_the_torchscript_deprecation(category, state):
+    # Torch changed both: the locked version raises a FutureWarning, with other words on Python 3.14.
+    with warnings.catch_warnings(record=True) as shown:  # keeps the filters of [tool.pytest.ini_options]
+        warnings.warn(f"`torch.jit.script` {state} Please switch to `torch.compile`.", category, stacklevel=1)
+    assert shown == []
 
 
 def test_package_uses_fresh_absolute_link_pypi_readme():
@@ -375,11 +386,11 @@ def test_pypi_lists_the_current_distribution_name():
 
     Skipped when:
       - ``NNX_SKIP_PYPI_TESTS=1`` is set
-      - PyPI returns 404 (package never published — expected pre-release)
-      - network is unreachable (timeout / DNS)
+      - network is unreachable (timeout / DNS), or PyPI itself fails (5xx)
 
-    A 200 response with a name mismatch is a genuine failure (we'd be
-    looking at the wrong project on PyPI).
+    A 404 is a genuine failure (releases exist, so the name drifted), and so
+    is a 200 response with a name mismatch (we'd be looking at the wrong
+    project on PyPI).
     """
     if os.environ.get("NNX_SKIP_PYPI_TESTS") == "1":
         pytest.skip("NNX_SKIP_PYPI_TESTS=1 set")
@@ -395,6 +406,8 @@ def test_pypi_lists_the_current_distribution_name():
             # Releases exist (0.4.0 onward): a 404 means the distribution
             # name in pyproject.toml no longer matches the published project.
             pytest.fail(f"{dist_name!r} is not on PyPI (404 at {url}): has [project] name drifted?")
+        if e.code >= 500:
+            pytest.skip(f"PyPI is unavailable (HTTP {e.code})")
         raise
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
         pytest.skip(f"network unreachable for PyPI verification: {e}")

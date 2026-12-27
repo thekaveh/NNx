@@ -12,6 +12,8 @@ import copy
 import dataclasses
 import hashlib
 import json
+import pkgutil
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -109,6 +111,16 @@ def _quiet(tmp_path, monkeypatch):
 
 
 # --- the schemas ---------------------------------------------------------------------------------
+
+
+def test_every_public_name_a_schema_description_gives_exists():
+    """The decision-record schema named `nnx.decisions.write_records`, which only `nnx.decisions.benchmark` has."""
+    named = {
+        found for name in NAMES for found in re.findall(r"\bnnx(?:\.[A-Za-z_]\w*){2,}", _schema(name)["description"])
+    }
+    assert {"nnx.decisions.benchmark.write_records", "nnx.bundles.export_bundle"} <= named
+    for path in sorted(named):
+        assert pkgutil.resolve_name(path) is not None, path
 
 
 def test_every_schema_is_draft_2020_12_and_names_the_codes_constants():

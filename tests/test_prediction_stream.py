@@ -161,6 +161,21 @@ def test_graph_streams_keep_seed_rows_and_global_node_ids():
     np.testing.assert_array_equal(concatenate_predictions(batches).logits, eager.logits)  # type: ignore[union-attr]
 
 
+@pytest.mark.parametrize("n_ids", [3, 9], ids=["fewer", "more"])
+def test_a_network_that_names_another_number_of_rows_is_refused(n_ids):
+    class Named(torch.nn.Linear):
+        def sample_ids(self, batch):
+            return torch.arange(n_ids)
+
+    model = NNModel(params=NNModelParams(loss=Losses.CROSS_ENTROPY, device=Devices.CPU), module=Named(4, 3))
+    loader = _loader(n=8, batch_size=8)
+    message = f"gave {n_ids} sample ids for 8 rows"
+    with pytest.raises(ValueError, match=message):
+        _collect(model.iter_predict(loader))
+    with pytest.raises(ValueError, match=message):
+        model.predict_proba(loader, spec=ProbabilitySpec(kind="categorical", class_axis=1))
+
+
 # --- lifecycle ------------------------------------------------------------------------------------------
 
 
@@ -316,7 +331,7 @@ def test_review_round_two_every_stream_warns_about_shuffled_sample_ids():
     shuffled = DataLoader(
         TensorDataset(torch.randn(4, 4), torch.zeros(4, dtype=torch.long)), batch_size=2, shuffle=True
     )
-    with pytest.warns(UserWarning, match="shuffling DataLoader") as record:
+    with pytest.warns(UserWarning, match="shuffling or sharded loader") as record:
         with model.iter_predict(shuffled) as stream:
             next(stream)  # plain batches carry positional sample_ids too
     assert [w.filename for w in record] == [__file__]  # once, pointing at the consumer
@@ -396,10 +411,10 @@ def test_review_round_thirteen_graph_batches_warn_only_when_their_ids_are_positi
         assert _collect(model.iter_predict(seeded))[0].sample_ids.tolist() == [7, 3]  # global node indices
         model.predict_proba(seeded, spec=ProbabilitySpec(kind="categorical", class_axis=1))
     whole = Shuffled([graph(3), graph(3)])  # no seed rows: every node, identified by its position
-    with pytest.warns(UserWarning, match="shuffling DataLoader") as record:
+    with pytest.warns(UserWarning, match="shuffling or sharded loader") as record:
         _collect(model.iter_predict(whole))
     assert len(record) == 1
-    with pytest.warns(UserWarning, match="shuffling DataLoader") as record:
+    with pytest.warns(UserWarning, match="shuffling or sharded loader") as record:
         model.predict_proba(whole, spec=ProbabilitySpec(kind="categorical", class_axis=1))
     assert [w.filename for w in record] == [__file__]
 

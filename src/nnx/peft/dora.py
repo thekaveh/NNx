@@ -44,7 +44,7 @@ from torch.utils.hooks import RemovableHandle
 
 from .._dtypes import promoted_dtype
 from .._reparameterization import legacy_reparameterizations
-from ._targets import wrap_selected_linears
+from ._targets import refuse_lazy_base, wrap_selected_linears
 from .lora import LoRALinear, _require_lora_options
 
 
@@ -209,6 +209,7 @@ class DoRALinear(LoRALinear):
         TypeError: if ``base`` is not an :class:`nn.Linear`, or carries one
             of the features above (at forward too, when added after
             wrapping). Nothing is frozen by a refused construction.
+        ValueError: if ``base`` is an uninitialized ``nn.LazyLinear``.
     """
 
     def __init__(
@@ -224,6 +225,8 @@ class DoRALinear(LoRALinear):
                 f"DoRA cannot wrap a {type(base).__name__}: it has its own forward (fake quantization, say), "
                 "which DoRA's recomposed matmul would bypass. Use LoRA, which calls the base layer."
             )
+        if isinstance(base, nn.Linear):
+            refuse_lazy_base(base, "DoRALinear")
         # Checked before LoRALinear freezes the base, so a refusal changes nothing.
         bypassed = _bypassed_feature(base) if isinstance(base, nn.Linear) else None
         if bypassed is not None:
@@ -333,7 +336,8 @@ def apply_dora_to(
             :func:`nnx.peft.apply_lora_to`), if ``name_patterns`` is
             empty, if a selected Linear is read directly by its parent
             (``nn.MultiheadAttention.out_proj``, a torch Transformer layer's
-            ``linear1`` / ``linear2``), or if it is registered under more
+            ``linear1`` / ``linear2``), if it is an uninitialized
+            ``nn.LazyLinear``, or if it is registered under more
             than one name — the whole matched set is validated before any
             wrapper is built, so nothing is modified. A Linear inside a
             shared container is one slot and is wrapped once; tied tensors
@@ -355,6 +359,7 @@ def apply_dora_to(
         module,
         name_patterns,
         skip_inside=LoRALinear,
+        refuse_lazy=True,
         helper="apply_dora_to",
         wrap=lambda base: DoRALinear(base, r=r, alpha=alpha, dropout=dropout),
     )

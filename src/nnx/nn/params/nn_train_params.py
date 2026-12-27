@@ -235,7 +235,9 @@ class NNTrainParams:
     classification training step calls each per batch, and `evaluate()`
     (the default validation pass) calls each once on the aggregate
     predictions; a custom `train_step_fn` / `eval_step_fn` decides whether
-    and how to call them. Runtime-only: not part of `state()`.
+    and how to call them. The built-in objectives that score no labels
+    (self-supervised, diffusion, preference and offline distillation) call
+    them on the validation split only. Runtime-only: not part of `state()`.
 
     `metrics` declares named, registered metrics (:class:`~nnx.MetricSpec`)
     computed over the full sample of each epoch — on the validation set by
@@ -281,7 +283,8 @@ class NNTrainParams:
     # Custom metrics: name -> callable(y_true, y_pred) -> float. Runtime-only
     # (functions don't round-trip through YAML), so this lives outside
     # state() / from_state() — like train_loader/val_loader. Each is invoked
-    # on every train batch and on every evaluate() aggregate.
+    # on every batch of the default classification step and on every
+    # evaluate() aggregate.
     extra_metrics: Optional[Mapping[str, Callable]] = field(repr=False, default=None)
 
     # Resume control. When `resume_from_run_id` is set, train() loads that
@@ -335,6 +338,19 @@ class NNTrainParams:
         # `n_epochs` is an integer count (FIX-021): a fractional value would
         # otherwise reach `range()` only when training starts.
         _validate_common(self, "NNTrainParams", ("save_phase_checkpoints", "overwrite_existing", "verbose"))
+        # Refused here, not as an AttributeError from state() once the run is built.
+        if not isinstance(self.optim, NNOptimParams):
+            from ...optimizers import NNOptimFactoryParams  # nnx.optimizers imports this package's params
+
+            if not isinstance(self.optim, NNOptimFactoryParams):
+                raise TypeError(
+                    "NNTrainParams.optim must be an NNOptimParams or an NNOptimFactoryParams, "
+                    f"got {type(self.optim).__name__}"
+                )
+        if not isinstance(self.scheduler, NNSchedulerParams):
+            raise TypeError(
+                f"NNTrainParams.scheduler must be an NNSchedulerParams, got {type(self.scheduler).__name__}"
+            )
         _validate_resume_epochs(self.resume_epochs, "NNTrainParams")
         object.__setattr__(self, "resume_epochs", plain_str(self.resume_epochs))
         _validate_monitoring(self, "NNTrainParams")

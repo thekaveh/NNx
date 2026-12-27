@@ -238,6 +238,49 @@ def test_feature_kd_loss_combines_logit_and_feature_terms(tmp_path, monkeypatch)
     )
 
 
+def _plain_model(seed: int, *, inplace: bool = False, dtype: torch.dtype = torch.float32) -> NNModel:
+    torch.manual_seed(seed)
+    net = torch.nn.Sequential(torch.nn.Linear(8, 6), torch.nn.ReLU(inplace=inplace), torch.nn.Linear(6, 3))
+    return NNModel(module=net.to(dtype), params=NNModelParams(device=Devices.CPU, loss=Losses.CROSS_ENTROPY))
+
+
+def _plain_feature_kd_loss(*, inplace: bool = False, dtype: torch.dtype = torch.float32) -> float:
+    teacher, student = (_plain_model(seed, inplace=inplace, dtype=dtype) for seed in (0, 1))
+    run = student.train(
+        params=NNTrainParams(
+            n_epochs=1,
+            train_loader=[(x.to(dtype), y) for x, y in _classification_loader(n=8, batch_size=8)],
+            optim=NNOptimParams(name=Optims.ADAM, max_lr=1e-3, momentum=(0.9, 0.999), weight_decay=0.0),
+            overwrite_existing=True,
+        ),
+        train_step_fn=feature_kd_train_step_factory(teacher, auxiliary_layers={"0": "0"}, alpha=0.5, beta=1.0),
+    )
+    loss = run.idps[-1].train_edp.loss
+    assert loss is not None
+    return loss
+
+
+def test_feature_kd_compares_the_named_layers_output_before_an_inplace_activation(tmp_path, monkeypatch):
+    """An in-place ReLU after the hooked layer overwrote the captured activation."""
+    monkeypatch.chdir(tmp_path)
+    assert _plain_feature_kd_loss(inplace=True) == _plain_feature_kd_loss(inplace=False)
+
+
+def test_feature_kd_takes_its_feature_loss_in_full_precision_on_a_bf16_net(tmp_path, monkeypatch):
+    """A CPU torch may lack the reduced-precision MSE (2.4 has none for bf16)."""
+    monkeypatch.chdir(tmp_path)
+    seen = []
+    mse_loss = F.mse_loss
+
+    def spy(output, target, **kwargs):
+        seen.append((output.dtype, target.dtype))
+        return mse_loss(output, target, **kwargs)
+
+    monkeypatch.setattr(F, "mse_loss", spy)
+    _plain_feature_kd_loss(dtype=torch.bfloat16)
+    assert seen == [(torch.float32, torch.float32)]
+
+
 def test_feature_kd_end_to_end_loss_decreases(tmp_path, monkeypatch):
     """Train a tiny student with feature KD for 4 epochs; loss
     should decrease (early-third mean vs late-third mean)."""

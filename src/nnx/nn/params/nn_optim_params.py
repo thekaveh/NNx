@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import numbers
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional, Union
 
@@ -144,6 +145,8 @@ class NNOptimParams:
       - For ADAM / ADAM_AMSGRAD / ADAMW: a (beta1, beta2) tuple, passed as
         the `betas=` argument. The name is retained for backwards
         compatibility — `is_valid()` enforces the per-optim shape.
+    A ONE_CYCLE scheduler replaces the SGD momentum or beta1 during training:
+    it cycles the value between 0.85 and 0.95, as torch's OneCycleLR does.
 
     `weight_decay` follows the chosen optimizer: ADAM / ADAM_AMSGRAD add it
     to the gradient (coupled L2 penalty, rescaled by the adaptive
@@ -258,7 +261,7 @@ class NNOptimParams:
         return d
 
     @staticmethod
-    def from_state(state: dict) -> NNOptimParams:
+    def from_state(state: Mapping[str, Any]) -> NNOptimParams:
         # Lazy import — defers the finetune subpackage so this
         # low-level dataclass stays light at import time (no actual
         # cycle today: param_groups.py imports only stdlib + torch).

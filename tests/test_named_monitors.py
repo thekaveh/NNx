@@ -336,6 +336,16 @@ def test_displays_callbacks_and_reloaded_charts_show_the_selection_summary(tmp_p
     assert "monitor=val.nll (min, min_delta=0.0)" in str(reloaded)
 
 
+def test_a_charted_epoch_takes_the_summarys_error_over_the_batch_mean():
+    from nnx.nn.params.nn_run import _epoch_values
+
+    summary = NNEvaluationDataPoint(loss=0.3, error=0.2)
+    charted = _epoch_values(summary, (4.0, 2), (1.0, 2), None, None)
+    assert (charted["train_loss"], charted["train_err"]) == (0.3, 0.2)
+    without = _epoch_values(None, (4.0, 2), (1.0, 2), None, None)
+    assert (without["train_loss"], without["train_err"]) == (2.0, 0.5)
+
+
 def test_records_keep_monitor_identity_direction_config_and_status(tmp_path, monkeypatch):
     from nnx.nn.params.nn_checkpoint import _idp_from_nested_state
 
@@ -411,6 +421,21 @@ def test_early_stopping_named_monitor_state_round_trips():
     other._bind_metrics((MetricSpec("nll"),))
     assert other.check_component_state(state, version=1)
     assert fresh.selected_monitor == "val.nll"  # an explicit monitor is selected from construction
+
+
+def test_a_monitor_tracker_restores_its_best_and_refuses_another_monitor():
+    spec = MonitorSpec(metric="nll", mode="min")
+    tracker = MonitorTracker(spec)
+    for epoch, value in enumerate((0.9, 0.4, 0.6)):
+        tracker.observe(value, epoch=epoch)
+    state = tracker.component_state()
+    resumed = MonitorTracker(spec)
+    assert resumed.check_component_state(state, version=1) == []
+    resumed.load_component_state(state, version=1)
+    assert (resumed.best, resumed.best_epoch) == (0.4, 1)
+    assert not resumed.observe(0.5, epoch=3).improved and resumed.observe(0.3, epoch=4).improved
+    (problem,) = MonitorTracker(MonitorSpec(metric="nll", mode="max")).check_component_state(state, version=1)
+    assert "the checkpoint's monitor" in problem and "differs from this run's" in problem
 
 
 def _trainer_step(ctx: TrainerStepContext) -> NNEvaluationDataPoint:

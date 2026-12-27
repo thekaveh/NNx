@@ -770,6 +770,21 @@ def test_a_migration_that_does_not_read_back_keeps_the_csv(tmp_path, monkeypatch
     assert not os.path.exists(os.path.join("runs", legacy.id, "history"))
 
 
+def test_a_migration_whose_records_read_back_altered_keeps_the_csv(tmp_path, monkeypatch):
+    """The same number of records is not enough: each one must read back as it was written."""
+    legacy, before = _legacy_with_csv(tmp_path)
+    original = history_module._JournalReader.records
+
+    def altered(self, max_epoch):
+        for record in original(self, max_epoch):
+            yield dataclasses.replace(record, lr=record.lr * 2)
+
+    monkeypatch.setattr(history_module._JournalReader, "records", altered)
+    with pytest.raises(HistoryCorruptionError, match="does not read back"):
+        migrate_history(legacy.id)
+    assert open(os.path.join("runs", legacy.id, "idps.csv"), "rb").read() == before.read_bytes()
+
+
 def test_a_migration_never_silently_drops_records_past_last(tmp_path):
     legacy, _ = _legacy_with_csv(tmp_path)
     os.remove(os.path.join("runs", legacy.id, "checkpoints", "last.pt"))  # LAST gone: nothing is committed
@@ -1221,6 +1236,23 @@ def test_a_malformed_epoch_row_falls_back_to_the_window():
         handle.write(data.replace(b'"improved"', b'"improvex"', 1))  # same length: still committed bytes
     with pytest.warns(RuntimeWarning, match="journal is unreadable"):
         assert run._epoch_series()["epochs"] == [1, 2]
+
+
+def test_a_lost_epoch_row_is_corruption_and_the_chart_falls_back_to_the_window():
+    """The rows left are whole and valid: only the committed length tells that one is missing."""
+    run = _fit("model", HistoryJournal(retention=7, chunk_size=2))
+    rows = os.path.join(run.history, "epochs.jsonl")
+    with open(rows, "rb") as handle:
+        lines = handle.read().splitlines(keepends=True)
+    assert len(lines) == 3 and run._epoch_series()["epochs"] == [0, 1, 2]
+    with open(rows, "wb") as handle:
+        handle.write(b"".join(lines[:-1]))
+    with pytest.raises(HistoryCorruptionError, match="epoch rows .* shorter than its committed"):
+        history_module._JournalReader(run.history, index=False).epoch_rows(None)
+    with pytest.warns(RuntimeWarning, match="journal is unreadable"):
+        assert run._epoch_series()["epochs"] == [1, 2]
+    with pytest.warns(RuntimeWarning, match="journal is unreadable"):
+        assert "<table" in run._repr_html_()
 
 
 @pytest.mark.parametrize("journal", [False, True], ids=["eager", "journal"])

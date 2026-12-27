@@ -49,6 +49,7 @@ from typing import Any, Optional
 import torch
 from torch import nn
 
+from ._dtypes import full_precision
 from ._optional import require
 from ._validation import shown
 
@@ -311,9 +312,39 @@ def _targets(batch: Any, n_graphs: int) -> Optional[torch.Tensor]:
 # --- pooling and the classifier ------------------------------------------------------------------------
 
 
+# the dtypes GraphPool pools: floats and complex64/128 exactly as they are, integers exactly through int64
+_POOLABLE = frozenset(
+    {
+        torch.float16,
+        torch.bfloat16,
+        torch.float32,
+        torch.float64,
+        torch.complex64,
+        torch.complex128,
+        torch.uint8,
+        torch.uint16,
+        torch.uint32,
+        torch.int8,
+        torch.int16,
+        torch.int32,
+        torch.int64,
+    }
+)
+
+
 class GraphPool(nn.Module):
     """Pools node rows into one row per graph: ``"mean"`` or ``"sum"`` over
-    each graph's own nodes (graph-local, invariant to node order)."""
+    each graph's own nodes (graph-local, invariant to node order).
+
+    float16 / bfloat16 rows are summed in float32: the result is float32
+    under autocast and the rows' dtype otherwise. Integer rows (8 to 64 bits) are pooled
+    exactly: a sum is int64, and a mean is float32 computed from that sum, within one float32
+    ulp of the exact mean (on MPS, which has no float64, a graph of more than 2**24 nodes can be
+    a few ulp off). A column whose absolute sum could reach about 2**62 in some graph is
+    refused, since its sum could leave int64. On MPS the bound is a float32 sum, which can stop growing
+    below 2**62, so in a graph of more than about 2**25 nodes a wrap can go unrefused.
+    Complex rows keep their dtype. Booleans, uint64, quantized, sub-byte, bits8, bits16, float8, float4,
+    complex32 and bcomplex32 rows are refused."""
 
     def __init__(self, mode: str = "mean") -> None:
         super().__init__()
@@ -322,11 +353,57 @@ class GraphPool(nn.Module):
         self.mode = mode
 
     def forward(self, x: torch.Tensor, batch: torch.Tensor, num_graphs: int) -> torch.Tensor:
-        pooled = x.new_zeros((num_graphs, *x.shape[1:])).index_add_(0, batch, x)
-        if self.mode == "sum":
-            return pooled
-        counts = torch.bincount(batch, minlength=num_graphs).clamp(min=1).to(x.dtype)
-        return pooled / counts.reshape(-1, *([1] * (x.ndim - 1)))
+        if x.dtype not in _POOLABLE:  # an allowlist: every other dtype, such as bits8 or a quantized type, is refused
+            raise GraphTaskError(
+                "GraphPool pools float16, bfloat16, float32, float64, complex64, complex128 "
+                "or 8- to 64-bit integer rows "
+                f"(not uint64), not {x.dtype}; convert the rows first"
+            )
+        if not (x.is_floating_point() or x.is_complex()):  # integer rows: a sum is exact in int64
+            total = x.to(torch.int64)
+            if x.device.type != "meta":  # the bound: each column's sum of |x|, in a wide float on the rows' device
+                bound_dtype = torch.float32 if x.device.type == "mps" else torch.float64  # MPS has no float64
+                magnitude = total.to(bound_dtype).abs_()
+                bound = torch.zeros((num_graphs, *total.shape[1:]), dtype=bound_dtype, device=x.device)
+                bound.index_add_(0, batch, magnitude)
+                if bool((bound >= 2.0**62).any()):  # a sum this large could leave int64's range, which wraps silently
+                    raise GraphTaskError(
+                        "GraphPool's integer rows could sum beyond 2**62 in some graph and feature (the sum of their "
+                        "absolute values reaches about 2**62); scale the rows or convert them to float"
+                    )
+            summed = total.new_zeros((num_graphs, *total.shape[1:])).index_add_(0, batch, total)
+            if self.mode == "sum":
+                return summed
+            # one float32 division while both operands are exact in float32; beyond that, a truncated quotient
+            # (its rounding error carried into the fraction) plus a remainder that carries the sum's sign
+            shape = (-1, *([1] * (total.ndim - 1)))
+            counts = torch.bincount(batch, minlength=num_graphs).clamp(min=1).reshape(shape)
+            direct = summed.to(torch.float32) / counts.to(torch.float32)
+            quotient = torch.div(summed, counts, rounding_mode="trunc")
+            remainder = summed - quotient * counts
+            if x.device.type == "mps":  # MPS has no float64: the quotient's rounding error is carried in float32
+                quotient32 = quotient.to(torch.float32)
+                split = quotient32 + (
+                    (quotient - quotient32.to(torch.int64)).to(torch.float32)
+                    + remainder.to(torch.float32) / counts.to(torch.float32)
+                )
+            else:  # float64 carries the fraction: the mean is one float64 value cast to float32 (within one ulp)
+                split = (quotient.to(torch.float64) + remainder.to(torch.float64) / counts.to(torch.float64)).to(
+                    torch.float32
+                )
+            fits = (summed.abs() <= 2**24) & (counts <= 2**24)
+            return torch.where(fits, direct, split)
+        rows = full_precision(x)  # a float16 sum or node count above 65504 is inf
+        pooled = rows.new_zeros((num_graphs, *rows.shape[1:])).index_add_(0, batch, rows)
+        if self.mode == "mean":
+            counts = torch.bincount(batch, minlength=num_graphs).clamp(min=1).to(rows.dtype)
+            pooled = pooled / counts.reshape(-1, *([1] * (rows.ndim - 1)))
+        device = x.device.type  # "meta" has no autocast
+        if torch.amp.is_autocast_available(device) and torch.is_autocast_enabled(device):
+            return pooled  # autocast casts it where the head needs it
+        if x.dtype in (torch.float16, torch.bfloat16):
+            return pooled.to(x.dtype)  # a half-precision model's head reads its own dtype
+        return pooled
 
     def extra_repr(self) -> str:
         return f"mode={self.mode!r}"

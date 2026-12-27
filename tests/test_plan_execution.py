@@ -29,7 +29,9 @@ from nnx.nn.params.nn_params import NNParams
 from nnx.nn.params.nn_run import NNRun
 from nnx.nn.params.nn_scheduler_params import NNSchedulerParams
 from nnx.nn.params.nn_train_params import NNTrainParams
+from nnx.paradigms import mixup_train_step_factory
 from nnx.plans import ATTEMPT_SALT_PREFIX, ExperimentPlan, FitResult, PlanError
+from nnx.precision import PrecisionPolicy
 from nnx.seeding import set_seed
 
 NET = NNParams(input_dim=4, output_dim=3, hidden_dims=[8], dropout_prob=0.0, activation=Activations.RELU)
@@ -250,6 +252,22 @@ def test_factories_run_once_per_fit_and_never_during_validate(tmp_path, monkeypa
     assert calls == {"train": 1, "val": 1, "callback": 1}
     plan.fit()
     assert calls == {"train": 2, "val": 2, "callback": 2} and made[0] is not made[1]  # fresh per fit
+
+
+def test_fit_calls_the_data_factories_first_and_runs_borrowed_callbacks_first(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    made, log = [], []
+
+    def factory(name, build):
+        return lambda: made.append(name) or build()
+
+    _plan().with_data(
+        factory("train", _train_loader), val=factory("val", _val_loader), identity="toy"
+    ).with_callback_factories(factory("callback", lambda: Recorder(log, "made"))).with_callbacks(
+        Recorder(log, "borrowed")
+    ).fit()
+    assert made == ["train", "val", "callback"]
+    assert [tag for tag, hook, _ in log if hook == "train_begin"] == ["borrowed", "made"]
 
 
 def test_an_invalid_plan_fails_before_anything_runs(tmp_path, monkeypatch):
@@ -589,6 +607,35 @@ def test_round_seventeen_a_cuda_probe_starts_cuda_first_and_restores_it(monkeypa
     with pytest.raises(RuntimeError, match="the build failed"):
         plan.probe((X_TRAIN[:2], Y_TRAIN[:2]))
     assert started["cuda"] and restored == [["streams before the probe"]]
+
+
+@pytest.mark.parametrize(
+    ("device", "backend"), [(Devices.CUDA, torch.cuda), (Devices.MPS, torch.backends.mps)], ids=["cuda", "mps"]
+)
+def test_a_device_this_host_lacks_is_refused_before_any_factory_runs(monkeypatch, device, backend):
+    """`fit()` called the data and callback factories and then raised torch's own error, as `probe()` did.
+    `validate()` does not report it: a plan may be checked on one host for a run on another."""
+    monkeypatch.setattr(backend, "is_available", lambda: False)
+    called: list[str] = []
+    plan = (
+        _plan()
+        .with_model(replace(MODEL, device=device))
+        .with_data(lambda: called.append("train"), val=lambda: called.append("val"))
+        .with_callback_factories(lambda: called.append("callback"))
+    )
+    if device is Devices.CUDA:  # which runs every mode, so its precision is no problem of the plan either
+        reduced = replace(MODEL, device=device, precision=PrecisionPolicy("bf16"))
+        assert plan.with_model(reduced).validate().ok
+        full_only = plan.with_model(reduced).with_step_fns(train_step_fn=mixup_train_step_factory())
+        assert full_only.validate().paths == ("train_step_fn",)
+        granted = replace(MODEL, device=device, precision=PrecisionPolicy("fp16", fallback="fp32"))
+        assert full_only.with_model(granted).validate().paths == ("train_step_fn",)
+    assert plan.validate().ok and "another host" in " ".join((ExperimentPlan.validate.__doc__ or "").split())
+    for run in (plan.fit, lambda: plan.probe((X_TRAIN[:2], Y_TRAIN[:2]))):
+        with pytest.raises(PlanError, match=f"this host has no {device.name}") as caught:
+            run()
+        assert [d.path for d in caught.value.diagnostics] == ["model.device"]
+    assert called == []
 
 
 def test_round_seventeen_a_train_only_run_without_epochs_names_the_missing_val_data():

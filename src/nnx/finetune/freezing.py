@@ -30,7 +30,8 @@ def _set_requires_grad(module: nn.Module, patterns: tuple[str, ...], flag: bool,
     if not patterns:
         raise ValueError(f"{fn}() requires at least one pattern; pass '*' to {fn} every parameter")
     n = 0
-    for name, param in module.named_parameters():
+    # Every registration name: a tied parameter answers to each of its names.
+    for name, param in module.named_parameters(remove_duplicate=False):
         if any(fnmatch.fnmatchcase(name, p) for p in patterns):
             if param.requires_grad != flag:
                 n += 1
@@ -50,6 +51,11 @@ def freeze(module: nn.Module, *patterns: str) -> int:
     parameter under the encoder subtree, including deeply nested ones
     like ``encoder.layer.5.weight``.
 
+    A tied parameter (or a shared module's) matches under each of its
+    names and is counted once. It is one tensor, so freezing
+    ``"lm_head.*"`` of a net with tied embeddings freezes the embedding
+    too.
+
     Args:
         module: any ``nn.Module``.
         *patterns: one or more fnmatch globs. If no patterns are
@@ -65,7 +71,8 @@ def freeze(module: nn.Module, *patterns: str) -> int:
 
 def unfreeze(module: nn.Module, *patterns: str) -> int:
     """Mirror of :func:`freeze` — set ``requires_grad=True`` on matching
-    parameters. Returns the count newly unfrozen."""
+    parameters, a tied one under any of its names. Returns the count newly
+    unfrozen."""
     return _set_requires_grad(module, patterns, True, "unfreeze")
 
 
@@ -74,6 +81,7 @@ def frozen(module: nn.Module) -> list[str]:
 
     Returned list is sorted by name for stable test assertions. Useful
     for logging at ``train()`` entry so users can see exactly which
-    parameters are excluded from training.
+    parameters are excluded from training. A tied parameter is listed
+    once, under its first name, as ``named_parameters()`` lists it.
     """
     return sorted(name for name, param in module.named_parameters() if not param.requires_grad)

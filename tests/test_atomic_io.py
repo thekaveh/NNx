@@ -209,6 +209,17 @@ def test_a_symlink_to_a_fifo_is_refused(tmp_path):
     assert sorted(os.listdir(tmp_path)) == ["model.bin", "pipe"]
 
 
+@_needs_fifo
+def test_a_text_file_the_user_names_never_replaces_a_fifo(tmp_path):
+    """The artifact ``save`` methods and the CSV, JSONL and report writers follow the exports' rule."""
+    pipe = tmp_path / "policy.json"
+    os.mkfifo(pipe)
+    with pytest.raises(OSError, match=rf"{_NOT_REGULAR} \(a FIFO\)") as refused:
+        atomic_io.atomic_write_text(pipe, "{}", plain_mode=True)
+    assert refused.value.filename == str(pipe)
+    assert stat.S_ISFIFO(os.lstat(pipe).st_mode) and os.listdir(tmp_path) == ["policy.json"]
+
+
 @pytest.mark.skipif(os.name == "nt", reason="creating a symlink needs a privilege")
 def test_a_symlink_to_a_regular_file_is_replaced_and_its_target_kept(tmp_path):
     """The rule every NNx writer follows (FIX-116): the link becomes a regular file, its target is not written."""

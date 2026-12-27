@@ -107,9 +107,10 @@ def _check_resume_horizon(
     owner: str = "",
     planned: bool = False,
 ) -> None:
-    """A resumed one-cycle / warmup-decay schedule needs one explicit
-    horizon covering the original and resumed epochs (checked before the
-    checkpoint is read, and again against its completed epoch)."""
+    """A resumed one-cycle, warmup-decay or warmup-stable-decay schedule
+    (``HORIZON_KINDS``) needs one explicit horizon covering the original and
+    resumed epochs (checked before the checkpoint is read, and again against
+    its completed epoch)."""
     kind = getattr(scheduler_params, "kind", None)
     if kind is None or str(kind) not in HORIZON_KINDS:
         return
@@ -237,7 +238,7 @@ def _attached_submodules_error(
     already passed plus these), rebuilds without them. The net's own
     top-level tensors (``ViTNN.cls_token``) are not attached. ``None`` when
     nothing is attached (FEAT-047, #509)."""
-    own = {name for name, _ in net.named_children()} | {key for key in net.state_dict() if "." not in key}
+    own = set(net._modules) | {key for key in net.state_dict() if "." not in key}  # every name of a shared child
     attached = sorted({key.split(".", 1)[0] for key in state} - own)
     if not attached:
         return None
@@ -635,9 +636,9 @@ def _owner(name: str) -> str:
 def _check_resume_horizons(params: Any, scheduler_params: Mapping[str, Any]) -> None:
     """The first of :func:`_resume_fit`'s checks, which both loops run
     before they build their schedulers (#536), so a schedule's own refusal
-    never hides the resume's: a stateful resume of a one-cycle /
-    warmup-decay schedule needs one explicit horizon (a weights-only resume
-    starts a fresh schedule and needs none)."""
+    never hides the resume's: a stateful resume of a one-cycle,
+    warmup-decay or warmup-stable-decay schedule needs one explicit horizon
+    (a weights-only resume starts a fresh schedule and needs none)."""
     if params.resume_from_run_id is None or params.resume_mode == "weights_only":
         return
     planned = getattr(params, "resume_epochs", "additional") == "planned"

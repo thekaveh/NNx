@@ -33,6 +33,8 @@ Public surface — re-exported from the top-level ``nnx`` package:
     — LeJEPA: multi-view invariance plus the SIGReg isotropic-Gaussian
     regulariser, as a batch-coupled objective.
   - :func:`dpo_train_step_factory` — Direct Preference Optimization
+    (Rafailov et al., 2023): chosen-vs-rejected log-ratio objective
+    against a frozen reference policy.
   - :func:`grpo_objective` / :class:`GRPOObjective` — GRPO, DAPO,
     Dr. GRPO, GSPO and CISPO as an objective: rollouts from
     :meth:`GenerativeNNModel.sample`, group-relative advantages and
@@ -51,8 +53,6 @@ Public surface — re-exported from the top-level ``nnx`` package:
   - :func:`kto_objective` / :class:`KTOObjective` — KTO on unpaired
     desirable / undesirable completions
     (:class:`nnx.NNUnpairedPreferenceDataset`), as an objective.
-    (Rafailov et al., 2023): chosen-vs-rejected log-ratio objective
-    against a frozen reference policy.
 
 Offline teacher distributions — exported from ``nnx.paradigms``
 (``nnx.paradigms.offline_distillation``), not the top-level package:

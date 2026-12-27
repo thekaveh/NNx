@@ -38,6 +38,27 @@ def _neighbor_fan_out(value: object) -> list[int] | tuple[int, ...]:
     return tuple(hops) if isinstance(value, tuple) else hops
 
 
+def _check_split_masks(data: PyGData, owner: str) -> None:
+    """Require one bool per node in each split mask. PyG reads any other
+    tensor as node ids: a 0/1 integer mask would sample nodes 0 and 1."""
+    want = (data.num_nodes,)
+    for name in ("train_mask", "val_mask", "test_mask"):
+        mask = getattr(data, name, None)  # a missing mask is refused like a wrong one
+        if isinstance(mask, torch.Tensor) and mask.dtype == torch.bool and tuple(mask.shape) == want:
+            continue
+        got = (
+            f"{mask.dtype} of shape {tuple(mask.shape)}"
+            if isinstance(mask, torch.Tensor)
+            else ("no mask" if mask is None else type(mask).__name__)
+        )
+        several = isinstance(mask, torch.Tensor) and mask.ndim > 1
+        raise ValueError(
+            f"{owner}: NNGraphDataset requires {name} to be a bool tensor of shape ({data.num_nodes},), one entry "
+            f"per node, got {got}; pass a transform= that sets it"
+            + (f" (one split of several: data.{name} = data.{name}[:, 0])" if several else "")
+        )
+
+
 def _full_batch_loader(data: PyGData, split_mask: torch.Tensor) -> list[PyGData]:
     """Return a one-element list containing the full graph permuted so the
     split's seed nodes lead.
@@ -111,6 +132,10 @@ class NNGraphDataset(NNDatasetBase):
     its resolved size is ``0`` (derived from absence, never an accepted
     explicit zero) and ``state()`` reports ``"0"``. An empty ``train_mask``
     raises ``ValueError`` at construction. The caller's masks are only read.
+
+    Each mask is a bool tensor of shape ``(num_nodes,)``; anything else
+    raises ``ValueError`` naming the mask. For a dataset that ships several
+    splits as ``(num_nodes, n_splits)`` masks, select one with ``transform=``.
     """
 
     ds_class: type[Dataset]
@@ -185,6 +210,8 @@ class NNGraphDataset(NNDatasetBase):
             )
 
         object.__setattr__(self, "name", self.ds_class.__name__)
+
+        _check_split_masks(data, self.name)
 
         # Split sizes are read from the masks once (the caller's graph is
         # never edited). An empty optional split is an ABSENT loader

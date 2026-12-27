@@ -48,3 +48,15 @@ def test_masks_are_complementary_and_the_context_is_never_empty():
     for _ in range(50):
         context, target = random_block_mask(n_patches=16, grid_size=4, generator=generator)
         assert torch.equal(context, ~target) and context.any() and target.any()
+
+
+def test_the_block_is_drawn_on_the_generators_device():
+    want = random_block_mask(n_patches=16, grid_size=4, generator=torch.Generator().manual_seed(3))
+    with torch.device("meta"):
+        got = random_block_mask(
+            n_patches=16,
+            grid_size=4,
+            generator=torch.Generator(device="cpu").manual_seed(3),
+            device=torch.device("cpu"),
+        )
+    assert all(torch.equal(a, b) for a, b in zip(got, want, strict=True))

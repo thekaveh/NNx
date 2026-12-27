@@ -2,8 +2,8 @@
 
 Currently houses:
 
-* ``nnx.interop.gguf`` — experimental NNx-tagged GGUF writer for
-  ``TransformerNN``. Optional dep: ``pip install 'thekaveh-nnx[gguf-write]'``.
+* ``nnx.interop.gguf`` — experimental GGUF writer for ``TransformerNN``,
+  NNx-tagged or labelled ``llama``. Optional dep: ``pip install 'thekaveh-nnx[gguf-write]'``.
 * ``nnx.interop.ollama`` — Modelfile + GGUF bundle emitter for inspection
   or a runtime explicitly patched for ``nnx_transformer``.
 * ``nnx.interop.hf_datasets`` — ``from_hf_dataset``: an ``NNTabularDataset``

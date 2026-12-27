@@ -467,6 +467,75 @@ def test_magnitude_prune_refuses_a_sparsity_that_is_not_a_real_number(bad):
     assert all(torch.equal(b, layer.weight) for b, layer in zip(before, net.layers, strict=True))
 
 
+def test_a_tied_weight_is_pruned_for_every_holder_only_when_baked():
+    """What the docstring's "Tied weights" note says of a head tied to its embedding."""
+    from nnx.prune import magnitude_prune
+
+    nets = {}
+    for bake in (True, False):
+        torch.manual_seed(0)
+        net = nn.ModuleDict({"embed": nn.Embedding(10, 6), "head": nn.Linear(6, 10, bias=False)})
+        net["head"].weight = net["embed"].weight
+        assert magnitude_prune(net, 0.5, "head", bake=bake) == 1
+        nets[bake] = net
+    baked, masked = nets[True], nets[False]
+    assert baked["head"].weight is baked["embed"].weight and int((baked["embed"].weight == 0).sum()) == 30
+    assert int((masked["embed"].weight == 0).sum()) == 0 and int((masked["head"].weight == 0).sum()) == 30
+
+
 def test_magnitude_prune_refuses_a_pattern_that_is_not_a_string():
     with pytest.raises(TypeError, match="a layer pattern must be a string"):
         nnx_prune.magnitude_prune(_TinyNet(), 0.5, 3)  # type: ignore[arg-type]
+
+
+def _unmaskable_net(kind: str) -> nn.Sequential:
+    """A plain Linear, then one whose weight torch's pruning cannot mask."""
+    torch.manual_seed(0)
+    if kind == "lazy":
+        return nn.Sequential(nn.Linear(8, 8), nn.LazyLinear(8))
+    ao = pytest.importorskip("torchao.quantization")
+    net = nn.Sequential(nn.Linear(8, 8), nn.Linear(8, 8))
+    ao.quantize_(net, ao.Int8WeightOnlyConfig(), filter_fn=lambda _, name: name == "1")
+    return net
+
+
+_UNMASKABLE = {"lazy": "1 is an uninitialized lazy layer", "int8": "1 has a quantized weight"}
+
+
+@pytest.mark.parametrize("bake", [True, False])
+@pytest.mark.parametrize("kind", sorted(_UNMASKABLE))
+def test_a_weight_that_cannot_be_masked_is_refused_before_any_layer_is_pruned(kind, bake):
+    """The earlier Linear used to be pruned already, and the refused one was left without a weight."""
+    net = _unmaskable_net(kind)
+    first = net[0].weight.detach().clone()
+    with pytest.raises(ValueError, match=f"magnitude_prune: {_UNMASKABLE[kind]}.*Nothing was modified"):
+        nnx_prune.magnitude_prune(net, 0.5, bake=bake)
+    assert torch.equal(net[0].weight, first)
+    assert all(list(layer._parameters) == ["weight", "bias"] for layer in net)
+    assert nnx_prune.magnitude_prune(net, 0.5, "0", bake=bake) == 1
+    assert _zero_fraction(net[0]) == 0.5
+
+
+def test_a_lazy_linear_is_pruned_after_its_first_forward():
+    net = _unmaskable_net("lazy")
+    net(torch.randn(2, 8))
+    assert nnx_prune.magnitude_prune(net, 0.5) == 2
+
+
+def test_a_baked_prune_keeps_the_parameter_order():
+    """torch re-registers the weight behind the bias, which an optimizer state cannot follow."""
+    net = _TinyNet()
+    names = [name for name, _ in net.named_parameters()]
+    weight = net.layers[0].weight
+    nnx_prune.magnitude_prune(net, 0.5)
+    assert [name for name, _ in net.named_parameters()] == names == list(net.state_dict())
+    assert net.layers[0].weight is weight
+
+
+def test_baking_an_unbaked_mask_puts_the_weight_first_again():
+    net = _TinyNet()
+    names = list(net.state_dict())
+    nnx_prune.magnitude_prune(net, 0.5, bake=False)
+    nnx_prune.magnitude_prune(net, 0.5)
+    assert list(net.state_dict()) == names
+    assert _zero_fraction(net.layers[0]) == 0.75

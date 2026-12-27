@@ -678,6 +678,183 @@ def test_qat_still_trains_and_converts_lora_and_ia3_adapted_nets(adapter, tmp_pa
         assert torch.isfinite(model.net(torch.randn(4, 32))).all()
 
 
+class _ScaledLinear(torch.nn.Linear):
+    def forward(self, input):
+        return 3 * super().forward(input)
+
+
+class _NamedLinear(torch.nn.Linear):
+    """A subclass that keeps ``nn.Linear.forward``."""
+
+
+def _masked_linear() -> torch.nn.Linear:
+    from nnx.prune import MaskedLinear
+
+    return MaskedLinear.from_linear(torch.nn.Linear(64, 64))
+
+
+def _changed_linear(kind: str) -> torch.nn.Linear:
+    """A Linear that computes something a rebuilt plain Linear would not."""
+    if kind == "masked":
+        return _masked_linear()
+    if kind == "subclass":
+        return _ScaledLinear(64, 64)
+    linear = torch.nn.Linear(64, 64)
+    if kind == "patched":
+        linear.forward = lambda x: 3 * torch.nn.Linear.forward(linear, x)  # type: ignore[method-assign]
+    elif kind == "forward_hook":
+        linear.register_forward_hook(lambda module, args, out: out * 0)
+    elif kind == "pre_hook":
+        linear.register_forward_pre_hook(lambda module, args: None)
+    elif kind == "parametrized":
+        torch.nn.utils.parametrizations.weight_norm(linear)
+    elif kind == "prune_mask":
+        torch.nn.utils.prune.l1_unstructured(linear, "weight", amount=0.5)
+    return linear
+
+
+_LOST_BY_A_REBUILD = [
+    ("masked", r"carries a kept prune mask \(MaskedLinear\).*nnx\.prune\.bake_masks\(model\)"),
+    ("subclass", r"is a _ScaledLinear with its own forward"),
+    ("patched", r"is a Linear with its own forward"),
+    ("forward_hook", r"has a forward hook, which QAT would drop"),
+    ("pre_hook", r"has a forward pre-hook, which QAT would drop"),
+    ("parametrized", r"carries a parametrization \(\['weight'\]\); QAT would drop it"),
+    ("prune_mask", r"carries an unbaked prune mask on \['weight'\]; QAT would read a stale weight"),
+]
+
+
+@pytest.mark.parametrize("loop", ["nnmodel", "trainer"])
+@pytest.mark.parametrize(("kind", "match"), _LOST_BY_A_REBUILD)
+def test_qat_refuses_a_linear_whose_mask_hook_or_forward_it_would_drop(kind, match, loop, tmp_path, monkeypatch):
+    """QAT rebuilt the layer from its weight and bias, so its mask, hook or
+    forward was gone without an error; a computed weight failed after the
+    layer before it was already swapped."""
+    monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
+    monkeypatch.chdir(tmp_path)
+    torch.manual_seed(0)
+    net = torch.nn.Sequential(torch.nn.Linear(64, 64), torch.nn.ReLU(), _changed_linear(kind), torch.nn.Linear(64, 2))
+    model = NNModel(module=net, params=NNModelParams(loss=Losses.CROSS_ENTROPY))
+    x = torch.randn(4, 64)
+    layers, before = list(net), net(x).detach()
+    callback = QATLifecycleCallback(groupsize=32)
+
+    with pytest.raises(ValueError, match=r"QAT cannot prepare this net: 2 " + match) as refusal:
+        _fit(model, loop, [callback], [(x, torch.tensor([0, 1, 0, 1]))])
+
+    assert str(refusal.value).endswith("Nothing was modified.")
+    assert all(now is then for now, then in zip(net, layers, strict=True))
+    assert torch.equal(net(x), before) and not callback.is_prepared
+
+
+def test_qat_refuses_a_recorded_kept_mask_before_training(tmp_path, monkeypatch):
+    """A pruned model trained a whole epoch without its masks, then failed at its first checkpoint."""
+    from nnx.prune import bake_masks, magnitude_prune
+
+    monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
+    monkeypatch.chdir(tmp_path)
+    torch.manual_seed(0)
+    model = _make_model()
+    magnitude_prune(model, 0.5, keep_mask=True)
+    before = _types(model.net)
+    with pytest.raises(ValueError, match=r"layers\.0 carries a kept prune mask"):
+        _fit(model, "nnmodel", [QATLifecycleCallback()], _make_loader())
+    assert _types(model.net) == before
+    bake_masks(model)
+    callback = QATLifecycleCallback()
+    _fit(model, "nnmodel", [callback], _make_loader())
+    assert callback.is_converted
+
+
+def test_qat_checks_only_the_linears_it_swaps_and_keeps_plain_subclasses(tmp_path, monkeypatch):
+    """A layer QAT leaves alone keeps its hook and mask. A subclass with
+    nn.Linear's own forward, and a hooked LoRA wrapper, still convert."""
+    from nnx.peft import apply_lora_to
+
+    monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
+    monkeypatch.chdir(tmp_path)
+    torch.manual_seed(0)
+    left_alone = torch.nn.Linear(48, 2)
+    calls: list[int] = []
+    left_alone.register_forward_hook(lambda module, args, out: calls.append(1))
+    net = torch.nn.Sequential(_NamedLinear(64, 64), torch.nn.Linear(64, 48), left_alone)
+    apply_lora_to(net, "1", r=2)
+    net[1].register_forward_hook(lambda module, args, out: calls.append(2))
+    model = NNModel(module=net, params=NNModelParams(loss=Losses.CROSS_ENTROPY))
+    _fit(model, "nnmodel", [QATLifecycleCallback()], [(torch.randn(4, 64), torch.tensor([0, 1, 0, 1]))])
+    kinds = _types(net)
+    assert kinds["0"] == kinds["1.base"] == "Int8DynActInt4WeightLinear"
+    assert net[2] is left_alone and {1, 2} <= set(calls)
+
+
+class _TwiceNamedNet(torch.nn.Module):
+    """One Linear under two names of the same parent, called through both."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.inp = torch.nn.Linear(32, 32)
+        self.block = self.again = torch.nn.Linear(32, 32)
+        self.out = torch.nn.Linear(32, 3)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.out(self.again(torch.relu(self.block(torch.relu(self.inp(x))))))
+
+
+def test_a_linear_named_twice_by_one_parent_is_converted_under_both_names(tmp_path, monkeypatch):
+    """torchao visits each child of a parent once, so the second name kept the full-precision layer."""
+    from nnx.nn.enum.checkpoints import Checkpoints
+    from nnx.nn.params.nn_checkpoint import NNCheckpoint
+
+    monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+
+    class Prepared(Callback):
+        def on_epoch_end(self, ctx) -> None:
+            seen.update(_types(ctx.model.net), shared=ctx.model.net.block is ctx.model.net.again)
+
+    torch.manual_seed(0)
+    model = NNModel(module=_TwiceNamedNet(), params=NNModelParams(loss=Losses.CROSS_ENTROPY))
+    layer = model.net.block
+    with pytest.raises(RuntimeError, match="a later callback failed"):
+        _fit(model, "nnmodel", [QATLifecycleCallback(), _RaisesOnTrainBegin()], _make_loader())
+    assert model.net.block is layer and model.net.again is layer
+
+    run = _fit(model, "nnmodel", [QATLifecycleCallback(), Prepared()], _make_loader())
+    assert seen["block"] == "FakeQuantizedLinear" and seen["shared"]
+    net = model.net.eval()
+    assert type(net.block).__name__ == "Int8DynActInt4WeightLinear" and net.again is net.block
+
+    checkpoint = NNCheckpoint.load(run=run.id, type=Checkpoints.LAST)
+    reloaded = NNModel.from_checkpoint(checkpoint, module=_TwiceNamedNet()).net.eval()
+    assert reloaded.again is reloaded.block
+    probe = torch.randn(4, 32)
+    with torch.no_grad():
+        assert torch.equal(reloaded(probe), net(probe))
+
+
+@pytest.mark.parametrize("training", [True, False])
+def test_every_qat_step_keeps_the_mode_of_the_layers_it_replaces(training):
+    """Prepare, convert and the replay of a checkpoint alike."""
+    from types import SimpleNamespace
+
+    from nnx.quantize.qat import _replay_conversion
+
+    def modes(net):
+        return {module.training for module in net.modules()}
+
+    model = _make_model()
+    model.net.train(training)
+    callback, ctx = QATLifecycleCallback(), SimpleNamespace(model=model)
+    callback.on_train_begin(ctx)
+    assert "FakeQuantizedLinear" in _types(model.net).values() and modes(model.net) == {training}
+    callback.on_train_end(ctx)
+    assert "Int8DynActInt4WeightLinear" in _types(model.net).values() and modes(model.net) == {training}
+    fresh = _make_model().net.train(training)
+    _replay_conversion(fresh, "8da4w", 32)
+    assert "Int8DynActInt4WeightLinear" in _types(fresh).values() and modes(fresh) == {training}
+
+
 class _RaisesOnTrainBegin(Callback):
     def on_train_begin(self, ctx) -> None:
         raise RuntimeError("a later callback failed")
@@ -882,3 +1059,34 @@ def test_qat_without_torchao_names_the_extra(monkeypatch):
         monkeypatch.setitem(sys.modules, name, None)
     with pytest.raises(ImportError, match=r'^QAT needs torchao: pip install "thekaveh-nnx\[quantize\]"'):
         qat_train_step_factory(qat_config="8da4w")
+
+
+@pytest.mark.parametrize("loop", ["nnmodel", "trainer"])
+def test_qat_after_an_ema_is_refused_and_before_it_quantizes_the_average(loop, tmp_path, monkeypatch):
+    """In the order [EMA, QAT] the biases were averaged and the int8 weights were the online ones."""
+    from nnx import EMACallback, NNTrainerParams, Trainer, supervised_objective
+
+    monkeypatch.setenv("NNX_TQDM_DISABLE", "1")
+    monkeypatch.chdir(tmp_path)
+
+    def fit(model, callbacks):
+        optim = NNOptimParams.builder().sgd(max_lr=0.1).build()
+        if loop == "nnmodel":
+            return model.train(
+                params=NNTrainParams(n_epochs=1, train_loader=_make_loader(), optim=optim), callbacks=callbacks
+            )
+        params = NNTrainerParams(n_epochs=1, train_loader=_make_loader(), optims={"main": optim})
+        return Trainer(model).train(params=params, objective=supervised_objective(), callbacks=callbacks)
+
+    torch.manual_seed(0)
+    model = _make_model()
+    with pytest.raises(ValueError, match=r"EMACallback is listed before \['QATLifecycleCallback'\]"):
+        fit(model, [EMACallback(0.5), QATLifecycleCallback()])
+    assert _types(model.net)["layers.0"] == "Linear" and not (tmp_path / "runs").exists()
+
+    ema = EMACallback(0.5)
+    fit(model, [QATLifecycleCallback(), ema])
+    layer, averaged = model.net.layers[0], ema.teacher.module.layers[0]
+    assert torch.equal(layer.bias, averaged.bias)
+    dequantized = layer.weight * layer.scales.repeat_interleave(layer.groupsize, dim=1)
+    assert (dequantized - averaged.weight).abs().max() <= layer.scales.max()  # rounded from the average

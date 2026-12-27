@@ -2078,6 +2078,20 @@ def test_failed_best_overwrite_leaves_valid_survivor(tmp_path, monkeypatch):
     assert not (tmp_path / "runs" / a.id).exists()
 
 
+def test_a_save_without_a_pointer_wins_a_tie_against_a_smaller_run_id(tmp_path, monkeypatch):
+    from nnx.nn.params.nn_run import _elect_best, _read_best_pointer
+
+    monkeypatch.chdir(tmp_path)
+    net_params, model_params = _make_params()
+    model = NNModel(net_params=net_params, params=model_params)
+    smaller, larger = sorted((_completed_run(model, salt, 0.1) for salt in ("A", "B")), key=lambda run: run.id)
+    assert _elect_best("runs", None) == smaller.id
+    best = tmp_path / "runs" / "best"
+    best.unlink()
+    larger.save()
+    assert _read_best_pointer(str(best)) == larger.id
+
+
 def test_incomplete_replacement_save_cannot_recreate_best(tmp_path, monkeypatch):
     """Overwrite the sole winner, let re-election leave no pointer, save
     the replacement's history BEFORE its BEST exists, then fail: no best

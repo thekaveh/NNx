@@ -67,10 +67,12 @@ class _Accumulator:
 
     def __init__(self, path: str, linear: nn.Linear, stats: tuple[str, ...]) -> None:
         self.path, self.n_rows, self.batch = path, 0, 0
-        device, width = linear.weight.device, linear.in_features
+        # The width is read from the first input: a lazy layer has none until its own pre-hook has run.
+        self.device = linear.weight.device
         self.rows: Optional[list[torch.Tensor]] = [] if "inputs" in stats else None
-        self.sq_sum = torch.zeros(width, device=device) if "input_sq_sum" in stats else None
-        self.gram = torch.zeros(width, width, device=device) if "hessian" in stats else None
+        self.wants_sq, self.wants_gram = "input_sq_sum" in stats, "hessian" in stats
+        self.sq_sum: Optional[torch.Tensor] = None
+        self.gram: Optional[torch.Tensor] = None
 
     def __call__(self, module: nn.Module, args: tuple[Any, ...]) -> None:
         x = args[0].detach()
@@ -78,6 +80,11 @@ class _Accumulator:
         if not bool(torch.isfinite(x).all()):
             raise ValueError(f"{_OWNER}: the input of {self.path} in batch {self.batch} is not finite (NaN or inf)")
         self.n_rows += x.shape[0]
+        width = x.shape[-1]
+        if self.wants_sq and self.sq_sum is None:
+            self.sq_sum = torch.zeros(width, device=self.device)
+        if self.wants_gram and self.gram is None:
+            self.gram = torch.zeros(width, width, device=self.device)
         if self.rows is not None:
             self.rows.append(x.to(device="cpu", copy=True))
         if self.sq_sum is not None:

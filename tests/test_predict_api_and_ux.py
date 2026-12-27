@@ -79,6 +79,19 @@ def test_o2_predict_result_has_named_fields():
     assert (hat_p == result.classes).all()
 
 
+def test_predict_decodes_a_zero_bce_logit_as_the_positive_class():
+    model = NNModel(
+        net_params=NNParams(input_dim=1, output_dim=1, hidden_dims=[], dropout_prob=0.0, activation=Activations.RELU),
+        params=NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=Losses.BINARY_CROSS_ENTROPY),
+    )
+    with torch.no_grad():
+        for name, parameter in model.net.named_parameters():
+            parameter.fill_(0.0 if name.endswith("bias") else 1.0)  # the logit is the input
+    result = model.predict(np.array([[-1.0], [0.0], [1.0]], dtype=np.float32))
+    assert result.logits.reshape(-1).tolist() == [-1.0, 0.0, 1.0]
+    assert result.classes.reshape(-1).tolist() == [0, 1, 1]
+
+
 def test_o1_predict_accepts_tensor_input():
     model = _model()
     X = torch.randn(4, 4)
@@ -404,3 +417,25 @@ def test_u2_save_phase_checkpoints_false_appears_in_state():
 def test_u4_version_string_present():
     assert isinstance(nnx.__version__, str)
     assert len(nnx.__version__) > 0
+
+
+def test_a_bfloat16_net_predicts_float32_logits():
+    """NumPy has no bfloat16: every predict call raised TypeError. float16 keeps its own dtype."""
+    model = _model()
+    model.net.to(torch.bfloat16)
+    X = torch.randn(6, 4)
+    with torch.no_grad():
+        expected = model.net(X.to(torch.bfloat16)).float().numpy()
+    loader = DataLoader(TensorDataset(X.to(torch.bfloat16)), batch_size=6)
+    spec = nnx.ProbabilitySpec("categorical")
+    streamed = [batch.logits for batch in model.iter_predict(loader)]
+    for logits in (
+        model.predict(X).logits,
+        model.predict(loader).logits,
+        model.predict_proba(X, spec).logits,
+        *streamed,
+    ):
+        assert logits.dtype == np.float32
+        np.testing.assert_array_equal(logits, expected)
+    model.net.to(torch.float16)
+    assert model.predict(X).logits.dtype == np.float16

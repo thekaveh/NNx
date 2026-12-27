@@ -114,6 +114,9 @@ class UpdateEvent:
         optimizer: the optimizer that stepped (``"default"`` for
             ``NNModel.train``; the name for ``Trainer``).
         update_idx: this optimizer's committed updates so far (1-based).
+            After a stateful resume an objective run counts on from the
+            checkpoint; the default step and step functions start at 1
+            again unless the resume is ``resume_epochs="planned"``.
         epoch_idx / batch_idx: where the window closed.
         microbatches: microbatches the update accumulated.
         losses: each term's window value (normalized terms divided by their

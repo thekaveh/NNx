@@ -209,8 +209,8 @@ required check; see CONTRIBUTING §6) runs in four steps:
 1. It imports `nnx` in a core-only environment and checks that `onnx`,
    `onnxruntime` and `onnxscript` are absent.
 2. It requires the script to fail there with exit code 10.
-3. It installs only `onnx-runtime` and `onnx-dynamo` and runs both
-   profiles (so a broken extra fails), then adds `dev` and runs the
+3. It installs only `onnx-runtime` and `onnx-dynamo` and runs all
+   six profiles (so a broken extra fails), then adds `dev` and runs the
    conformance tests with `NNX_REQUIRE_ONNX_RUNTIME=1`. A
    missing runtime fails those tests rather than skipping them, and the job
    asserts that the JUnit report has zero skips.

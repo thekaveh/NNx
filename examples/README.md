@@ -39,7 +39,7 @@ Working from a git checkout instead of PyPI? See [CONTRIBUTING.md §1](../CONTRI
 **Which examples are evidence.** `tests/test_examples_smoke.py` imports every
 example, runs many of them end to end and executes their bounded helpers.
 Examples that are only imported are references, not evidence that they work.
-Import-only today (no test executes them): 06, 13, 14, 17, 18, 19, 21, 23 and 24.
+Import-only today (no test executes them): 06, 13, 14, 17, 18, 21, 23 and 24.
 Examples 01, 05 and 26 are the registered scenarios of the
 [feature-composition matrix](../docs/feature-composition.md) (`EX-01`, `EX-05`,
 `EX-26`). To check one:
@@ -518,7 +518,7 @@ Notes for section 2.8:
 
 | Example | What it demonstrates |
 |---|---|
-| `19_prune_synthetic_classifier.py` | Magnitude prune a small synthetic-data classifier at 50% sparsity (`bake=True` keeps state_dict keys intact), evaluate the pruned accuracy, then fine-tune and re-prune. That recovers part of the drop at 50% sparsity. Demonstrates `nnx.prune.magnitude_prune`. |
+| `19_prune_synthetic_classifier.py` | Magnitude prune a small synthetic-data classifier at 50% sparsity with `keep_mask=True`, and evaluate the pruned accuracy. Then fine-tune under the masks, which keep the network 50% sparse and recover part of the drop. At the end `bake_masks` folds the masks into plain Linears. Demonstrates `nnx.prune.magnitude_prune` and `nnx.prune.bake_masks`. |
 | `20_low_rank_surgery_ffn.py` | Train a wide FFN, low-rank-factorize the widest Linear at rank=8 via `nnx.surgery.low_rank_factorize`, then refine to recover accuracy. Shows the caller is responsible for swapping the returned `nn.Sequential` back into the `ModuleList`. |
 
 Notes for section 2.10:

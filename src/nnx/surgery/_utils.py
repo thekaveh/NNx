@@ -113,27 +113,28 @@ def stock_forward(module: nn.Module, *bases: type[nn.Module]) -> bool:
     return any(isinstance(module, base) and type(module).forward is base.forward for base in bases)
 
 
-def refuse_parametrized(module: nn.Module, what: str) -> None:
+def refuse_parametrized(module: nn.Module, what: str, by: str = "a surgery primitive") -> None:
     """A ``weight_norm`` / ``spectral_norm`` (the ``torch.nn.utils.parametrize``
     forms or the legacy hooks) or an unbaked prune mask would be dropped
     silently by a rebuilt plain module, its frozen flags with it. The hooks
-    are recognized by type, never by parameter names."""
+    are recognized by type, never by parameter names. ``by`` names the caller
+    in the message."""
     from torch.nn.utils import parametrize
 
     if parametrize.is_parametrized(module):
         raise ValueError(
-            f"{what} carries a parametrization ({sorted(cast(Any, module).parametrizations)}); a surgery primitive "
+            f"{what} carries a parametrization ({sorted(cast(Any, module).parametrizations)}); {by} "
             "would drop it silently. Remove it first (torch.nn.utils.parametrize.remove_parametrizations)"
         )
     masks, norms = legacy_reparameterizations(module)
     if norms:
         raise ValueError(
-            f"{what} carries a legacy weight_norm / spectral_norm on {norms}; a surgery primitive would drop it "
+            f"{what} carries a legacy weight_norm / spectral_norm on {norms}; {by} would drop it "
             "silently. Remove it first (torch.nn.utils.remove_weight_norm / remove_spectral_norm)"
         )
     if masks:
         raise ValueError(
-            f"{what} carries an unbaked prune mask on {masks}; a surgery primitive would read a stale weight and "
+            f"{what} carries an unbaked prune mask on {masks}; {by} would read a stale weight and "
             "drop the mask. Bake it first (torch.nn.utils.prune.remove, or magnitude_prune(bake=True))"
         )
 
@@ -161,7 +162,9 @@ def has_hooks(module: nn.Module) -> bool:
     return bool(hook_kinds(module))
 
 
-def refuse_hooked(module: nn.Module, what: str, replacement: str = "the returned replacement") -> None:
+def refuse_hooked(
+    module: nn.Module, what: str, replacement: str = "the returned replacement", by: str = "a surgery primitive"
+) -> None:
     """A hook stays on the discarded original when a primitive returns a
     rebuilt plain module, so its effect on the output (a clamp, a scale,
     injected noise) would vanish silently. Call after
@@ -172,7 +175,7 @@ def refuse_hooked(module: nn.Module, what: str, replacement: str = "the returned
     if kinds:
         hooks, handles, it = ("hooks", "handles'", "they") if len(kinds) > 1 else ("hook", "handle's", "it")
         raise ValueError(
-            f"{what} has a {' and a '.join(kinds)}, which a surgery primitive would drop silently with the module "
+            f"{what} has a {' and a '.join(kinds)}, which {by} would drop silently with the module "
             f"it replaces. Remove the {hooks} first (the {handles} .remove()) and, if {it} should still apply, "
             f"re-register {'them' if len(kinds) > 1 else 'it'} on {replacement}"
         )

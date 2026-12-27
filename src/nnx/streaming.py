@@ -77,6 +77,7 @@ if TYPE_CHECKING:
     from .nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
     from .nn.params.nn_train_params import NNTrainParams
     from .tasks import TaskSpec
+    from .trainer.params import NNTrainerParams
 
 __all__ = [
     "MetricMergeError",
@@ -517,6 +518,8 @@ class StreamingMetrics:
         Categorical probabilities of the scored rows must be finite, in
         [0, 1] and sum to 1 within the input dtype's rounding bound; any
         other row raises ``ValueError`` before anything is accumulated.
+        So does a scored bernoulli probability that is not finite or not in
+        [0, 1]; pass raw logits to :meth:`update_logits`.
 
         A bernoulli ``nll`` term of target 0 reads ``1 - p`` from the
         probabilities given, so probabilities the caller already rounded to
@@ -575,6 +578,12 @@ class StreamingMetrics:
                     inputs[name] = _same_rows(array, target_np, _KEYWORDS.get(name, name))[mask].reshape(-1)
             if "labels" in inputs and self._semantics == "bernoulli" and not np.isin(inputs["labels"], (0, 1)).all():
                 raise ValueError("bernoulli labels must be 0/1 decisions (pass probabilities= for probabilities)")
+            if self._semantics == "bernoulli" and "probabilities" in inputs:
+                scored = inputs["probabilities"]
+                if not ((scored >= 0) & (scored <= 1)).all():  # NaN fails both
+                    raise ValueError(
+                        "bernoulli probabilities must be finite and lie in [0, 1] (pass logits to update_logits())"
+                    )
             if "labels" in needed and "labels" not in inputs and "probabilities" in inputs:
                 inputs["labels"] = (inputs["probabilities"] >= self._threshold).astype(np.int64)
             truth = target_np[mask].reshape(-1)
@@ -896,7 +905,7 @@ def streaming_eval_step(ctx: EvalStepContext) -> NNEvaluationDataPoint:
     )
 
 
-def _streaming_problems(params: NNTrainParams) -> list[tuple[str, str]]:
+def _streaming_problems(params: Union[NNTrainParams, NNTrainerParams]) -> list[tuple[str, str]]:
     """What ``streaming_eval_step`` cannot compute for a run with these
     training parameters, as ``(field path, message)`` — pure apart from
     building each declared metric's accumulator."""
@@ -919,7 +928,7 @@ def _streaming_problems(params: NNTrainParams) -> list[tuple[str, str]]:
     return found
 
 
-def _streaming_preflight(model: Any, params: NNTrainParams) -> None:
+def _streaming_preflight(model: Any, params: Union[NNTrainParams, NNTrainerParams]) -> None:
     """Fail before the run is reserved when the streaming step cannot
     produce the validation record the run declares."""
     from .nn.nn_model import _metric_context

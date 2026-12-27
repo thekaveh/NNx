@@ -256,6 +256,13 @@ def test_hard_label_consumers_see_only_accepted_rows():
     assert report.accepted_ids.tolist() == [10, 12]
 
 
+def test_coverage_report_ids_are_read_only_copies():
+    given = np.array([10, 11])
+    report = CoverageReport(policy_id=None, total=2, accepted=1, incorrect=0, sample_ids=given, accepted_ids=given[:1])
+    assert not report.sample_ids.flags.writeable and not report.accepted_ids.flags.writeable
+    assert given.flags.writeable
+
+
 def test_chunked_aggregation_matches_one_eager_report():
     policy = _policy(threshold=0.6)
     eager = _apply(policy, sample_ids=[0, 1, 2, 3]).report(Y)
@@ -352,6 +359,23 @@ def test_the_accept_none_endpoint_is_curve_only():
     assert endpoint.status == "accept_none" and endpoint.threshold is None
     with pytest.raises(AbstentionError, match="threshold"):
         AbstentionPolicy.from_state({**_policy().state(), "threshold": endpoint.threshold})
+
+
+@pytest.mark.parametrize("candidates", [[0.5, 0.55], [0.55, 0.5]])
+def test_candidates_that_accept_the_same_rows_resolve_to_the_higher_threshold(candidates):
+    selection = select_threshold(
+        P,
+        Y,
+        kind="max_probability",
+        risk_ceiling=0.1,
+        split_id="val",
+        labels=LABELS,
+        model_id="m",
+        candidates=candidates,
+        test_split_id="test",
+    )
+    assert [p.accepted for p in selection.points[:-1]] == [2, 2]
+    assert selection.policy.threshold == 0.55
 
 
 def test_selection_accepts_explicit_candidates_and_serializes():
@@ -768,6 +792,13 @@ def test_round_six_a_tied_decoded_class_keeps_a_zero_margin():
     assert selection.points[0].threshold == 0.0 and selection.points[0].incorrect == 1  # row 1 decoded b: correct
 
 
+def test_a_decoded_class_a_rounding_step_below_two_tied_others_has_a_zero_margin():
+    third = 1 / 3
+    above = np.nextafter(third, 1.0)
+    result = _policy("margin", 0.0).apply(_duck([0], np.array([[third, above, above]])), model_id="m")
+    assert result.score.tolist() == [0.0] and result.accepted.all()  # not a negative score, which no threshold accepts
+
+
 def test_round_six_a_prediction_duck_needs_its_probabilities():
     duck = _duck([0, 0, 2, 0])
     del duck.decoded
@@ -943,6 +974,13 @@ def test_round_nine_a_decoded_class_clearly_below_the_top_is_refused():
         AbstentionPolicy("max_probability", 0.49, labels=("a", "b"), model_id="m", tuning_split_id="v").apply(
             duck, model_id="m"
         )
+
+
+def test_default_candidates_beyond_the_bound_reach_both_ends_of_the_scores():
+    top = np.linspace(0.51, 0.99, abstention.MAX_DEFAULT_CANDIDATES + 500)
+    points = risk_coverage_curve(np.stack([top, 1 - top], axis=1), np.zeros(top.size, int), kind="max_probability")
+    assert points[0].threshold == top[0] and points[-2].threshold == top[-1]
+    assert points[-2].accepted == 1
 
 
 def test_round_nine_default_candidates_are_bounded():

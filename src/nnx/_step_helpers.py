@@ -25,6 +25,7 @@ import torch
 import torch.nn.functional as F
 
 from ._dtypes import full_precision as full_precision
+from ._scheduler_clock import tell_skipped_window
 from ._validation import require_finite_real
 from .models import _as_inputs
 from .nn.nn_model import TrainStepContext
@@ -361,9 +362,7 @@ def finalize_task_step(loss: torch.Tensor, ctx: TrainStepContext, *, trains: boo
         return finalize_step(loss, ctx, paradigm=paradigm)
     _refuse_unsupported_knobs(ctx, paradigm)
     ctx.model.net.zero_grad()
-    skip_window = getattr(ctx.report_update, "skip_window", None)  # absent on a context built by hand
-    if skip_window is not None:
-        skip_window()
+    tell_skipped_window(ctx.report_update)
     return None
 
 
@@ -450,8 +449,9 @@ def softened_kl(
             "distillation needs at least 2 class logits per row; a single-logit (binary) head has no class "
             "distribution to soften"
         )
-    return F.kl_div(
-        F.log_softmax(student_logits / temperature, dim=-1),
-        F.softmax(teacher_logits / temperature, dim=-1),
-        reduction="batchmean",
-    ) * (temperature**2)
+    teacher = F.softmax(teacher_logits / temperature, dim=-1)
+    student = F.log_softmax(student_logits / temperature, dim=-1)
+    # A class the teacher gives probability 0 adds 0 to the KL, whatever the student has there: a -inf
+    # student log-probability there would make 0 * -inf NaN.
+    student = student.masked_fill(teacher == 0, 0.0)
+    return F.kl_div(student, teacher, reduction="batchmean") * (temperature**2)

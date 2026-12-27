@@ -6,7 +6,9 @@ import fnmatch
 from typing import Optional
 
 from torch import nn
+from torch.nn.parameter import is_lazy
 
+from .._module_paths import joined_paths
 from .._module_paths import registrations as _registrations
 
 
@@ -34,3 +36,26 @@ def _matched_linears(net: nn.Module, patterns: tuple[str, ...]) -> list[tuple[st
             if any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns):
                 found[id(module)] = (path, module)
     return list(found.values())
+
+
+def _refuse_unmaskable(targets: list[tuple[str, nn.Linear]], owner: str, *, allow_lazy: bool = False) -> None:
+    """Raise ``ValueError`` when a target's weight holds no plain values to
+    zero: an uninitialized ``nn.LazyLinear`` or a torchao tensor. Call before
+    the first layer is pruned. ``allow_lazy`` is for a caller that runs the
+    net, and so initializes the layer, before it reads the weight."""
+    from ..peft.dora import _is_torchao_tensor  # keeps nnx.peft out of the module's import
+
+    lazy = [path or "<root>" for path, linear in targets if is_lazy(linear.weight)]
+    quantized = [path or "<root>" for path, linear in targets if _is_torchao_tensor(linear.weight)]
+    problems = []
+    if lazy and not allow_lazy:
+        kind = "is an uninitialized lazy layer" if len(lazy) == 1 else "are uninitialized lazy layers"
+        problems.append(f"{joined_paths(lazy)} {kind}: run one forward pass through the net first")
+    if quantized:
+        have = "has a quantized weight" if len(quantized) == 1 else "have a quantized weight"
+        problems.append(
+            f"{joined_paths(quantized)} {have} (torchao), which cannot be masked: prune before you quantize, or "
+            "exclude the layer with the layer patterns"
+        )
+    if problems:
+        raise ValueError(f"{owner}: {'; '.join(problems)}. Nothing was modified.")

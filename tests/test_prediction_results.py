@@ -9,11 +9,14 @@ are unchanged.
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pytest
 import torch
 import yaml
 from torch.utils.data import DataLoader, TensorDataset
+from torch.utils.data.distributed import DistributedSampler
 
 from nnx import (
     Activations,
@@ -34,6 +37,7 @@ from nnx import (
     ProbabilitySpec,
     prediction_from_logits,
 )
+from nnx.distributed import RankPartition
 
 LABELS = ("low", "mid", "high")
 
@@ -282,6 +286,82 @@ def test_shuffling_loader_warns_that_ids_are_positions():
     assert result.sample_ids.tolist() == list(range(6))
 
 
+def _loader_over(dataset, kind: str) -> DataLoader:
+    from torch.utils.data import BatchSampler, RandomSampler, Sampler, SubsetRandomSampler, WeightedRandomSampler
+
+    class Pairs(Sampler):
+        """A batch sampler of its own: its order cannot be known."""
+
+        sampler = RandomSampler(dataset)
+
+        def __iter__(self):
+            return iter([[0, 1], [2, 3], [4, 5]])
+
+    n = len(dataset)
+    return {
+        "subset": lambda: DataLoader(dataset, batch_size=4, sampler=SubsetRandomSampler(range(n))),
+        "weighted": lambda: DataLoader(dataset, batch_size=4, sampler=WeightedRandomSampler([1.0] * n, n)),
+        "batch_sampler": lambda: DataLoader(dataset, batch_sampler=BatchSampler(RandomSampler(dataset), 4, False)),
+        "bulk_sampler": lambda: DataLoader(
+            dataset, sampler=BatchSampler(RandomSampler(dataset), 4, False), batch_size=None
+        ),
+        "distributed": lambda: DataLoader(
+            dataset, batch_size=4, sampler=DistributedSampler(dataset, num_replicas=1, rank=0, shuffle=True)
+        ),
+        "in_order_distributed": lambda: DataLoader(
+            dataset, batch_size=4, sampler=DistributedSampler(dataset, num_replicas=1, rank=0, shuffle=False)
+        ),
+        "sharded": lambda: DataLoader(
+            dataset, batch_size=4, sampler=DistributedSampler(dataset, num_replicas=2, rank=1, shuffle=False)
+        ),
+        "rank_partition": lambda: DataLoader(
+            dataset, batch_size=4, sampler=RankPartition(n, rank=1, world_size=2, kind="validation")
+        ),
+        "rank_partition_train": lambda: DataLoader(
+            dataset, batch_size=4, sampler=RankPartition(n, rank=0, world_size=1, kind="train", shuffle=True)
+        ),
+        "in_order": lambda: DataLoader(dataset, batch_size=4),
+        "in_order_rank_partition": lambda: DataLoader(
+            dataset, batch_size=4, sampler=RankPartition(n, rank=0, world_size=1, kind="validation")
+        ),
+        "in_order_batch_sampler": lambda: DataLoader(dataset, batch_sampler=BatchSampler(range(n), 4, False)),
+        "own_batch_sampler": lambda: DataLoader(dataset, batch_sampler=Pairs()),
+    }[kind]()
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "subset",
+        "weighted",
+        "batch_sampler",
+        "bulk_sampler",
+        "distributed",
+        "sharded",
+        "rank_partition",
+        "rank_partition_train",
+    ],
+)
+def test_every_loader_known_to_shuffle_warns(kind):
+    model, dataset = _model(), TensorDataset(torch.from_numpy(_x(6)))
+    with pytest.warns(UserWarning, match="iteration positions"):
+        model.predict_proba(_loader_over(dataset, kind), ProbabilitySpec(kind="categorical"))
+    with pytest.warns(UserWarning, match="iteration positions"), model.iter_predict(_loader_over(dataset, kind)) as out:
+        list(out)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["in_order", "in_order_batch_sampler", "own_batch_sampler", "in_order_distributed", "in_order_rank_partition"],
+)
+def test_a_loader_in_order_or_of_unknown_order_does_not_warn(kind):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _model().predict_proba(
+            _loader_over(TensorDataset(torch.from_numpy(_x(6))), kind), ProbabilitySpec(kind="categorical")
+        )
+
+
 def test_spec_is_rejected_on_the_first_loader_batch():
     """A spec that does not fit the logits fails before the rest of the
     loader is run."""
@@ -405,3 +485,30 @@ def test_an_explicit_spec_keeps_its_own_error_on_a_task_model():
         with pytest.raises(PredictionValidationError, match="ProbabilitySpec has 3 label") as caught:
             model.predict_proba(inp, spec)
         assert not isinstance(caught.value, TaskValidationError)
+
+
+def test_a_sharded_loader_warns_as_a_shuffled_one_does():
+    from nnx.distributed import RankPartition, ShardedLoader
+
+    model, dataset = _model(), TensorDataset(torch.from_numpy(_x(6)))
+    shard = ShardedLoader(dataset, 2, RankPartition(6, rank=1, world_size=2, kind="validation"))
+    with pytest.warns(UserWarning, match="shuffling or sharded loader"), model.iter_predict(shard) as out:
+        list(out)
+    train = ShardedLoader(dataset, 2, RankPartition(6, rank=0, world_size=1, kind="train", shuffle=True))
+    with pytest.warns(UserWarning, match="shuffling or sharded loader"), model.iter_predict(train) as out:
+        list(out)
+    whole = ShardedLoader(dataset, 2, RankPartition(6, rank=0, world_size=1, kind="validation"))
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        with model.iter_predict(whole) as out:
+            list(out)
+    assert not [w for w in record if "iteration positions" in str(w.message)]
+
+
+def test_an_in_order_rank_partition_does_not_warn():
+    model, dataset = _model(), TensorDataset(torch.from_numpy(_x(6)))
+    loader = DataLoader(dataset, batch_size=4, sampler=RankPartition(6, rank=0, world_size=1, kind="validation"))
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        model.predict_proba(loader, ProbabilitySpec(kind="categorical"))
+    assert not [w for w in record if "iteration positions" in str(w.message)]

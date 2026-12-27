@@ -199,7 +199,13 @@ class NNSchedulerParamsBuilder:
         threshold: float,
     ) -> NNSchedulerParamsBuilder:
         """torch.optim.lr_scheduler.OneCycleLR — Smith one-cycle schedule
-        with peak LR `max_lr` over `total_steps` steps.
+        with peak LR `max_lr` over `total_steps` steps. Training refuses
+        fewer than 2 steps: a one-step cycle would train at about zero LR.
+
+        As in torch, the cycle also moves the SGD momentum or Adam beta1:
+        from 0.95 down to 0.85 at the peak LR and back. It replaces the
+        configured `NNOptimParams.momentum`, which `run.yaml` still records.
+        An optimizer with neither setting keeps only the LR cycle.
         """
         self._set_variant(
             {
@@ -316,9 +322,10 @@ class NNSchedulerParamsBuilder:
         Raises:
             ValueError: if no variant method (`.reduce_on_plateau`,
                 `.step`, `.cosine_annealing`, `.one_cycle`,
-                `.linear_warmup_decay`) was called before `.build()`.
-                The message names the five methods so the user can
-                fix the chain without consulting the dataclass schema.
+                `.linear_warmup_decay`, `.wsd`, `.constant`) was called
+                before `.build()`. The message names the seven methods so
+                the user can fix the chain without consulting the
+                dataclass schema.
         """
         # Every variant fills the 5 plateau-shape fields. An empty
         # _fields means no variant was called.

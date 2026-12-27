@@ -1337,8 +1337,9 @@ class LinkEval:
     probabilities (:func:`link_metrics` with ``from_logits=True``). The
     record (``kind="link"``) counts the candidates; its ``loss`` is the BCE
     (or NLL). With a :meth:`LinkTask.loader` as ``val_loader``,
-    ``NNModel.train`` and ``ExperimentPlan.validate()`` make its role,
-    split and ``max_candidates`` refusals before any run is reserved."""
+    ``NNModel.train``, ``Trainer.train`` and ``ExperimentPlan.validate()``
+    make its role, split and ``max_candidates`` refusals before any run is
+    reserved."""
 
     def __init__(self, task: LinkTask) -> None:
         if not isinstance(task, LinkTask):

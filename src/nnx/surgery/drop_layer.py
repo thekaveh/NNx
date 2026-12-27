@@ -67,10 +67,8 @@ def drop_layer(
     chosen = _resolve_target(model, layer_name, importance)
 
     new_model = copy.deepcopy(model)
-    # Verify the chosen name still resolves in the copy — it should,
-    # since deepcopy preserves the module tree structure.
-    get_module(new_model, chosen)
-    set_module(new_model, chosen, nn.Identity())
+    dropped = get_module(new_model, chosen)
+    set_module(new_model, chosen, nn.Identity().train(dropped.training))
     return new_model
 
 

@@ -103,6 +103,36 @@ def test_activation_map_2d_dense_returns_single_heatmap(tiny_feedfwd):
     assert fig.data[0].z.shape == (5, 8)
 
 
+class _Returns(nn.Module):
+    """A layer returning its activation as a tensor, in a tuple, in a dict or as an array."""
+
+    def __init__(self, form: str) -> None:
+        super().__init__()
+        self.form = form
+
+    def forward(self, x: torch.Tensor):
+        return {"tensor": x, "tuple": (x,), "mapping": {"h": x}, "array": x.numpy()}[self.form]
+
+
+class _InplaceAfter(nn.Module):
+    def __init__(self, form: str) -> None:
+        super().__init__()
+        self.layer = _Returns(form)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        self.layer(x)
+        return x.relu_()
+
+
+@pytest.mark.parametrize("form", ["tensor", "tuple", "mapping", "array"])
+def test_activation_map_keeps_the_layers_values_before_an_inplace_module(form):
+    """On the CPU the capture shared memory with the output, so an in-place
+    ReLU after the layer changed the figure."""
+    x = torch.tensor([[-1.5, 2.0], [0.5, -0.25]])
+    fig = activation_map(_InplaceAfter(form), x.clone(), "layer")
+    assert torch.equal(torch.as_tensor(fig.data[0].z, dtype=torch.float32), x)
+
+
 def test_activation_map_unknown_layer_raises_valueerror(tiny_feedfwd):
     x = torch.randn(1, 4)
     with pytest.raises(ValueError, match="not found in model.named_modules"):

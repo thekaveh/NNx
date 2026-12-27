@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+from dataclasses import replace
 
 import pytest
 import torch
@@ -31,6 +32,7 @@ from nnx.nn.callbacks import Callback
 from nnx.nn.params.nn_checkpoint import NNCheckpoint
 from nnx.nn.params.nn_run import NNRun
 from nnx.nn.params.nn_transformer_params import NNTransformerParams
+from nnx.peft import apply_lora_to
 from nnx.provenance import ExperimentManifest
 
 FAST = CompileSpec(backend="aot_eager")  # dynamo + AOTAutograd, no C++ toolchain
@@ -70,6 +72,11 @@ def _transformer() -> NNModel:
         ),
         params=NNModelParams(net=Nets.TRANSFORMER, device=Devices.CPU, loss=Losses.CROSS_ENTROPY),
     )
+
+
+def _checkpointed(**dropout) -> NNModel:
+    model = _transformer()
+    return NNModel(net_params=replace(model.net_params, activation_checkpointing=True, **dropout), params=model.params)
 
 
 def _ff_batches():
@@ -888,3 +895,32 @@ def test_an_eager_restart_after_compiled_calls_starts_from_the_calls_buffers(inn
     reference.train(params=_params(batches, n_epochs=2))
     assert counted.net.calls.item() == reference.net.calls.item() == 4
     _assert_same_weights(reference, counted)
+
+
+# ---------------- activation checkpointing ----------------
+
+
+@pytest.mark.parametrize("backend", ["eager", "eager_debug", "eager_noexcept"])
+@pytest.mark.parametrize("source", ["attn_dropout", "resid_dropout", "lora"])
+def test_checkpointed_dropout_is_refused_on_a_backend_that_redraws_its_masks(backend, source):
+    """These backends recompute a block with new dropout masks, so its gradients were silently wrong."""
+    if source == "lora":
+        model = _checkpointed()
+        apply_lora_to(model.net, "*w_o", r=2, dropout=0.1)
+    else:
+        model = _checkpointed(**{source: 0.2})
+    with pytest.raises(ValueError, match=rf"backend '{backend}'.*activation_checkpointing.*aot_eager"):
+        model.train(params=_params(_lm_batches()), compile=CompileSpec(backend=backend))
+    assert not os.path.exists("runs")
+
+
+def test_checkpointing_trains_compiled_without_dropout_or_on_a_backend_that_replays_it():
+    assert _checkpointed().train(params=_params(_lm_batches()), compile=CompileSpec(backend="eager")).compile
+    kept, checkpointed = _checkpointed(resid_dropout=0.2), _checkpointed(resid_dropout=0.2)
+    for block in kept.net.blocks:
+        block.activation_checkpointing = False
+    for model in (kept, checkpointed):
+        torch._dynamo.reset()
+        torch.manual_seed(5)
+        model.train(params=_params(_lm_batches()), compile=FAST)
+    _assert_same_weights(kept, checkpointed)

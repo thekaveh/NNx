@@ -125,10 +125,13 @@ def _completion_logprobs(
     temperature: float,
     output: Callable[[torch.Tensor], torch.Tensor],
 ) -> torch.Tensor:
-    """``(N, C)`` log-probabilities of each completion token at ``logits / temperature``."""
+    """``(N, C)`` log-probabilities of each completion token at ``logits /
+    temperature``, and 0 at the padding: a net that bans its pad id gives
+    ``-inf`` there, which the loss's mask would turn into NaN."""
     picked = _completion_logits(forward, samples, output) / temperature
     targets = samples.completion_ids.to(picked.device).unsqueeze(-1)
-    return picked.gather(-1, targets).squeeze(-1) - picked.logsumexp(dim=-1)
+    logps = picked.gather(-1, targets).squeeze(-1) - picked.logsumexp(dim=-1)
+    return logps.masked_fill(~samples.completion_mask.to(picked.device).bool(), 0.0)
 
 
 def _prompts_of(batch: Any, *, owner: str) -> torch.Tensor:
@@ -255,7 +258,9 @@ class GRPOObjective(Objective):
         """Refuse a model that cannot sample, a reference whose net is
         bidirectional (``NNTransformerParams(causal=False)``), and a
         reference that is the policy's net, lies inside it or shares a
-        parameter with it; then freeze the reference."""
+        parameter with it; then freeze the reference. A new run starts its
+        rollouts afresh, whatever an earlier run of this instance sampled;
+        a stateful resume then restores the saved counter."""
         if not callable(getattr(model, "sample", None)):
             raise TypeError(
                 f"grpo_objective trains a GenerativeNNModel, which samples completions with sample(), got "
@@ -264,6 +269,8 @@ class GRPOObjective(Objective):
         if self.ref_model is not None:
             require_causal_net(self.ref_model, owner="grpo_objective", role="the reference model")
             freeze_reference(self.ref_model, policy=model)
+        self.rollouts = 0
+        self._cache = None
 
     def check_accumulation(self, accumulate_grad_batches: int) -> None:
         if self.num_iterations > 1 and accumulate_grad_batches != 1:
@@ -349,6 +356,9 @@ class GRPOObjective(Objective):
         model = ctx.model
         model.net.train()
         samples, mask = cache["samples"], cache["mask"]
+        # Until torch 2.11 autocast caches the weights a no_grad forward cast, without their gradient:
+        # drop those of the rollout (and of a reward_fn that runs the policy), or they would not train.
+        torch.clear_autocast_cache()
         logp = _completion_logprobs(
             lambda ids: model._net_forward((ids,), {}), samples, self.temperature, ctx.full_precision
         )

@@ -108,6 +108,25 @@ def test_aps_draws_depend_on_the_sample_id_and_seed_only():
     assert not np.array_equal(u, conformal._uniforms(1, np.arange(100_000, dtype=np.int64)))
 
 
+def test_aps_covers_one_row_requests_when_every_row_has_its_own_id():
+    """The draw follows the id: default ids give every one-row request row 0's draw, so the level holds
+    only with an id per row. LAC draws nothing and needs none."""
+    p, y = _pool(4000, seed=9)
+    cal, test = np.arange(2000), np.arange(2000, 4000)
+
+    def coverage(score: str, own_ids: bool) -> float:
+        sets = _fit(p[cal], y[cal], score=score, alpha=0.3, sample_ids=cal)
+        hits = [
+            sets.predict(p[[i]], labels=LABELS, model_id="m", sample_ids=[i] if own_ids else None).coverage(y[[i]])
+            for i in test
+        ]
+        return float(np.mean(hits))
+
+    assert coverage("aps", own_ids=True) == pytest.approx(0.7, abs=0.03)
+    assert coverage("aps", own_ids=False) < 0.6  # the documented limit
+    assert coverage("lac", own_ids=False) == pytest.approx(0.7, abs=0.03)
+
+
 def test_the_artifact_round_trips_and_its_id_is_its_digest(tmp_path):
     p, y = _pool(300, seed=6)
     sets = _fit(p, y, score="aps", train_split_id="train", seed=7)
@@ -209,6 +228,21 @@ def test_coverage_refuses_out_of_range_targets():
     assert isinstance(result, PredictionSets)
     with pytest.raises(ConformalError, match="out of range"):
         result.coverage(np.full(100, 7))
+
+
+def test_the_arrays_of_prediction_sets_are_read_only():
+    p, y = _pool(100, seed=11)
+    result = _fit(p, y).predict(p, labels=LABELS, model_id="m")
+    for name in ("sets", "probabilities", "decoded", "sample_ids"):
+        assert not getattr(result, name).flags.writeable, name
+    assert p.flags.writeable  # the caller's own array is left alone
+
+
+def test_coverage_of_zero_rows_is_refused():
+    p, y = _pool(100, seed=11)
+    result = _fit(p, y).predict(p[:0], labels=LABELS, model_id="m")
+    with pytest.raises(ConformalError, match="coverage needs at least one row"):
+        result.coverage([])
 
 
 def test_conformal_imports_numpy_only():

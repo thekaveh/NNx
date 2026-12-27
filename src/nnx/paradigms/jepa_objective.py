@@ -104,6 +104,9 @@ class JEPAObjective(Objective):
     are read through the model's batch adapter's ``output()``, so a net
     returning a non-tensor needs an adapter that extracts the embeddings.
 
+    ``NNTrainParams.extra_metrics`` do not score the training batches; they
+    score the validation split only.
+
     Before any run is reserved (:meth:`check_run`) the objective refuses:
     a net without the ViT patch contract (``n_patches``,
     ``patch_positions()``); a predictor that is not a submodule of

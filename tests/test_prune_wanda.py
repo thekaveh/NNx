@@ -162,7 +162,7 @@ def test_refusals_change_nothing(make, kwargs, error, match):
 
 def test_uneven_n_m_and_keep_mask_on_a_net_are_refused():
     net = nn.Sequential(nn.Linear(6, 4), nn.ReLU(), nn.Linear(4, 2))
-    with pytest.raises(ValueError, match=r"needs in_features divisible by 4; 0 are not"):
+    with pytest.raises(ValueError, match=r"needs in_features divisible by 4; 0 is not"):
         prune(net, 0.5, "*", method="magnitude", n_m=(2, 4))
     with pytest.raises(TypeError, match="pass the model, not its net"):
         prune(net, 0.5, "*", method="magnitude", keep_mask=True)
@@ -170,3 +170,80 @@ def test_uneven_n_m_and_keep_mask_on_a_net_are_refused():
     model.net.get_submodule("layers.0").register_forward_hook(lambda m, i, o: o)
     with pytest.raises(RecipeError, match="forward hook"):
         prune(model, 0.5, "layers.*", method="magnitude", keep_mask=True)
+
+
+@pytest.mark.parametrize("kind", ["lazy", "int8"])
+def test_magnitude_refuses_a_weight_it_cannot_zero_before_any_layer_is_pruned(kind):
+    """The Linear before it used to be pruned already."""
+    net = _second_unmaskable(kind)
+    first = net[0].weight.detach().clone()
+    with pytest.raises(
+        ValueError, match=r"nnx\.prune\.prune: 1 (is an uninitialized|has a quantized).*Nothing was modified"
+    ):
+        prune(net, 0.5, "*", method="magnitude")
+    assert torch.equal(net[0].weight, first)
+
+
+@pytest.mark.parametrize("sequential", [True, False])
+def test_wanda_refuses_a_quantized_weight_but_prunes_a_lazy_layer(sequential):
+    """A sequential run calibrates the Linear before the lazy one first, which gives it its weight."""
+    data = torch.randn(16, 8, generator=torch.Generator().manual_seed(0))
+    net = _second_unmaskable("int8")
+    first = net[0].weight.detach().clone()
+    with pytest.raises(ValueError, match="1 has a quantized weight"):
+        prune(net, 0.5, "*", data=data, sequential=sequential)
+    assert torch.equal(net[0].weight, first)
+    lazy = _second_unmaskable("lazy")
+    assert prune(lazy, 0.5, "*", data=data, sequential=sequential) == 2
+    assert [float((layer.weight == 0).float().mean()) for layer in lazy] == [0.5, 0.5]
+
+
+def _second_unmaskable(kind: str) -> nn.Sequential:
+    torch.manual_seed(0)
+    if kind == "lazy":
+        return nn.Sequential(nn.Linear(8, 8), nn.LazyLinear(8))
+    ao = pytest.importorskip("torchao.quantization")
+    net = nn.Sequential(nn.Linear(8, 8), nn.Linear(8, 8))
+    ao.quantize_(net, ao.Int8WeightOnlyConfig(), filter_fn=lambda _, name: name == "1")
+    return net
+
+
+@pytest.mark.parametrize("sequential", [True, False])
+def test_wanda_prunes_a_lazy_layer_first(sequential):
+    """A lazy layer's width comes from its first input, which its own pre-hook sets up before capture reads it."""
+    data = torch.randn(16, 8, generator=torch.Generator().manual_seed(0))
+    torch.manual_seed(0)
+    net = nn.Sequential(nn.LazyLinear(8), nn.Linear(8, 8))
+    assert prune(net, 0.5, "*", method="wanda", data=data, sequential=sequential) == 2
+    assert [float((layer.weight == 0).float().mean()) for layer in net] == [0.5, 0.5]
+
+
+@pytest.mark.parametrize("sequential", [True, False])
+def test_wanda_prunes_a_lazy_layer_under_n_m_once_its_width_is_known(sequential):
+    """A forward pass gives the lazy layer its width before the n_m check, so no layer is pruned by mistake."""
+    data = torch.randn(16, 8, generator=torch.Generator().manual_seed(0))
+    torch.manual_seed(0)
+    net = nn.Sequential(nn.Linear(8, 8), nn.LazyLinear(8))
+    assert prune(net, 0.5, "*", method="wanda", data=data, n_m=(2, 4), sequential=sequential) == 2
+    assert [float((layer.weight == 0).float().mean()) for layer in net] == [0.5, 0.5]
+
+
+def test_wanda_refuses_a_lazy_layer_whose_width_breaks_n_m_before_anything_is_pruned():
+    data = torch.randn(16, 8, generator=torch.Generator().manual_seed(0))
+    torch.manual_seed(0)
+    net = nn.Sequential(nn.Linear(8, 6), nn.LazyLinear(6))
+    first = net[0].weight.detach().clone()
+    with pytest.raises(ValueError, match=r"needs in_features divisible by 4; 1 is not\. No weight was pruned"):
+        prune(net, 0.5, "*", method="wanda", data=data, n_m=(2, 4))
+    assert torch.equal(net[0].weight, first)
+
+
+@pytest.mark.parametrize("max_batches", [0, -1, 1.0, True])
+def test_wanda_n_m_refuses_a_bad_max_batches_before_a_lazy_layer_is_initialized(max_batches):
+    from torch.nn.parameter import is_lazy
+
+    data = torch.randn(16, 8, generator=torch.Generator().manual_seed(0))
+    net = nn.Sequential(nn.Linear(8, 8), nn.LazyLinear(8))
+    with pytest.raises((TypeError, ValueError), match="max_batches"):
+        prune(net, 0.5, "*", method="wanda", data=data, n_m=(2, 4), max_batches=max_batches)
+    assert is_lazy(net[1].weight)

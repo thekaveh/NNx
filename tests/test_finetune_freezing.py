@@ -163,3 +163,22 @@ def test_unfreeze_requires_at_least_one_pattern():
         ValueError, match=r"unfreeze\(\) requires at least one pattern; pass '\*' to unfreeze every parameter"
     ):
         unfreeze(nn.Linear(2, 2))
+
+
+def test_a_pattern_for_a_tied_parameters_second_name_matches_it():
+    """freeze matched the first name only, so a pattern for the head of a net
+    tied to its embedding returned 0 and froze nothing."""
+    net = nn.ModuleDict({"embed": nn.Embedding(6, 4), "head": nn.Linear(4, 6, bias=False)})
+    net["head"].weight = net["embed"].weight
+    assert freeze(net, "head.*") == 1
+    assert not net["embed"].weight.requires_grad
+    assert freeze(net, "*") == 0
+    assert unfreeze(net, "head.weight", "embed.*") == 1
+    assert net["head"].weight.requires_grad
+
+
+def test_a_pattern_for_a_shared_modules_second_name_matches_it():
+    shared = nn.Linear(4, 4)
+    net = nn.ModuleDict({"a": shared, "b": shared})
+    assert freeze(net, "b.*") == 2
+    assert frozen(net) == ["a.bias", "a.weight"]

@@ -39,6 +39,8 @@ from typing import TypeVar
 
 from .._optional import require
 from ..nn.nn_model import NNModel
+from ..prune.masked import MaskedLinear
+from ._checks import kept_mask_problem
 
 _M = TypeVar("_M", bound=NNModel)
 
@@ -89,9 +91,17 @@ def quantize_int8(model: _M) -> _M:
         ImportError: if ``torchao`` is not installed; the message names
             ``thekaveh-nnx[quantize]``. An installed torchao that fails to
             import raises its own error.
+        ValueError: if ``model.net`` holds a :class:`~nnx.prune.MaskedLinear`
+            (a kept prune mask), whose forward multiplies the weight by its
+            mask, which an int8 weight does not support. Call
+            :func:`nnx.prune.bake_masks` first; the zeros stay.
     """
     quantization = require("torchao.quantization", "quantize_int8")
     Int8WeightOnlyConfig, quantize_ = quantization.Int8WeightOnlyConfig, quantization.quantize_
+
+    masked = [path or "<root>" for path, module in model.net.named_modules() if isinstance(module, MaskedLinear)]
+    if masked:
+        raise ValueError(f"quantize_int8: {kept_mask_problem(masked)}. Nothing was quantized.")
 
     # Operate on a copy so the caller's original NNModel stays untouched —
     # lets users keep both around for an accuracy delta comparison.

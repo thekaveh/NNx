@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/thekaveh/NNx/main/schemas/decision-record.v1.schema.json",
   "title": "NNx decision record (nnx.decision-record/1)",
-  "description": "One line of a records file: nnx.decisions.write_records writes one object per line (strict JSON, sorted keys) and read_records reads them. Readers also refuse what this schema cannot express: repeated option ids in a distribution, probabilities that do not sum to 1 within 1e-6, a p_false whose sum with p_true is not 1 within 1e-6, and execution metadata nested deeper than NNx's JSON depth limit. A text field must hold a character other than whitespace, as Python's str.isspace defines it.",
+  "description": "One line of a records file: nnx.decisions.benchmark.write_records writes one object per line (strict JSON, sorted keys) and read_records reads them. Readers also refuse what this schema cannot express: repeated option ids in a distribution, probabilities that do not sum to 1 within 1e-6, a p_false whose sum with p_true is not 1 within 1e-6, and execution metadata nested deeper than NNx's JSON depth limit. A text field must hold a character other than whitespace, as Python's str.isspace defines it.",
   "type": "object",
   "required": ["format", "sample_id", "question_digest", "provider", "status"],
   "additionalProperties": false,

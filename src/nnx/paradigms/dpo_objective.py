@@ -55,6 +55,7 @@ from .dpo import (
     _require_prompt_tokens,
     _require_response_tokens,
     _response_logprobs,
+    _scorer,
     _unpack_preference_batch,
 )
 
@@ -261,14 +262,18 @@ class DPOObjective(Objective):
         responses = _stacked_responses(chosen_ids, rejected_ids, pad)
 
         model.net.train()
-        policy = _response_logprobs(model.net, prompts, responses, pad_token_id=pad, prompt_packing=packing)
+        policy = _response_logprobs(_scorer(model), prompts, responses, pad_token_id=pad, prompt_packing=packing)
         policy_chosen, policy_rejected = policy[:rows], policy[rows:]
         ref_chosen = ref_rejected = None
         if self.ref_model is not None:
             ref = self.ref_model
             with pinned_eval(ref.net), torch.no_grad(), _own_precision(ctx, ref):
                 both = _response_logprobs(
-                    ref.net, prompts.to(ref.device), responses.to(ref.device), pad_token_id=pad, prompt_packing=packing
+                    _scorer(ref),
+                    prompts.to(ref.device),
+                    responses.to(ref.device),
+                    pad_token_id=pad,
+                    prompt_packing=packing,
                 ).to(model.device)
             ref_chosen, ref_rejected = both[:rows], both[rows:]
         chosen_len, rejected_len = _token_count(chosen_ids, pad), _token_count(rejected_ids, pad)
@@ -349,6 +354,8 @@ def dpo_objective(
         (and ``"rpo_nll"`` when ``rpo_alpha > 0``), each normalised by the
         number of pairs, with the record's ``reward_chosen``,
         ``reward_rejected``, ``reward_accuracy`` and ``reward_margin``.
+        ``NNTrainParams.extra_metrics`` do not score its training batches,
+        which have no labels; they score the validation split only.
 
     Raises:
         ValueError: for an unknown ``loss_type``; a ``ref_model`` with

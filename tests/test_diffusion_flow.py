@@ -334,3 +334,15 @@ def test_the_flow_objective_is_exported():
         assert name in nnx.__all__ and name in nnx.diffusion.__all__
     assert issubclass(FlowMatchingObjective, nnx.StochasticObjective)
     assert FlowMatchingObjective.component_id == "flow_matching.objective"
+
+
+def test_the_draws_stay_on_the_generators_device():
+    x_1, labels, net = _points(8), torch.arange(8) % 3, _LabelNet()
+    seen = []
+    for device in ("cpu", "meta"):
+        model = _model(net)
+        with torch.device(device):
+            objective = flow_matching_objective(null_label=3, label_dropout=0.5, seed=3)
+            result = objective(ObjectiveContext(model=model, batch=(x_1, labels), epoch_idx=0, batch_idx=0))
+        seen.append((result.loss(), net.seen[-1].tolist()))
+    assert seen[0] == seen[1]

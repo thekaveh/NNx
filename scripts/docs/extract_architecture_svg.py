@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import struct
+import sys
 import textwrap
 import zlib
 from html.parser import HTMLParser
@@ -67,8 +69,17 @@ def render(master: Path) -> str:
     return textwrap.dedent(text[parser.start : parser.end]).strip() + "\n"
 
 
+def _png_source(svg: str) -> str:
+    """``svg`` with one installed font in place of its CSS font stacks.
+    CairoSVG asks Cairo for the first name of a stack only (``ui-monospace``,
+    which a browser resolves and Cairo does not), and the font Cairo then falls
+    back to on macOS has no arrow: it drew an empty box for each one."""
+    font = "Menlo" if sys.platform == "darwin" else "DejaVu Sans Mono"
+    return re.sub(r'font-family="[^"]*"', f'font-family="{font}"', svg)
+
+
 def render_png(svg: str) -> bytes:
-    png = cairosvg.svg2png(bytestring=svg.encode("utf-8"), output_width=1200)
+    png = cairosvg.svg2png(bytestring=_png_source(svg).encode("utf-8"), output_width=1200)
     if png is None:
         raise RuntimeError("CairoSVG did not return PNG bytes")
     source_hash = hashlib.sha256(svg.encode("utf-8")).hexdigest().encode("ascii")

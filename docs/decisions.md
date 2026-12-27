@@ -555,7 +555,8 @@ print(report.text())
   sample's input is a text, a tensor or array, or a tuple of them (several
   inputs per sample, batched part by part). When a sample's input has no
   stable digest (text holding a lone surrogate, a value JSON cannot hold
-  such as a NumPy `float32` scalar or `bytes`, or a list holding NaN),
+  such as a NumPy `float32` scalar or `bytes`, a list holding NaN, or a
+  sparse tensor),
   `evaluate` still scores it but warns (`UserWarning`), and the report
   records no sample set, so `compare_reports` cannot check that two
   reports scored the same samples.
@@ -649,7 +650,8 @@ print(report.text())
   the change. The
   digest is the same in every process for text that has a UTF-8 encoding,
   numeric arrays and tensors, tuples of them and JSON-able values. An input
-  with no stable digest, such as text holding a lone surrogate, needs `id=`.
+  with no stable digest, such as text holding a lone surrogate or a sparse
+  tensor, needs `id=`.
 - **Exports.** `to_json()`, `to_csv()` and `text()` agree on units,
   eligible, failure and `extra` counts, unavailable states and notes (the
   CSV's `note` column). A non-finite
@@ -671,6 +673,11 @@ print(report.text())
     A report saved by NNx 0.5.0 or earlier (no `report_version`) compares
     with a newer one with a `UserWarning`: only its split and metric
     identity are checked.
+
+    A metric that is unavailable or not finite in either report has no delta
+    (`None`). An exact NLL is `+inf` when a true label has probability 0:
+    read both reports' values, or pass `epsilon=` to `evaluate` for a finite
+    NLL.
 
 - **Policy split.** `evaluate` refuses a policy tuned on the evaluation
   split (`tuning_split_id` equal to `split`): its coverage and risk would be

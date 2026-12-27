@@ -31,11 +31,11 @@ import torch
 from .._step_helpers import freeze_module
 from .._validation import require_count
 from ..nn.enum.nets import Nets
-from ..nn.nn_model import NNModel
+from ..nn.nn_model import NNModel, _monitor_problem
 from ..nn.params.nn_run import NNRun
 from ..nn.params.nn_train_params import NNTrainParams
 from ..precision import PrecisionUnsupportedError, resolve_precision
-from .distillation import _KD_STEP_TASKS, _check_kd_weights, kd_train_step_factory
+from .distillation import _KD_STEP_TASKS, _check_kd_weights, _refuse_placeholder_metrics, kd_train_step_factory
 
 
 def born_again_train(
@@ -69,6 +69,8 @@ def born_again_train(
             call. Generation zero uses it unchanged. Each later generation
             records the preceding run as its parent, producing a distinct
             content-addressed run with independent history and BEST tracking.
+            Only generation zero resumes a ``resume_from_run_id``; the later
+            generations train ``n_epochs`` epochs each from the initial weights.
         **kd_kwargs: forwarded to :func:`kd_train_step_factory` for
             generations ≥ 1 (``alpha``, ``temperature``). Ignored on
             generation 0 (no teacher).
@@ -90,8 +92,12 @@ def born_again_train(
             range or not real numbers (a ``bool`` included), the head has a
             single output with ``alpha > 0`` (no class distribution to
             distill; the width is read from the net's ``params.output_dim``
-            or from the last layer of an ``nn.Sequential``), or the net is a
-            ``TransformerNN`` (sequence output). Nothing is trained then.
+            or from the last layer of an ``nn.Sequential``), the net is a
+            ``TransformerNN`` (sequence output), ``monitor`` follows a
+            training-split metric other than the loss or the error, an
+            ``optimizer_update``-clock scheduler has no explicit budget, or
+            ``extra_metrics`` are set with ``alpha=1`` and no declared task.
+            Nothing is trained then.
             Another module's single-output head is refused by the KD step
             at generation 1, after generation 0 trained.
         TaskValidationError: (a ``ValueError``) if ``generations > 1`` and
@@ -166,6 +172,7 @@ def born_again_train(
             getattr(model.task_adapter, "spec", None),
             hint="born_again_train distills generations 1+ with it; use generations=1",
         )
+        _refuse_kd_run_settings(model, train_params, alpha=bound.arguments["alpha"])
     runs: list[NNRun] = []
     teacher: NNModel | None = None
     initial_state = copy.deepcopy(model.net.state_dict())
@@ -197,6 +204,27 @@ def born_again_train(
             resume_from_run_id=None,
             parent_run_id=run.id,
             resume_from_checkpoint="last",
+            resume_mode="auto",
+            resume_epochs="additional",
         )
 
     return runs
+
+
+def _refuse_kd_run_settings(model: NNModel, train_params: NNTrainParams, *, alpha: float) -> None:
+    """Refuse the run settings generation 0's default step accepts and a run
+    with the KD step refuses, so none fails after generation 0 trained."""
+    from ..plans import _update_budget_problem  # plans imports the whole training API
+
+    problems = []
+    if train_params.monitor is not None:
+        monitor = train_params.monitor.resolve(train_params.metrics, owner="NNTrainParams.monitor")
+        problems.append(
+            _monitor_problem(monitor, has_val_loader=train_params.val_loader is not None, default_train_step=False)
+        )
+    problems.append(_update_budget_problem(train_params.scheduler, kd_train_step_factory, train_params.train_loader))
+    for problem in problems:
+        if problem is not None:
+            raise ValueError(f"born_again_train distills generations 1+ with kd_train_step_factory: {problem}")
+    if alpha == 1 and model.task_adapter is None:
+        _refuse_placeholder_metrics(train_params.extra_metrics, "born_again_train")

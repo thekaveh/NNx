@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 import torch
 from torch import nn
@@ -9,6 +11,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from nnx import Activations, Devices, Losses, Nets, NNModel, NNModelParams, NNParams
 from nnx.nn.enum.optims import Optims
+from nnx.nn.net.feed_fwd_nn import FeedFwdNN
 from nnx.nn.params.nn_optim_params import NNOptimParams
 from nnx.nn.params.nn_train_params import NNTrainParams
 from nnx.peft import apply_lora_to
@@ -115,6 +118,36 @@ def test_recipe_model_refuses_a_swap_beside_its_recipe():
     _swap(model, "layers.0")
     with pytest.raises(ValueError, match=r"layers\.0 is a SignLinear"):
         _train(model)
+
+
+class _HeadedFeedFwdNN(FeedFwdNN):
+    """A FeedFwdNN subclass: the descriptor's tensors, plus a top-level head its forward uses."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.refine(super().forward(x))
+
+
+def test_save_pretrained_refuses_a_replaced_root_class_that_keeps_the_tensors(tmp_path, monkeypatch):
+    from unittest import mock
+
+    api = mock.MagicMock()
+    monkeypatch.setattr("huggingface_hub.hub_mixin.HfApi", mock.MagicMock(return_value=api))
+    model = _model()
+    net = copy.deepcopy(model.net)
+    net.__class__ = _HeadedFeedFwdNN
+    net.refine = nn.Linear(3, 3)
+    model.net = net
+    with pytest.raises(
+        ValueError,
+        match=r"save_pretrained refused before writing anything: the root module is a _HeadedFeedFwdNN, "
+        r"a fresh build has a FeedFwdNN.*register a model factory that builds it "
+        r"\(nnx\.models\.register_model_factory\) and build the model from its ModelSpec",
+    ):
+        model.save_pretrained(str(tmp_path / "artifact"))
+    assert not (tmp_path / "artifact").exists()
+    with pytest.raises(ValueError, match=r"the root module is a _HeadedFeedFwdNN, a fresh build has a FeedFwdNN"):
+        model.push_to_hub("owner/repo")  # the mocked hub: refused before any repository is created
+    api.create_repo.assert_not_called()
 
 
 def test_untouched_and_recipe_models_still_train():

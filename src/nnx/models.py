@@ -470,7 +470,6 @@ def _inferred_attributes(sub: nn.Module, shapes: Mapping[str, Optional[tuple[int
         return None
     value = _dry_run_value(kind, shapes.get, sub)
     return None if value is None else {kind: value}
-    return None
 
 
 def _shapes_once_loaded(
@@ -1026,9 +1025,7 @@ def _match_lazy_module(
         except ValueError as error:
             explained = explain_state(error, module) if explain_state is not None else None
             if explained is not None:
-                own = {name for name, _ in module.named_children()} | {
-                    key for key in module.state_dict() if "." not in key
-                }
+                own = set(module._modules) | {key for key in module.state_dict() if "." not in key}
                 trimmed = {key: value for key, value in state.items() if key.split(".", 1)[0] in own}
                 if _fits_state(module, trimmed) and _materialized_topology(module, trimmed) == net.topology:
                     raise explained from error

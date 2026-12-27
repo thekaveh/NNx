@@ -14,9 +14,14 @@ imports Optuna or creates a study.
   plan's own ``NNTrainParams.monitor`` so the BEST checkpoint is chosen the
   same way) and the plan (validation data, data and callbacks as factories)
   are checked before any trial; reopening a stored study whose space,
-  monitor or plan identity differs is refused before any trial too. A
+  monitor or plan identity differs is refused before any trial too, as is an
+  empty study you created with another direction than the monitor's. A
   resuming plan's identity includes its effective resume (source run,
-  checkpoint, mode and epochs); a plan without one keeps its identity.
+  checkpoint, mode and epochs), and a plan with an objective includes that
+  objective as the run id records it: its name, ``nonfinite`` policy and
+  ``spec()``. A plan without them keeps its identity. Step functions,
+  ``extra_metrics``, callbacks, components and the batch adapter are not
+  part of it: use another ``study_name`` when you change one.
 - **Weights-only resumes.** A plan (or a plan ``apply`` returns) that
   resumes in any mode but ``"weights_only"`` — the default ``"auto"``,
   ``"stateful"``, or ``resume_epochs="planned"`` — is refused before any
@@ -46,10 +51,10 @@ imports Optuna or creates a study.
   ``apply`` raising or returning a plan the search cannot score, or a
   :class:`~nnx.plans.PlanError` from the trial's ``fit()`` — fails that
   trial (``reason="config_error:<type>"``) and stops the search. A
-  ``PlanError`` from ``fit()`` reports what the factories made (data and
-  callback factory output, a factory-made callback's monitor, the update
-  budget or scheduler horizon over a factory's loader), so it would fail
-  every trial alike. An ``apply`` that varies ``n_epochs``,
+  ``PlanError`` from ``fit()`` reports a model device this host lacks, or
+  what the factories made (data and callback factory output, a factory-made
+  callback's monitor, the update budget or scheduler horizon over a
+  factory's loader), so it would fail every trial alike. An ``apply`` that varies ``n_epochs``,
   ``warmup_steps`` or ``total_steps`` into a combination the scheduler
   refuses, or swaps in a factory whose output is invalid, stops the search
   at that trial. An exhausted sampler ends it (``stop_reason="exhausted"``).
@@ -85,6 +90,7 @@ from types import MappingProxyType
 from typing import Any, Optional, Union
 
 from ._optional import require
+from ._probability import SET_ITERATOR
 from ._validation import checked, plain_real, plain_str, require_count, require_finite_real, shown
 from .nn.callbacks import Callback
 
@@ -214,6 +220,11 @@ class CategoricalParam:
 
     def __post_init__(self) -> None:
         _name(self.name)
+        if isinstance(self.choices, (str, bytes, set, frozenset, SET_ITERATOR, Mapping)):
+            # A set's order, and with it the space's digest, changes with the process.
+            raise TypeError(
+                f"{self.name}: choices must be a sequence such as a list or tuple, got a {type(self.choices).__name__}"
+            )
         choices = tuple(_plain_choice(choice) for choice in self.choices)
         if len(choices) < 1:
             raise ValueError(f"{self.name}: choices must not be empty")
@@ -416,8 +427,11 @@ class _TrialControl(Callback):
 def _plan_identity(plan: Any) -> str:
     """The plan configuration a stored study belongs to. The effective
     resume (source run, checkpoint, mode and epochs, from ``resuming()`` or
-    the training parameters) is part of it only when the plan resumes, so a
-    plan without one keeps the identity its stored studies were made with."""
+    the training parameters) is part of it only when the plan resumes, and
+    the objective only when the plan has one, so a plan without them keeps
+    the identity its stored studies were made with."""
+    from .objectives import _objective_identity
+
     parts = {
         "net": None if plan.net is None else plan.net.state(),
         "model": None if plan.model is None else plan.model.state(),
@@ -428,6 +442,8 @@ def _plan_identity(plan: Any) -> str:
     resume = plan._effective_resume()
     if resume is not None:
         parts["resume"] = resume
+    if plan.objective is not None:
+        parts["objective"] = _objective_identity(plan.objective)  # as the run id records it
     # Saved (a study's user attributes hold it, and search() refuses a stored study whose value differs):
     # json.dumps's default separators, ASCII-escaped, default=str, bare hex. Never change the form; new
     # artifacts use nnx._config._canonical_json and a "sha256:" prefix (see nnx._artifacts).
@@ -591,10 +607,18 @@ def search(
     if stored is None:
         if study.trials:
             raise ValueError(f"study {study_name!r} holds trials NNx did not run: refusing to search it")
-        study.set_user_attr(_STUDY_ATTR, identity)
     elif stored != identity:
         changed = sorted(key for key in identity if stored.get(key) != identity[key])
         raise ValueError(f"study {study_name!r} belongs to a different search ({', '.join(changed)} differ)")
+    # load_if_exists=True ignores direction= for a study made elsewhere, whose sampler and pruner follow its own.
+    directions = [str(made.name).lower() for made in study.directions]
+    if directions != [direction]:
+        raise ValueError(
+            f"study {study_name!r} was created with directions {directions}, but monitor {resolved.metric!r} needs "
+            f"{direction!r}: create it with direction={direction!r}, or use another study_name"
+        )
+    if stored is None:
+        study.set_user_attr(_STUDY_ATTR, identity)
 
     start = clock()
     deadline = None if budget.deadline_seconds is None else start + budget.deadline_seconds

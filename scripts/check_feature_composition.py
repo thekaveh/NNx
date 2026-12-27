@@ -190,8 +190,12 @@ def scenario_tests(registry: Mapping[str, Any], *, statuses: Sequence[str] = STA
 
 
 def collect(node_ids: Sequence[str], *, root: Path = ROOT) -> set[str]:
-    """The node ids pytest collects from the files the registry names."""
-    files = sorted({node.split("::", 1)[0] for node in node_ids})
+    """The node ids pytest collects from the files the registry names. A
+    missing file holds no nodes: :func:`stale_references` names its
+    scenarios, where pytest would stop at it and collect nothing."""
+    files = sorted({name for node in node_ids if (root / (name := node.split("::", 1)[0])).is_file()})
+    if not files:
+        return set()  # with no file, pytest would collect the whole suite
     completed = subprocess.run(
         [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "-o", "addopts=", *files],
         cwd=root,
@@ -205,7 +209,7 @@ def collect(node_ids: Sequence[str], *, root: Path = ROOT) -> set[str]:
 
 
 class CollectionError(RuntimeError):
-    """pytest failed to collect a referenced file (not a stale reference)."""
+    """pytest failed to collect a file that exists (not a stale reference)."""
 
 
 def _matches(reference: str, node: str) -> bool:
@@ -214,15 +218,16 @@ def _matches(reference: str, node: str) -> bool:
     return node == reference or (node.startswith(reference + "[") and "[" not in reference)
 
 
-def stale_references(registry: Mapping[str, Any], collected: Iterable[str]) -> list[str]:
+def stale_references(registry: Mapping[str, Any], collected: Iterable[str], *, root: Path = ROOT) -> list[str]:
     """``"<scenario id>: <node id> is not collected"`` for every reference
     no collected node matches."""
     nodes = set(collected)
     problems = []
     for scenario in registry["scenarios"]:
-        if _missing_dependencies(scenario):
-            continue  # its file skips at collection without the extra: judged where it is installed
+        skips = bool(_missing_dependencies(scenario))
         for test in scenario.get("tests", []):
+            if skips and (root / test.split("::", 1)[0]).is_file():
+                continue  # its file skips at collection without the extra: judged where it is installed
             if not any(_matches(test, node) for node in nodes):
                 problems.append(f"{scenario['id']}: {test} is not collected (renamed or removed?)")
     return problems
@@ -525,12 +530,14 @@ def render(
     else:
         lines.append(f"**Evidence:** none current ({stale}).")
         lines.append("")
-    for group_id, title in registry["groups"].items():
-        rows = [scenario for scenario in registry["scenarios"] if scenario["group"] == group_id]
-        if not rows:
-            continue
+    groups = [
+        (title, rows)
+        for group_id, title in registry["groups"].items()
+        if (rows := [scenario for scenario in registry["scenarios"] if scenario["group"] == group_id])
+    ]
+    for number, (title, rows) in enumerate(groups, start=1):
         lines += [
-            f"## {title}",
+            f"## {number}. {title}",
             "",
             "| ID | Features | Profile | Expected | Status | Evidence |",
             "|---|---|---|---|---|---|",

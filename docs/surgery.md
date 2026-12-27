@@ -16,7 +16,7 @@ This is the unique compositional payoff of pairing surgery primitives with a tra
 |---|---|---|---|
 | `widen(model, *, layer_name, new_width, rng_seed=0)` | Net2WiderNet — grow `out_features`, rescale the consumer's incoming columns | yes — for a Linear inside `nn.Sequential` or `FeedFwdNN.layers` whose path to the next Linear holds only elementwise ops (activations, `Dropout`, `Identity`). Parity is in eval mode when dropout > 0. Softmax / LayerNorm / BatchNorm boundaries, other containers and aliased modules are rejected. | fresh `nn.Module` |
 | `deepen(model, *, after_layer_name)` | Net2DeeperNet — identity-init Linear after a ReLU | yes (ReLU only) | fresh `nn.Module` |
-| `drop_layer(model, *, layer_name, importance=None)` | Replace named layer with `nn.Identity` | no — chain-preserving only | fresh `nn.Module` |
+| `drop_layer(model, *, layer_name, importance=None)` | Replace the named layer, or the lowest-scoring of several candidates (§3.4), with `nn.Identity` | no — chain-preserving only | fresh `nn.Module` |
 | `low_rank_factorize(linear, *, rank, method='svd')` | SVD truncation: Linear → `Sequential(Linear, Linear)` | yes at max rank, approximate below | fresh `nn.Sequential` |
 | `expand_embedding(emb, *, new_num_embeddings, init=...)` | Resize Embedding; preserve original rows | yes on original token IDs | `(nn.Embedding, frozen_mask)` |
 
@@ -110,7 +110,7 @@ A *named* `nn.Sequential` is built from an `OrderedDict`, at the root or nested 
 - The two new modules are registered as `_nnx_deepen_linear_N` / `_nnx_deepen_relu_N` right after the site. `N` increments until both keys are unused, so repeated deepening never collides.
 - A module registered in several slots keeps every slot pointing at one copied object.
 
-A purely numeric container keeps its positional contract: `deeper[2]` is the new Linear and `deeper[3]` the new ReLU. It is rebuilt by position, so the modules after the site shift by two (`"2"` becomes `"4"`). In a named container, retained keys (numeric ones included) are not renumbered, and every surgery primitive addresses a registered key exactly. So there a later `widen(deeper, layer_name="1")` targets the module named `"1"` even when it no longer sits at position 1.
+A purely numeric container keeps its positional contract: `deeper[2]` is the new Linear and `deeper[3]` the new ReLU. It is rebuilt by position, so the modules after the site shift by two (`"2"` becomes `"4"`). Loading such a model's checkpoint beneath the old descriptor fails; section 8 says which nets are refused. In a named container, retained keys (numeric ones included) are not renumbered, and every surgery primitive addresses a registered key exactly. So there a later `widen(deeper, layer_name="1")` targets the module named `"1"` even when it no longer sits at position 1.
 
 On a `FeedFwdNN`, `deeper.params.hidden_dims` gains the matching entry. Any `activations` / `dropout_probs` overrides stay aligned (dropout `0.0` at the new site).
 
@@ -129,13 +129,27 @@ The breakeven rank below which factoring saves parameters is `k* = (out·in) / (
 
 `drop_layer` replaces a submodule with `nn.Identity`, so parameter count drops by the entire dropped layer. For example, dropping a square `Linear(d, d)` removes `d² + d` parameters.
 
+`layer_name` takes one dotted name, or a list of candidates together with `importance=fn`. `fn` receives each candidate module and returns a number. The candidate with the lowest score is dropped. `importance=` with a single name raises `ValueError`, as does a list without it.
+
+```python
+smaller = drop_layer(
+    model.net,
+    layer_name=["layers.1", "layers.2"],
+    importance=lambda layer: layer.weight.abs().mean().item(),
+)
+```
+
 `expand_embedding` grows row count from `old_num` to `new_num`. Parameter count grows by `(new_num − old_num) · embedding_dim` — exactly the new-row weights, regardless of `init`.
 
 ## 4. The function-preservation contract
 
-Every test in `tests/test_surgery_*.py` for a function-preserving primitive compares the surged module's output with the original's on the same input. The tolerance is `atol=1e-5` (and `rtol=1e-5` where it uses `torch.testing.assert_close`).
+Every test in `tests/test_surgery_*.py` for a function-preserving primitive compares the surged module's output with the original's on the same input. The tests pass their own tolerances: usually `atol=1e-5` with the default `rtol=1e-5` of `torch.allclose` (whose default `atol` is `1e-8`), looser ones for the low-precision check, and tighter ones for some float64 checks. A `torch.testing.assert_close` check uses its own tolerances or its float32 defaults (`rtol=1.3e-6`, `atol=1e-5`).
 
-A change to `widen`, `deepen`, or `low_rank_factorize` (at max rank) can produce an output difference above `1e-5`. If it does, the surgery is broken — **do not relax the tolerance**. The whole point of these primitives is that the post-surgery model is *immediately* a good starting point for training. An accuracy cliff at step 0 defeats the construction.
+Widen, and low-rank factorization at max rank, are exact in exact arithmetic. In float64 the difference grows with the input scale: in our measurements (CPU, Accelerate BLAS, torch 2.15), across new widths up to 32768 and up to 4096 copies per unit, it was at most about `1e-12` for inputs of order 1 and about `1e-9` for inputs of order 1000. To check a surgery, repeat it on a float64 copy of the model and compare with the float64 original, which differs by about 1e-15 at inputs of order 1 and about 1e-12 at order 1000. A float32 surgery cast to float64 keeps its float32-rounded weights and differs from the original by a rounding share of the output: about 1e-8 of the largest output in our default-initialized runs, but about the size of the output when a consumer bias cancels it. The float32 difference is rounding. It grows with the sums of absolute terms, faster when terms repeat or share a sign: duplicated units (widen's copies), positive ReLU features times positive weights, and identical terms in a batched product all grow it, and so do large inputs. So a float32 check at `atol=1e-5` can fail on a correct surgery, most often with large inputs, or when a bias cancels the output to near zero, since only `atol` applies there.
+
+For `widen`, the bound that held for mixed-sign inputs in our measurements is `T_i = sum_j |w_ij| (sum_k |W_jk x_k| + |b_j|)`, the widened layer's own sums weighted by the consumer's weights (`w` is the consumer's weight; `W`, `x` and `b` are the widened layer's weight, input and bias), over its `n_w` inputs, for each output `i` and each sample: keep it below about `100/sqrt(n_w)`. It held in some shapes with up to a few hundred copies per unit. In others, float32 failed under it: in our sweeps at batch 64, from as few as 2 average copies per unit in layers of one to three inputs when a consumer bias cancels the output, from about 3 to 8 copies in layers of 16 to 64 inputs when a consumer bias cancels the output and the biases carry most of the bound, and for many shapes from about 100 to 250 copies. At batch 1 failures were rarer and needed a cancelling consumer bias. The lowest failing copy count depended on the input count and on how much of the bound the biases carried: as low as 2 copies with one input, and higher with more inputs; in our batch-1 sweeps none failed below 64 copies with 64 inputs. Measure the floor for your own shapes. The bound does not protect duplicated units, so check a surgery on a float64 copy. For `low_rank_factorize` at max rank, the bound that held is `A_i = sum_k |W_ik x_k| + |b_i|` over the factored layer's `n_f` inputs, for each output `i` and each sample: keep it below about `100/sqrt(n_f)`. These are limits from our measurements, not guarantees, and they do not cover same-sign consumer terms.
+
+Check a surgery on a float64 copy first. If that matches, the float32 difference is rounding, so repeat the check in float64 or scale the float32 tolerance by the sums; if float64 does not match, the surgery is broken — **do not relax the tolerance**. The whole point of these primitives is that the post-surgery model is *immediately* a good starting point for training. An accuracy cliff at step 0 defeats the construction.
 
 ## 5. When function-preservation doesn't hold
 
@@ -148,7 +162,10 @@ A change to `widen`, `deepen`, or `low_rank_factorize` (at max rank) can produce
     - other containers (registration order is not data flow), and a container subclass with its own forward;
     - hooks on the container, or on the path from the layer to its consumer;
     - missing consumers;
-    - aliases (modules registered under more than one path).
+    - aliases (modules registered under more than one path);
+    - a consumer whose in_features is not the target's out_features;
+    - a target with no output units;
+    - a quantized torchao weight on the target or on its consumer, which it cannot read as values.
 - With dropout configured, the `widen` parity promise is for eval mode. A stochastic training forward is not identical by construction.
 - `deepen` rejects any activation other than ReLU: a `ValueError` at a `FeedFwdNN` site, a `TypeError` for a non-ReLU target in an `nn.Sequential`. The ReLU must be fed by an `nn.Linear` through elementwise or norm modules only; any other module in between is refused with a `ValueError`. The identity-Linear trick only function-preserves through ReLU. For sigmoid / tanh / GELU networks, structurally similar insertions silently produce a drifted forward output.
 - `deepen` rebuilds an `nn.Sequential` as a plain `nn.Sequential` of the same children. It therefore refuses a subclass with its own `forward`, and a container with its own parameters, buffers or hooks. These would be dropped. It also refuses a target ReLU with hooks, and a `ModuleList` that is not the `layers` / `fcs` of a stock `FeedFwdNN` / `ConvNN`.
@@ -185,6 +202,8 @@ Surgery preserves trainability and modes. Two primitives rebuild an *existing* L
 Each replacement module also takes the train/eval mode of the module it replaces, so a mixed root/child configuration survives unchanged.
 
 `widen`, `low_rank_factorize` and `expand_embedding` refuse a module with a `weight_norm` / `spectral_norm` or an unbaked prune mask, which a rebuilt plain module would drop silently. Remove it first: `torch.nn.utils.parametrize.remove_parametrizations` for the parametrization form, `remove_weight_norm` / `remove_spectral_norm` for the legacy hooks, `torch.nn.utils.prune.remove` for a mask.
+
+`low_rank_factorize`, `widen` and `expand_embedding` refuse a quantized torchao weight whose values torch cannot read, with a `ValueError` that names it.
 
 `low_rank_factorize` and `expand_embedding` also refuse a source with any other hook of its own — a forward hook, forward pre-hook, backward hook or backward pre-hook — which would stay on the discarded original. The source and its hooks are left as they were.
 
@@ -234,13 +253,16 @@ frozen rows do not change during training while the new rows learn.
 
 ## 8. Recorded recipes: surgery that checkpoints can rebuild
 
-The primitives above edit a module and record nothing, so a model they changed cannot be rebuilt from its descriptor. When NNx owns the update, it refuses such a net before any run is reserved: `NNModel.train` with the default step or an `objective`, and `Trainer.train(objective=...)`. It refuses:
+The primitives above edit a module without recording an operation that NNx can replay, so a model they changed may not be rebuilt from its descriptor. When NNx owns the update, it refuses some such nets before any run is reserved: `NNModel.train` without a `train_step_fn` (the default step, `default_train_step`) or with an `objective`, and `Trainer.train(objective=...)`. It refuses:
 
 - unrecorded low-rank surgery;
 - unbaked prune masks;
-- `weight_norm` / `spectral_norm` parametrizations, and the legacy hooks.
+- parametrizations (`torch.nn.utils.parametrize`, `weight_norm` or `spectral_norm`) on the descriptor's own tensors, and legacy hooks wherever they sit, which the default step and objectives refuse;
+- a module tree that differs from a fresh build of the descriptor: a module missing or of another class (as `drop_layer` makes, with an `nn.Identity` in place of the layer), or a module added below a top-level module the build has (as `deepen` makes on a `FeedFwdNN`).
 
-The check covers only reparameterized or replaced versions of the descriptor's own tensors, so a composite net substituted into `model.net` still trains. A custom step (`NNModel.train(train_step_fn=...)`, `Trainer.train(trainer_step_fn=...)`) owns its topology and is not checked, which keeps the GAN composite idiom working. A recipe model is checked in both loops, custom step included (see **Training** below).
+For a model without a recipe it does not refuse a widened net: `widen` changes only shapes, so `NNModel.train` trains the widened net under the descriptor it was built with, and `NNModel.from_checkpoint` then cannot load that checkpoint. Never assign the widened net beneath the old descriptor; section 2 shows the rebuild.
+
+New top-level submodules, untracked `nnx.peft` wrappers and a net of another class substituted into `model.net` whose tensor names differ from the descriptor's are not refused, so a composite net still trains. Some `deepen` calls on a root `nn.Sequential` are not refused either: a named container always passes the check, and a numeric one passes when every renumbered position keeps its class, as in an alternating Linear and ReLU stack. Such a model trains. `save_pretrained` saves it only when every descriptor tensor keeps its shape, and refuses it otherwise; loading its checkpoint or Hub artifact beneath the old descriptor fails. That error suggests `exclude_submodules`; do not use that option for such a model: the load then fails on shifted shapes; where the shapes all match, it loads and computes a different function (we measured this for a named container, an equal-width stack and a deepen after the closing ReLU). A custom step (`NNModel.train(train_step_fn=...)`, `Trainer.train(trainer_step_fn=...)`) owns its topology and is not checked, which keeps the GAN composite idiom working (a custom step is defined under **Training** below). Before a run, a recipe model's tensor names, shapes, recipe targets and module classes are checked in both loops, custom step included; its checkpoints during a run check tensor names, shapes and recipe targets only (see **Checkpoints during training** below).
 
 Remove masks with `torch.nn.utils.prune.remove` and parametrizations with `torch.nn.utils.parametrize.remove_parametrizations` (`remove_weight_norm` / `remove_spectral_norm` for the legacy hooks). Alternatively, train the net as `NNModel(module=...)`. NNx can replay four topology changes: LoRA on explicit `nn.Linear` targets, SVD low-rank replacement, a kept prune mask (`prune_mask`, which `nnx.prune.keep_masks` and `magnitude_prune(model, ..., keep_mask=True)` build), and round-to-nearest weight quantization into `nnx.quantize.QuantizedLinear` (`quant_linear`). For these, use a **recipe** (`nnx.transforms`):
 
@@ -267,6 +289,7 @@ check_optimizer(model, optimizer)
     - A target that was an uninitialized lazy layer (`nn.LazyLinear`) when the model was built is also refused, since a rebuild starts lazy again.
 - **Materialization.** `"in_place"` (the default) transforms the given model and keeps its trained weights. `"fresh"` builds a new plain `NNModel` from the descriptor — randomly initialized, keeping the batch adapter — and transforms that, leaving the given model untouched. A `"fresh"` recipe is validated against that base, not the given model.
 - **Validation.** Before anything changes, `validate` / `materialize` reject each of these, named by operation index and target:
+    - a target whose weight is quantized (torchao): `prune_mask`, `low_rank` and `quant_linear` refuse it, since each reads the weight's values;
     - a missing target, or a target that is not exactly an `nn.Linear`;
     - a target registered under more than one name;
     - a `low_rank`, `prune_mask` or `quant_linear` target with a hook of its own (forward, forward pre-, backward or backward pre-), a legacy `weight_norm` / `spectral_norm` or an unbaked prune mask, which the replacement would drop. The model keeps its module identities, hooks and weights.
@@ -274,10 +297,10 @@ check_optimizer(model, optimizer)
     - two targets of one operation that are the same or nested;
     - a target inside a subtree another operation (or an earlier recipe) transforms;
     - a rank above `min(in, out)`;
-    - a `quant_linear` target whose `in_features` is not a multiple of `group_size`, or whose weight is not finite;
+    - a `quant_linear` target whose `in_features` is not a multiple of `group_size`, or whose weight is complex or not finite;
     - an unknown operation or version.
 
-    Loading a checkpoint does not apply this check: the replay rebuilds the saved factors, which carry no hook. A `lora` target keeps its hooks, since `LoRALinear` calls its base, so a hooked LoRA target is exact at init.
+    Loading a checkpoint does not apply this check: the replay rebuilds the saved factors, which carry no hook. A `lora` target keeps its hooks, since `LoRALinear` calls its base, so a hooked LoRA target is exact at init. `merge_lora` and `init="pissa"` move weight past that hook, so they refuse a base with a forward hook or forward pre-hook.
 
     They also reject any optimizer passed in `optimizers=` that already holds a target's parameters. The error instructs you to build the optimizer after the recipe.
 
@@ -298,15 +321,28 @@ check_optimizer(model, optimizer)
     - `validate` builds the replacement on the meta device first, so a target `apply_fn` refuses (a `ValueError` or `TypeError`) is named before anything changes. A target with a hook of its own is refused, as for `low_rank`.
     - The artifact stores the id, version, targets and config, never code. A process that loads it must register the same id and version first; otherwise the load is refused before any tensor is read, and the message names `register_transform_op`. Register a new version whenever the module `apply_fn` builds changes.
     - `unregister_transform_op(id, version)` and `registered_transform_ops()` remove and list registrations. The registry is per process and not thread-safe, like the model and optimizer registries.
-- **Training.** A recipe model trains through `NNModel.train` / `Trainer.train`, custom `train_step_fn` included.
-    - Before any run is reserved, both check the live topology. It must be exactly the base plus its recipe: tensor names and shapes, and each target's module and configuration.
-    - So surgery outside the recipe is refused. This includes a recipe target that unrecorded surgery added, because a rebuild from the base could not find it.
-    - Module classes are compared too, on every model a descriptor builds, recipe or not. A layer swapped for another class (a parameter-free `nn.Linear` subclass, a `BitLinear`) is refused by `NNModel.train`, `Trainer.train`, `save_pretrained` and `push_to_hub`, because every reload would build the original class and run different code on the same weights. New top-level submodules, `nnx.peft` wrappers added with `apply_lora_to` / `apply_ia3_to` (their checkpoints are refused by name on load), and a replaced `model.net` with other tensor names stay allowed. Record the change as a recipe operation, or train the modified net as `NNModel(module=...)`.
+- **Training.** A recipe model trains through `NNModel.train` / `Trainer.train`, with a custom step too.
+    - A *custom step* is any `trainer_step_fn`, and any `train_step_fn` other than `default_train_step`. Passing `default_train_step` explicitly as `train_step_fn`, or calling `qat_train_step_factory()` without a base step, gets the default step's checks.
+    - Before any run is reserved, both loops check the live topology. It must be exactly the base plus its recipe: tensor names and shapes, and each target's module and configuration. Surgery outside the recipe is refused, including a recipe target that unrecorded surgery added.
+    - The module tree is compared too, on every model a descriptor builds. A model without a recipe skips it under a custom step. The check refuses a module the fresh build has and the model lacks, and a module the model adds below one of its top-level modules.
+    - A layer swapped for another class (a parameter-free `nn.Linear` subclass, a `BitLinear`) is refused by `save_pretrained` and `push_to_hub`, and by `NNModel.train` and `Trainer.train` unless the model has no recipe and the step is custom. Every reload would build the original class and run different code on the same weights.
+    - On a model without a recipe, a new top-level submodule stays allowed unless it carries a legacy hook or an unbaked prune mask. A custom step trains it, and `save_pretrained` saves it. `nnx.peft` wrappers added with `apply_lora_to`, `apply_dora_to` or `apply_ia3_to` train unless they carry a legacy hook or an unbaked prune mask, but `save_pretrained` and `push_to_hub` refuse them, and their checkpoints are refused by name on load.
+    - The default step and an objective refuse a new top-level submodule or a replaced `model.net` that carries a legacy hook or an unbaked prune mask.
+    - On a model without a recipe, a replaced `model.net` of another class is not refused when its tensor names differ from the descriptor's (a whole-net replacement, as in a GAN composite). Under a custom step it is not refused, whatever its names. With the descriptor's tensor names, the default step and an objective refuse it like a layer swap.
+    - On a recipe model, the checks above refuse all of these except a top-level submodule without tensors.
+    - A model built from a built-in `Nets` member without a `batch_adapter` reads batches through `model.net.unpack_batch` on NNx's own paths. A replaced net without that method fails at the first training batch under the default step, `supervised_objective()`, `kd_objective(teacher)`, `flow_matching_objective(null_label=...)` and NNx's supervised step factories (`kd_train_step_factory`, `feature_kd_train_step_factory`, `mixup_train_step_factory`, `cutmix_train_step_factory`, `moe_train_step_factory`, and `qat_train_step_factory`, which fails like its base step, `default_train_step` by default).
+    - With a `val_loader` and no `eval_step_fn`, the default validation reads each batch through `unpack_batch`. So every run that gets through training fails at the first validation batch, after the first epoch: a step you write yourself that reads its batches without `unpack_batch`, the factories that read their own batches (`simclr_train_step_factory`, `jepa_train_step_factory`, `dpo_train_step_factory`, `diffusion_train_step_factory`, `text_contrastive_train_step_factory`), `qat_train_step_factory` with a base step that reads its own batches, and objectives such as `diffusion_objective`.
+    - A step that reads its batches through `unpack_batch` fails at the first training batch instead. That covers a step that calls `unpack_batch` itself, as in the concepts guide's custom step, and one that calls `default_train_step`.
+    - With an `eval_step_fn` that reads its batches without `unpack_batch`, the runs that get through training finish. `streaming_eval_step` reads through `unpack_batch` too and fails the same way.
+    - `save_pretrained` and `push_to_hub` refuse every replaced root class.
+    - On a model without a recipe, a replaced root class that keeps every descriptor tensor and adds a top-level head its forward uses (a `FeedFwdNN` subclass) trains. Its checkpoints load beneath the descriptor only with `exclude_submodules`, and that load computes a different function: do not use that option for such a net.
+    - For a stock class with an attached head, such as a JEPA predictor, `exclude_submodules` is the documented reload.
+    - On a model without a recipe, a class swap made during a run is not compared at that run's checkpoints, so such a checkpoint can reload with the original class (see **Checkpoints during training**). Record the change as a recipe operation, or train the modified net as `NNModel(module=...)`.
     - The recipe is part of the run id (runs without one keep theirs) and of `ExperimentManifest.for_model`.
 - **Resume.** A resume, from any tag or snapshot, needs the resuming model to have materialized the same recipe — ids, versions, targets and configs. It says so otherwise. `ExperimentPlan` builds untransformed models and cannot express a recipe, so resume a recipe run through `NNModel.train` or `Trainer.train`.
 - **Checkpoints during training.** The final `LAST` stores the weights once: a recipe is the live topology, not a train-end transform. A train-end transform such as a QAT conversion still keeps the pre-transform state for resuming.
     - A recipe is materialized before training. Before each checkpoint a run writes, and again after `on_train_end`, NNx refuses recipe operations a callback applied or declared during training.
-    - On a recipe model, it also refuses unrecorded surgery at those points, since no checkpoint could rebuild or resume them.
+    - On a recipe model, it also refuses unrecorded tensor surgery at those points (a changed tensor name, shape or recipe target), since no checkpoint could rebuild or resume it. A class swap that keeps the tensors is not compared there.
     - The run's earlier checkpoints are kept.
 - **What cannot rebuild a recipe.** A raw `export_state_dict()` file or an adapter-only `save_lora_weights` export carries no recipe.
     - Loading transformed weights without one through `NNModel.from_checkpoint` or a strict `from_pretrained` fails with an error saying so.
@@ -314,4 +350,3 @@ check_optimizer(model, optimizer)
     - Materialize the recipe on the model first and load into it, or keep a checkpoint / `save_pretrained` artifact.
 
 The manual refinement loop in [`examples/20_low_rank_surgery_ffn.py`](https://github.com/thekaveh/NNx/blob/main/examples/20_low_rank_surgery_ffn.py) stays (unrecorded surgery); its `recipe_reconstruction_workflow()` helper shows the recorded path end to end.
-

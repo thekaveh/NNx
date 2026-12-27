@@ -38,7 +38,7 @@ from ..nn.nn_model import NNModel
 from ..nn.params.nn_evaluation_data_point import NNEvaluationDataPoint
 from ..objectives import LossTerm, Objective, ObjectiveContext, ObjectiveResult, _own_precision
 from ..reference_models import FrozenModel, freeze_reference
-from .dpo import _described, _require_prompt_tokens, _require_response_tokens, _response_logprobs
+from .dpo import _described, _require_prompt_tokens, _require_response_tokens, _response_logprobs, _scorer
 
 __all__ = ["KTOObjective", "kto_objective"]
 
@@ -179,14 +179,15 @@ class KTOObjective(Objective):
         kl_completion_ids = completion_ids.roll(1, dims=0)
 
         model.net.train()
-        policy = _response_logprobs(model.net, prompt_ids, completion_ids, pad_token_id=pad, prompt_packing=packing)
+        score = _scorer(model)
+        policy = _response_logprobs(score, prompt_ids, completion_ids, pad_token_id=pad, prompt_packing=packing)
         with torch.no_grad():
             policy_kl = _response_logprobs(
-                model.net, prompt_ids, kl_completion_ids, pad_token_id=pad, prompt_packing=packing
+                score, prompt_ids, kl_completion_ids, pad_token_id=pad, prompt_packing=packing
             )
             with pinned_eval(ref.net), _own_precision(ctx, ref):
                 both = _response_logprobs(
-                    ref.net,
+                    _scorer(ref),
                     torch.cat([prompt_ids, prompt_ids]).to(ref.device),
                     torch.cat([completion_ids, kl_completion_ids]).to(ref.device),
                     pad_token_id=pad,
@@ -246,6 +247,8 @@ def kto_objective(
         (normalised by the number of rows) and a record with ``kl`` (the
         batch's ``z0``), ``reward_desirable`` and ``reward_undesirable``
         (the mean ``β · r`` of each label present in the microbatch).
+        ``NNTrainParams.extra_metrics`` do not score its training batches,
+        whose labels are preferences; they score the validation split only.
 
     Raises:
         TypeError: if ``ref_model`` has no ``net`` module.

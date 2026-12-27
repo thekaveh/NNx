@@ -200,3 +200,23 @@ def _fit_with_step(model):
         train_step_fn=lambda ctx: None,
         compile=FAST,
     )
+
+
+@pytest.mark.parametrize("paradigm", ["dpo", "kto"])
+def test_a_compiled_preference_objective_compiles_its_policy_forwards(paradigm):
+    from nnx import dpo_objective, kto_objective
+
+    generator = torch.Generator().manual_seed(0)
+    prompts, first, second = (torch.randint(2, 16, (8, 4), generator=generator) for _ in range(3))
+    third = second if paradigm == "dpo" else torch.arange(8) % 2 == 0
+    batches = [(prompts[i : i + 4], first[i : i + 4], third[i : i + 4]) for i in (0, 4)]
+    build = dpo_objective if paradigm == "dpo" else kto_objective
+
+    eager_model, compiled_model = _transformer(), _transformer()
+    _fit(eager_model, batches, build(_transformer(), pad_token_id=1), salt=f"eager-{paradigm}")
+    compiled = _fit(
+        compiled_model, batches, build(_transformer(), pad_token_id=1), salt=f"compiled-{paradigm}", compile=FAST
+    )
+    assert compiled.compile.effective == "compiled"
+    for mine, theirs in zip(_weights(compiled_model), _weights(eager_model), strict=True):
+        torch.testing.assert_close(mine, theirs, rtol=1e-4, atol=1e-5)

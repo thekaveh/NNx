@@ -133,12 +133,45 @@ def test_merge_refuses_a_parametrized_or_masked_base():
         merge_lora(net)
 
 
+@pytest.mark.parametrize("kind", ["forward hook", "forward pre-hook"])
+def test_merge_refuses_a_hooked_base(kind):
+    """The hook ran on the base's output or input alone; merged, it would act on the adapter's part too."""
+    net, _ = _trained_lora()
+    base = net[0].base
+    if kind == "forward hook":
+        handle = base.register_forward_hook(lambda module, args, out: out.clamp(-0.1, 0.1))
+    else:
+        handle = base.register_forward_pre_hook(lambda module, args: (args[0] * 2,))
+    weight = base.weight.clone()
+    with pytest.raises(ValueError, match=rf"merge_lora cannot rewrite the base weight of 0: .*a {kind}, which"):
+        merge_lora(net)
+    assert torch.equal(base.weight, weight) and not any(layer.merged for layer in net if hasattr(layer, "merged"))
+    handle.remove()
+    assert merge_lora(net) >= 1
+
+
+def test_merge_keeps_hooks_that_do_not_touch_the_output():
+    """A hook on the LoRA wrapper sees the same output, and a backward hook on the base runs on no forward."""
+    net, _ = _trained_lora()
+    seen: list[torch.Tensor] = []
+    net[0].register_forward_hook(lambda module, args, out: seen.append(out.detach()))
+    net[0].base.register_full_backward_hook(lambda module, grad_in, grad_out: None)
+    x = torch.randn(4, 8)
+    before = net(x)
+    assert merge_lora(net) >= 1
+    assert torch.allclose(net(x), before, atol=1e-5)
+    assert len(seen) == 2 and torch.allclose(seen[0], seen[1], atol=1e-5)
+
+
 def test_merged_layers_refuse_state_dict_and_adapter_io(tmp_path):
     net, _ = _trained_lora()
     path = save_lora_weights(net, tmp_path / "a.pt")
+    saved = net.state_dict()
     merge_lora(net)
     with pytest.raises(RuntimeError, match=r"LoRALinear 0 is merged into its base weight.*unmerge_lora"):
         net.state_dict()
+    with pytest.raises(RuntimeError, match=r"LoRALinear 0 is merged.*loading state.*would count the adapter twice"):
+        net.load_state_dict(saved)
     with pytest.raises(RuntimeError, match="unmerge_lora"):
         save_lora_weights(net, tmp_path / "b.pt")
     with pytest.raises(RuntimeError, match=r"load_lora_weights: 0, 2, 4 merged into the base weight"):

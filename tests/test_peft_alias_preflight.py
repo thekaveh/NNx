@@ -229,3 +229,38 @@ def test_a_wrap_failing_after_the_first_wrapper_restores_the_rng_for_every_helpe
         _HELPERS[kind](model, "first", "c")
     assert torch.equal(torch.get_rng_state(), rng)
     _assert_unchanged(model, before)
+
+
+_LAZY_HELPERS = {
+    "lora": _HELPERS["lora"],
+    "dora": _HELPERS["dora"],
+    "pissa": lambda m, *p: nnx.peft.apply_lora_to(m, *p, r=2, alpha=4.0, init="pissa"),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(_LAZY_HELPERS))
+def test_an_uninitialized_lazy_linear_is_refused_before_anything_is_wrapped(kind):
+    """LoRA used to wrap it with a zero-width lora_A, and the first forward failed."""
+    net = nn.Sequential(nn.Linear(4, 4), nn.LazyLinear(4), nn.LazyLinear(4))
+    with pytest.raises(ValueError, match=r"\(1, 2\) .*uninitialized.*run one forward pass.*Nothing was modified"):
+        _LAZY_HELPERS[kind](net, "*")
+    assert type(net[0]) is nn.Linear and net[0].weight.requires_grad
+    assert _LAZY_HELPERS[kind](net, "0") == 1
+    x = torch.randn(2, 4)
+    net(x)
+    assert _LAZY_HELPERS[kind](net, "*") == 2
+    assert net(x).shape == (2, 4)
+
+
+@pytest.mark.parametrize("wrapper", [nnx.LoRALinear, nnx.DoRALinear])
+def test_a_wrapper_refuses_an_uninitialized_lazy_base(wrapper):
+    base = nn.LazyLinear(4)
+    with pytest.raises(ValueError, match="uninitialized.*run one forward pass"):
+        wrapper(base, r=2)
+    assert base.weight.requires_grad
+
+
+def test_ia3_still_wraps_an_uninitialized_lazy_linear():
+    net = nn.Sequential(nn.LazyLinear(4))
+    assert nnx.peft.apply_ia3_to(net, "*") == 1
+    assert net(torch.randn(2, 3)).shape == (2, 4)

@@ -181,6 +181,17 @@ def test_a_masked_duplicate_is_ignored_and_a_masked_row_never_trains():
     assert result.terms[0].value == pytest.approx(math.log1p(math.exp(-(s[0] - s[1]).item())), rel=1e-5)
 
 
+def test_the_mask_of_a_mapping_batch_excludes_the_rows_the_tuple_form_excludes():
+    task = RankingTask(k=(1,), max_relevance=2)
+    model = _scorer()
+    x, q, c, r = _data(1, zero_query=False)
+    mask = r != 2  # the best candidate is masked, so the loss without the mask differs
+    names = ("features", "query_ids", "candidate_ids", "relevance", "mask")
+    mapped = _objective_step(task, model, dict(zip(names, (x, q, c, r, mask), strict=True)))
+    assert mapped.terms[0].value == _objective_step(task, model, (x, q, c, r, mask)).terms[0].value
+    assert mapped.terms[0].value != _objective_step(task, model, (x, q, c, r)).terms[0].value
+
+
 def test_candidate_identity_survives_sorting_device_moves_and_reload(tmp_path):
     # Sorting: positions come back in ranked order, ties broken by id.
     ids = ["doc-b", "doc-a", "doc-c", "doc-d"]

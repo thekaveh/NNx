@@ -707,3 +707,11 @@ def test_a_seeded_run_trains_on_the_documented_stream():
     assert [idp.train_edp.loss for idp in run_a.idps] == [idp.train_edp.loss for idp in run_b.idps]
     for key, value in seeded.net.state_dict().items():
         assert torch.equal(replayed.net.state_dict()[key], value), key
+
+
+def test_the_draws_stay_on_the_generators_device():
+    x_0 = _points(4)
+    want = diffusion_objective(SCHEDULE, seed=3).draw(x_0)
+    with torch.device("meta"):
+        got = diffusion_objective(SCHEDULE, seed=3).draw(x_0)
+    assert all(torch.equal(a, b) for a, b in zip(got, want, strict=True))

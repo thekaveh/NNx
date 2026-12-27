@@ -20,7 +20,9 @@ Strategies:
   ``gap`` before each cutoff (``cutoff - gap <= t < cutoff``). Either cutoff
   may be ``None`` to leave that split empty. Times are numbers, dates, or
   naive or tz-aware datetimes (``numpy.datetime64`` included), one kind per
-  plan; a date plan takes a whole-day ``timedelta`` gap.
+  plan; a date plan takes a whole-day ``timedelta`` gap. Tz-aware datetimes
+  are compared as instants, and ``gap`` is elapsed time, across a
+  daylight-saving change too.
 - ``"stratified"`` — per class, ids are ranked by seed and cut by the largest
   remainder, carrying the rounding across classes so the totals follow
   ``proportions``; every class reaches every active split, and that one-row
@@ -49,7 +51,7 @@ import os
 import secrets
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import cached_property
 from typing import Any, Optional, Union
 
@@ -57,6 +59,7 @@ import numpy as np
 
 from ._artifacts import JsonArtifact, check_keys, parse_json, read_text
 from ._json_depth import MAX_JSON_DEPTH, too_deep
+from ._probability import SET_ITERATOR
 from ._validation import require_count, require_finite_real
 from .provenance import IdentityRef, _freeze, _thaw, canonical_bytes, hash_bytes
 
@@ -101,6 +104,16 @@ def _key(value: Any, what: str) -> SampleId:
     if isinstance(value, numbers.Integral):
         return int(value)
     raise TypeError(f"{what} must be str or int, got {type(value).__name__} {value!r}")
+
+
+def _rows(values: Iterable[Any], what: str) -> list[Any]:
+    """One value per row. A set has no row order (it changes with the
+    process), a mapping yields its keys, not its values, and a string its
+    characters, so each would pair rows with the wrong values without an
+    error."""
+    if isinstance(values, (str, bytes, set, frozenset, SET_ITERATOR, Mapping)):
+        raise TypeError(f"{what} must be in row order (a list, array or Series), got a {type(values).__name__}")
+    return list(values)
 
 
 def _keys(values: Iterable[Any], what: str) -> tuple[SampleId, ...]:
@@ -352,7 +365,7 @@ class SplitManifest(JsonArtifact):
             )
         if not self.train:
             raise SplitError("the split manifest has no training rows")
-        rows = list(ids)  # a non-iterable is a caller bug: its TypeError propagates
+        rows = _rows(ids, "source ids")  # a non-iterable or a set is a caller bug: its TypeError propagates
         try:
             keys = _keys(rows, "source ids")
         except TypeError as exc:
@@ -526,6 +539,17 @@ def _time_kind(value: Any) -> str:
     return "date" if isinstance(value, date) else "number"
 
 
+def _instant(value: Any) -> Any:
+    """A tz-aware datetime in UTC, any other time as it is. Python compares
+    two datetimes that share a tzinfo by wall clock and ignores ``fold``."""
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        return value
+    try:
+        return value.astimezone(UTC)
+    except OverflowError:  # at the edge of the calendar (datetime.max as a sentinel)
+        return value
+
+
 def _time_parameter(value: Any) -> Any:
     if isinstance(value, date):
         return value.isoformat()
@@ -550,7 +574,7 @@ def _chronological_members(
     for index, value in enumerate(bounds):
         if value is not None and _time_kind(value) != kind:
             raise TypeError(f"cutoffs[{index}] is a {_time_kind(value)} but times are {kind} values")
-    start_val, start_test = bounds
+    start_val, start_test = (_instant(value) for value in bounds)
     if start_val is not None and start_test is not None and start_val > start_test:
         raise ValueError(f"cutoffs must be ordered (validation_start <= test_start), got {cutoffs!r}")
     if gap is None:
@@ -571,7 +595,7 @@ def _chronological_members(
         gap = int(gap) if isinstance(gap, numbers.Integral) else real
     members: list[list[SampleId]] = [[], [], []]
     excluded: list[SampleId] = []
-    for key, value in zip(keys, values, strict=True):
+    for key, value in zip(keys, map(_instant, values), strict=True):
         if start_test is not None and value >= start_test:
             split, boundary = 2, None
         elif start_val is not None and value >= start_val:
@@ -658,7 +682,7 @@ def plan_split(
     per_row = given[per_row_name]
     if per_row is None:
         raise TypeError(f"the {strategy} strategy needs {per_row_name}=")
-    per_row = list(per_row)
+    per_row = _rows(per_row, per_row_name)
     identity = _source(source)
     if ids is None:
         if identity.kind == "unknown":
@@ -669,7 +693,7 @@ def plan_split(
         keys: tuple[SampleId, ...] = tuple(range(len(per_row)))
         kind = "position"
     else:
-        keys = _keys(ids, "ids")
+        keys = _keys(_rows(ids, "ids"), "ids")
         kind = "sample"
         if len(keys) != len(per_row):
             raise ValueError(f"{per_row_name} has length {len(per_row)} but ids has length {len(keys)}")

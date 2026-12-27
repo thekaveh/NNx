@@ -14,8 +14,13 @@ import pytest
 import torch
 import yaml
 
-from scripts.bench import train_step_overhead as bench
 from tests._repo_files import repo_file
+
+# Repository-only: the sdist ships tests/ but not scripts/, so a packager
+# running its suite skips this module instead of failing collection.
+repo_file("scripts", "bench", "train_step_overhead.py")
+
+from scripts.bench import train_step_overhead as bench  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

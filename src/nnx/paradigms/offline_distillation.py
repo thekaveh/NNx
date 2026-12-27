@@ -534,7 +534,10 @@ class OfflineDistillationObjective(Objective):
     Terms (both normalized by the microbatch's rows — one shared mask and
     denominator): ``"teacher_kl"`` (weight ``alpha``, omitted when
     ``alpha == 0``) and ``"hard_ce"`` (weight ``1 − alpha``, omitted when
-    ``alpha == 1``)."""
+    ``alpha == 1``).
+
+    ``NNTrainParams.extra_metrics`` do not score the training batches; they
+    score the validation split only."""
 
     def __init__(
         self,

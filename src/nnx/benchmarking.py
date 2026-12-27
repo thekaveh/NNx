@@ -130,7 +130,10 @@ def _feed_digest(digest: Any, value: Any) -> None:
                 return
         # Raw bytes through a uint8 view: NumPy has no bfloat16, and the
         # bytes of every other dtype are unchanged by the view.
-        digest.update(value.detach().cpu().contiguous().reshape(-1).view(torch.uint8).numpy().tobytes())
+        contiguous = value.detach().cpu().resolve_conj().resolve_neg().contiguous()
+        if contiguous.ndim and contiguous.stride(-1) != 1:  # a size-1 last dimension may keep any stride
+            contiguous = contiguous.clone(memory_format=torch.contiguous_format)
+        digest.update(contiguous.reshape(-1).view(torch.uint8).numpy().tobytes())
         return
     if isinstance(value, dict):
         for key in sorted(value, key=str):

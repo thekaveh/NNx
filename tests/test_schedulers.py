@@ -396,3 +396,46 @@ def test_wsd_trains_on_the_update_clock(tmp_path, monkeypatch):
     )
     expected = [0.1 * _reference_wsd(s, warmup=2, total=8, fraction=0.25, shape="linear") for s in range(1, 9)]
     assert [lr for _, lr in monitor.update_history] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "n_epochs", "n_updates"),
+    [
+        ({}, 1, None),
+        ({"total_steps": 1}, 1, None),
+        ({"clock": "optimizer_update"}, 5, 1),
+        ({"clock": "optimizer_update", "total_steps": 1}, 1, None),
+    ],
+    ids=["default", "explicit", "update-clock", "update-clock-explicit"],
+)
+def test_one_cycle_refuses_a_single_step(overrides, n_epochs, n_updates):
+    """torch's one-step cycle starts at its end: the whole run trained at max_lr / 250000."""
+    params = _base_params(kind=Schedulers.ONE_CYCLE, max_lr=1e-2, **overrides)  # a saved run's params still load
+    with pytest.raises(ValueError, match=r"one_cycle needs total_steps >= 2, got 1"):
+        Schedulers.ONE_CYCLE(_make_optimizer(), params, n_epochs=n_epochs, n_updates=n_updates)
+
+
+def test_one_cycle_over_two_steps_trains_near_its_peak():
+    opt = _make_optimizer()
+    Schedulers.ONE_CYCLE(opt, _base_params(kind=Schedulers.ONE_CYCLE, max_lr=1e-2, total_steps=2), n_epochs=1)
+    assert opt.param_groups[0]["lr"] > 5e-3
+
+
+def test_one_cycle_cycles_momentum_only_where_the_optimizer_has_one():
+    """torch's cycle replaces the configured momentum / beta1; an optimizer with neither is built without it."""
+    parameter = torch.nn.Parameter(torch.zeros(2))
+    config = _base_params(max_lr=0.1, total_steps=4)
+    sgd = SGD([parameter], lr=0.1, momentum=0.5)
+    Schedulers.ONE_CYCLE(sgd, config, n_epochs=4)
+    adam = torch.optim.Adam([parameter], lr=0.1, betas=(0.5, 0.99))
+    Schedulers.ONE_CYCLE(adam, config, n_epochs=4)
+    assert sgd.param_groups[0]["momentum"] == 0.95 and adam.param_groups[0]["betas"] == (0.95, 0.99)
+
+    adagrad = torch.optim.Adagrad([parameter], lr=0.1)
+    scheduler = Schedulers.ONE_CYCLE(adagrad, config, n_epochs=4)
+    rates = []
+    for _ in range(4):
+        rates.append(adagrad.param_groups[0]["lr"])
+        adagrad.step()
+        scheduler.step()
+    assert max(rates) == pytest.approx(0.1, rel=0.2) and "momentum" not in adagrad.param_groups[0]

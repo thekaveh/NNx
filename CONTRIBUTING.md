@@ -14,7 +14,7 @@ uv run pre-commit install       # optional but recommended
 
 Diagram fallback generation also needs the native Cairo library: install it
 with `brew install cairo` on macOS or `sudo apt-get install libcairo2` on
-Debian/Ubuntu. CairoSVG itself is pinned (`cairosvg==2.9.1`) in the `docs` extra and the `docs-publish` dependency group.
+Debian/Ubuntu. CairoSVG itself is pinned (`cairosvg==2.9.1`) in the `docs` extra.
 
 `--all-extras` installs every optional stack, including the `vision`,
 `graph` and `plots` domains that `import nnx` never loads. A change to the
@@ -45,6 +45,18 @@ GitHub Pages and the repository wiki. To publish again without a push, run
 from `ci.yml`; the docs workflow runs only on `main`.
 
 ![NNx documentation projection](docs/assets/docs-projection.png)
+
+These generated files are tracked, so a change to their source needs a new copy
+in the same commit. A test or `build_docs --check` fails when one is stale:
+
+- `docs/api.md` comes from the public docstrings:
+  `uv run python -m scripts.docs.build_api_reference`.
+- `PYPI_README.md` comes from `README.md`:
+  `uv run python -m scripts.docs.build_pypi_readme`.
+- `docs/feature-composition.md` comes from `docs/feature-composition.yaml`:
+  `uv run python scripts/check_feature_composition.py --render`.
+- The diagrams in `docs/assets` come from the HTML masters:
+  `uv run python -m scripts.docs.extract_architecture_svg`.
 
 Diagram HTML masters first flow through
 `scripts.docs.extract_architecture_svg`. The site selects SVG assets while the
@@ -126,7 +138,7 @@ fails when an extra in the profile's `dependencies` (under
 `evidence_profiles`) is not installed. Run it after `uv sync --all-extras`.
 Elsewhere, rows needing a missing extra are simply not judged.
 
-#### GPU evidence
+#### 5.1.1. GPU evidence
 
 The registry publishes two evidence profiles: `cpu` (the CI docs job) and
 `cuda`. The CUDA rows are TC-06 FP16 AMP, TC-10 BF16 AMP and TC-11 two-GPU
@@ -223,8 +235,9 @@ evidence: a run of that job (or the manual run) with no failure or skip.
 - The branch ruleset requires `lint-and-test` on 3.11–3.14, `pip-audit` on
   3.11–3.12, and `floor-deps` (torch 2.4.1, Python 3.11). Check the other lanes
   before you arm auto-merge.
-- The `security.yml` and `release.yml` audits run on every matrix Python with no
-  ignored advisories.
+- The `security.yml` and `release.yml` audits run on every matrix Python.
+  They skip only the advisories listed in `.github/pip-audit-ignores.txt`, which
+  the owner approved because no fixed release exists.
 - Address review comments by pushing new commits; pull requests merge with a merge commit.
 - Commit messages carry no attribution footers (`Co-Authored-By:`, `Claude-Session:`,
   or "Generated with" lines). Run `pre-commit install --hook-type commit-msg` once per

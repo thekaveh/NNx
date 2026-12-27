@@ -21,8 +21,12 @@ from __future__ import annotations
 
 import re
 
+import numpy as np
 import pytest
+import torch
 
+from nnx.nn.enum.nets import Nets
+from nnx.nn.params.nn_model_params import NNModelParams
 from nnx.nn.params.nn_params import NNParams
 from nnx.nn.params.nn_train_params import NNTrainParams
 
@@ -351,6 +355,24 @@ def test_enum_fields_refuse_plain_strings():
         NNOptimParams(name="adam", max_lr=0.1, momentum=(0.9, 0.999), weight_decay=0.0)
 
 
+@pytest.mark.parametrize("bad", ["cpu", None, 3, torch.nn.CrossEntropyLoss])
+def test_a_device_or_loss_that_is_not_its_enum_member_is_refused(bad):
+    """``"cpu"`` gave the default's run id and failed as ``'str' object is not callable``; a loss class trained
+    a run that no reader could load."""
+    with pytest.raises(TypeError, match="NNModelParams.device must be a Devices member"):
+        NNModelParams(net=Nets.FEED_FWD, device=bad)
+    with pytest.raises(TypeError, match="NNModelParams.loss must be a Losses member"):
+        NNModelParams(net=Nets.FEED_FWD, loss=bad)
+
+
+@pytest.mark.parametrize("bad", ["adam", None, torch.optim.Adam])
+def test_an_optimizer_or_scheduler_config_of_the_wrong_type_is_refused(bad):
+    with pytest.raises(TypeError, match="NNTrainParams.optim must be an NNOptimParams or an NNOptimFactoryParams"):
+        NNTrainParams(n_epochs=1, optim=bad)
+    with pytest.raises(TypeError, match="NNTrainParams.scheduler must be an NNSchedulerParams"):
+        NNTrainParams(n_epochs=1, scheduler=bad)
+
+
 def test_a_warmup_longer_than_its_schedule_is_refused():
     from nnx import NNSchedulerParams, Schedulers
 
@@ -546,6 +568,23 @@ def test_model_checkpoint_epochs_that_never_match_are_refused(epochs):
     with pytest.raises(ValueError, match="epochs"):
         ModelCheckpoint(epochs=epochs)
     assert ModelCheckpoint(epochs=[0, 2]).epochs == {0, 2}
+
+
+@pytest.mark.parametrize(
+    ("epochs", "saved"),
+    [
+        (np.array([0]), {0}),
+        (np.array([0, 2]), {0, 2}),
+        (np.array([], dtype=int), set()),
+        (range(3), {0, 1, 2}),
+        ([], set()),
+        (None, set()),
+    ],
+)
+def test_model_checkpoint_reads_epochs_from_an_array_as_from_a_list(epochs, saved):
+    from nnx.nn.callbacks import ModelCheckpoint
+
+    assert ModelCheckpoint(epochs=epochs).epochs == saved
 
 
 def test_public_moe_and_vit_constructors_refuse_float_and_bool_sizes():

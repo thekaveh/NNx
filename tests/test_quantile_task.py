@@ -25,6 +25,7 @@ from nnx import (
 )
 from nnx.losses import PinballLoss, pinball_loss
 from nnx.prediction import PredictionValidationError, QuantilePrediction
+from nnx.tasks import task_adapter
 
 LEVELS = (0.1, 0.5, 0.9)
 
@@ -97,6 +98,23 @@ def test_pinball_loss_matches_the_studys_formula_and_a_hand_count():
                     u = float(target[i, h] - output[i, j, h])
                     by_hand += 2 * max(tau * u, (tau - 1) * u)
     assert float(pinball_loss(output, target, LEVELS, valid=valid)) == pytest.approx(by_hand / 19)
+
+
+@pytest.mark.parametrize("levels", [(10, 50, 90), (0.0,), (1.0,), (-0.5,), (math.nan,), (0.5, 1.5)])
+def test_pinball_levels_outside_0_1_are_refused(levels):
+    with pytest.raises(ValueError, match=r"PinballLoss needs quantile levels strictly between 0 and 1.*quantiles\["):
+        PinballLoss(levels)
+    with pytest.raises(ValueError, match=r"pinball_loss needs quantile levels strictly between 0 and 1.*quantiles\["):
+        pinball_loss(torch.zeros(2, len(levels)), torch.zeros(2), levels)
+
+
+def test_pinball_levels_may_be_a_tensor_an_array_or_unordered():
+    output, target = torch.randn(4, 3), torch.randn(4)
+    want = pinball_loss(output, target, [0.25, 0.5, 0.75])
+    for levels in (torch.tensor([0.25, 0.5, 0.75]), np.array([0.25, 0.5, 0.75])):
+        assert torch.equal(pinball_loss(output, target, levels), want)
+        assert torch.equal(PinballLoss(levels)(output, target), want)
+    torch.testing.assert_close(PinballLoss((0.75, 0.5, 0.25))(output.flip(1), target), want)
 
 
 def test_an_unbound_pinball_loss_refuses_to_score():
@@ -176,6 +194,16 @@ def test_quantile_batches_and_models_are_refused_before_any_update():
         adapter.check_loss_fn(PinballLoss((0.2, 0.5, 0.9)))
     with pytest.raises(TaskValidationError, match="needs a PinballLoss loss_fn"):
         adapter.check_loss_fn(torch.nn.MSELoss())
+
+
+def test_coverage_includes_both_ends_and_equal_predictions_do_not_cross():
+    adapter = task_adapter(TaskSpec.quantile(LEVELS))
+    accumulator = adapter.accumulator()
+    output = torch.tensor([[1.0, 2.0, 3.0], [1.0, 2.0, 3.0], [1.0, 1.0, 1.0], [1.0, 3.0, 2.0]])
+    accumulator.update(*adapter.prepare(output, torch.tensor([1.0, 3.0, 5.0, 5.0])))
+    metrics = accumulator.result(loss=0.0).metrics
+    assert metrics["coverage"] == 2 / 4  # the targets equal to the lowest and to the highest level
+    assert metrics["crossing_rate"] == 1 / 4  # only the last row decreases somewhere
 
 
 def test_an_all_masked_quantile_batch_records_empty():

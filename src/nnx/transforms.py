@@ -242,7 +242,8 @@ class TransformOp:
     ``targets`` (dotted paths under ``model.net``) and an immutable
     ``config``. Build one with :func:`lora`, :func:`low_rank`,
     :func:`prune_mask` or :func:`quant_linear`, or with the id and version
-    of an operation :func:`register_transform_op` registered."""
+    of an operation :func:`register_transform_op` registered. A whole-number
+    ``version`` (``numpy.int64(1)``, ``1.0``) is stored as the plain ``int``."""
 
     id: str
     targets: tuple[str, ...]
@@ -253,6 +254,10 @@ class TransformOp:
         if isinstance(self.targets, (str, bytes)):
             raise TypeError(f"targets must be a sequence of module paths, got the string {self.targets!r}")
         object.__setattr__(self, "targets", tuple(self.targets))
+        version = self.version  # 1, np.int64(1) and 1.0 are one recipe, with one run id
+        if isinstance(version, numbers.Real) and not isinstance(version, bool) and _finite(version):
+            if version == int(version):
+                object.__setattr__(self, "version", int(version))
         config = dict(self.config)
         # A NumPy integer count (a grid over np.arange) is the plain int.
         for key in ("r", "rank", "bits", "group_size"):
@@ -306,7 +311,8 @@ def lora(*targets: str, r: int = 8, alpha: float = 16.0, dropout: float = 0.0) -
 def low_rank(*targets: str, rank: int, method: str = "svd") -> TransformOp:
     """Replace each ``nn.Linear`` at ``targets`` by its rank-``rank``
     factorization (``nnx.surgery.low_rank_factorize``). A target with a
-    hook of its own is refused, as ``low_rank_factorize`` refuses it."""
+    hook of its own is refused, as ``low_rank_factorize`` refuses it, and so
+    is a target with a quantized torchao weight."""
     return TransformOp(id=LOW_RANK, targets=tuple(targets), config={"rank": rank, "method": method})
 
 
@@ -317,7 +323,8 @@ def prune_mask(*targets: str) -> TransformOp:
     reload restores the saved mask. Targets are explicit module paths, not
     globs; :func:`nnx.prune.keep_masks` builds this operation from globs. A
     target with a hook of its own, an unbaked prune mask or a
-    parametrization is refused, as for :func:`low_rank`."""
+    parametrization is refused, as for :func:`low_rank`; so is a quantized
+    torchao weight, which cannot be masked."""
     return TransformOp(id=PRUNE_MASK, targets=tuple(targets), config={})
 
 
@@ -327,7 +334,8 @@ def quant_linear(*targets: str, bits: int = 4, group_size: int = 128) -> Transfo
     ``bits``-bit round-to-nearest codes (``bits`` in 2, 3, 4, 8) with a scale
     and zero point per ``group_size`` input columns. Targets are explicit
     module paths, not globs. A target whose ``in_features`` is not a
-    multiple of ``group_size``, or with a hook of its own, is refused."""
+    multiple of ``group_size``, with a hook of its own, with a quantized
+    torchao weight, or with a complex weight, is refused."""
     return TransformOp(id=QUANT_LINEAR, targets=tuple(targets), config={"bits": bits, "group_size": group_size})
 
 
@@ -434,7 +442,7 @@ def _config_problems(index: Optional[int], op: TransformOp) -> list[_Problem]:
             "nnx.transforms.register_transform_op)"
         )
         return problems
-    if isinstance(op.version, bool) or op.version not in _versions(op.id):
+    if isinstance(op.version, bool) or not isinstance(op.version, int) or op.version not in _versions(op.id):
         problem(f"unknown version {op.version!r}; this NNx replays versions {list(_versions(op.id))}")
         return problems
     if not op.targets:
@@ -773,6 +781,18 @@ def _validate(
                     refuse_hooked(module, "the nn.Linear", replacement)
                 except ValueError as refused:
                     problems.append((index, op.id, path, str(refused)))
+            if op.id in (PRUNE_MASK, LOW_RANK, QUANT_LINEAR):
+                from .peft.dora import _is_torchao_tensor  # local: nnx.peft imports nnx.transforms
+
+                if _is_torchao_tensor(module.weight):
+                    why = {
+                        PRUNE_MASK: "which cannot be masked: prune before you quantize",
+                        LOW_RANK: "which this operation does not read: factor before you quantize",
+                        QUANT_LINEAR: "which cannot be quantized again: quantize the float model",
+                    }[op.id]
+                    problems.append((index, op.id, path, f"has a quantized torchao weight, {why}"))
+                if op.id == QUANT_LINEAR and module.weight.is_complex():
+                    problems.append((index, op.id, path, "has a complex weight, which quant_linear cannot quantize"))
             if op.id == QUANT_LINEAR and not _config_problems(index, op):
                 from .quantize.qlinear import _check_layout  # cycle: nnx.quantize
 
@@ -781,7 +801,12 @@ def _validate(
                 except ValueError as refused:
                     problems.append((index, op.id, path, str(refused)))
                 weight = module.weight
-                if not replay and weight.device.type != "meta" and not bool(weight.detach().isfinite().all()):
+                if (
+                    not replay
+                    and weight.device.type != "meta"
+                    and not _is_torchao_tensor(weight)  # refused above, as an operation that reads its values
+                    and not bool(weight.detach().isfinite().all())
+                ):
                     problems.append((index, op.id, path, "has non-finite weights, which cannot be quantized"))
             if op.id not in _VERSIONS and not _config_problems(index, op):
                 # A dry run on the meta device: what apply_fn refuses for this
@@ -848,7 +873,7 @@ def _build(op: TransformOp, linear: nn.Module, *, allocate_only: bool) -> nn.Mod
             group_size=group_size,
             bias=linear.bias is not None,
             device=linear.weight.device,
-        )
+        ).train(linear.training)
 
     if op.id == PRUNE_MASK:
         # The mask is the weight's zeros; on a rebuild the saved mask is loaded next.
@@ -1423,7 +1448,9 @@ def _final_transforms(
 def _refuse_unrecorded_recipe_state(net_state: Mapping[str, Any], base_state: Mapping[str, Any]) -> None:
     if any(_replaced_layers(net_state, base_state)):
         raise ValueError(
-            "the weights come from a transformed topology (LoRA wrappers or low-rank factors) but record no "
+            "the weights come from a transformed topology (NNx PEFT wrappers such as LoRA, DoRA or IA3, or low-rank factors) but record no "
             "transformation recipe: a raw state dict or an adapter-only export cannot rebuild the topology alone — "
-            "materialize the same nnx.transforms.TransformRecipe on a fresh model, then load the weights into it"
+            "for wrappers added by apply_lora_to, apply_dora_to or apply_ia3_to, apply the same wrappers with the same options "
+            "(r, alpha, use_rslora) to a fresh model; for a recipe's LoRA or low-rank factors, materialize the same "
+            "nnx.transforms.TransformRecipe on a fresh model; then load the weights into it"
         )

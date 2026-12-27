@@ -6,9 +6,10 @@ drifts when the code grows (FIX-202). This check reads both:
 
 - every hook of ``nnx.Callback`` (a method whose name starts with ``on_``) is
   named in the "Callback bus" row of docs/comparison.md, the "Callbacks"
-  bullet of docs/capabilities.md, the "Callback bus" line of
-  docs/concepts.md and the "Callback Bus" label of docs/architecture.html,
-  and the comparison row states their number (``— 6 hooks``);
+  bullet of docs/capabilities.md, the "Callback bus" lines of
+  docs/concepts.md and README.md and the "Callback Bus" label of
+  docs/architecture.html, and the comparison row states their number
+  (``— 6 hooks``);
 - every ``*_objective`` factory in ``nnx.__all__`` is named in the
   "Objectives" bullet of docs/capabilities.md, and that bullet names no other;
 - every precision ``train(compile=...)`` accepts (``_COMPILE_PRECISIONS`` in
@@ -173,6 +174,7 @@ def problems() -> list[str]:
     for relative, opening, find in (
         ("docs/capabilities.md", "- **Callbacks.**", _bullet),
         ("docs/concepts.md", "6. **Callback bus**", _line),
+        ("README.md", "4. The **Callback bus**", _line),
         ("docs/architecture.html", "Callback Bus  •", _label),
     ):
         passage = find(_page(relative), opening)

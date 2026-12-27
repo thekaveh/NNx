@@ -99,7 +99,8 @@ class SIGReg(nn.Module):
                 f"SIGReg needs floating-point embeddings shaped (..., N, K) with N >= 2 samples, got {got}"
             )
         # Directions drawn on the generator's device (the CPU for an objective's generator), then moved.
-        directions = torch.randn(z.shape[-1], self.n_directions, generator=generator).to(z)
+        device = None if generator is None else generator.device
+        directions = torch.randn(z.shape[-1], self.n_directions, generator=generator, device=device).to(z)
         directions = directions / directions.norm(dim=0, keepdim=True)
         # Cast on the CPU first, then move: only a tensor of z's dtype reaches z's device (MPS has no float64).
         knots, target_cf, quadrature = (
@@ -131,6 +132,8 @@ class LeJEPAObjective(StochasticObjective):
     generator (:class:`~nnx.StochasticObjective`; component
     ``"lejepa.objective"``), so a stateful resume draws the same slices.
     Batch-coupled (``batch_coupled = True``): accumulation is refused.
+    ``NNTrainParams.extra_metrics`` do not score the training batches; they
+    score the validation split only.
 
     Args:
         lam: the SIGReg weight, in ``(0, 1)``; required. The paper recommends

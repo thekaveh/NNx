@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import functools
+from dataclasses import replace
+
 import pytest
 import torch
 
@@ -11,6 +14,7 @@ from nnx import (
     ComponentSpec,
     Devices,
     Losses,
+    MetricSpec,
     Nets,
     NNCheckpoint,
     NNEvaluationDataPoint,
@@ -21,7 +25,10 @@ from nnx import (
     NNTrainerParams,
     NNTrainParams,
     Trainer,
+    register_metric,
+    unregister_metric,
 )
+from nnx.streaming import streaming_eval_step
 
 
 @pytest.fixture(autouse=True)
@@ -145,3 +152,42 @@ def test_trainer_eval_step_is_a_checkpointed_component():
     )
     state = NNCheckpoint.load_training_state(run.id, Checkpoints.LAST)
     assert state["components"]["tests.eval_counter"]["state"] == {"calls": 2}
+
+
+class _StoredScores:
+    """A metric without merge(): it needs every stored score."""
+
+    def update(self, target, prediction) -> None:
+        pass
+
+    def result(self) -> float:
+        return 0.5
+
+
+@pytest.mark.parametrize("wrap", [lambda fn: fn, functools.partial], ids=["plain", "partial"])
+def test_trainer_refuses_what_the_streaming_step_cannot_bound_before_training(tmp_path, wrap):
+    """NNModel.train refused both up front; Trainer.train first trained a whole epoch."""
+    train, val = _loaders()
+    params = NNTrainerParams(n_epochs=1, train_loader=train, val_loader=val, optims={"main": _sgd()})
+    model = _model()
+    before = [param.detach().clone() for param in model.net.parameters()]
+
+    def fit(**overrides):
+        Trainer(model).train(
+            params=replace(params, **overrides),
+            trainer_step_fn=_trainer_step,
+            eval_step_fn=wrap(streaming_eval_step),
+        )
+
+    with pytest.raises(ValueError, match="extra_metrics"):
+        fit(extra_metrics={"n": lambda y, y_hat: float(len(y))})
+    register_metric("tests.stored", 1, lambda config: _StoredScores(), input="probabilities", mode="max")
+    try:
+        with pytest.raises(ValueError, match="no bounded, mergeable form") as refusal:
+            fit(metrics=(MetricSpec("tests.stored"),))
+    finally:
+        unregister_metric("tests.stored", 1)
+    assert type(refusal.value) is ValueError
+    assert not (tmp_path / "runs").exists()  # refused before any run was reserved
+    assert all(torch.equal(param, old) for param, old in zip(model.net.parameters(), before, strict=True))
+    fit()  # without them, the streaming step validates

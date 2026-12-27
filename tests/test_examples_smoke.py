@@ -148,7 +148,7 @@ def test_representative_examples_run_end_to_end(name, tmp_path):
     # conftest sets these for the in-process FAISS tests; a user's shell
     # does not, so an example that needs them must set them itself.
     env.pop("KMP_DUPLICATE_LIB_OK", None)
-    env.pop("OMP_NUM_THREADS", None)
+    env["OMP_NUM_THREADS"] = "2"  # exported by the shell, which on macOS crashes FAISS beside torch
     done = subprocess.run(
         [sys.executable, str(ROOT / "examples" / name)],
         cwd=tmp_path,

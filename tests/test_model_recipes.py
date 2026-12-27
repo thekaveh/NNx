@@ -21,7 +21,7 @@ from nnx.nn.params.nn_train_params import NNTrainParams
 from nnx.optimizers import build_optimizer
 from nnx.peft import apply_ia3_to, apply_lora_to
 from nnx.surgery import low_rank_factorize
-from nnx.transforms import RecipeError, TransformOp, TransformRecipe, check_optimizer, lora, low_rank
+from nnx.transforms import RecipeError, TransformOp, TransformRecipe, check_optimizer, lora, low_rank, quant_linear
 
 _OPTIM = NNOptimParams(name=Optims.ADAM, max_lr=1e-2, momentum=(0.9, 0.999), weight_decay=0.0)
 
@@ -201,6 +201,7 @@ CASES = {
         (1, "low_rank", "layers.0", "inside the subtree 'layers.0'"),
     ),
     "overlapping targets": ([lora("layers.0", "layers.0")], (0, "lora", None, "names a target twice")),
+    "nested targets": ([lora("layers", "layers.0")], (0, "lora", "layers.0", "overlaps target 'layers' of the same")),
     "unsupported module type": ([lora("layers")], (0, "lora", "layers", "only nn.Linear is supported")),
     "unknown version": (
         [TransformOp(id="lora", targets=("layers.0",), config={"r": 2, "alpha": 4.0, "dropout": 0.0}, version=2)],
@@ -222,6 +223,15 @@ def test_validation_names_the_operation_index_and_target(case):
     assert any(p[0] == index and p[1] == op_id and p[2] == target and reason in p[3] for p in caught.value.problems)
     assert f"recipe operation {index} ({op_id})" in str(caught.value)
     assert _same(before, _snapshot(model))  # nothing applied
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_validate_refuses_to_quantize_non_finite_weights(value):
+    model = _model()
+    with torch.no_grad():
+        model.net.layers[0].weight[0, 0] = value
+    with pytest.raises(RecipeError, match="'layers.0'.*has non-finite weights, which cannot be quantized"):
+        TransformRecipe([quant_linear("layers.0", bits=8, group_size=2)], materialization="in_place").validate(model)
 
 
 def test_a_recipe_on_a_previously_transformed_subtree_is_refused():
@@ -1269,6 +1279,32 @@ def test_numpy_integer_counts_are_plain_ints_in_a_recipe():
     TransformRecipe(numpy)  # validates (it refused np.int64 before)
     assert [op.state() for op in numpy] == [op.state() for op in plain]
     assert type(numpy[0].config["r"]) is int
+
+
+@pytest.mark.parametrize("kind", ["np.int64", "float", "np.float64"])
+def test_an_equal_version_is_the_plain_int_and_trains_one_run_id(kind):
+    """np.int64(1) materialized and then failed train() (not JSON); 1.0 trained under another run id."""
+    import numpy as np
+
+    given = {"np.int64": np.int64(1), "float": 1.0, "np.float64": np.float64(1)}[kind]
+    config = {"rank": 2, "method": "svd"}
+    ops = [TransformOp(id="low_rank", targets=("layers.1",), config=config, version=v) for v in (1, given)]
+    assert type(ops[1].version) is int and ops[1] == ops[0]
+    runs = [_train(TransformRecipe([op]).materialize(_model()), n_epochs=1, overwrite_existing=True) for op in ops]
+    assert runs[0].id == runs[1].id
+    # A checkpoint an earlier NNx recorded with version 1.0 still replays.
+    recorded = NNCheckpointTransform(name="low_rank", version=given, options=ops[0].state())
+    assert TransformOp.from_checkpoint_transform(recorded) == ops[0]
+
+
+@pytest.mark.parametrize("version", [True, 1.5, float("nan"), float("inf"), "1", None, "np.True_"])
+def test_a_version_that_is_no_whole_number_is_refused(version):
+    import numpy as np
+
+    version = np.True_ if version == "np.True_" else version
+    op = TransformOp(id="low_rank", targets=("layers.1",), config={"rank": 2, "method": "svd"}, version=version)
+    with pytest.raises(RecipeError, match="unknown version"):
+        TransformRecipe([op])
 
 
 def test_numpy_lora_hyperparameters_are_plain_floats():

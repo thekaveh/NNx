@@ -291,15 +291,18 @@ class ComponentRegistry:
         for source in sources:
             items = source if isinstance(source, (list, tuple)) else [source]
             for item in items:
-                if item is None:
-                    continue
-                if isinstance(item, StatefulComponent):
-                    registry.register(item)
-                registry._register_nested(item)
+                if item is not None:
+                    registry._register_found(item)
         for component in explicit:
             registry.register(component)
             registry._register_nested(component)
         return registry
+
+    def _register_found(self, item: Any) -> None:
+        """Register ``item`` if it is a component, then those nested in it."""
+        if isinstance(item, StatefulComponent):
+            self.register(item)
+        self._register_nested(item)
 
     def _register_nested(self, owner: Any) -> None:
         """Register every component ``owner`` lists in :data:`NESTED_COMPONENTS`."""

@@ -12,7 +12,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 optuna = pytest.importorskip("optuna")
 
-from nnx.monitors import MonitorSpec  # noqa: E402
+from nnx.monitors import MetricSpec, MonitorSpec  # noqa: E402
 from nnx.nn.callbacks import Callback  # noqa: E402
 from nnx.nn.enum.activations import Activations  # noqa: E402
 from nnx.nn.enum.checkpoints import Checkpoints  # noqa: E402
@@ -24,6 +24,7 @@ from nnx.nn.params.nn_model_params import NNModelParams  # noqa: E402
 from nnx.nn.params.nn_optim_params import NNOptimParams  # noqa: E402
 from nnx.nn.params.nn_params import NNParams  # noqa: E402
 from nnx.nn.params.nn_train_params import NNTrainParams  # noqa: E402
+from nnx.objectives import LossTerm, Objective, ObjectiveResult  # noqa: E402
 from nnx.plans import ExperimentPlan  # noqa: E402
 from nnx.search import (  # noqa: E402
     CategoricalParam,
@@ -297,6 +298,33 @@ def test_a_changed_search_identity_is_refused_before_any_trial(tmp_path):
     assert len(optuna.load_study(study_name="id", storage=storage).trials) == 1
 
 
+@pytest.mark.parametrize("directions", [["maximize"], ["minimize", "minimize"]], ids=["opposite", "two-objectives"])
+def test_an_empty_study_with_another_direction_is_refused_untouched(tmp_path, directions):
+    """create_study(load_if_exists=True) keeps an existing study's directions, so the sampler and the pruner
+    optimised the wrong way."""
+    storage = f"sqlite:///{tmp_path / 'made.db'}"
+    optuna.create_study(study_name="made", storage=storage, directions=directions)
+    with pytest.raises(ValueError, match=r"study 'made' .*'minimize'.*study_name"):
+        run(storage=storage, name="made")
+    study = optuna.load_study(study_name="made", storage=storage)
+    assert not study.trials and not study.user_attrs and runs_on_disk() == []
+
+
+def test_an_empty_study_with_the_monitors_direction_is_searched(tmp_path):
+    storage = f"sqlite:///{tmp_path / 'made.db'}"
+    for name, direction, monitor in (("low", "minimize", LOSS), ("high", "maximize", MonitorSpec("accuracy"))):
+        optuna.create_study(study_name=name, storage=storage, direction=direction)
+        for total in (1, 2):  # the second call reopens the study
+            result = run(
+                plan().with_metrics([MetricSpec("accuracy")], monitor=monitor),
+                storage=storage,
+                name=name,
+                monitor=monitor,
+                budget=SearchBudget(trials=total),
+            )
+            assert result.asked == 1 and result.direction == direction
+
+
 def test_a_plan_without_a_resume_keeps_its_stored_identity():
     """#505: the resume joins the study identity only when the plan resumes,
     so a study stored before it reopens unchanged (the e69fd74 digest)."""
@@ -338,6 +366,37 @@ def test_the_plan_identity_keeps_its_saved_form():
     assert "donn\\u00e9es" in saved and ", " in saved and ": " in saved
     assert _plan_identity(resuming) == hashlib.sha256(saved.encode("utf-8")).hexdigest()
     assert _plan_identity(resuming) != hashlib.sha256(_canonical_json(parts)).hexdigest()  # the form new artifacts use
+
+
+class _Scaled(Objective):
+    """The model's own loss times ``factor``, which its ``spec()`` records."""
+
+    def __init__(self, factor: float) -> None:
+        self.factor = factor
+
+    def __call__(self, ctx) -> ObjectiveResult:
+        x, y = ctx.batch
+        loss = torch.nn.functional.cross_entropy(ctx.model.net(x), y, reduction="sum")
+        return ObjectiveResult([LossTerm("scaled", self.factor * loss, float(y.numel()))])
+
+    def spec(self) -> dict[str, float]:
+        return {"factor": self.factor}
+
+
+def test_a_stored_study_over_another_objective_is_refused_before_any_trial(tmp_path):
+    """The study identity left the objective out, so trials trained on different losses were ranked together.
+    It joins only when the plan has one, so a plan without an objective keeps its pinned identity above."""
+
+    def scaled(factor: float) -> ExperimentPlan:
+        return plan().with_objective(_Scaled(factor))
+
+    storage = f"sqlite:///{tmp_path / 'objective.db'}"
+    run(scaled(1.0), storage=storage, name="objective", budget=SearchBudget(trials=1))
+    for other in (scaled(2.0), plan()):
+        with pytest.raises(ValueError, match=r"belongs to a different search \(plan differ\)"):
+            run(other, storage=storage, name="objective", budget=SearchBudget(trials=3))
+    assert len(optuna.load_study(study_name="objective", storage=storage).trials) == 1
+    assert run(scaled(1.0), storage=storage, name="objective", budget=SearchBudget(trials=2)).asked == 1
 
 
 def epochs_search(base: ExperimentPlan, *, name: str, storage=None):
@@ -936,6 +995,14 @@ def test_categorical_choices_that_compare_equal_are_refused(choices):
     """optuna stores a choice by its index: equal choices would collapse, so
     a trial would report a value it did not run with."""
     with pytest.raises(ValueError, match="distinct"):
+        CategoricalParam(name="c", choices=choices)
+
+
+@pytest.mark.parametrize("choices", ["relu", b"relu", {"adam", "sgd"}, frozenset({1, 2}), {"adam": 1}, iter({1, 2})])
+def test_categorical_choices_need_an_order(choices):
+    """A set's order, and so the space's digest, changes with the process: the study could not be reopened.
+    A string is one choice, not its characters."""
+    with pytest.raises(TypeError, match="c: choices must be a sequence such as a list or tuple"):
         CategoricalParam(name="c", choices=choices)
 
 

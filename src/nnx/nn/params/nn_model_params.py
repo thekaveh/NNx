@@ -53,6 +53,13 @@ class NNModelParams:
                     "NNModelParams.net must be a Nets member, an nnx.models.ModelSpec or a RuntimeModule, "
                     f"got {type(self.net).__name__}"
                 )
+        # As NNParams.activation: a plain string would enter state() and the
+        # run id, then fail as "'str' object is not callable"; a loss class
+        # would train a run whose run.yaml no reader accepts.
+        if not isinstance(self.device, Devices):
+            raise TypeError(f"NNModelParams.device must be a Devices member, got {self.device!r}")
+        if not isinstance(self.loss, Losses):
+            raise TypeError(f"NNModelParams.loss must be a Losses member, got {self.loss!r}")
         if self.task is not None:
             from ...tasks import TaskSpec
 

@@ -264,7 +264,8 @@ caller's DataFrame and the global RNG are therefore untouched. See
 [`examples/tabular_validation.py`](https://github.com/thekaveh/NNx/blob/main/examples/tabular_validation.py).
 
 **Batch sizes.** Every dataset wrapper (`NNDataset`, `NNTabularDataset`,
-`NNPreferenceDataset`, `NNGraphDataset`) takes `batch_sizes=(train, val, test)`.
+`NNPreferenceDataset`, `NNUnpairedPreferenceDataset`, `NNGraphDataset`) takes
+`batch_sizes=(train, val, test)`.
 `None` is the default for every slot and means *one batch holding the
 complete split*. The default train loader therefore performs **one optimizer
 step per epoch**. Pass an explicit train size for stochastic mini-batches.
@@ -290,7 +291,8 @@ names the slot (`batch_sizes[0] (train)`) and is raised *before* the dataset
 factory, tokenizer or split runs. Zero never disables a split.
 
 Empty optional splits come from the proportions. With `val_proportion=0.0`
-(tabular / preference: also `test_proportion=0.0`) that loader is `None`. Its
+(tabular and both preference datasets: also `test_proportion=0.0`) that loader
+is `None`. Its
 resolved `batch_sizes` slot is a placeholder `1` when you requested it as
 `None`; an explicit size is kept.
 `NNGraphDataset(sampler="full")` rejects every explicit size, since the whole
@@ -453,11 +455,11 @@ history as diagnostics.
 ### 2.12. Graph datasets with an empty validation split
 
 `NNGraphDataset` reads the split sizes from the graph's `train_mask` /
-`val_mask` / `test_mask`. An empty optional mask is an *absent* split: that
+`val_mask` / `test_mask`. Each mask is a bool tensor with one entry per node. An empty optional mask is an *absent* split: that
 loader is `None` (resolved `batch_sizes` entry `0`, `"0"` in `state()`).
 Passing it to `train()` skips validation instead of scoring zero seed rows.
-`NNTabularDataset` and `NNPreferenceDataset` also return a `None` loader
-for an empty split. Their resolved `batch_sizes` keep a placeholder `1`
+`NNTabularDataset`, `NNPreferenceDataset` and `NNUnpairedPreferenceDataset`
+also return a `None` loader for an empty split. Their resolved `batch_sizes` keep a placeholder `1`
 for a slot requested as `None`, and an explicit size is kept (§2.5).
 
 An empty `train_mask` raises at construction. The example below runs fully
@@ -543,8 +545,8 @@ language-model logits. Class-first outputs such as `(N, C, H, W)` need
 axis, or NaN / ±inf logits raise `PredictionValidationError`.
 
 For an ordinary `DataLoader`, `sample_ids` are positions in iteration order.
-They are the dataset index only when the loader does not shuffle (a shuffling
-loader warns). For graph loaders only seed rows are returned, and
+They are the dataset index only when the loader does not shuffle or shard (a
+loader known to shuffle or shard its rows warns; a custom sampler does not). For graph loaders only seed rows are returned, and
 `sample_ids` holds their global node indices.
 
 A spec serializes with `spec.state()` / `ProbabilitySpec.from_state(...)`,
@@ -805,7 +807,7 @@ takes node features and an edge index: export it from Python with
 `NNModel.to_onnx(path, (x, edge_index), dynamic_batch=False)`.
 
 Values are written the way `state()` writes them: a sequence is a quoted
-Python literal (`hidden_dims: '[16]'`, `--set net.hidden_dims=[32,16]`), and
+Python literal (`hidden_dims: '[16]'`, `--set 'net.hidden_dims=[32,16]'`), and
 a float needs a decimal point (`3.0e-4`; YAML reads `3e-4` as text). A
 missing `train.optim` or `train.scheduler` is the `NNTrainParams` default,
 taken whole: to change one optimizer value, write the whole `optim` mapping.
@@ -817,6 +819,18 @@ parameters, data identity and `--attempt` get the same run id. A fitted run's
 `run.yaml` works as written: its top-level `id` and `salt` are ignored, so
 `--attempt` names the attempt and the fit computes a new run id.
 
+A resumed run's `run.yaml` also holds `train.parent_run_id` and
+`train.parent_checkpoint`: the source that run started from. `nnx resume`
+ignores them, because it records its own source. `nnx fit` starts fresh and
+keeps them as declared lineage, which is part of the new run id. Add
+`--set train.parent_run_id=null` to fit without it. Every command ignores that
+run's `train.resume_epochs` unless `--set` gives one.
+
+`nnx validate` does not check that this host has `model.device`, so you can
+check a file here for a run on another host. `fit` and `resume` refuse a
+missing device before a data factory runs. `nnx export --format onnx` of a run
+from a missing device rebuilds the network on the CPU in fp32.
+
 The command exits 0 on success and 1 when `validate` finds problems. Input
 it cannot use exits 2 with one `nnx <command>: <reason>` line on stderr: a
 file that is not UTF-8 or not YAML, an `--set` value that is not YAML, a key
@@ -825,7 +839,8 @@ such as `train.seeed`, or a runtime-only field such as `train.verbose`), a
 factory module or attribute that cannot be found, a run id that is missing
 or leaves `runs/`, a corrupted checkpoint (with or without a manifest;
 `resume` refuses it before it calls a data factory), component state the
-resume cannot restore, an `--example-shape` that cannot be built or that the
+resume cannot restore, a `model.device` this host lacks (`fit` and `resume`),
+an `--example-shape` that cannot be built or that the
 network cannot take, an ONNX export of a graph run, a missing `safetensors`
 package and an output path that cannot be written. An error raised inside a
 data factory or during training keeps its traceback.

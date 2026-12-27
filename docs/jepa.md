@@ -17,7 +17,7 @@ epochs on 32x32 images. It is not a SOTA reproduction.
 | `nnx.ViTBlock` | Single pre-norm ViT block. Reused by `JEPAPredictor`. |
 | `nnx.JEPAPredictor` | Small predictor module mapping `(context_embeds, context_positions, target_positions) -> predicted_target_embeds`. Uses its own (smaller) hidden width + position embeddings + a learned mask token. Keyword-only constructor: `JEPAPredictor(*, embed_dim, n_patches, predictor_dim=None, n_layers=2, n_heads=2, ffn_mult=4)`. `predictor_dim=None` resolves to `max(8, embed_dim // 2)`. |
 | `nnx.build_target_encoder(source)` | Deep-copy `source`, freeze every param (`requires_grad=False`), pin to `eval()`. Keep the copy outside `model.net`. The JEPA step freezes it again and pins `eval()` before every target forward (§4.5). |
-| `nnx.update_ema(source, target, momentum)` | In-place EMA update: `target ← momentum · target + (1 - momentum) · source`. Name-keyed against the target's params so a source with extra submodules (the typical "predictor under model.net" idiom) is fine. `momentum` is a real in `[0, 1)` or a one-element tensor holding one. The same step backs `nnx.EMATeacher` and `nnx.EMACallback` ([Concepts §5](concepts.md#5-callbacks)). |
+| `nnx.update_ema(source, target, momentum)` | In-place EMA update: `target ← momentum · target + (1 - momentum) · source`. Name-keyed against the target's params so a source with extra submodules (the typical "predictor under model.net" idiom) is fine. `momentum` is a real in `[0, 1)` or a one-element tensor holding one. An entry equal to its source keeps that value, and an integer parameter is copied. The same step backs `nnx.EMATeacher` and `nnx.EMACallback` ([Concepts §5](concepts.md#5-callbacks)). |
 | `nnx.random_block_mask(*, n_patches, grid_size, …)` | Sample one rectangular block as the prediction target. All arguments are keyword-only. Returns `(context_mask, target_mask)` 1-D BoolTensors. |
 | `nnx.jepa_train_step_factory(target_encoder, predictor, mask_fn, *, ema_momentum=0.996)` | Returns a `TrainStepFn` for `NNModel.train(..., train_step_fn=...)`. The predictor must be a submodule of `model.net`. The target encoder must stay outside it and share none of its parameters. The first step refuses either layout otherwise. Building the step leaves both modules untouched. |
 | `nnx.jepa_objective(target_encoder, predictor, mask_fn, *, ema_momentum=0.996, nonfinite="fail")` | The same loss as an objective (`JEPAObjective`, §5) for `NNModel.train(..., objective=...)` / `Trainer.train(..., objective=...)`. The shared update engine owns the update, and the EMA target advances once per committed update. |
@@ -160,10 +160,9 @@ The full example with an optional CIFAR-10 download lives in
 ### 4.1. Why a separate `ViTNN` instead of reusing `TransformerNN`
 
 `TransformerNN` (the LM path; see [`docs/lm.md`](lm.md)) is a decoder-only LM stack. Its
-`MultiHeadCausalAttention` hard-codes a causal mask + RoPE on Q/K;
-both are wrong for vision tokens (bidirectional attention, learned
-absolute positions). A parameter in the causal path would be one that
-vision callers have to remember to flip. Instead, `ViTNN`
+`MultiHeadCausalAttention` is causal by default and always applies RoPE to
+Q/K. `causal=False` removes the mask, but not RoPE. `ViTNN` needs
+bidirectional attention with learned absolute positions instead. So it
 ships a sibling `_MultiHeadSelfAttention` and reuses the parts that
 generalize (`RMSNorm`, `SwiGLU`).
 

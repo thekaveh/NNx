@@ -14,7 +14,7 @@ import torch
 from torch.utils.data import DataLoader, TensorDataset
 
 import nnx
-from nnx import plans
+from nnx import ComponentSpec, EMACallback, plans
 from nnx.monitors import MetricSpec, MonitorSpec
 from nnx.nn.callbacks import Callback, EarlyStopping
 from nnx.nn.enum.activations import Activations
@@ -160,6 +160,26 @@ def test_validate_reports_conflicts_statically():
     assert both.validate().paths == ("objective",)
     extra = _plan().with_extra_metrics({"bad": 3})
     assert extra.validate().paths == ("train.extra_metrics['bad']",)
+
+
+def test_validate_reports_an_update_owner_passed_as_the_other_kind():
+    from nnx.objectives import kd_objective, supervised_objective
+    from nnx.paradigms import kd_train_step_factory
+
+    teacher = task_steps.model(None, loss=Losses.CROSS_ENTROPY, seed=1)
+    for hook, path, message in (
+        ({"train_step_fn": supervised_objective()}, "train_step_fn", "pass it as objective="),
+        ({"train_step_fn": kd_objective(teacher)}, "train_step_fn", "pass it as objective="),
+        ({"objective": kd_train_step_factory(teacher)}, "objective", "Pass it as the step function"),
+    ):
+        report = _hooked(_plan(), hook).validate()
+        assert report.paths == (path,) and message in report.diagnostics[0].message
+
+
+@pytest.mark.parametrize("train", [object(), {"n_epochs": 2}, NNTrainParams])
+def test_validate_reports_training_parameters_of_another_type(train):
+    report = dataclasses.replace(_plan(), train=train).validate()
+    assert report.diagnostics == (Diagnostic("train", f"must be NNTrainParams, got {type(train).__name__}"),)
 
 
 def test_validate_checks_the_network_descriptor():
@@ -393,8 +413,6 @@ def test_round_seven_task_factory_and_callback_checks_are_pure():
 
 
 def test_round_eight_every_model_problem_is_reported_at_once():
-    lossless = NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=None)
-    assert "model" in _plan().with_model(lossless).validate().paths
     report = ExperimentPlan().with_batch_adapter("bogus").validate()
     assert {"model", "batch_adapter"} <= set(report.paths)  # no early return hides the adapter
 
@@ -410,16 +428,9 @@ def test_round_eight_an_uncopyable_callback_is_left_to_train():
     assert _plan().with_callbacks(Handle()).validate().ok
 
 
-def test_round_nine_a_lossless_model_is_one_diagnostic_not_a_crash():
+def test_round_nine_a_partial_of_a_callback_class_is_a_factory_not_a_callback():
     import functools
 
-    from nnx.tasks import TaskSpec
-
-    lossless = NNModelParams(net=Nets.FEED_FWD, device=Devices.CPU, loss=None, task=TaskSpec.categorical(3))
-    report = _plan().with_model(lossless).with_metrics([MetricSpec("accuracy")]).validate()
-    assert report.paths == ("model",)  # no task or metric diagnostic piled on, no AttributeError
-    with pytest.raises(PlanError, match="needs a device and a loss"):
-        _plan().with_model(lossless).probe((torch.zeros(1, 4), torch.zeros(1, dtype=torch.long)))
     factory = functools.partial(EarlyStopping, patience=3)
     assert _plan().with_callbacks(factory).validate().paths == ("callbacks[0]",)
 
@@ -541,8 +552,10 @@ def test_round_eighteen_a_callable_with_optional_parameters_is_a_factory():
 
 
 def test_round_nineteen_wrong_optimizer_scheduler_and_row_sources_are_diagnostics():
-    report = _plan().with_optim("adam").with_scheduler("plateau").validate()
-    assert set(report.paths) == {"train.optim", "train.scheduler"}  # reported, not an AttributeError
+    with pytest.raises(PlanError, match="train.optim: NNTrainParams.optim must be"):  # not an AttributeError
+        _plan().with_optim("adam")
+    with pytest.raises(PlanError, match="train.scheduler: NNTrainParams.scheduler must be"):
+        _plan().with_scheduler("plateau")
     for rows in (torch.zeros(4, 4), np.zeros((4, 4))):
         report = _plan().with_data(rows, val=None).validate()
         assert report.paths == ("data.train",) and "single rows" in report.diagnostics[0].message
@@ -573,17 +586,42 @@ def test_round_twenty_optimizer_factories_and_monitors_beside_a_broken_metric():
     assert _plan().with_callbacks(Fragile()).validate().ok  # train() binds the callback itself
 
 
-def test_round_twenty_one_a_device_or_loss_of_the_wrong_type_is_a_diagnostic():
-    from nnx.tasks import TaskSpec
+class _Named(Callback):
+    """A stateful callback saved as ``a``."""
 
-    for model in (
-        dataclasses.replace(MODEL, loss=torch.nn.MSELoss, task=TaskSpec.regression()),
-        dataclasses.replace(MODEL, device="cpu"),
-    ):
-        plan = _plan().with_model(model)
-        assert plan.validate().paths == ("model",)  # reported, not an AttributeError / TypeError
-        with pytest.raises(PlanError, match="a Devices and a Losses member"):
-            plan.probe((torch.zeros(2, 4), torch.zeros(2, dtype=torch.long)))
+    def component_spec(self):
+        return ComponentSpec("a", version=1)
+
+    def component_state(self):
+        return {}
+
+    def load_component_state(self, state, *, version):
+        pass
+
+
+def test_components_sharing_a_name_are_a_diagnostic():
+    """fit() refused them only after calling the data factories, and a search spent its trials on it."""
+    made: list[str] = []
+
+    def loader():
+        made.append("train")
+        return _loader()
+
+    plan = ExperimentPlan().with_net(NET).with_model(MODEL).with_train(TRAIN).with_data(loader)
+    twice = plan.with_callbacks(EMACallback(0.9), EMACallback(0.8))
+    assert twice.validate().paths == ("callbacks[1]",)
+    with pytest.raises(PlanError, match="duplicate component name 'ema.weights'"):
+        twice.fit()
+    assert made == []
+    assert plan.with_callbacks(_Named()).with_components(_Named()).validate().paths == ("components[0]",)
+
+    same = _Named()  # one object in both places is one component; EarlyStopping numbers its own names
+    assert plan.with_callbacks(same, EarlyStopping(), EarlyStopping()).with_components(same).validate().ok
+
+    from_factories = plan.with_callbacks(_Named()).with_callback_factories(EarlyStopping, _Named)
+    assert from_factories.validate().ok  # not made yet
+    with pytest.raises(PlanError, match=r"callback_factories\[1\]: duplicate component name 'a'"):
+        from_factories.fit()
 
 
 def test_round_twenty_two_split_metrics_are_hashable_values():

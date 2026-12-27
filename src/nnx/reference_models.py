@@ -26,6 +26,7 @@ import torch
 
 from ._step_helpers import freeze_apart, freeze_module
 from .components import ComponentSpec
+from .models import check_state_schema
 from .nn.nn_model import NNModel
 from .nn.params.nn_checkpoint import _atomic_torch_save
 from .nn.params.nn_run import _runs_root, _validate_run_id
@@ -208,14 +209,21 @@ class FrozenModel:
             return ["malformed saved state: it has no weights digest"]
         if saved == self.digest():
             return []
-        if state.get("state_dict") is not None:
-            return []
+        weights = state.get("state_dict")
         source = state.get("run_id")
-        if source is not None:
+        if weights is None and source is not None:
             try:
-                self._read_file(source, saved)
+                weights = self._read_file(source, saved)
             except (OSError, ValueError) as exc:
                 return [f"its saved weights cannot be read back: {exc}"]
+        if weights is not None:
+            try:
+                check_state_schema(self._net, weights, what="its saved weights do not fit this reference")
+            except ValueError as exc:
+                return [
+                    f"{exc}: pass a reference with the architecture of the checkpoint's, or resume with "
+                    "resume_mode='weights_only'"
+                ]
             return []
         return [
             f"the reference weights differ from the ones the checkpoint was trained with (saved digest "
@@ -233,10 +241,13 @@ class FrozenModel:
             weights = self._replaced[1]  # a rolled-back restore: the weights the last load replaced
         else:
             weights = self._read_file(state["run_id"], saved)
-        replaced = (self.digest(), {k: v.detach().to("cpu", copy=True) for k, v in self._net.state_dict().items()})
-        self._net.load_state_dict(weights)
-        self._replaced = replaced
+        # Before the load, which copies the tensors that fit even when it then raises: a rollback needs these.
+        self._replaced = (
+            self.digest(),
+            {k: v.detach().to("cpu", copy=True) for k, v in self._net.state_dict().items()},
+        )
         self._digest = None  # recomputed from the loaded weights on next use
+        self._net.load_state_dict(weights)
 
     # -- the once-per-run file --------------------------------------------
 
@@ -268,7 +279,13 @@ class FrozenModel:
         if not isinstance(run_id, str):
             raise ValueError(f"malformed saved state: run_id must be a run id string, got {run_id!r}")
         path = os.path.join(_runs_root(), _validate_run_id(run_id), _COMPONENTS_DIR, f"{self.name}.pt")
-        payload = torch.load(path, map_location="cpu", weights_only=True)
+        try:
+            payload = torch.load(path, map_location="cpu", weights_only=True)
+        except OSError:
+            raise  # a missing or unreadable file says so itself
+        except Exception as error:  # damaged bytes raise RuntimeError, EOFError, KeyError, UnpicklingError, ...
+            reason = f"{type(error).__name__}: {error}".splitlines()[0]
+            raise ValueError(f"{path} is not a readable FrozenModel weights file ({reason})") from error
         if not isinstance(payload, Mapping) or not isinstance(payload.get("state_dict"), Mapping):
             raise ValueError(f"{path} is not a FrozenModel weights file")
         found = _state_digest(payload["state_dict"])

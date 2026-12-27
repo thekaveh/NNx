@@ -91,7 +91,7 @@ The requirements and extras below describe this version. `pip` warns when a requ
 
 The core install is torch, NumPy, pandas, scikit-learn and a few small utilities. `import nnx` loads no vision, graph or plotting stack. Those stacks are the `vision`, `graph` and `plots` extras, and `domains` installs all three. Using one without its extra raises an `ImportError` that names the extra.
 
-NNx needs Python 3.11 or later and PyTorch 2.4 or later; the `vision` extra needs torchvision 0.19 or later. It is tested on Python 3.11 through 3.14. The [PyTorch support matrix](docs/external-contracts.md#21-pytorch-support-matrix) lists every tested combination and which have real CUDA evidence. Optional extras keep their own version constraints. The examples in [examples/](examples/) run on CPU.
+NNx needs Python 3.11 or later and PyTorch 2.4 or later; the `vision` extra needs torchvision 0.19 or later. It is tested on Python 3.11 through 3.14. The [PyTorch support matrix](docs/external-contracts.md#21-pytorch-support-matrix) lists every tested combination and which have real CUDA evidence. Optional extras keep their own version constraints. The `graph` and `domains` extras need PyTorch below 2.16 until PyTorch Geometric supports it. `pip` replaces a newer PyTorch. The examples in [examples/](examples/) run on CPU.
 
 ### 2.3. Optional extras
 
@@ -339,7 +339,7 @@ The architecture separates user-facing orchestration, per-batch extension hooks,
 1. **User code** instantiates **`NNModel`** (supervised) or **`Trainer`** (multi-optimizer for GAN / actor-critic).
 2. The **`train_step_fn` / `eval_step_fn` / `trainer_step_fn`** hooks are the training extension bus. `diffusion`, `paradigms`, `quantize`, and `embeddings` provide hook-compatible factories; the diffusion, paradigm and embeddings steps share one step-finalization helper. The other specialization packages compose around the loop without hooks: model transforms (`finetune`, `peft`, `prune`, `surgery`), exchange formats (`interop`), inference utilities (`generation`) and diagnostics (`viz`).
 3. The **training-loop internals** run the per-batch step hook inside the data loop and save checkpoints once per completed epoch. Each scheduler steps once per completed epoch by default (`clock="epoch"`), or once per committed optimizer update with `NNSchedulerParams(clock="optimizer_update")`. Paradigm and diffusion step factories also apply a NaN guard and gradient clipping.
-4. The **Callback bus** fires `on_train_begin / on_epoch_begin / on_epoch_end / on_train_end` to every registered listener (`EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoardCallback`, `WandbCallback`, `EMACallback`, `Logger`, `CSVLogger`, `MLflowLogger`).
+4. The **Callback bus** calls six hooks on every registered listener: `on_train_begin / on_epoch_begin / on_batch_end / on_optimizer_update / on_epoch_end / on_train_end` (`EarlyStopping`, `LRMonitor`, `ModelCheckpoint`, `TensorBoardCallback`, `WandbCallback`, `EMACallback`, `Logger`, `CSVLogger`, `MLflowLogger`).
 5. After `on_epoch_end`, **`NNRun`** and **`NNCheckpoint`** commit durable state in order: history → LAST → phase/BEST → deferred callback checkpoints.
 
 [Concepts §1](docs/concepts.md#1-architecture) gives the full 8-layer breakdown, and [Architecture](docs/architecture.md) gives the exact callback and commit ordering.
@@ -358,7 +358,7 @@ The documentation below covers the public API, architecture, extension contracts
 - [Direct Preference Optimization](docs/dpo.md) — fine-tune a language model on `(prompt, chosen, rejected)` preference pairs against a frozen reference policy, without reward modeling or RL.
 - [Typed decisions](docs/decisions.md) — ask `Choice`, `Boolean` or `Score` questions and get validated, labelled probabilities. Covers the providers, decision jobs and the provider benchmark.
 - [I-JEPA](docs/jepa.md) — self-supervised pretraining of a vision encoder by predicting masked patches in latent space.
-- [Experimental GGUF export](docs/gguf.md) — write and inspect an NNx-tagged GGUF file, and the current stock-runtime limits.
+- [Experimental GGUF export](docs/gguf.md) — write and inspect a GGUF file, and the current stock-runtime limits.
 - [HuggingFace Hub](docs/hub.md) — safetensors checkpoints and `save_pretrained` / `push_to_hub` / `from_pretrained` on `NNModel`.
 - [Embeddings + FAISS export](docs/embeddings.md) — train a text embedder with contrastive learning and export a FAISS index.
 - [Model surgery](docs/surgery.md) — the `nnx.surgery` primitives, their function-preservation contract, and the load, edit, refine and save workflow.

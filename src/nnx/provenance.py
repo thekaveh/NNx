@@ -9,7 +9,8 @@ missing:
   canonical bytes: the *declared intent* — task, label order, model
   descriptor, data and split identities, objective version and any other
   configuration. Two attempts at one plan share it.
-- **attempt id** — a fresh id for every ``train()`` call: *this execution*.
+- **attempt id** — a fresh id for every ``train()`` call that is given
+  ``provenance=``: *this execution*.
   Its record links the parent attempt and checkpoint generation on resume
   and ends ``completed``, ``failed`` or ``cancelled`` with the last
   committed checkpoint.
@@ -568,9 +569,9 @@ def _write_json(path: str, value: Mapping[str, Any]) -> None:
 
 def load_provenance(run_id: str, root: Optional[str] = None) -> Optional[ProvenanceRecord]:
     """Read a run's provenance files; ``None`` when it has none (absent).
-    Raises ``ValueError`` for an unsupported format, a fingerprint that
-    does not match its manifest, or JSON nested too deeply to read; a
-    malformed entry (a missing key, a non-object entry) raises ``KeyError``
+    Raises ``ValueError`` for an unsupported format in either file, a
+    fingerprint that does not match its manifest, or JSON nested too deeply
+    to read; a malformed entry (a missing key, a non-object entry) raises ``KeyError``
     or ``TypeError``. ``run_id="best"`` (or a case variant the filesystem
     opens as ``runs/best``) reads the run the ``runs/best`` pointer names,
     in the symlink and the ``best/POINTER.txt`` layout alike; ``None`` when
@@ -615,6 +616,8 @@ def _load_provenance(run_id: str, root: Optional[str]) -> Optional[ProvenanceRec
             attempt_state = _load_json(handle)
         if not isinstance(attempt_state, Mapping):
             raise ValueError(f"{attempt_path}: an attempt record must be a JSON object")
+        if attempt_state.get("format") != FORMAT:
+            raise ValueError(f"unsupported provenance format {attempt_state.get('format')!r} in {attempt_path}")
         attempt = Attempt.from_state(attempt_state)
     return ProvenanceRecord(manifest=manifest, fingerprint=stored["fingerprint"], attempt=attempt)
 

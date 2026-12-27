@@ -128,6 +128,14 @@ def test_a_three_dimensional_attribution_renders_its_first_sample():
     assert torch.equal(torch.tensor(fig.data[0].z), torch.zeros(2, 3, dtype=torch.float64))
 
 
+@pytest.mark.parametrize(("shape", "autorange"), [((1, 3, 4, 4), "reversed"), ((1, 4, 4), "reversed"), ((2, 4), None)])
+def test_an_image_attribution_is_drawn_upright(shape, autorange):
+    """Row 0 of an image is at the top, as in activation_map; Plotly's default is the bottom."""
+    from nnx.viz.attribute import _attribution_to_figure
+
+    assert _attribution_to_figure(torch.ones(shape)).layout.yaxis.autorange == autorange
+
+
 @pytest.mark.parametrize("method", SUPPORTED_METHODS)
 def test_attribute_runs_on_a_dora_net(method, tiny_model, tiny_input):
     # DeepLift hooks the net's nonlinearities only, never DoRA's base, which

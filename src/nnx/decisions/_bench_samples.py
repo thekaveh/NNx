@@ -128,13 +128,20 @@ class Sample:
         return self.label
 
 
+def _no_digest(value: Any) -> BenchmarkError:
+    return BenchmarkError(
+        f"an input of type {type(value).__name__} has no stable digest to derive a sample id from; pass id="
+    )
+
+
 def _fingerprint(value: Any) -> str:
     """A digest of an input that is the same in every process: text as
     UTF-8, a numeric array or tensor as its dtype, shape and bytes, a tuple
     (several inputs) part by part, other JSON-able values as canonical JSON.
-    Anything else — a text without a UTF-8 encoding (a lone surrogate)
-    included — has no stable digest: the caller must name the derived sample
-    (``id=``)."""
+    Anything else — a text without a UTF-8 encoding (a lone surrogate), a
+    tensor whose bytes cannot be read (sparse, nested or on the meta device)
+    or a value nested too deep to read included — has no stable digest: the
+    caller must name the derived sample (``id=``)."""
     if isinstance(value, str):
         try:
             encoded = value.encode("utf-8")
@@ -145,12 +152,21 @@ def _fingerprint(value: Any) -> str:
             ) from error
         return hashlib.sha256(encoded).hexdigest()
     if isinstance(value, tuple):
-        parts = ",".join(_fingerprint(part) for part in value)
+        try:
+            parts = ",".join(_fingerprint(part) for part in value)
+        except RecursionError as error:
+            raise _no_digest(value) from error
         return hashlib.sha256(f"tuple:{parts}".encode()).hexdigest()
     if hasattr(value, "detach") and hasattr(value, "dtype"):  # a tensor
-        tensor = value.detach().cpu().contiguous()
-        header = f"tensor:{tensor.dtype}:{tuple(tensor.shape)}:".encode()
-        raw = tensor.reshape(-1).view(torch.uint8).numpy().tobytes() if tensor.numel() else b""
+        try:
+            # Resolved: a conjugate or negative view's own bytes are those of the values it negates.
+            tensor = value.detach().cpu().resolve_conj().resolve_neg().contiguous()
+            if tensor.ndim and tensor.stride(-1) != 1:  # a size-1 last dimension may keep any stride
+                tensor = tensor.clone(memory_format=torch.contiguous_format)
+            header = f"tensor:{tensor.dtype}:{tuple(tensor.shape)}:".encode()
+            raw = tensor.reshape(-1).view(torch.uint8).numpy().tobytes() if tensor.numel() else b""
+        except RuntimeError as error:  # sparse, nested or on the meta device: no plain bytes
+            raise _no_digest(value) from error
         return hashlib.sha256(header + raw).hexdigest()
     if isinstance(value, np.ndarray) and value.dtype != object:
         array = np.ascontiguousarray(value)
@@ -159,10 +175,8 @@ def _fingerprint(value: Any) -> str:
         value = value.tolist()
     try:
         text = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    except (TypeError, ValueError) as error:
-        raise BenchmarkError(
-            f"an input of type {type(value).__name__} has no stable digest to derive a sample id from; pass id="
-        ) from error
+    except (TypeError, ValueError, RecursionError) as error:
+        raise _no_digest(value) from error
     return hashlib.sha256(f"json:{text}".encode()).hexdigest()
 
 

@@ -124,13 +124,17 @@ def atomic_write_text(
     files stay private. ``plain_mode=True`` (a file the user exports) creates it
     as a plain write creates a file (masked by the umask in force at the write), the mode a plain
     ``open(path, "w")`` gives, and gives it an existing destination's permission
-    bits before the rename, so a re-export never widens them. The temporary
+    bits before the rename, so a re-export never widens them; it refuses a
+    destination that is not a regular file (:func:`refuse_non_regular`)
+    before anything is written, as every export does. The temporary
     file is flushed with ``os.fsync``, the policy of run files, which a later
     directory flush before LAST takes to stable storage (#552).
     ``full_flush=True`` (a standalone artifact that no later flush covers)
     flushes it with ``F_FULLFSYNC`` on macOS instead (``full_fsync``).
     """
     path = os.fspath(path)
+    if plain_mode:
+        refuse_non_regular(path)
     directory = os.path.dirname(os.path.abspath(path))
     prefix = f".{os.path.basename(path)}."
     committed = False

@@ -350,7 +350,7 @@ query and key rows so `transformers` computes the same logits; the tests
 check this within 1e-4.
 
 - The export refuses what `write_gguf` refuses (a PEFT adapter, an unbaked or
-  kept prune mask, a legacy weight-norm hook, state the tensor map does not
+  kept prune mask, a legacy weight-norm hook, a `quantize_int8` model, state the tensor map does not
   read), and any `NNTransformerParams` option it cannot express (`causal=False`,
   `qk_norm=True`, an `attn_gate`, `norm="dyt"`). Call
   `nnx.prune.bake_masks(model)` before exporting a model pruned with

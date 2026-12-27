@@ -468,3 +468,32 @@ def test_a_refused_prefix_load_leaves_the_tuner_untouched():
     with pytest.raises(RuntimeError, match="nothing was loaded"):
         load_prefix_weights(tuner, source)
     assert all(torch.equal(v, before[k]) for k, v in tuner.state_dict().items())
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16], ids=str)
+@pytest.mark.parametrize("factorized", [False, True])
+@pytest.mark.parametrize("quantizer", ["rtn", "qat"])
+def test_prefix_over_a_quantized_projection_takes_the_net_dtype(quantizer, factorized, dtype):
+    """The layer's float32 scales gave float32 prefixes, and every forward of a half net failed."""
+    model = _tiny_transformer().to(dtype).eval()
+    attn = model.blocks[0].attn
+    if factorized:
+        attn.w_qkv = torch.nn.Sequential(
+            torch.nn.Linear(32, 32, bias=False, dtype=dtype), torch.nn.Linear(32, 96, bias=False, dtype=dtype)
+        )
+    if quantizer == "rtn":
+        from nnx.quantize import quantize
+
+        model = quantize(model, "*w_qkv*", method="rtn", group_size=32)
+    else:
+        pytest.importorskip("torchao")
+        from nnx.quantize import QATLifecycleCallback
+        from nnx.quantize.qat import _quantize, _to_plain_buffers
+
+        for step in ("prepare", "convert"):
+            _quantize(attn, QATLifecycleCallback().base_config, step)
+        _to_plain_buffers(attn, 32)
+    assert not list(model.blocks[0].attn.w_qkv.parameters())
+    tuner = PrefixTuner(model, n_prefix=2)
+    assert {p.dtype for p in tuner.trainable_parameters()} == {dtype}
+    assert tuner(torch.randint(0, 100, (2, 5))).dtype == dtype

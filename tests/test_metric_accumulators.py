@@ -475,6 +475,26 @@ def test_review_round_eleven_thresholds_only_split_bernoulli_merges():
     assert a.merge(b).count == 0  # the threshold decides nothing for categorical labels
 
 
+@pytest.mark.parametrize("threshold", [0.5, 0.25])
+def test_a_bernoulli_probability_on_the_threshold_decides_the_positive_label(threshold):
+    streamed = StreamingMetrics([MetricSpec("accuracy")], "bernoulli", threshold=threshold)
+    streamed.update(np.array([1, 1, 0]), probabilities=np.array([threshold, 1.0, 0.0]))
+    assert streamed.finalize().values["accuracy"] == 1.0
+
+
+def test_a_merge_refuses_the_first_class_beyond_the_other_sides_width():
+    def labelled(top):
+        streamed = StreamingMetrics([MetricSpec("accuracy")], "categorical")
+        streamed.update(np.array([top]), labels=np.array([top]))
+        return streamed
+
+    three = StreamingMetrics([MetricSpec("accuracy")], "categorical")
+    three.update(np.array([0]), probabilities=np.array([[0.8, 0.1, 0.1]]))
+    assert labelled(2).merge(three).count == 2
+    with pytest.raises(MetricMergeError, match="class index 3 was scored.*3 classes"):
+        labelled(3).merge(three)
+
+
 def test_review_round_twelve_string_labels_and_undeclared_widths():
     f1 = MetricSpec("f1").accumulator()
     target, decided = np.array(["a", "b", "a"]), np.array(["a", "a", "a"])
@@ -515,20 +535,20 @@ def test_review_round_thirteen_masked_soft_rows_seen_widths_and_stored_batches()
     empty.update(np.array([], dtype=str), np.array([], dtype=str))
     assert empty.result() is None  # nothing scored, as for integer labels
 
-    class _Finite(_Scores):
+    class _Capped(_Scores):
         def update(self, target, prediction):
-            if not np.isfinite(prediction).all():
-                raise ValueError("scores must be finite")
+            if (prediction > 0.9).any():
+                raise ValueError("scores must stay below 0.9")
             super().update(target, prediction)
 
-    register_metric("tests.finite", 1, lambda config: _Finite(), input="probabilities", mode="max")
+    register_metric("tests.capped", 1, lambda config: _Capped(), input="probabilities", mode="max")
     try:
-        stored = StreamingMetrics([MetricSpec("tests.finite")], "bernoulli", materialize=True)
+        stored = StreamingMetrics([MetricSpec("tests.capped")], "bernoulli", materialize=True)
         stored.update(np.array([0, 1]), probabilities=np.array([0.2, 0.7]))
-        with pytest.raises(ValueError, match="scores must be finite"):
-            stored.update(np.array([0, 1]), probabilities=np.array([np.nan, 0.7]))  # fails on its own batch
+        with pytest.raises(ValueError, match="scores must stay below 0.9"):
+            stored.update(np.array([0, 1]), probabilities=np.array([0.95, 0.7]))  # fails on its own batch
     finally:
-        unregister_metric("tests.finite", 1)
+        unregister_metric("tests.capped", 1)
 
 
 def test_review_round_fourteen_class_axes_order_free_ranges_and_empty_batches():
@@ -764,6 +784,18 @@ def test_streaming_update_refuses_invalid_categorical_probabilities(bad, message
         acc.update(TARGETS, probabilities=np.array(bad))
     snapshot = acc.finalize()  # the refused batch accumulated nothing
     assert snapshot.count == 2 and snapshot.values["brier"] == pytest.approx(0.20, abs=1e-12)
+
+
+@pytest.mark.parametrize("bad", [[3.0, -2.0], [1.5, 0.5], [0.5, -0.1], [np.nan, 0.5], [0.5, np.inf]])
+def test_streaming_update_refuses_invalid_bernoulli_probabilities(bad):
+    """Logits passed as probabilities= gave a plausible accuracy and nll."""
+    acc = StreamingMetrics([MetricSpec("accuracy"), MetricSpec("brier")], "bernoulli")
+    acc.update(np.array([1, 0]), probabilities=np.array([1.0, 0.0]))  # both bounds are probabilities
+    with pytest.raises(ValueError, match=r"finite and lie in \[0, 1\].*update_logits"):
+        acc.update(np.array([1, 0]), probabilities=np.array(bad))
+    snapshot = acc.finalize()  # the refused batch accumulated nothing
+    assert snapshot.count == 2 and snapshot.values["brier"] == 0.0
+    assert acc.update(np.array([1, 0]), probabilities=np.array([0.9, np.nan]), valid=np.array([True, False])) == 1
 
 
 def test_streaming_update_accepts_bfloat16_rounding_within_the_row_sum_bound():

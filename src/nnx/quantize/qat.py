@@ -56,8 +56,8 @@ from .._optional import require
 from .._validation import require_count, shown
 from ..nn.callbacks import Callback
 from ..nn.nn_model import TrainStepFn, default_train_step
-from ..peft.dora import DoRALinear
 from ..transforms import QAT_TRANSFORM
+from ._checks import replacement_problem, weight_reader
 
 if TYPE_CHECKING:  # pragma: no cover — type-checking-only imports.
     from ..nn.nn_model import _CallbackContext
@@ -144,10 +144,23 @@ def _base_config(qat_config: str, *, groupsize: int = 32) -> Any:
 def _quantize(
     net: nn.Module, base_config: Any, step: str, filter_fn: Optional[Callable[[nn.Module, str], bool]] = None
 ) -> None:
-    """Run one QATConfig step (``"prepare"`` or ``"convert"``) on ``net`` in place."""
+    """Run one QATConfig step (``"prepare"`` or ``"convert"``) on ``net`` in
+    place. torchao visits each distinct child of a parent once, so a layer the
+    parent holds under several names is swapped under the first of them only:
+    the other names then get the same replacement. Each replacement takes
+    the replaced layer's train / eval mode."""
     ao = _torchao_quantization()
     qat_config = require("torchao.quantization.qat", "QAT").QATConfig(base_config, step=step)
+    slots = [(parent, attr, child) for _, parent, attr, child in registrations(net)]
     ao.quantize_(net, qat_config, filter_fn=filter_fn)
+    replacements = {
+        (id(parent), id(child)): getattr(parent, attr)
+        for parent, attr, child in slots
+        if getattr(parent, attr) is not child
+    }
+    for parent, attr, child in slots:
+        if (id(parent), id(child)) in replacements:
+            setattr(parent, attr, replacements[id(parent), id(child)].train(child.training))
 
 
 def _swappable(groupsize: int) -> Callable[[nn.Module, str], bool]:
@@ -204,7 +217,7 @@ def _to_plain_buffers(net: nn.Module, groupsize: int) -> None:
             plain.zeros = weight.zero_point.detach().to(torch.float32).clone()
             if child.bias is not None:
                 plain.bias = child.bias
-            built[id(child)] = plain
+            built[id(child)] = plain.train(child.training)
         setattr(parent, attr, built[id(child)])
 
 
@@ -220,8 +233,14 @@ def _replay_conversion(net: nn.Module, qat_config: str, groupsize: int) -> None:
     swappable = _swappable(groupsize)
 
     def visit(module: nn.Module) -> None:
-        for name, child in list(module.named_children()):
-            if swappable(child, name):
+        replacements: dict[int, nn.Module] = {}  # one per child: a parent may hold it under several names
+        for name, child in list(module._modules.items()):
+            if child is None:
+                continue
+            if not swappable(child, name):
+                visit(child)
+                continue
+            if id(child) not in replacements:
                 assert isinstance(child, nn.Linear)
                 replacement = _int8da_int4w_linear(
                     child.in_features,
@@ -234,28 +253,10 @@ def _replay_conversion(net: nn.Module, qat_config: str, groupsize: int) -> None:
                     # The fresh layer's bias Parameter, as the converted layer
                     # holds the trained one: still trainable after a reload.
                     replacement.bias = child.bias
-                setattr(module, name, replacement)
-            else:
-                visit(child)
+                replacements[id(child)] = replacement.train(child.training)
+            setattr(module, name, replacements[id(child)])
 
     visit(net)
-
-
-def _takes_eval_fast_path(layer: nn.TransformerEncoderLayer) -> bool:
-    """Whether torch's eval fast path can ever run ``layer``: the
-    preconditions of ``TransformerEncoderLayer.forward`` (torch 2.4 to 2.13)
-    that its configuration fixes, not its input. A layer that fails one, such
-    as a ``tanh`` activation or an odd head count, always calls ``linear1`` /
-    ``linear2``."""
-    attn = layer.self_attn
-    return bool(
-        attn.batch_first
-        and attn.in_proj_bias is not None
-        and attn._qkv_same_embed_dim
-        and getattr(layer, "activation_relu_or_gelu", 0)
-        and layer.norm1.eps == layer.norm2.eps
-        and attn.num_heads % 2 == 0
-    )
 
 
 def _refuse_bypassed_linears(net: nn.Module, groupsize: int) -> None:
@@ -267,7 +268,7 @@ def _refuse_bypassed_linears(net: nn.Module, groupsize: int) -> None:
       skip its fake quantization and the converted forward would fail;
     - ``linear1`` / ``linear2`` of a torch ``TransformerEncoderLayer`` that
       can take the eval fast path (``batch_first``, a relu or gelu activation,
-      an even head count; see :func:`_takes_eval_fast_path`): called in
+      an even head count; see :func:`~nnx.quantize._checks.weight_reader`): called in
       training, but the fast path reads their weights directly, so the
       converted net's eval forward would fail.
 
@@ -285,16 +286,15 @@ def _refuse_bypassed_linears(net: nn.Module, groupsize: int) -> None:
     for path, parent, attr, child in registrations(net):
         if not isinstance(child, nn.Linear) or child.in_features % groupsize:
             continue
-        if isinstance(parent, DoRALinear) and attr == "base":
+        reader = weight_reader(parent, attr)
+        if reader == "DoRALinear":
             owner = path[: -len(".base")] if path.endswith(".base") else "(the net itself)"
             if owner not in dora_layers:
                 dora_layers.append(owner)
-        elif isinstance(parent, nn.MultiheadAttention):
-            read.append(f"{path} (read by its parent MultiheadAttention)")
-            never_called = True
-        elif isinstance(parent, nn.TransformerEncoderLayer) and _takes_eval_fast_path(parent):
-            read.append(f"{path} (read by its parent TransformerEncoderLayer)")
-            fast_path = True
+        elif reader is not None:
+            read.append(f"{path} (read by its parent {reader})")
+            never_called |= reader == "MultiheadAttention"
+            fast_path |= reader == "TransformerEncoderLayer"
     if dora_layers:
         layers = f"layer {dora_layers[0]}" if len(dora_layers) == 1 else f"layers {listed_paths(dora_layers)}"
         raise TypeError(
@@ -318,6 +318,18 @@ def _refuse_bypassed_linears(net: nn.Module, groupsize: int) -> None:
     if reasons:
         listed = joined_paths(read)
         raise ValueError(f"QAT cannot prepare {listed}: {'; '.join(reasons)}. Nothing was modified.")
+
+
+def _refuse_altered_linears(net: nn.Module, groupsize: int) -> None:
+    """Refuse, before ``prepare`` changes anything, a Linear QAT would swap
+    whose mask, own ``forward``, parametrization or hook the swap would drop:
+    torchao builds the fake-quantized layer from the weight and bias alone."""
+    swappable = _swappable(groupsize)
+    for path, _, attr, child in registrations(net):
+        if isinstance(child, nn.Linear) and swappable(child, attr):
+            problem = replacement_problem(path, child, "QAT")
+            if problem is not None:
+                raise ValueError(f"QAT cannot prepare this net: {problem}. Nothing was modified.")
 
 
 def qat_train_step_factory(
@@ -405,8 +417,23 @@ class QATLifecycleCallback(Callback):
     would skip their fake quantization; and ``linear1`` / ``linear2`` of a
     torch ``TransformerEncoderLayer`` that can take the eval fast path
     (``batch_first``, a relu or gelu activation, an even head count), which
-    reads their weights, so the converted net's eval forward would fail. A
-    fit that fails before its first update gets its unprepared net back,
+    reads their weights, so the converted net's eval forward would fail.
+
+    QAT rebuilds each swapped Linear from its weight and bias. So it also
+    refuses, before ``prepare``, a swapped Linear that is more than that:
+
+    - a kept prune mask (:class:`~nnx.prune.MaskedLinear`): call
+      :func:`nnx.prune.bake_masks` first. QAT then trains the pruned entries
+      again, since nothing holds them at zero;
+    - an ``nn.Linear`` subclass or instance with its own ``forward`` (a
+      subclass that keeps ``nn.Linear.forward`` is swapped);
+    - a parametrization, a legacy ``weight_norm`` / ``spectral_norm`` or an
+      unbaked prune mask;
+    - a forward or backward hook or pre-hook on the Linear itself, one that
+      only observes included, since it would stop running. A hook on a LoRA or
+      IA3 wrapper, or on a layer QAT leaves alone, stays.
+
+    A fit that fails before its first update gets its unprepared net back,
     unconverted.
 
     A completed conversion also contributes a versioned checkpoint transform
@@ -447,8 +474,10 @@ class QATLifecycleCallback(Callback):
             ValueError: if QAT would swap ``nn.MultiheadAttention.out_proj``
                 (never called) or ``linear1`` / ``linear2`` of a
                 ``TransformerEncoderLayer`` that can take the eval fast path
-                (which reads them), or if it would swap nothing. The net is
-                unchanged after each refusal.
+                (which reads them), or a Linear with a kept or unbaked prune
+                mask, its own ``forward``, a parametrization, a legacy norm or
+                a hook, which the swap would drop; or if it would swap
+                nothing. The net is unchanged after each refusal.
         """
         # Idempotency guard: re-running prepare on an already-prepared
         # net would corrupt the linear-wrapping. Real-world training
@@ -458,6 +487,7 @@ class QATLifecycleCallback(Callback):
             return
         net = ctx.model.net
         _refuse_bypassed_linears(net, self.groupsize)
+        _refuse_altered_linears(net, self.groupsize)
         slots = {(id(parent), attr): (parent, attr, child) for _, parent, attr, child in registrations(net)}
         before = [type(module) for module in net.modules()]
         _quantize(net, self.base_config, "prepare", filter_fn=_swappable(self.groupsize))

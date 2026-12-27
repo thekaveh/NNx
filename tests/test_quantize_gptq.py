@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 import pytest
 import torch
 import torch.nn.functional as F
@@ -19,6 +21,8 @@ from nnx import (
     NNTransformerParams,
 )
 from nnx.capture import capture
+from nnx.peft import DoRALinear, LoRALinear
+from nnx.prune import MaskedLinear
 from nnx.quantize import QuantizedLinear, quantize
 from nnx.quantize.gptq import _dequantized, _gptq
 
@@ -167,6 +171,26 @@ def test_the_original_is_untouched_and_the_copy_keeps_its_class():
     assert [t.name for t in quantized._topology_transforms] == ["quant_linear"]
 
 
+@pytest.mark.parametrize("training", [True, False])
+def test_quantized_layers_keep_the_mode_of_the_layers_they_replace(training):
+    """Of a bare module and of a recorded recipe alike: an eval net stays an eval net."""
+    model = _mlp()
+    model.net.train(training)
+    for quantized in (
+        quantize(model, "*", method="rtn", group_size=64).net,
+        quantize(model.net, "*", method="rtn", group_size=64),
+    ):
+        assert any(type(module).__name__ == "QuantizedLinear" for module in quantized.modules())
+        assert {module.training for module in quantized.modules()} == {training}
+
+
+def test_an_uninitialized_lazy_linear_is_told_to_run_a_forward_first():
+    """The hook check named torch's own materialization hook, whose removal breaks the layer."""
+    net = nn.Sequential(nn.LazyLinear(8), nn.ReLU(), nn.Linear(8, 2))
+    with pytest.raises(ValueError, match="0 is an uninitialized lazy layer: run one forward pass"):
+        quantize(net, "0", method="rtn", bits=8, group_size=8)
+
+
 def test_a_quantized_model_saves_and_reloads(tmp_path):
     pytest.importorskip("huggingface_hub")  # the floor-deps lane installs no hub extra
     model, X = _mlp(), _inputs()
@@ -268,3 +292,85 @@ def test_an_aliased_or_already_quantized_linear_is_refused():
 
     with pytest.raises(ValueError, match="already quantized"):
         quantize(quantize_int8(_mlp()), "layers.*", method="rtn", group_size=32)
+
+
+class _ScaledLinear(nn.Linear):
+    def forward(self, input):
+        return 3 * super().forward(input)
+
+
+class _NamedLinear(nn.Linear):
+    """A subclass that keeps ``nn.Linear.forward``."""
+
+
+def _bare(kind: str) -> nn.Module:
+    """A bare net whose Linear ``1`` a QuantizedLinear could not stand in for."""
+    torch.manual_seed(0)
+    layer: nn.Module = nn.Linear(64, 64)
+    if kind == "masked":
+        layer = MaskedLinear.from_linear(cast(nn.Linear, layer))
+    elif kind == "subclass":
+        layer = _ScaledLinear(64, 64)
+    elif kind == "hook":
+        layer.register_forward_hook(lambda module, args, out: out * 3)
+    elif kind == "bias_parametrized":
+        torch.nn.utils.parametrize.register_parametrization(layer, "bias", nn.Identity())
+    elif kind == "attention":
+        layer = nn.MultiheadAttention(64, 4)
+    elif kind == "encoder":
+        layer = nn.TransformerEncoderLayer(64, 4, dim_feedforward=64, batch_first=True)
+    elif kind == "dora":
+        layer = DoRALinear(cast(nn.Linear, layer), r=2)
+    elif kind == "nan":
+        with torch.no_grad():
+            cast(nn.Linear, layer).weight[0, 0] = float("nan")
+    return nn.Sequential(nn.Linear(64, 64), layer)
+
+
+@pytest.mark.parametrize("data", [None, "calibration"])
+@pytest.mark.parametrize(
+    ("kind", "targets", "match"),
+    [
+        ("masked", "*", r"1 carries a kept prune mask \(MaskedLinear\).*bake_masks\(model\)"),
+        ("subclass", "*", "1 is a _ScaledLinear with its own forward"),
+        ("hook", "*", "1 has a forward hook, which quantize would drop"),
+        ("bias_parametrized", "*", r"1 carries a parametrization \(\['bias'\]\); quantize would drop it"),
+        ("attention", "*", r"1\.out_proj is read by its parent MultiheadAttention"),
+        ("encoder", "1.linear1", r"1\.linear1 is read by its parent TransformerEncoderLayer"),
+        ("dora", "1.base", r"1\.base is read by its parent DoRALinear"),
+        ("nan", "*", "1 has non-finite weights"),
+    ],
+)
+def test_a_bare_module_refuses_what_the_quantized_layer_would_drop(kind, targets, match, data):
+    """The recipe of an NNModel refuses these; a bare module returned a copy
+    without the mask, hook or forward, or one whose forward failed."""
+    net = _bare(kind)
+    call = {"method": "rtn"} if data is None else {"data": _inputs()[:64]}
+    with pytest.raises(ValueError, match=match) as refusal:
+        quantize(net, targets, bits=8, group_size=32, **call)
+    assert str(refusal.value).endswith("Nothing was quantized.")
+
+
+def test_a_bare_module_refuses_an_unpackable_width_before_calibrating():
+    """5 inputs do not fill whole bytes of 4-bit codes; it failed after the calibration pass."""
+    calls: list[int] = []
+    net = nn.Sequential(nn.Identity(), nn.Linear(5, 3))
+    net[0].register_forward_hook(lambda module, args, out: calls.append(1))
+    with pytest.raises(ValueError, match="1: in_features 5 is not a multiple of 2, the number of 4-bit codes"):
+        quantize(net, "1", data=torch.randn(8, 5), bits=4, group_size=5)
+    assert not calls
+
+
+def test_a_bare_module_still_quantizes_layers_its_parents_call():
+    """A subclass with nn.Linear's own forward, a LoRA base and a decoder
+    layer's linear1 are called, so the quantized copy runs."""
+    torch.manual_seed(0)
+    net = nn.Sequential(_NamedLinear(64, 64), LoRALinear(nn.Linear(64, 64), r=2))
+    x = _inputs()[:16]
+    quantized = quantize(net, "*", method="rtn", bits=8, group_size=32)
+    assert isinstance(quantized[0], QuantizedLinear) and isinstance(quantized[1].base, QuantizedLinear)
+    assert torch.allclose(quantized(x), net(x), atol=0.05)
+    decoder = nn.TransformerDecoderLayer(64, 4, dim_feedforward=64, batch_first=True).eval()
+    copy = quantize(decoder, "linear*", method="rtn", bits=8, group_size=32)
+    tokens = torch.randn(2, 5, 64)
+    assert torch.allclose(copy(tokens, tokens), decoder(tokens, tokens), atol=0.05)

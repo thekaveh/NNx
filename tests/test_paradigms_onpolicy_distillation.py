@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import io
+import math
 
 import pytest
 import torch
@@ -19,6 +20,7 @@ from nnx import (
     NNOptimParams,
     NNTrainParams,
     NNTransformerParams,
+    PrecisionPolicy,
     set_seed,
 )
 from nnx.paradigms.onpolicy_distillation import generalized_jsd, onpolicy_distill_objective
@@ -77,7 +79,7 @@ def test_onpolicy_distill_api_is_public():
 TARGETS = torch.tensor([4, 5, 6, 7])
 
 
-def _lm(seed, d_model=16):
+def _lm(seed, d_model=16, **model):
     set_seed(seed)
     tp = NNTransformerParams(
         input_dim=16,
@@ -90,7 +92,8 @@ def _lm(seed, d_model=16):
         hidden_dims=None,
         dropout_prob=0.0,
     )
-    return GenerativeNNModel(net_params=tp, params=NNModelParams(net=Nets.TRANSFORMER, loss=Losses.CROSS_ENTROPY))
+    params = NNModelParams(net=Nets.TRANSFORMER, loss=Losses.CROSS_ENTROPY, **model)
+    return GenerativeNNModel(net_params=tp, params=params)
 
 
 def _teacher():
@@ -138,6 +141,27 @@ def test_the_student_moves_toward_the_teacher(mode, beta, tmp_path):
     assert not any(p.requires_grad for p in teacher.net.parameters())
     assert set(objective.component_state()) == {"spec", "rollouts"}
     assert (tmp_path / "runs" / run.id / "components" / "onpolicy_distill.teacher.pt").is_file()  # once per run
+
+
+def test_every_student_parameter_gets_a_gradient_in_bf16():
+    """Until torch 2.11 autocast reuses the weights that the no_grad rollout cast,
+    without their gradient: every attention and FFN weight stayed untrained."""
+    student = _lm(0, precision=PrecisionPolicy("bf16"))
+    reached = set()
+    for name, parameter in student.net.named_parameters():
+        parameter.register_hook(lambda grad, name=name: reached.add(name))
+    _train(student, onpolicy_distill_objective(_teacher(), num_generations=2, max_new_tokens=2), _batches(n=1))
+    assert reached == {name for name, _ in student.net.named_parameters()}
+
+
+def test_a_reused_objective_starts_each_run_afresh():
+    objective = onpolicy_distill_objective(_teacher(), num_generations=2, max_new_tokens=2)
+    first, second = _lm(0), _lm(0)
+    _train(first, objective, _batches(n=2), salt="first")
+    _train(second, objective, _batches(n=2), salt="second")
+    assert objective.rollouts == 2
+    for a, b in zip(first.net.parameters(), second.net.parameters(), strict=True):
+        assert torch.equal(a, b)
 
 
 def test_reverse_kl_loss_matches_the_reference_core():
@@ -234,3 +258,23 @@ def test_a_bidirectional_teacher_is_refused(tmp_path):
         _train(student, objective, _batches(n=1))
     assert all(p.requires_grad for p in teacher.net.parameters())  # refused before the teacher is frozen
     assert not (tmp_path / "runs").exists()
+
+
+@pytest.mark.parametrize("banning", ["both", "student"])
+@pytest.mark.parametrize(("mode", "beta"), [("reverse_kl", None), ("gkd", 1.0), ("gkd", 0.5)])
+def test_a_net_that_bans_its_pad_token_trains_on_padded_completions(mode, beta, banning):
+    """Its log-probability of the padding is -inf: masked positions, and tokens of probability 0, add exactly 0."""
+    student, teacher = _lm(0), _lm(5)
+    ban = torch.zeros(16).index_fill(0, torch.tensor([0]), float("-inf"))  # sample()'s pad id
+    for model in (student, teacher) if banning == "both" else (student,):
+        model.net.lm_head.register_forward_hook(lambda module, args, out: out + ban)
+    before = [p.detach().clone() for p in student.net.parameters()]
+    objective = onpolicy_distill_objective(
+        teacher, mode=mode, beta=beta, num_generations=4, max_new_tokens=3, stop_token_ids=range(4, 12)
+    )
+    run = _train(student, objective, _batches(n=3))
+    assert min(idp.train_edp.extra["completion_length"] for idp in run.idps) < 3  # some completions stopped early
+    assert all(math.isfinite(idp.train_edp.loss) for idp in run.idps)
+    assert all(math.isfinite(idp.train_edp.extra["sampled_reverse_kl"]) for idp in run.idps)
+    assert all(torch.isfinite(p).all() for p in student.net.parameters())
+    assert any(not torch.equal(p, old) for p, old in zip(student.net.parameters(), before, strict=True))

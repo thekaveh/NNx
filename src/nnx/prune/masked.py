@@ -72,7 +72,13 @@ class MaskedLinear(nn.Linear):
         if linear.bias is not None:
             masked.bias = linear.bias
         with torch.no_grad():
-            masked.mask = weight.detach() != 0
+            try:
+                masked.mask = weight.detach() != 0
+            except (NotImplementedError, AssertionError) as error:  # torchao's error for a weight torch cannot read
+                raise ValueError(
+                    f"MaskedLinear.from_linear cannot read the weight of a {type(weight).__name__} as values; "
+                    "prune before you quantize"
+                ) from error
         masked.train(linear.training)
         return masked
 
@@ -124,7 +130,7 @@ def keep_masks(model: NNModel, *layer_patterns: str, layer_pattern: Optional[str
             refuses, before anything changes: a runtime-only model, a target
             registered under two paths, read directly by its parent
             (``MultiheadAttention.out_proj``), carrying a hook, an unbaked
-            prune mask or a parametrization, or inside another operation's
+            prune mask, a parametrization or a quantized torchao weight, or inside another operation's
             subtree (a LoRA target's ``base``).
     """
     from ..nn.nn_model import NNModel
@@ -145,10 +151,25 @@ def _plan_masks(model: NNModel, patterns: tuple[str, ...]) -> _MaskPlan:
     to narrow and the ``prune_mask`` recipe for the rest — validated, with
     nothing changed yet (``magnitude_prune(keep_mask=True)`` plans before it
     prunes)."""
-    from ..transforms import TransformRecipe, prune_mask
+    from ..transforms import PRUNE_MASK, RecipeError, TransformRecipe, prune_mask
 
     matched = _matched_linears(model.net, patterns)
     recorded = _masked_paths(model)
+    from ..peft.dora import _is_torchao_tensor  # local: nnx.peft imports nnx.transforms
+
+    quantized = [path for path, module in matched if path in recorded and _is_torchao_tensor(module.weight)]
+    if quantized:
+        raise RecipeError(
+            [
+                (
+                    None,
+                    PRUNE_MASK,
+                    path,
+                    "has a quantized torchao weight, and its recorded mask cannot be applied to it: call bake_masks before you quantize, or rebuild the model from its recipe",
+                )
+                for path in quantized
+            ]
+        )
     narrowed = [module for path, module in matched if path in recorded and isinstance(module, MaskedLinear)]
     fresh = tuple(path for path, module in matched if path not in recorded)
     recipe = TransformRecipe((prune_mask(*fresh),)) if fresh else None
@@ -165,6 +186,31 @@ def _apply_masks(model: NNModel, plan: _MaskPlan) -> int:
     if recipe is not None:
         recipe.materialize(model)
     return len(narrowed) + (len(recipe.operations[0].targets) if recipe is not None else 0)
+
+
+def _refuse_shared_regrowth(net: nn.Module, targets: dict[str, MaskedLinear]) -> None:
+    """Raise ``ValueError`` when baking ``targets`` would zero an entry of a
+    shared weight that some holder of it still reads as nonzero. A masked
+    holder reads only the entries of its own mask, any other holder reads all."""
+    holders: dict[int, list[tuple[str, nn.Module]]] = {}
+    for path, module in net.named_modules():
+        for name, parameter in module._parameters.items():
+            if parameter is not None:
+                holders.setdefault(id(parameter), []).append((f"{path}.{name}" if path else name, module))
+    for path, target in targets.items():
+        shared = holders[id(target.weight)]
+        if len(shared) == 1 or target.weight.is_meta:
+            continue
+        zeroed = (target.weight != 0) & ~target.mask
+        for name, holder in shared:
+            read = zeroed & holder.mask if isinstance(holder, MaskedLinear) else zeroed
+            if bool(read.any()):
+                raise ValueError(
+                    f"bake_masks: {path} shares its weight with {name}, which reads {int(read.sum())} nonzero "
+                    f"entries that {path}'s mask removes, so baking would change the model's outputs; nothing was "
+                    "baked. Prune a net with untied weights (tie_embeddings=False), or accept the change first: "
+                    f"multiply {path}.weight by {path}.mask in place under torch.no_grad()"
+                )
 
 
 def bake_masks(model: NNModel) -> int:
@@ -184,10 +230,15 @@ def bake_masks(model: NNModel) -> int:
     Raises:
         TypeError: if ``model`` is not an ``NNModel``.
         ValueError: if a recorded target is no longer a ``MaskedLinear``
-            (unrecorded surgery), before anything changes.
+            (unrecorded surgery); if one has a hook, which the plain Linear
+            would lose; or if one has a quantized torchao weight; or if one shares its weight with another layer that
+            reads an entry baking would zero (a ``TransformerNN`` head tied
+            to its embedding, whose training regrows the entries the head
+            masks). Every check runs before anything changes.
     """
     from ..nn.nn_model import NNModel
-    from ..surgery._utils import set_module
+    from ..peft.dora import _is_torchao_tensor  # local: nnx.peft imports nnx.transforms
+    from ..surgery._utils import refuse_hooked, refuse_parametrized, set_module
     from ..transforms import PRUNE_MASK
 
     if not isinstance(model, NNModel):
@@ -199,6 +250,21 @@ def bake_masks(model: NNModel) -> int:
         raise ValueError(
             f"bake_masks: {', '.join(wrong[:5])} recorded by a prune_mask operation are not MaskedLinear layers "
             "(unrecorded surgery?); nothing was baked"
+        )
+    for path, module in modules.items():
+        refuse_parametrized(module, path, "bake_masks")
+        refuse_hooked(module, path, "the plain nn.Linear", "bake_masks")
+    _refuse_shared_regrowth(model.net, cast("dict[str, MaskedLinear]", modules))
+    quantized = [
+        path
+        for path, module in modules.items()
+        if isinstance(module, MaskedLinear) and _is_torchao_tensor(module.weight)
+    ]
+    if quantized:
+        raise ValueError(
+            f"bake_masks: {', '.join(quantized[:5])} {'has' if len(quantized) == 1 else 'have'} a quantized torchao "
+            "weight, which cannot be multiplied by its mask: rebuild the model from its recipe, and bake before you "
+            "quantize. Nothing was baked."
         )
     for path, module in modules.items():
         masked = module

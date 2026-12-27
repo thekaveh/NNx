@@ -23,6 +23,7 @@ Covers five contracts:
 from __future__ import annotations
 
 import copy
+import warnings
 
 import pytest
 import torch
@@ -321,6 +322,32 @@ def test_jepa_step_runs_and_target_encoder_stays_frozen(tmp_path, monkeypatch):
     )
 
 
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_jepa_step_takes_its_loss_in_full_precision_on_a_reduced_net(dtype, tmp_path, monkeypatch):
+    """A CPU torch may lack the reduced-precision MSE (2.4 has none for bf16)."""
+    monkeypatch.chdir(tmp_path)
+    set_seed(0)
+    seen = []
+    mse_loss = torch.nn.functional.mse_loss
+
+    def spy(output, target, **kwargs):
+        seen.append((output.dtype, target.dtype))
+        return mse_loss(output, target, **kwargs)
+
+    monkeypatch.setattr(torch.nn.functional, "mse_loss", spy)
+    model = _build_tiny_vit_model()
+    predictor = _build_predictor(model)
+    _attach_predictor_for_optim(model, predictor)
+    model.net.to(dtype)
+    step_fn = jepa_train_step_factory(
+        build_target_encoder(model.net), predictor, _fixed_mask_fn(model.net.n_patches, 32 // 8)
+    )
+    batches = [(x.to(dtype), y) for x, y in _image_loader()]
+    run = model.train(params=_sgd_params().with_train_loader(batches), train_step_fn=step_fn)
+    assert run.idps[-1].train_edp.loss is not None
+    assert seen and set(seen) == {(torch.float32, torch.float32)}
+
+
 def test_jepa_factory_rejects_bad_momentum():
     src = ViTNN(image_size=16, patch_size=4, in_channels=3, d_model=16, n_layers=1, n_heads=4)
     tgt = build_target_encoder(src)
@@ -411,6 +438,26 @@ def test_vit_nn_rejects_non_positive_dims(overrides, match):
     kwargs.update(overrides)
     with pytest.raises(ValueError, match=match):
         ViTNN(**kwargs)
+
+
+@pytest.mark.parametrize("size", [(4, 4), (16, 64), (64, 16), (33, 35), (36, 36), (32, 28)])
+def test_vit_nn_refuses_an_image_of_another_size(size):
+    """One patch broadcast over every position, another grid of as many patches
+    and cropped edges all ran without an error."""
+    net = ViTNN(image_size=32, patch_size=4, in_channels=1, d_model=8, n_layers=1, n_heads=2)
+    with pytest.raises(ValueError, match=rf"image_size=32: expected 32x32 images, got {size[0]}x{size[1]}"):
+        net(torch.zeros(2, 1, *size))
+    assert net(torch.zeros(2, 1, 32, 32)).shape == (2, 65, 8)
+
+
+def test_tracing_a_vit_warns_of_nothing():
+    """The size check compared traced sizes, so a TorchScript export warned that its trace may be wrong."""
+    net = ViTNN(image_size=32, patch_size=4, in_channels=1, d_model=8, n_layers=1, n_heads=2).eval()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", torch.jit.TracerWarning)
+        torch.jit.trace(net, torch.zeros(2, 1, 32, 32), check_trace=False)
+        with pytest.raises(ValueError, match="expected 32x32 images, got 16x64"):
+            torch.jit.trace(net, torch.zeros(2, 1, 16, 64), check_trace=False)
 
 
 @pytest.mark.parametrize(

@@ -10,6 +10,7 @@ import sys
 import textwrap
 import tomllib
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +29,7 @@ from nnx.nn.enum.nets import Nets
 from nnx.nn.nn_model import NNModel
 from nnx.nn.params.nn_checkpoint import NNCheckpoint
 from nnx.nn.params.nn_run import NNRun
+from nnx.precision import PrecisionPolicy
 
 DATA_MODULE = """
 import torch
@@ -170,6 +172,29 @@ def test_export_onnx_traces_the_dtype_each_net_consumes(workdir, capsys, monkeyp
         run_id = _last_line(capsys)
         assert main(["export", run_id, "--format", "onnx", "--out", "x.onnx", "--example-shape", shape]) == 0
     assert traced == [("FeedFwdNN", torch.float32, (2, 8)), ("TransformerNN", torch.int64, (1, 8))]
+
+
+@pytest.mark.parametrize("precision", [None, "fp16"], ids=["fp32", "fp16"])
+@pytest.mark.parametrize(("device", "backend"), [("cuda", torch.cuda), ("mps", torch.backends.mps)])
+def test_export_onnx_of_a_run_from_a_device_this_host_lacks(workdir, capsys, monkeypatch, device, backend, precision):
+    """The export rebuilt the network on the run's own device, so a run trained on CUDA or MPS ended in torch's
+    traceback on a host without it. The traced graph names no device: the export rebuilds on the CPU, in fp32."""
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+    checkpoint = NNCheckpoint.load(run_id, Checkpoints.BEST)
+    assert checkpoint is not None
+    policy = None if precision is None else PrecisionPolicy(precision)
+    params = replace(checkpoint.model_params, device=Devices(device), precision=policy)
+    elsewhere = replace(checkpoint, model_params=params)
+    monkeypatch.setattr(NNCheckpoint, "load", lambda *args, **kwargs: elsewhere)
+    monkeypatch.setattr(backend, "is_available", lambda: False)
+    exported: list[NNModel] = []
+    monkeypatch.setattr(NNModel, "to_onnx", lambda self, path, example, **kwargs: exported.append(self))
+    assert main(["export", run_id, "--format", "onnx", "--out", "x.onnx", "--example-shape", "1,8"]) == 0
+    (model,) = exported
+    assert model.params.device is Devices.CPU
+    for name, tensor in model.net.state_dict().items():
+        assert torch.equal(tensor, checkpoint.net_state[name])
 
 
 def test_export_onnx_of_a_transformer_run_runs_in_onnx_runtime(workdir, capsys):
@@ -486,12 +511,42 @@ def test_a_corrupted_checkpoint_without_a_manifest_exits_2(workdir, capsys):
     assert not (workdir / "x.safetensors").exists()
 
 
+_MARKING_DATA_MODULE = (
+    "from pathlib import Path\n\nfrom cli_toy_data import train_loader as _train_loader\n\n\n"
+    "def train_loader():\n    Path('factory_ran.txt').touch()\n    return _train_loader()\n"
+)
+
+
+@pytest.mark.parametrize("content", ["foreign-zip", "bad-pickle", "other-object"])
+@pytest.mark.parametrize("mode", ["stateful", "weights_only"])
+def test_resume_refuses_an_archive_that_is_no_checkpoint_before_any_data_factory_runs(workdir, capsys, content, mode):
+    """Without a manifest, only a load can tell that a zip archive is not a checkpoint. `nnx export` refused one in
+    one line; `nnx resume` called the data factories and ended in a traceback."""
+    (workdir / "cli_marking_data.py").write_text(_MARKING_DATA_MODULE)
+    assert main(["fit", "experiment.yaml"]) == 0
+    run_id = _last_line(capsys)
+    last = workdir / "runs" / run_id / "checkpoints" / "last.pt"
+    (last.parent / "last.pt.manifest.json").unlink()
+    if content == "other-object":
+        torch.save({"not": "a checkpoint"}, last)
+    else:
+        with zipfile.ZipFile(last) as archive:
+            members = {name: archive.read(name) for name in archive.namelist()}
+        if content == "foreign-zip":
+            members = {"notes.txt": b"not a checkpoint"}
+        with zipfile.ZipFile(last, "w") as archive:
+            for name, data in members.items():
+                archive.writestr(name, b"garbage" if name.endswith("data.pkl") else data)
+    export = ["export", run_id, "--format", "safetensors", "--out", "x.safetensors", "--checkpoint", "last"]
+    refusal = _refused(export, capsys).removeprefix("nnx export: ")
+    argv = ["resume", "experiment.yaml", run_id, "--mode", mode, "--set", "data.train=cli_marking_data:train_loader"]
+    assert _refused(argv, capsys) == f"nnx resume: {refusal}"
+    assert not (workdir / "factory_ran.txt").exists()
+
+
 def test_a_corrupted_checkpoint_is_refused_before_any_data_factory_runs(workdir, capsys):
     """FIX-230: `nnx resume` called the data factories before training refused the checkpoint's digest."""
-    (workdir / "cli_marking_data.py").write_text(
-        "from pathlib import Path\n\nfrom cli_toy_data import train_loader as _train_loader\n\n\n"
-        "def train_loader():\n    Path('factory_ran.txt').touch()\n    return _train_loader()\n"
-    )
+    (workdir / "cli_marking_data.py").write_text(_MARKING_DATA_MODULE)
     assert main(["fit", "experiment.yaml"]) == 0
     run_id = _last_line(capsys)
     last = workdir / "runs" / run_id / "checkpoints" / "last.pt"
@@ -600,6 +655,37 @@ def test_unusable_config_values_exit_2(workdir, capsys, config, start, end):
     assert line.startswith(start) and line.endswith(end)
 
 
+_TAG_MISMATCH = "a value does not match its YAML type tag"
+
+
+@pytest.mark.parametrize(
+    ("scalar", "reason"),
+    [
+        ("2026-13-45", "month must be in 1..12"),
+        ("2026-02-30", "day is out of range for month"),  # newer Pythons say which days the month has
+        ("0x_", "invalid literal for int() with base 16: ''"),
+        ("!!bool x", _TAG_MISMATCH),
+        ("!!timestamp x", _TAG_MISMATCH),
+        ("!!int ''", _TAG_MISMATCH),
+        ("1" + ":0" * 200 + ".0", "int too large to convert to float"),
+    ],
+    ids=["month", "day", "hex", "bool-tag", "timestamp-tag", "int-tag", "sexagesimal-overflow"],
+)
+def test_a_yaml_scalar_pyyaml_cannot_build_exits_2(workdir, capsys, scalar, reason):
+    """PyYAML raises plain ValueError, KeyError, AttributeError, IndexError or OverflowError for these, not a
+    YAMLError, so each ended in a traceback with exit status 1: the status of a plan with problems."""
+    (workdir / "bad.yaml").write_text(CONFIG.replace("identity: toy-v1", f"identity: {scalar}"))
+    override = f"data.identity={scalar}"
+    for argv, where in (
+        (["validate", "bad.yaml"], "bad.yaml"),
+        (["fit", "bad.yaml"], "bad.yaml"),
+        (["validate", "experiment.yaml", "--set", override], f"--set {override!r}"),
+    ):
+        line = _refused(argv, capsys)
+        assert line.startswith(f"nnx {argv[0]}: {where}: not valid YAML: ")
+        assert scalar == "2026-02-30" or line.endswith(reason)
+
+
 def test_an_override_nested_too_deeply_exits_2(workdir, capsys):
     argv = ["validate", "experiment.yaml", "--set", "train.n_epochs=" + "[" * 5000]
     assert _refused(argv, capsys) == "nnx validate: --set train.n_epochs: not valid YAML: nested too deeply"
@@ -674,6 +760,55 @@ def test_unknown_keys_inside_a_section_exit_2(workdir, capsys, overrides, refusa
     assert not (workdir / "runs").exists()
 
 
+_OPTIM, _SCHEDULER = NNTrainParams(n_epochs=1).optim.state(), NNTrainParams(n_epochs=1).scheduler.state()
+_FACTORY = {"id": "cli.sgd", "version": 1, "config": {"nested": {"any": "key"}}}
+
+
+@pytest.mark.parametrize(
+    ("train", "refusal"),
+    [
+        ({"optim": {**_OPTIM, "grad_clip_nrom": 1.0}}, "train.optim: unknown keys ['grad_clip_nrom']"),
+        ({"scheduler": {**_SCHEDULER, "clok": "optimizer_update"}}, "train.scheduler: unknown keys ['clok']"),
+        (
+            {
+                "optim": {
+                    **_OPTIM,
+                    "param_groups": [{"name_pattern": "a*"}, {"name_pattern": "*", "lr_multiplyer": 0.1}],
+                }
+            },
+            "train.optim.param_groups[1]: unknown keys ['lr_multiplyer']",
+        ),
+        (
+            {"optim": {"factory": {**_FACTORY, "confg": {}}, "max_lr": 0.1, "wieght_decay": 0.0}, "seeed": 7},
+            "train: unknown keys ['seeed']; train.optim: unknown keys ['wieght_decay']; "
+            "train.optim.factory: unknown keys ['confg']",
+        ),
+    ],
+    ids=["optim", "scheduler", "param-group", "factory-and-every-level"],
+)
+def test_unknown_keys_nested_in_the_train_section_exit_2(workdir, capsys, train, refusal):
+    """The nested readers ignore an unknown key too: a mistyped `grad_clip_norm` trained without clipping."""
+    doc = yaml.safe_load(CONFIG)
+    doc["train"].update(train)
+    (workdir / "nested.yaml").write_text(yaml.safe_dump(doc))
+    assert _refused(["validate", "nested.yaml"], capsys) == f"nnx validate: {refusal}"
+    assert _refused(["fit", "nested.yaml"], capsys) == f"nnx fit: {refusal}"
+    assert not (workdir / "runs").exists()
+
+
+def test_nested_defaults_written_out_validate(workdir, capsys):
+    """A key a nested reader reads is known even where `state()` leaves its default out."""
+    doc = yaml.safe_load(CONFIG)
+    params = NNTrainParams(n_epochs=1)
+    doc["train"]["optim"] = dict(params.optim.state(), grad_clip_norm=None, accumulate_grad_batches=1)
+    doc["train"]["optim"]["param_groups"] = [{"name_pattern": "*", "lr": None, "options": None}]
+    doc["train"]["scheduler"] = dict(params.scheduler.state(), kind=None, clock="epoch")
+    doc["model"]["precision"] = {"mode": "fp32"}  # normalized away
+    (workdir / "defaults.yaml").write_text(yaml.safe_dump(doc))
+    assert main(["validate", "defaults.yaml"]) == 0, capsys.readouterr().err
+    assert _last_line(capsys) == "ok"
+
+
 def test_a_fitted_runs_run_yaml_with_a_data_section_validates(workdir, capsys):
     """FIX-232: every key a run's own `run.yaml` holds inside `model`, `net` and `train` stays accepted (the
     lineage keys a resume writes among them), and so does a default written out explicitly."""
@@ -717,6 +852,67 @@ def test_a_fitted_runs_run_yaml_validates_and_fits_as_written(workdir, capsys):
     assert _refused(["validate", "extra.yaml"], capsys) == (
         "nnx validate: extra.yaml: unknown top-level keys ['transforms']; expected model, net, train and data"
     )
+
+
+@pytest.mark.skipif(not os.path.isdir("/dev/fd"), reason="needs /dev/fd")
+def test_a_configuration_can_come_through_a_pipe(workdir, capsys):
+    """`cat experiment.yaml | nnx validate /dev/stdin`: a pipe can be read once; a second read finds it empty."""
+    reader, writer = os.pipe()
+    try:
+        os.write(writer, CONFIG.encode())
+        os.close(writer)
+        assert main(["validate", f"/dev/fd/{reader}", "--set", "train.seed=1"]) == 0
+    finally:
+        os.close(reader)
+    assert _last_line(capsys) == "ok"
+
+
+def test_a_resumed_runs_run_yaml_resumes_and_fits_as_written(workdir, capsys):
+    """A resumed run's `run.yaml` records its source as `train.parent_run_id`, and `nnx resume` refused the file
+    for it. A resume records its own source, so it leaves the recorded one out; a fit keeps it as lineage."""
+    assert main(["fit", "experiment.yaml"]) == 0
+    first = _last_line(capsys)
+    assert main(["resume", "experiment.yaml", first, "--epochs", "additional"]) == 0
+    second = _last_line(capsys)
+    recorded = (workdir / "runs" / second / "run.yaml").read_text()
+    assert f"parent_run_id: {first}" in recorded
+    (workdir / "from_run.yaml").write_text(recorded + "data: " + str(yaml.safe_load(CONFIG)["data"]) + "\n")
+    assert main(["resume", "from_run.yaml", second, "--epochs", "additional"]) == 0
+    third = NNRun.load(_last_line(capsys))
+    assert third.train.parent_run_id == second
+    assert main(["fit", "from_run.yaml"]) == 0
+    fresh = NNRun.load(_last_line(capsys))
+    assert fresh.train.parent_run_id == first
+    # how the recorded session counted its epochs is not a setting of the next run
+    planned = yaml.safe_load((workdir / "from_run.yaml").read_text())
+    planned["train"]["resume_epochs"] = "planned"
+    (workdir / "planned.yaml").write_text(yaml.safe_dump(planned))
+    assert main(["validate", "planned.yaml"]) == 0
+    assert main(["fit", "planned.yaml"]) == 0
+    assert main(["fit", "planned.yaml", "--set", "train.parent_run_id=null"]) == 0
+    assert NNRun.load(_last_line(capsys)).train.parent_run_id is None
+    assert main(["resume", "planned.yaml", second]) == 0
+    assert NNRun.load(_last_line(capsys)).train.resume_epochs == "additional"
+    # a hand-written value stays, whatever --set does to a parent the file never recorded
+    (workdir / "written.yaml").write_text(CONFIG.replace("seed: 0", "seed: 0, resume_epochs: planned"))
+    refusal = "train.resume_epochs: 'planned' continues a run's plan"
+    assert refusal in _refused(["fit", "written.yaml", "--set", "train.parent_run_id=null"], capsys)
+    # a parent set on the command line is no leftover of the file: the plan still refuses it beside a resume
+    assert _refused(["resume", "from_run.yaml", second, "--set", "train.parent_run_id=other"], capsys).startswith(
+        "nnx resume: resume: conflicts with train.parent_run_id='other'"
+    )
+
+
+def test_a_device_this_host_lacks_exits_2_before_a_data_factory_runs(workdir, capsys, monkeypatch):
+    """`nnx fit` called the data factories and then ended in torch's traceback. `nnx validate` stays silent: the
+    file may be meant for another host."""
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    (workdir / "loud_data.py").write_text("def train_loader():\n    raise RuntimeError('the factory ran')\n")
+    data = ["--set", "data.train=loud_data:train_loader", "--set", "model.device=cuda"]
+    assert main(["validate", "experiment.yaml", *data]) == 0
+    assert _last_line(capsys) == "ok"
+    message = _refused(["fit", "experiment.yaml", *data], capsys)
+    assert message.startswith("nnx fit: model.device: ") and "CUDA" in message
 
 
 # --- FIX-233: fit and resume print the run id, and only it, on stdout ----------------------------
@@ -767,3 +963,14 @@ def test_a_built_plan_calls_its_factories_with_the_working_directory_importable(
     report = build_plan(load_config("experiment.yaml", ["data.train=cli_lazy_data:needs_argument"])).validate()
     (diagnostic,) = report.diagnostics
     assert diagnostic.path == "data.train" and "<function needs_argument at " in diagnostic.message
+
+
+def test_a_checkpoint_naming_a_class_torch_cannot_import_is_one_config_error(monkeypatch):
+    from nnx import cli
+
+    def unimportable(*args, **kwargs):
+        raise ModuleNotFoundError("No module named 'gone'")
+
+    monkeypatch.setattr(cli.NNCheckpoint, "load", unimportable)
+    with pytest.raises(cli.ConfigError, match="cannot read best.pt: No module named 'gone'"):
+        cli._load_run_checkpoint("some-run", "best", "label")
