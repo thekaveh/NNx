@@ -3704,8 +3704,9 @@ class NNModel(_HubMixinBase):
             if attached and not self._root_class_unchanged():
                 raise ValueError(
                     f"{refused}: the root module is a {type(self.net).__name__}, a fresh build has a "
-                    f"{fresh[''].__qualname__}: attached submodules are saved only beside the class a "
-                    "fresh build builds"
+                    f"{fresh[''].__qualname__}: attached submodules or tensors are saved only beside the class a "
+                    "fresh build builds; to save this class, register a model factory that builds it "
+                    "(nnx.models.register_model_factory) and build the model from its ModelSpec"
                 )
             drift = None if attached else self._topology_drift()
             if drift is not None:
@@ -3724,7 +3725,8 @@ class NNModel(_HubMixinBase):
     def _root_class_unchanged(self) -> bool:
         """Whether the net is the class a fresh build of the descriptor builds, or the descriptor records no class to
         compare (an older factory model that recorded none; a runtime module is refused before this). An
-        attached-submodule exemption never covers a replaced root class."""
+        attached-submodule exemption never covers a root class known to be replaced; with no recorded class
+        (an older factory model) it cannot tell."""
         expected = self._base_types()
         return expected is None or expected.get("") is None or expected.get("") is type(self.net)
 

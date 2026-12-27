@@ -133,9 +133,15 @@ def test_save_pretrained_refuses_a_replaced_root_class_that_keeps_the_tensors(tm
     net.__class__ = _HeadedFeedFwdNN
     net.refine = nn.Linear(3, 3)
     model.net = net
-    with pytest.raises(ValueError, match=r"save_pretrained refused before writing anything"):
+    with pytest.raises(
+        ValueError,
+        match=r"save_pretrained refused before writing anything: the root module is a _HeadedFeedFwdNN, "
+        r"a fresh build has a FeedFwdNN",
+    ):
         model.save_pretrained(str(tmp_path / "artifact"))
     assert not (tmp_path / "artifact").exists()
+    with pytest.raises(ValueError, match=r"push_to_hub refused: the root module is a _HeadedFeedFwdNN"):
+        model._refuse_unloadable_hub_artifact("push_to_hub refused", operation="push_to_hub")
 
 
 def test_untouched_and_recipe_models_still_train():
