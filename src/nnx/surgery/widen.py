@@ -80,7 +80,7 @@ def widen(
         widened Linear in place. Forward output equals the original's up to float rounding. In float64 the
         difference grows with the input scale: in our CPU measurements, across new widths up to 32768 and up to
         4096 copies per unit, it was at most about 1e-12 for inputs of order 1 and about 1e-9 for inputs of order
-        1000; compare in float64 to check a surgery. In float32 it can exceed ``atol=1e-5`` and ``rtol=1e-5`` with
+        1000; to check a surgery, repeat it on a float64 copy of the model. In float32 it can exceed ``atol=1e-5`` and ``rtol=1e-5`` with
         large inputs, with duplicated units, or when a bias cancels the output (the function-preservation contract
         in the model-surgery guide gives the float64 check and the measured limits). Compare in eval mode: when a
         ``Dropout`` sits between the target and its consumer, a stochastic training forward is not identical by
