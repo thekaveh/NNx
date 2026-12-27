@@ -1244,7 +1244,7 @@ Raises:
         reserved, with ``NNModel.train``'s message — an objective
         run's model carries unrecorded surgery its checkpoints could
         not rebuild (low-rank factors, unbaked prune masks, a
-        weight_norm / spectral_norm parametrization or legacy hook),
+        weight_norm / spectral_norm parametrization on the descriptor's own tensors, or a legacy hook),
         or a recipe model's topology is not its base plus its recipe, or the model's module tree differs from a
         fresh build of its descriptor plus its recorded recipe, apart from new top-level submodules, untracked
         nnx.peft wrappers and a net of another class substituted into model.net whose tensor names differ.
