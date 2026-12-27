@@ -127,7 +127,11 @@ class _HeadedFeedFwdNN(FeedFwdNN):
         return self.refine(super().forward(x))
 
 
-def test_save_pretrained_refuses_a_replaced_root_class_that_keeps_the_tensors(tmp_path):
+def test_save_pretrained_refuses_a_replaced_root_class_that_keeps_the_tensors(tmp_path, monkeypatch):
+    from unittest import mock
+
+    api = mock.MagicMock()
+    monkeypatch.setattr("huggingface_hub.hub_mixin.HfApi", mock.MagicMock(return_value=api))
     model = _model()
     net = copy.deepcopy(model.net)
     net.__class__ = _HeadedFeedFwdNN
@@ -136,12 +140,14 @@ def test_save_pretrained_refuses_a_replaced_root_class_that_keeps_the_tensors(tm
     with pytest.raises(
         ValueError,
         match=r"save_pretrained refused before writing anything: the root module is a _HeadedFeedFwdNN, "
-        r"a fresh build has a FeedFwdNN",
+        r"a fresh build has a FeedFwdNN.*register a model factory that builds it "
+        r"\(nnx\.models\.register_model_factory\) and build the model from its ModelSpec",
     ):
         model.save_pretrained(str(tmp_path / "artifact"))
     assert not (tmp_path / "artifact").exists()
-    with pytest.raises(ValueError, match=r"push_to_hub refused: the root module is a _HeadedFeedFwdNN"):
-        model._refuse_unloadable_hub_artifact("push_to_hub refused", operation="push_to_hub")
+    with pytest.raises(ValueError, match=r"the root module is a _HeadedFeedFwdNN, a fresh build has a FeedFwdNN"):
+        model.push_to_hub("owner/repo")  # the mocked hub: refused before any repository is created
+    api.create_repo.assert_not_called()
 
 
 def test_untouched_and_recipe_models_still_train():
